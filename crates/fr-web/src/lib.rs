@@ -35,6 +35,7 @@ pub mod message;
 pub mod mods;
 pub mod pair;
 pub mod pdf;
+pub mod pick;
 pub mod plugin_view;
 pub mod presets;
 pub mod quota;
@@ -602,6 +603,12 @@ pub fn first_remote_branch(names: &str, current: Option<String>) -> String {
 #[wasm_bindgen]
 pub fn file_icon(path: &str) -> String {
     fr_core::textfile::file_icon(path).to_string()
+}
+
+/// 标志 `logo` 的官方彩色版（SVG）；没有的是空的（[`fr_core::program::logo_art`]）。
+#[wasm_bindgen]
+pub fn logo_art(logo: &str) -> String {
+    (fr_core::program::logo_art(logo).unwrap_or_default()).to_string()
 }
 
 /// 插件带来的程序的标志 `logo` 的 SVG；网页自己有的、不认得的是空的。
@@ -1901,29 +1908,6 @@ impl Host {
         json(&task_form::trust_ops(&self.board, id))
     }
 
-    /// 编辑框的模型一块（[`task_form::ModelsView`]）：`list` 是读到哪了（`{state: loading|failed|ready, …}`），
-    /// `query` 是列表搜索框里写的，`now` 是现在（秒）。
-    pub fn task_models(
-        &self,
-        draft: &str,
-        host: &str,
-        list: &str,
-        query: &str,
-        now: f64,
-    ) -> Result<String, JsError> {
-        let draft: task_form::Draft = serde_json::from_str(draft).map_err(bad)?;
-        let list: task_form::ListIn = serde_json::from_str(list).map_err(bad)?;
-        Ok(json(&task_form::models_view(
-            &self.board,
-            &draft,
-            host,
-            list,
-            query,
-            now as u64,
-            self.online,
-        )))
-    }
-
     /// 运行 `run` 转为普通会话以后终端叫什么（[`task_form::detach_label`]）；运行没了的是空的。
     pub fn task_detach_label(&self, run: &str) -> String {
         task_form::detach_label(&self.board, run).unwrap_or_default()
@@ -2867,6 +2851,11 @@ impl Chat {
     /// 会话里能换的：模型、思考深度、速度、模式。
     pub fn settings(&self) -> String {
         json(&self.state.settings())
+    }
+
+    /// 选模型的部件从哪读（[`fr_front::pick::AiSource`]）：会话自己报的。
+    pub fn models(&self) -> String {
+        json(&session::live_models(&self.state.chat.caps))
     }
 
     /// 回复里的路径从哪算：`root` 是会话开在的仓库、目录（[`Host::session_root`]；不知道的给空的，

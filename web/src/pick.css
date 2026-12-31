@@ -1,0 +1,78 @@
+/* 选模型、选项目的部件（pick.tsx、repoPick.tsx、deck.tsx）。--dbg 是下面的底色：叠着的几张不能透光 */
+.pop.aipop { width: 392px; max-width: calc(100vw - 16px); max-height: none; overflow: visible; --dbg: var(--pop); }
+.pop.aipop.rp { width: 380px; padding: 8px 10px; }
+.pop.float { position: fixed; }
+/* 卡片条、工作区的标签 */
+.slide { position: relative; height: 66px; margin: 2px 2px 0; overflow: hidden; border-radius: 12px; touch-action: pan-y; user-select: none; }
+.dk { position: absolute; left: 0; top: 2px; height: 62px; padding: 2px; transform-origin: left center; will-change: transform; }
+.dk:focus-visible { outline: 0; } .dk:focus-visible .dkc { box-shadow: 0 0 0 2px var(--pri); }
+.dkc { height: 100%; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 6px; border-radius: 11px; background: color-mix(in srgb, var(--fg) calc(var(--lift, 0) * 7%), var(--dbg, var(--bg))); box-shadow: 0 0 0 1px color-mix(in srgb, var(--fg) calc(var(--lift, 0) * 13%), transparent), 0 3px 12px rgba(0, 0, 0, calc(var(--lift, 0) * .3)); font-size: calc(11.5px * var(--k)); line-height: 16px; color: var(--mute); transition: color .2s, background .2s; }
+.dkc > * { opacity: var(--ink, 1); transition: transform .22s cubic-bezier(.3, 1.5, .5, 1); }
+.dkc > span:not(.agi) { max-width: 100%; padding: 0 2px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.dkc > .agi { width: 20px; height: 20px; } .dkc > .agi > svg { width: 20px; height: 20px; }
+.dkc > em { font-style: normal; font-size: calc(11.5px * var(--k)); font-variant-numeric: tabular-nums; color: var(--dim); }
+.dk.on .dkc { color: var(--act); background: color-mix(in srgb, var(--pri) 24%, var(--dbg, var(--bg))); }
+.dk.on .dkc > em { color: inherit; }
+.dk.off { cursor: default; } .dk.off .dkc > * { opacity: calc(var(--ink, 1) * .4); } .dk.off .agi { filter: grayscale(1); }
+.dk:not(.off):hover .dkc > .agi { transform: translateY(-2px) scale(1.08); } .dk:not(.off):active .dkc > .agi { transform: scale(.92); }
+.dkr { position: absolute; left: 0; top: 2px; height: 62px; padding: 2px; transform-origin: left center; pointer-events: none; will-change: transform; }
+.dkr::after { content: ""; display: block; height: 100%; border-radius: 11px; box-shadow: var(--ring); }
+.slide.tabs { height: 32px; margin: 8px 0 4px; border-radius: 14px; }
+.tabs :is(.dk, .dkr) { top: 1px; height: 30px; padding: 2px 3px; }
+.tabs .dkc { flex-direction: row; padding: 0 12px; border-radius: 13px; background: color-mix(in srgb, var(--fg) calc(5% + var(--lift, 0) * 6%), var(--dbg, var(--bg))); font-size: calc(12.5px * var(--k)); white-space: nowrap; }
+.tabs .dkc > span { max-width: 190px; padding: 0; }
+.tabs .dkr::after { border-radius: 13px; }
+/* 预设下面几节：换一家时朝同一个方向换 */
+.aisw { animation: aisw .24s cubic-bezier(.2, .8, .2, 1); }
+@keyframes aisw { from { opacity: 0; transform: translateX(calc(var(--w, 0) * 14px)); } }
+.aisw .plist { max-height: 156px; }
+.aig { padding: 6px 10px 2px; font-size: var(--s); line-height: 18px; color: var(--dim); }
+.aiwait { display: flex; align-items: center; gap: 8px; }
+.aito { display: flex; align-items: center; gap: 12px; margin: 6px 4px 4px; padding: 9px 4px 2px 6px; border-top: 1px solid var(--line); }
+.aito small { flex: 1; font-size: var(--s); line-height: 18px; color: var(--mute); }
+/* 选项目 */
+.rpk { position: relative; }
+.rpk .psrch { height: 30px; margin: 0; }
+.rpa { display: flex; align-items: center; gap: 10px; width: 100%; height: 34px; padding: 0 10px; border-bottom: 1px solid var(--line); font-size: calc(13px * var(--k)); }
+.rpa:disabled { opacity: .5; }
+.rpa small { margin-left: auto; font-size: var(--s); color: var(--mute); }
+.rpl { position: relative; height: 238px; margin-top: 2px; overflow: hidden auto; overscroll-behavior: contain; scrollbar-width: thin; }
+.dlg .rpl { height: min(306px, 46vh); } .aipop .rpl { height: 238px; }
+.rpl > div { position: relative; }
+.rw { position: absolute; left: 0; right: 0; top: 0; height: 34px; transform-origin: center top; will-change: transform; }
+.rwb { display: flex; align-items: center; gap: 10px; width: 100%; height: 100%; padding: 0 10px; border-radius: 9px; background: color-mix(in srgb, var(--fg) calc(var(--lift, 0) * 6%), var(--dbg, var(--pop))); box-shadow: 0 0 0 1px color-mix(in srgb, var(--fg) calc(var(--lift, 0) * 12%), transparent), 0 0 10px rgba(0, 0, 0, calc(var(--lift, 0) * .25)); font-size: calc(13px * var(--k)); }
+.rwb > * { opacity: var(--ink, 1); }
+.rwb b { flex: none; max-width: 62%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 500; }
+.rwb small { min-width: 0; margin-left: auto; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: var(--s); color: var(--mute); }
+.rwb.on b { color: var(--act); }
+.rwb:focus-visible { outline: 0; box-shadow: inset 0 0 0 2px var(--pri); }
+.rwp { position: absolute; left: 0; right: 0; top: 0; height: 34px; border-radius: 9px; background: var(--hov); transform-origin: center top; pointer-events: none !important; opacity: 0; }
+.rwr { background: color-mix(in srgb, var(--pri) 18%, transparent); box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--pri) 60%, transparent); }
+.rpn { position: absolute; left: 0; right: 0; bottom: 100px; padding: 0 16px; text-align: center; font-size: calc(13px * var(--k)); color: var(--mute); overflow-wrap: anywhere; }
+.rpfoot { display: flex; margin-top: 4px; padding-top: 6px; border-top: 1px solid var(--line); }
+.tk { flex: none; width: 16px; height: 16px; border-radius: 5px; box-shadow: inset 0 0 0 1.5px var(--box); transition: background .16s var(--d, 0ms), box-shadow .16s var(--d, 0ms), transform .3s cubic-bezier(.3, 1.9, .5, 1) var(--d, 0ms); }
+.tk svg { display: block; width: 16px; height: 16px; }
+.tk path { fill: none; stroke: var(--on); stroke-width: 1.9; stroke-linecap: round; stroke-linejoin: round; stroke-dasharray: 1; stroke-dashoffset: 1; opacity: 0; transition: stroke-dashoffset .2s ease-out var(--d, 0ms), opacity .05s var(--d, 0ms); }
+.tk.on { background: var(--pri); box-shadow: inset 0 0 0 1.5px var(--pri); }
+.tk.on path { stroke-dashoffset: 0; opacity: 1; }
+button:active > .tk { transform: scale(.82); }
+.roll { display: inline-block; height: 18px; line-height: 18px; overflow: hidden; vertical-align: bottom; font-variant-numeric: tabular-nums; }
+.roll > span { display: inline-block; animation: roll .24s cubic-bezier(.2, .9, .25, 1.1); }
+@keyframes roll { from { opacity: 0; transform: translateY(calc(var(--w, 1) * 12px)); } }
+/* 选好的几个，一个一个小牌 */
+.nms { flex: 1; min-width: 0; display: flex; align-items: center; gap: 12px; }
+.nms > span { flex: 1; min-width: 0; display: flex; flex-wrap: wrap; gap: 6px; }
+.nms small { font-size: var(--s); color: var(--mute); } .nms small.warn { color: var(--wait); }
+.nm1 { display: inline-flex; align-items: center; gap: 4px; max-width: 100%; height: 26px; padding: 0 4px 0 10px; border-radius: 7px; background: var(--hov); font-size: calc(12.5px * var(--k)); }
+.nm1 > span { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.nm1 button { flex: none; width: 20px; height: 20px; display: grid; place-items: center; border-radius: 5px; color: var(--mute); }
+.nm1 button:hover { background: var(--cur); color: var(--fg); }
+.nm1 svg { width: 11px; height: 11px; }
+/* MCP 服务、技能前面的方块：标志或首字母，底色是同一种颜色淡淡地铺；黑白的跟文字 */
+.tile { --h: var(--hd); flex: none; width: 28px; height: 28px; display: grid; place-items: center; border-radius: 8px; background: color-mix(in srgb, var(--h) 17%, transparent); color: var(--h); font-size: calc(13px * var(--k)); font-weight: 600; }
+:root[data-theme="light"] .tile { --h: var(--hl); background: color-mix(in srgb, var(--h) 14%, transparent); }
+.tile.plain, :root[data-theme="light"] .tile.plain { background: var(--cur); color: var(--fg); }
+.tile svg { width: 15px; height: 15px; fill: currentColor; stroke: none; }
+@media (max-width: 760px) {
+  .slide.tabs { height: 40px; } .tabs :is(.dk, .dkr) { height: 38px; } .tabs .dkc { font-size: calc(14px * var(--k)); border-radius: 17px; } .tabs .dkr::after { border-radius: 17px; }
+}

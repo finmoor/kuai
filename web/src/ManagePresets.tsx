@@ -1,11 +1,10 @@
 // 管理此主机 → 预设（同电脑版 fr-ui/src/presets.rs、preset_form.rs，技能卡同 fr-app/src/skill.rs）：列表、默认运行、
 // 显示开关、拖动排序、添加和编辑、复制为新预设、添加示例、从其他主机复制、kuai 技能。数据和规则在核心（fr-web 的 presets.rs）。
 import { Fragment, type ComponentChildren } from "preact";
-import { tint } from "./marks";
 import { useEffect, useRef, useState } from "preact/hooks";
 import { preset_home_choices, preset_home_ok, preset_lift, preset_suggest, skill_rows } from "./core/fr_web";
 import { DirBrowser } from "./DirBrowser";
-import { Icon, Logo } from "./icons";
+import { Icon, ProgramIcon } from "./icons";
 import { lang, t, tf, tk } from "./i18n";
 import { Cell, Strip } from "./lay";
 import { PluginForm, sourceOf, typedOf, type FormCell } from "./PluginForm";
@@ -72,15 +71,8 @@ interface FormView {
   runner: RunnerLook;
 }
 
-/** 预设的图标：挑了颜色的用挑的，没挑的用次要文字的颜色。 */
-export function PresetIcon(props: { icon: IconView; class?: string }) {
-  const { color } = props.icon;
-  return (
-    <span class={`picon ${props.class ?? ""}`} style={{ color: tint(color) }}>
-      <Logo name={props.icon.name} />
-    </span>
-  );
-}
+/** 预设的图标（同 [`ProgramIcon`]，跟着行的大小）。 */
+export const PresetIcon = (props: { icon: IconView }) => <ProgramIcon icon={props.icon.name} color={props.icon.color} class="picon" />;
 
 function apply(ops: unknown): Promise<boolean> {
   return attempt(() => call("state.apply", { ops }));

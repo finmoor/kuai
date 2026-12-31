@@ -231,7 +231,7 @@ private fun SkillList(
             if (page.own.isNotEmpty()) {
                 SectionLabel(stringResource(R.string.skill_own), note = page.own.size.toString())
                 page.own.forEach { one ->
-                    RowItem(one.name, sub = one.about.ifEmpty { one.path }, lead = { McpTile(one.mark) }, onClick = { own = one })
+                    RowItem(one.name, sub = one.about.ifEmpty { one.path }, lead = { MarkTile(one.mark) }, onClick = { own = one })
                 }
             }
             if (page.cost.isNotEmpty()) {
@@ -265,7 +265,7 @@ private fun SkillLine(row: SkillRow, busy: Boolean, live: Boolean, onAct: () -> 
         row.name,
         sub = row.state.ifEmpty { row.about },
         subColor = if (row.warn) kuai.wait else null,
-        lead = { McpTile(row.mark) },
+        lead = { MarkTile(row.mark) },
         whole = true,
         beside = {
             val room = Modifier.weight(1f, fill = false).padding(start = 8.dp)

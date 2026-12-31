@@ -9,7 +9,7 @@ import { abouts, askAbout, askMind, homely, minds, sideDialog, talkSides } from 
 import { mod_pane, path_parent, provider_rows } from "./core/fr_web";
 import { filesUrl } from "./filesState";
 import { gitUrl, wantedChange } from "./gitState";
-import { Icon } from "./icons";
+import { Icon, type Mark, Tile } from "./icons";
 import { t, tf } from "./i18n";
 import { bookPlace, bookSeat, turnOn } from "./ManageMemory";
 import { ModPane } from "./ModView";
@@ -161,10 +161,10 @@ function Part(props: { title: string; end?: ComponentChildren; children: Compone
 }
 
 /** 一行：图标（或名字头一个字的方块）、名字、右边的小字；`run` 有的能点。 */
-function Line(props: { icon?: string; mark?: string; title?: string; note?: string; end?: ComponentChildren; run?: (from: HTMLElement) => void; children: ComponentChildren }) {
+function Line(props: { icon?: string; mark?: Mark; title?: string; note?: string; end?: ComponentChildren; run?: (from: HTMLElement) => void; children: ComponentChildren }) {
   const body = (
     <>
-      {props.icon ? <Icon name={props.icon} /> : <i class="mk">{props.mark}</i>}
+      {props.mark ? <Tile mark={props.mark} class="mk" /> : <Icon name={props.icon ?? ""} />}
       <span class="nm">
         {props.children}
         {props.note && <small> · {props.note}</small>}
@@ -368,7 +368,7 @@ function Details(props: { row: SessionRow }) {
           {about.servers.map((one) => (
             <Line
               key={one.name}
-              mark={one.mark.letter}
+              mark={one.mark}
               title={one.warn ? `${one.name}\n${one.state}` : one.name}
               end={one.warn ? <span class="warn">{one.state}</span> : one.state}
               run={awake ? () => (sideDialog.value = { kind: "server", id, name: one.name }) : undefined}

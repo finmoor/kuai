@@ -1,8 +1,8 @@
 // 转交：选一个能开成对话的预设，在同一个目录开新会话接着聊（同电脑版 fr-chat 的 handoff.rs）。
 import { programs_view } from "./core/fr_web";
+import { ProgramIcon } from "./icons";
 import { t, tf } from "./i18n";
 import { weeklyUsed } from "./Quota";
-import { ProgramIcon } from "./Shell";
 import { call, can, core, go, keyed, link, machine, type SessionRow } from "./state";
 import { fail, reason, type MenuEntry } from "./ui";
 
@@ -39,26 +39,31 @@ export function handoffItems(session: string): MenuEntry[] {
       text: choice.name,
       lead: <ProgramIcon icon={choice.icon.name} color={choice.icon.color} />,
       trail: used === null ? undefined : tf("{window}额度已用 {n}%", { window: t("本周"), n: used }),
-      run: () => void handOff(session, choice.id),
+      run: () => void handOff(session, choice.id, savedPick(choice.id)),
     });
   }
   items.push({ sep: true }, { text: t("新会话读取原会话的记录后继续，原会话保留。"), note: true });
   return items;
 }
 
-/** 转交给预设 `preset`：模型、思考深度、权限模式照新建会话页给它记下的；开好了显示新会话。 */
-async function handOff(session: string, preset: string): Promise<void> {
+type Pick = { model?: string; effort?: string; mode?: string; tier?: string };
+
+/** 新建会话页给预设 `preset` 记下的模型、思考深度、速度、权限模式。 */
+export function savedPick(preset: string): Pick {
+  try {
+    const saved = JSON.parse(localStorage.getItem(keyed("kuai.new")) ?? "{}") as { chatPicks?: Record<string, Pick> };
+    return saved.chatPicks?.[preset] ?? {};
+  } catch {
+    return {};
+  }
+}
+
+/** 转交给预设 `preset`，照 `picks` 选模型这些；开好了显示新会话。 */
+export async function handOff(session: string, preset: string, picks: Pick): Promise<void> {
   const host = core();
   if (!host) return;
-  let saved: { chatPicks?: Record<string, { model?: string; effort?: string; mode?: string; tier?: string }> } = {};
   try {
-    saved = JSON.parse(localStorage.getItem(keyed("kuai.new")) ?? "{}");
-  } catch {
-    // 没记过
-  }
-  const picks = saved.chatPicks?.[preset] ?? {};
-  try {
-    const plan = JSON.parse(host.handoff(session, preset, JSON.stringify({ ...picks }), "[]")) as { method: string; params: object };
+    const plan = JSON.parse(host.handoff(session, preset, JSON.stringify(picks), "[]")) as { method: string; params: object };
     const got = await call<{ id?: string; term?: string }>(plan.method, plan.params);
     const opened = got.id ?? got.term ?? "";
     if (opened) go(`/s/${encodeURIComponent(opened)}`);

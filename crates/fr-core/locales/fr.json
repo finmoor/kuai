@@ -7353,5 +7353,11 @@
   "插件的目录，或来源的仓库：逐个检查其中的插件": "Dossier d’une extension ou dépôt d’une source d’extensions : chaque extension qu’il contient est vérifiée",
   "此仓库包含多个插件：请先添加为来源，再从插件库中安装": "Ce dépôt contient plusieurs extensions. Ajoutez-le comme source, puis procédez à l’installation depuis la bibliothèque.",
   "由此程序的配置提供": "Fourni par la configuration propre à ce programme",
-  "{name} 所在的技能目录链接到其他文件夹，请在 {path} 中移动或删除": "Le dossier de compétences contenant {name} est un lien vers un autre dossier. Déplacez-le ou supprimez-le dans {path}"
+  "{name} 所在的技能目录链接到其他文件夹，请在 {path} 中移动或删除": "Le dossier de compétences contenant {name} est un lien vers un autre dossier. Déplacez-le ou supprimez-le dans {path}",
+  "请先选择模型": "Sélectionnez d’abord un modèle",
+  "新会话读取此对话后继续，原会话保留。": "La nouvelle session lit cette conversation et la poursuit. La session d’origine est conservée.",
+  "转交给 {name}": "Transférer à {name}",
+  "选择项目": "Sélectionner des projets",
+  "{n} 个项目": "{n} {n|projet|projets}",
+  "已选 {n}/{total}": "{n}/{total} sélectionnés"
 }

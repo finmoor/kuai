@@ -57,8 +57,8 @@ import androidx.compose.runtime.compositionLocalOf
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
-import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -105,17 +105,19 @@ import io.github.finmoor.kuai.core.CommandOn
 import io.github.finmoor.kuai.core.CommandPlace
 import io.github.finmoor.kuai.core.Core
 import io.github.finmoor.kuai.core.MdBlock
+import io.github.finmoor.kuai.core.ModelChoices
 import io.github.finmoor.kuai.core.TermPhase
 import io.github.finmoor.kuai.core.effortName
 import io.github.finmoor.kuai.core.recorded
 import io.github.finmoor.kuai.front.Activity
 import io.github.finmoor.kuai.front.ActivityKind
+import io.github.finmoor.kuai.front.AiNow
+import io.github.finmoor.kuai.front.AsideBox
 import io.github.finmoor.kuai.front.AskView
 import io.github.finmoor.kuai.front.AskViewKind
+import io.github.finmoor.kuai.front.AwaitRow
 import io.github.finmoor.kuai.front.ChatChange
 import io.github.finmoor.kuai.front.ChatInfo
-import io.github.finmoor.kuai.front.AsideBox
-import io.github.finmoor.kuai.front.AwaitRow
 import io.github.finmoor.kuai.front.ChatRow
 import io.github.finmoor.kuai.front.ChatStatus
 import io.github.finmoor.kuai.front.ChoiceView
@@ -129,6 +131,7 @@ import io.github.finmoor.kuai.front.StepView
 import io.github.finmoor.kuai.front.SubRow
 import io.github.finmoor.kuai.front.TodoMark
 import io.github.finmoor.kuai.front.Tool
+import java.time.format.DateTimeFormatter
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
@@ -136,7 +139,6 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
-import java.time.format.DateTimeFormatter
 
 /** 没做成的一句话；`swap`：换个提供方可能就行。不是 data class：同一句再来一次也要重新计时。 */
 private class Failure(val text: String, val swap: Boolean)
@@ -971,7 +973,7 @@ fun ChatBody(
         }
     }
     when (sheet) {
-        ChatSheet.MODEL -> ModelSettings(handle, info) { sheet = null }
+        ChatSheet.MODEL -> ModelSettings(core, host, id, handle, info, told = session.isNotEmpty() && rows.isNotEmpty()) { sheet = null }
         ChatSheet.MODE -> ModeSettings(handle, info) { sheet = null }
         ChatSheet.CONTEXT -> ContextSheet(core, host, id, info, onCompact = { feed.send(handle, "/compact", emptyList()) }) { sheet = null }
         null -> {}
@@ -1212,7 +1214,7 @@ private fun RowScope.Sets(info: ChatInfo, tool: Tool?, enabled: Boolean, onOpen:
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(7.dp),
     ) {
-        if (tool != null) Ico(toolIcon(tool), toolTint(tool), size = 15.dp)
+        if (tool != null) ToolIco(tool, 15.dp)
         Text(text, color = p.fg, fontSize = 14.5.sp, lineHeight = 20.sp, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f, fill = false))
     }
     info.mode?.let { mode ->
@@ -1247,30 +1249,86 @@ private fun BusyHint(info: ChatInfo?) {
     )
 }
 
-/** 模型（点了关上）、思考深度、速度（点了留着，接着选）。 */
+/** 模型、思考深度、速度：换自己的立即生效；点另一家先不换，下面换成那一家的，按「转交」才开新会话，关掉就算了。[told]：聊过了，
+ * 能转交。 */
 @Composable
-private fun ModelSettings(handle: ChatHandle, info: ChatInfo?, onDismiss: () -> Unit) {
+private fun ModelSettings(core: Core, host: String, id: String, handle: ChatHandle, info: ChatInfo?, told: Boolean, onDismiss: () -> Unit) {
+    val go = LocalGo.current
     val settings = remember(info) { handle.settings() }
-    PickSheet(stringResource(R.string.model), onDismiss, scroll = false) {
-        BusyHint(info)
-        LazyColumn(Modifier.heightIn(max = 320.dp)) {
-            items(settings.models, key = { it.id }) { m ->
-                PickLine(m.name, on = m.id == settings.model, sub = if (m.name != m.id) m.id else m.detail) {
-                    handle.set(ChatChange.Model(m.id))
-                    onDismiss()
+    val row = remember(host, id, info?.program) { core.talkSeats(host, id, info?.program.orEmpty()) }
+    val own = AiNow(row.own, settings.model, settings.effort, settings.tier)
+    // 点了、程序还没换过来的：照点的写，换过来了、没换成都不留
+    var asked by remember(own) { mutableStateOf<AiNow?>(null) }
+    // 干活时 info 每秒变一次：一样的不重建，列表不跳回去
+    val source = remember(settings) { handle.models() }
+    val live = remember(source) { Models.Ready(source, NO_CHOICES) }
+    var to by remember { mutableStateOf<AiNow?>(null) }
+    val seen = remember { HashMap<String, AiNow>() }
+    var round by remember { mutableIntStateOf(0) }
+    val target = to
+    val others = rememberModels(target?.seat, true, round, known = { core.modelsKnown(host, target?.seat.orEmpty(), true) }) { refresh, wait ->
+        core.models(host, target?.seat.orEmpty(), true, refresh, wait)
+    }
+    val next = target?.let { settled(others, NEW_RULE, it) }
+    // 本周额度已用多少，照预设：要问主机，先列着再补上
+    var used by remember { mutableStateOf<Map<String, String>>(emptyMap()) }
+    var hands by remember { mutableStateOf(false) }
+    LaunchedEffect(host, id, told) {
+        hands = told && call { core.sessionActions(host, id) }.getOrNull()?.handoff == true
+        if (hands) call { core.handoffChoices(host, true) }.onSuccess { list -> used = list.associate { it.id to it.used } }
+    }
+    val scope = rememberCoroutineScope()
+    var busy by remember { mutableStateOf(false) }
+    var error by remember { mutableStateOf<String?>(null) }
+    PickSheet(stringResource(R.string.model), onDismiss, scroll = false, steady = true) {
+        AiPanel(
+            if (hands && row.seats.size > 1) row.seats else emptyList(),
+            next ?: asked ?: own,
+            if (next == null) live else others,
+            if (next == null) TALK_RULE else NEW_RULE,
+            enabled = !busy,
+            note = if (next == null) ({ BusyHint(info) }) else null,
+            onSeat = { seat ->
+                target?.let { seen[it.seat] = it }
+                error = null
+                to = if (seat == row.own) null else seen[seat] ?: core.keptPick(host, seat).let { AiNow(seat, it.model, it.effort, it.tier) }
+            },
+            onPick = { now ->
+                if (next != null) {
+                    to = settled(others, NEW_RULE, now)
+                } else {
+                    val was = asked ?: own
+                    asked = now
+                    if (now.model != was.model) handle.set(ChatChange.Model(now.model))
+                    if (now.effort != was.effort) handle.set(ChatChange.Effort(now.effort))
+                    if (now.tier != was.tier) handle.set(ChatChange.Tier(now.tier))
                 }
-            }
-        }
-        if (settings.efforts.isNotEmpty()) {
-            SectionLabel(stringResource(R.string.effort), first = true)
-            Levels(settings.efforts.map { it to effortName(it) }, settings.effort) { handle.set(ChatChange.Effort(it)) }
-        }
-        if (settings.tiers.isNotEmpty()) {
-            SectionLabel(stringResource(R.string.speed), first = true)
-            Levels(settings.tiers.map { it.id to it.name }, settings.tier) { handle.set(ChatChange.Tier(it)) }
-        }
+            },
+            onReload = { round++ },
+            foot = if (next == null) null else ({
+                MenuSep()
+                Lead(listOf(used[next.seat].orEmpty(), stringResource(R.string.handoff_note)).filter { it.isNotEmpty() }.joinToString("\n"))
+                ErrorLine(error)
+                Btns {
+                    Btn(stringResource(R.string.handoff_to, row.seats.firstOrNull { it.id == next.seat }?.name.orEmpty()), Modifier.weight(1f), Kind.MAIN, busy = busy) {
+                        busy = true
+                        error = null
+                        scope.launch {
+                            call { core.handOff(host, id, next.seat, next) }.fold({
+                                onDismiss()
+                                go?.session(it)
+                            }, { error = it.reason() })
+                            busy = false
+                        }
+                    }
+                }
+            }),
+        )
     }
 }
+
+/** 会话自己报的模型：模式、命令另外有 */
+private val NO_CHOICES = ModelChoices("", emptyList(), "", emptyList(), false)
 
 /** 模式：名字和说明（照各家自己的客户端）。 */
 @Composable

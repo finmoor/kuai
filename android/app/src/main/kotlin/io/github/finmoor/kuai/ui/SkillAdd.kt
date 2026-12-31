@@ -126,7 +126,7 @@ internal fun SkillAddPage(desk: SkillDesk, adding: SkillAdding, live: Boolean, o
             @Composable
             fun line(title: String, sub: String, mark: Mark, source: String, only: String, has: Boolean) {
                 val go = if (has || !live || busy != null) null else ({ fetch(source, only) })
-                RowItem(title, sub = sub, subLines = 2, lead = { McpTile(mark) }, onClick = go) {
+                RowItem(title, sub = sub, subLines = 2, lead = { MarkTile(mark) }, onClick = go) {
                     when {
                         has -> Tail(stringResource(R.string.mcp_has))
                         busy == "$source\n$only" -> Sticks(20.dp)
@@ -235,7 +235,7 @@ private fun FoundLine(one: SkillFound, picked: Boolean?, onPick: (() -> Unit)?, 
             .padding(horizontal = EDGE, vertical = 10.dp),
         horizontalArrangement = Arrangement.spacedBy(14.dp),
     ) {
-        if (picked != null) CheckMark(picked, can = one.bad.isEmpty(), Modifier.padding(top = 2.dp)) else McpTile(one.mark)
+        if (picked != null) CheckMark(picked, can = one.bad.isEmpty(), Modifier.padding(top = 2.dp)) else MarkTile(one.mark)
         Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
             Text(one.name, color = p.fg, fontWeight = FontWeight.Medium)
             Note(one.size)

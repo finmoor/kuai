@@ -9,6 +9,7 @@ use std::collections::BTreeMap;
 use fr_core::agent::{self, Caps, TIER_STANDARD, Tier};
 use fr_core::agent_view::{tier_detail, tier_label};
 use fr_core::i18n::tr;
+use fr_core::mcp;
 use fr_core::oneshot::{self, Choice, Setting};
 use fr_core::preset::Preset;
 use fr_core::program::Program;
@@ -18,7 +19,7 @@ use fr_core::tasks::ModelList;
 use fr_core::tf;
 use serde::{Deserialize, Serialize};
 
-use crate::board::{SpaceView, icon_color};
+use crate::board::{Board, SpaceView, icon_color};
 use crate::chat::TierRow;
 
 /// 模型超过这么多才有搜索框
@@ -166,6 +167,8 @@ struct Model {
     detail: String,
     group: String,
     efforts: Vec<String>,
+    /// 名称里已经写着思考深度：是哪一档
+    fixed: String,
     tiers: Vec<Tier>,
     default: bool,
 }
@@ -176,6 +179,8 @@ struct Offer {
     models: Vec<Model>,
     /// 选「默认」、填列表外的时能选的思考深度
     efforts: Vec<String>,
+    /// 选了模型才能选思考深度
+    needs: bool,
     /// 思考深度不能选时写的
     note: String,
     /// 程序设置里的速度档
@@ -201,6 +206,7 @@ fn listed(
         models: models
             .map(|(id, name, detail, group)| Model {
                 efforts: levels(term_efforts(program, &id)),
+                fixed: program.effort_in_model(&id).unwrap_or_default().into(),
                 name: if name.is_empty() { id.clone() } else { name },
                 id,
                 detail,
@@ -210,6 +216,7 @@ fn listed(
             })
             .collect(),
         efforts: levels(term_efforts(program, "")),
+        needs: program.effort_needs_model(),
         note,
         any: true,
         ..Offer::default()
@@ -226,6 +233,7 @@ fn offer(source: &AiSource) -> Offer {
                     name: model.label().to_string(),
                     detail: model.detail.clone(),
                     group: String::new(),
+                    fixed: String::new(),
                     efforts: levels(agent::effort_levels(model)),
                     tiers: model.tiers.clone(),
                     default: model.default,
@@ -237,8 +245,8 @@ fn offer(source: &AiSource) -> Offer {
                 tier: caps.tier.clone(),
                 live: *live,
                 any: true,
-                note: String::new(),
                 models,
+                ..Offer::default()
             }
         }
         AiSource::List { program, list } => match Program::by_id(program) {
@@ -285,7 +293,11 @@ impl Offer {
     }
 
     fn efforts(&self, id: &str) -> &[String] {
-        self.model(id).map_or(&self.efforts, |model| &model.efforts)
+        match self.model(id) {
+            Some(model) => &model.efforts,
+            None if self.needs && id.is_empty() => &[],
+            None => &self.efforts,
+        }
     }
 
     fn tiers(&self, id: &str) -> &[Tier] {
@@ -406,10 +418,12 @@ pub fn look(source: &AiSource, rule: &AiRule, now: &AiNow, query: &str) -> AiLoo
                 name: task_text::effort(level),
             })
             .collect(),
-        effort: match (deep, offer.note.is_empty()) {
-            (true, _) => task_text::effort(&effort),
-            (false, true) => tr("此模型不支持").into(),
-            (false, false) => offer.note.clone(),
+        effort: match offer.model(&now.model) {
+            _ if deep => task_text::effort(&effort),
+            _ if !offer.note.is_empty() => offer.note.clone(),
+            Some(model) if !model.fixed.is_empty() => task_text::effort(&model.fixed),
+            None if offer.needs && now.model.is_empty() => tr("请先选择模型").into(),
+            _ => tr("此模型不支持").into(),
         },
         effort_back: deep && rule.effort.is_empty() && !now.effort.is_empty(),
         short: match deep && !effort.is_empty() {
@@ -594,6 +608,39 @@ pub fn oneshot_seats(setting: &Setting, used: impl Fn(&str) -> Option<u8>) -> Ve
         .collect()
 }
 
+/// 对话里第一排列的，和这个会话自己是其中哪一个。`presets`：能接手的（开得成对话、显示着的）；`started`：开它的预设
+/// 的名字、命令。照它认不出是哪个预设的（手动运行的），自己那一个排在最前面。
+pub fn talk_seats(
+    presets: &[Preset],
+    started: Option<(&str, &str)>,
+    program: Program,
+    used: impl Fn(&Preset) -> Option<u8>,
+) -> (Vec<AiSeat>, String) {
+    let mut seats = seats(presets, used, true, false);
+    let own = started
+        .and_then(|(name, command)| fr_core::preset::started_with(presets, name, command))
+        .map(|(id, ..)| id)
+        .filter(|id| (seats.iter()).any(|seat| seat.id == *id && seat.program == program.id));
+    let id = own.unwrap_or_else(|| {
+        let (icon, color) = mark(Some(program), "", None);
+        let id = seat_id("", program.id);
+        seats.insert(
+            0,
+            AiSeat {
+                id: id.clone(),
+                program: program.id.into(),
+                name: program.label().into(),
+                tip: program.label().into(),
+                icon,
+                color,
+                ..AiSeat::default()
+            },
+        );
+        id
+    });
+    (seats, id)
+}
+
 fn seat_id(preset: &str, program: &str) -> String {
     match preset {
         "" => format!("{BARE}{program}"),
@@ -704,6 +751,60 @@ pub fn shown(items: &[PickItem], group: &str, query: &str) -> Vec<u32> {
         .filter(|(_, item)| inside(item) && hit(query, &item.name, "", &item.note))
         .map(|(at, _)| at as u32)
         .collect()
+}
+
+/// 选项目的部件要的：上面那一排、全部项目。
+#[derive(Debug, Clone, Default, PartialEq, Serialize)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
+pub struct PickOffer {
+    pub tabs: Vec<SpaceView>,
+    pub items: Vec<PickItem>,
+}
+
+impl PickOffer {
+    fn new(board: &Board, items: Vec<PickItem>) -> PickOffer {
+        let named: Vec<(String, String)> = (board.store().workspaces.iter())
+            .map(|ws| (ws.id.clone(), ws.name.clone()))
+            .collect();
+        PickOffer {
+            tabs: groups(&named, &items),
+            items,
+        }
+    }
+}
+
+/// 主机的仓库列表，按工作区分；编号是目录。
+pub fn repos(board: &Board) -> PickOffer {
+    let items = (board.repo_views().into_iter())
+        .filter(|repo| repo.listed)
+        .map(|repo| PickItem {
+            name: repo.name,
+            note: repo.path.clone(),
+            id: repo.path,
+            groups: known(repo.spaces),
+        });
+    PickOffer::new(board, items.collect())
+}
+
+fn known(spaces: Vec<String>) -> Vec<String> {
+    spaces.into_iter().filter(|key| key != LOOSE).collect()
+}
+
+/// 使用范围选的项目（[`crate::mcp::range`] 列的那些），按工作区分；编号是项目的键。
+pub fn projects(board: &Board, shelf: &mcp::Board, chosen: &[String]) -> PickOffer {
+    let repos = board.repo_views();
+    let spaces = |dir: &str| {
+        let repo = (repos.iter()).find(|repo| !dir.is_empty() && board.same(&repo.path, dir));
+        known(repo.map_or(Vec::new(), |repo| repo.spaces.clone()))
+    };
+    let listed = crate::mcp::range(shelf, Some(chosen)).projects.into_iter();
+    let items = listed.map(|one| PickItem {
+        groups: spaces(&one.dir),
+        id: one.key,
+        name: one.name,
+        note: one.dir,
+    });
+    PickOffer::new(board, items.collect())
 }
 
 /// 「全选」那一行：只管筛出来的。
@@ -962,6 +1063,109 @@ mod tests {
         );
         assert_eq!(one.rows[0].detail, "按程序设置");
         assert_eq!((one.short.as_str(), one.tiers.len()), ("Opus · 高", 0));
+    }
+
+    #[test]
+    fn 思考深度写在模型名里的_要先选模型的() {
+        let list = |program: &str, ids: &[&str]| AiSource::List {
+            program: program.into(),
+            list: ModelList {
+                models: (ids.iter())
+                    .map(|id| ModelInfo {
+                        id: id.to_string(),
+                        name: String::new(),
+                    })
+                    .collect(),
+                ..ModelList::default()
+            },
+        };
+        let effort = |source: &AiSource, model: &str| {
+            let look = look(source, &usual(), &now(model, "", ""), "");
+            (look.effort, look.efforts.len())
+        };
+        let opencode = list("opencode", &["openai/sol"]);
+        assert_eq!(effort(&opencode, ""), ("请先选择模型".into(), 0));
+        assert!(effort(&opencode, "openai/sol").1 > 0 && effort(&opencode, "my/own").1 > 0);
+        let kept = settle(&opencode, &usual(), &now("", "high", ""));
+        assert_eq!(kept.effort, "", "没选模型时带不上");
+        let agy = list("agy", &["gemini-4-neon-medium", "gemini-4-neon"]);
+        assert_eq!(effort(&agy, "gemini-4-neon-medium"), ("中".into(), 0));
+        assert!(effort(&agy, "gemini-4-neon").1 > 0);
+    }
+
+    #[test]
+    fn 对话的第一排认得自己是哪个预设() {
+        let presets = fr_core::preset::resolved("", &fr_core::store::Store::default());
+        let presets: Vec<Preset> = (presets.into_iter())
+            .filter(|preset| ["claude", "codex"].contains(&preset.id.as_str()))
+            .collect();
+        let of = |started, program| {
+            let (seats, own) = talk_seats(&presets, started, program, |_| None);
+            let ids: Vec<String> = seats.into_iter().map(|seat| seat.id).collect();
+            (ids, own)
+        };
+        let own = |ids: &[&str]| ids.iter().map(|id| id.to_string()).collect::<Vec<_>>();
+        let claude = Some(("Claude Code", "claude --model opus"));
+        assert_eq!(
+            of(claude, Program::CLAUDE),
+            (own(&["claude", "codex"]), "claude".into())
+        );
+        // 手动运行的、终端里换了别的程序的：不是哪个预设
+        let bare = (own(&["@codex", "claude", "codex"]), "@codex".to_string());
+        assert_eq!(of(None, Program::CODEX), bare);
+        assert_eq!(of(claude, Program::CODEX), bare);
+    }
+
+    #[test]
+    fn 使用范围的项目照工作区分() {
+        use fr_core::store::{Op, RepoRef, Store};
+        let mut store = Store::default();
+        let made = [
+            Op::AddWorkspace {
+                id: "w1".into(),
+                name: "前端".into(),
+            },
+            Op::AddToWorkspace {
+                id: "w1".into(),
+                repo: RepoRef::local("D:/src/web"),
+            },
+            Op::AddToWorkspace {
+                id: "w1".into(),
+                repo: RepoRef::local("D:/src/notes"),
+            },
+        ];
+        store.apply(&made, false).unwrap();
+        store.repos = vec![
+            "D:/src/web".into(),
+            "D:/src/notes".into(),
+            "D:/x/api".into(),
+        ];
+        let mut board = Board::new(true);
+        board.set_store(store);
+        let project = |name: &str, dir: &str| mcp::Project {
+            key: format!("k-{name}"),
+            name: name.into(),
+            dir: dir.into(),
+            ..mcp::Project::default()
+        };
+        let shelf = mcp::Board {
+            projects: vec![
+                project("web", "D:\\src\\web"),
+                project("notes", "D:/src/notes"),
+                project("api", "D:/x/api"),
+            ],
+            ..mcp::Board::default()
+        };
+        let offer = projects(&board, &shelf, &["k-away".into()]);
+        let tabs: Vec<(&str, u32)> = (offer.tabs.iter())
+            .map(|one| (one.key.as_str(), one.count))
+            .collect();
+        assert_eq!(tabs[..2], [("", 4), ("w1", 2)]);
+        assert_eq!(tabs.last(), Some(&(LOOSE, 2)));
+        let ids: Vec<&str> = offer.items.iter().map(|one| one.id.as_str()).collect();
+        assert_eq!(ids, ["k-web", "k-notes", "k-api", "k-away"]);
+        let offer = repos(&board);
+        assert_eq!((offer.items.len(), offer.items[0].groups.len()), (3, 1));
     }
 
     #[test]

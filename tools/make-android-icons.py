@@ -2,7 +2,8 @@
 
 - 界面图标：Lucide（和电脑版同一份，取自 cargo 依赖 gpui-kit-assets，ISC 许可证），`ic_<名字>.xml`，
   描边，颜色由界面着色。
-- 程序图标：crates/fr-app/assets/logos 里的单色形状，`logo_<名字>.xml`，填充。
+- 程序图标：crates/fr-app/assets/logos 里的单色形状，`logo_<名字>.xml`，填充。官方有彩色的（和电脑版、网页同一份，
+  crates/fr-core/assets/art）另有 `logo_<名字>_art`：渐变的是矢量图；带模糊的矢量图画不了，画成 WebP（要 Pillow）。
 - 系统标志：assets/os 里的单色形状（取自 Simple Icons，CC0；Windows 的四个方块是自己画的），`os_<名字>.xml`，名字是
   crates/fr-front/src/os.rs 认出来的。
 - 插件在左栏、列表里能用的图标：名单在 crates/fr-core/src/view.rs 的 `ICONS`，照它写
@@ -31,10 +32,12 @@ ICONS = [
 LOGOS = {
     "claude": "claude-code.svg",
     "codex": "openai.svg",
-    "opencode": "opencode.svg",
     "agy": "antigravity.svg",
     "pi": "pi.svg",
 }
+# 外框跟着文字的颜色，里面一块淡的（和网页 icons.tsx 里的一样）
+OPENCODE = [("M8 10h8v8H8z", 0.38), ("M16 6H8v12h8V6zm4 16H4V2h16v20z", 1)]
+ART = {"codex": "openai.svg", "agy": "antigravity.svg"}
 
 ROOT = Path(__file__).resolve().parent.parent
 OUT = ROOT / "android" / "app" / "src" / "main" / "res" / "drawable"
@@ -150,6 +153,85 @@ def vector(box: list[float], body: str) -> str:
     )
 
 
+def gradient(svg: Path) -> str:
+    """一个形状、一道渐变的标志。"""
+    root = ET.parse(svg).getroot()
+    find = lambda tag: [el.attrib for el in root.iter() if el.tag.split("}")[-1] == tag]
+    (shape,), (line,) = find("path"), find("linearGradient")
+    stops = "".join(
+        f'                <item\n                    android:color="{stop["stop-color"]}"\n'
+        f'                    android:offset="{num(stop.get("offset", "0")):g}" />\n'
+        for stop in find("stop")
+    )
+    body = (
+        f'    <path android:pathData="{spaced(shape["d"])}">\n        <aapt:attr name="android:fillColor">\n'
+        f'            <gradient\n                android:startX="{line["x1"]}"\n                android:startY="{line["y1"]}"\n'
+        f'                android:endX="{line["x2"]}"\n                android:endY="{line["y2"]}"\n'
+        f'                android:type="linear">\n{stops}            </gradient>\n        </aapt:attr>\n    </path>\n'
+    )
+    space = 'xmlns:android="http://schemas.android.com/apk/res/android"'
+    whole = vector(points(root.get("viewBox")), body)
+    return whole.replace(space, space + '\n    xmlns:aapt="http://schemas.android.com/aapt"')
+
+
+def outline(d: str) -> list[tuple[float, float]]:
+    """只有直线和三次曲线的一圈，取成多边形。"""
+    at, last, line = (0.0, 0.0), None, []
+    for cmd, rest in re.findall(r"([MmLlCcSsZz])([^MmLlCcSsZz]*)", d):
+        n = [float(v) for v in re.findall(r"[-+]?(?:\d+\.?\d*|\.\d+)", rest)]
+        step = {"M": 2, "L": 2, "C": 6, "S": 4, "Z": 1}[cmd.upper()]
+        for i in range(0, len(n), step):
+            base = at if cmd.islower() else (0.0, 0.0)
+            p = [(base[0] + n[k], base[1] + n[k + 1]) for k in range(i, i + step, 2)]
+            if len(p) == 1:
+                at, last = p[0], None
+                line.append(at)
+                continue
+            if len(p) == 2:
+                p.insert(0, (2 * at[0] - last[0], 2 * at[1] - last[1]) if last else at)
+            for k in range(1, 25):
+                t, u = k / 24, 1 - k / 24
+                line.append(tuple(
+                    u**3 * at[c] + 3 * u * u * t * p[0][c] + 3 * u * t * t * p[1][c] + t**3 * p[2][c] for c in (0, 1)
+                ))
+            at, last = p[2], p[1]
+    return line
+
+
+def painted(svg: Path, out: Path, size: int = 192) -> None:
+    """几块各自模糊过的颜色叠起来，套一个形状。"""
+    from PIL import Image, ImageChops, ImageDraw, ImageFilter
+
+    root = ET.parse(svg).getroot()
+    local = lambda el: el.tag.split("}")[-1]
+    named = lambda text: text[text.index("#") + 1:-1]
+    blur = {
+        el.get("id"): num(next(one for one in el if local(one) == "feGaussianBlur").get("stdDeviation"))
+        for el in root.iter() if local(el) == "filter"
+    }
+    # 画大一倍再缩；四周留出模糊要的边
+    k, pad = size / 24 * 2, 30
+    side = round((24 + pad * 2) * k)
+
+    def filled(d: str) -> Image.Image:
+        layer = Image.new("L", (side, side))
+        ImageDraw.Draw(layer).polygon([((x + pad) * k, (y + pad) * k) for x, y in outline(d)], fill=255)
+        return layer
+
+    whole = Image.new("RGBA", (side, side))
+    mask = next(el for el in root if local(el) == "mask")
+    for group in next(el for el in root if local(el) == "g"):
+        color = group[0].get("fill")
+        soft = filled(group[0].get("d")).filter(ImageFilter.GaussianBlur(blur[named(group.get("filter"))] * k))
+        layer = Image.new("RGBA", (side, side), color)
+        layer.putalpha(soft)
+        whole = Image.alpha_composite(whole, layer)
+    whole.putalpha(ImageChops.multiply(whole.getchannel("A"), filled(mask[0].get("d"))))
+    edge = round(pad * k)
+    out.parent.mkdir(parents=True, exist_ok=True)
+    whole.crop((edge, edge, side - edge, side - edge)).resize((size, size), Image.LANCZOS).save(out, "WEBP", quality=90, method=6)
+
+
 def plugin_names() -> list[str]:
     text = PLUGIN_NAMES.read_text(encoding="utf-8")
     listed = re.search(r"pub const ICONS: &\[&str\] = &\[(.*?)\];", text, re.S)
@@ -205,6 +287,18 @@ def main() -> None:
             for d in paths
         )
         (OUT / f"logo_{name}.xml").write_text(vector(box, body), encoding="utf-8")
+    body = "".join(
+        f'    <path\n        android:pathData="{d}"\n        android:fillColor="#FF000000"\n'
+        f'        android:fillType="evenOdd"\n        android:fillAlpha="{alpha:g}" />\n'
+        for d, alpha in OPENCODE
+    )
+    (OUT / "logo_opencode.xml").write_text(vector([0, 0, 24, 24], body), encoding="utf-8")
+    art = ROOT / "crates" / "fr-core" / "assets" / "art"
+    for name, file in ART.items():
+        if "<filter" in (art / file).read_text(encoding="utf-8"):
+            painted(art / file, OUT.parent / "drawable-nodpi" / f"logo_{name}_art.webp")
+        else:
+            (OUT / f"logo_{name}_art.xml").write_text(gradient(art / file), encoding="utf-8")
     systems = sorted((ROOT / "assets" / "os").glob("*.svg"))
     for file in systems:
         paths, box = shapes(file)
@@ -213,7 +307,7 @@ def main() -> None:
             for d in paths
         )
         (OUT / f"os_{file.stem}.xml").write_text(vector(box, body), encoding="utf-8")
-    print(f"写好了：{OUT}（{len({*ICONS, *names})} 个图标、{len(LOGOS)} 个程序图标、{len(systems)} 个系统标志）")
+    print(f"写好了：{OUT}（{len({*ICONS, *names})} 个图标、{len(LOGOS) + 1} 个程序图标、{len(systems)} 个系统标志）")
 
 
 if __name__ == "__main__":

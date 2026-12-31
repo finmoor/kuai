@@ -51,8 +51,11 @@ class NewTest : Flow() {
         open()
         tap("新建会话")
         tap("终端")
-        tap("替身")
-        tap("仅启动 shell")
+        // 底下的预设和模型：弹层里最后一张卡片是只开终端，选了不关
+        tap("默认模型")
+        find(By.text("终端").hasAncestor(By.desc("预设")), "预设里的「终端」").click()
+        holds("选上了「终端」") { !shows("思考深度") }
+        back()
         tap("开始")
         see("输入后发送到终端", 30)
     }

@@ -24,25 +24,6 @@ export interface WritingLook {
   line: { text: string; bad: boolean; act: WritingAct; button: string } | null;
 }
 
-/** 弹层左边的一行（同核心 `WriterProgram`）。 */
-export interface WriterProgram {
-  id: string;
-  name: string;
-  logo: string;
-  color: string;
-  installed: boolean;
-  command: string;
-  on: boolean;
-  model: string;
-}
-
-/** 弹层右边的一行（同核心 `WriterModel`）。 */
-export interface WriterModel {
-  id: string;
-  name: string;
-  detail: string;
-}
-
 const IDLE: Writing = { at: "idle" };
 
 export interface CommitBox {
@@ -93,9 +74,10 @@ export function loadWriter(): void {
   );
 }
 
-export async function setWriter(program: string, model: string): Promise<void> {
+/** `choice`：核心的 `oneshot_choice`。 */
+export async function setWriter(choice: string): Promise<void> {
   try {
-    writer.value = await call<object>("oneshot.set", { program, model });
+    writer.value = await call<object>("oneshot.set", JSON.parse(choice) as object);
   } catch (err) {
     fail(reason(err));
   }

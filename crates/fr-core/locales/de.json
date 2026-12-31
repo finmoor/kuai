@@ -7353,5 +7353,11 @@
   "插件的目录，或来源的仓库：逐个检查其中的插件": "Plugin-Ordner oder Repository einer Quelle: Alle enthaltenen Plugins werden einzeln geprüft",
   "此仓库包含多个插件：请先添加为来源，再从插件库中安装": "Dieses Repository enthält mehrere Plugins. Fügen Sie es als Quelle hinzu und installieren Sie das gewünschte Plugin anschließend aus der Bibliothek.",
   "由此程序的配置提供": "Wird durch die eigene Konfiguration dieses Programms bereitgestellt",
-  "{name} 所在的技能目录链接到其他文件夹，请在 {path} 中移动或删除": "Das Skill-Verzeichnis mit {name} ist eine Verknüpfung zu einem anderen Ordner. Verschieben oder löschen Sie es in {path}"
+  "{name} 所在的技能目录链接到其他文件夹，请在 {path} 中移动或删除": "Das Skill-Verzeichnis mit {name} ist eine Verknüpfung zu einem anderen Ordner. Verschieben oder löschen Sie es in {path}",
+  "请先选择模型": "Zuerst ein Modell wählen",
+  "新会话读取此对话后继续，原会话保留。": "Die neue Sitzung liest diese Unterhaltung und setzt sie fort. Die ursprüngliche Sitzung bleibt erhalten.",
+  "转交给 {name}": "An {name} übergeben",
+  "选择项目": "Projekte auswählen",
+  "{n} 个项目": "{n} {n|Projekt|Projekte}",
+  "已选 {n}/{total}": "{n}/{total} ausgewählt"
 }

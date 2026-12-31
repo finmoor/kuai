@@ -4,9 +4,11 @@
 //! 深度、确认方式拼（[`fr_core::task::compose`]），步骤、规则照 [`fr_front::task_edit`]，能不能存由
 //! [`fr_core::tasks::check`] 说了算。
 
+use std::collections::BTreeMap;
+
 use anyhow::{Result, anyhow, bail};
 use fr_core::i18n::{tr, trc};
-use fr_core::preset::{self, Preset};
+use fr_core::preset::Preset;
 use fr_core::program::Program;
 use fr_core::schedule::{Date, Schedule, Time};
 use fr_core::steps::{self, Step, When};
@@ -15,17 +17,18 @@ use fr_core::task_time::Times;
 use fr_core::tasks::{self, Missed, Overlap, PresetRef, Task, TaskOp};
 use fr_core::{task_text, tf};
 use fr_front::form::FormCell;
+use fr_front::pick::{self, AiSeat};
 use fr_front::runner::{self, RunnerLook, Runners, Runs, Spot};
 use fr_front::task_edit::{
     AskChoice, Filling, KindChoice, Kit, RulesDraft, StepRow, Unit, asks, steps_text,
 };
 use fr_front::task_merge;
 use serde::{Deserialize, Serialize};
-use serde_json::json;
+use serde_json::{Value, json};
 
-use crate::board::{Board, RepoView, Tool, tool_named};
+use crate::board::{Board, icon_color};
 use crate::presets::{IconView, icon_view};
-use crate::start::{Call, term_takes_model};
+use crate::start::{Call, ModelChoices, ModelSource, term_models, term_models_from};
 use fr_core::task::term_efforts;
 
 /// 时间按谁的时区：存的名字（空的是主机的）、怎么叫（「上海（我的时区）」）、时差。
@@ -173,13 +176,7 @@ pub struct Look {
     /// 等待回答的时限按什么写、到了怎么办
     pub units: Vec<Choice<Unit>>,
     pub wait_note: String,
-    pub presets: Vec<PresetChoice>,
-    pub repos: Vec<RepoView>,
-    /// 预设的程序认得、能在命令里加模型
-    pub takes_model: bool,
-    /// 能选的思考深度（头一个空的是默认）；不能选的是空的
-    pub efforts: Vec<String>,
-    /// 模型、思考深度下面的说明；没有是空的
+    /// 模型下面的说明；没有是空的
     pub model_note: String,
     pub confirms: Vec<Choice<Confirm>>,
     /// 现在选的确认方式的说明
@@ -218,11 +215,6 @@ pub struct Look {
     pub model_usable: bool,
     /// 模型名写错了的说明
     pub model_problem: String,
-    /// 思考深度一排（头一个空的是默认）、能不能选、现在亮的那一档、下面的说明（同电脑版 `render_effort`）
-    pub effort_items: Vec<Choice<String>>,
-    pub effort_usable: bool,
-    pub effort_now: String,
-    pub effort_tip: String,
     /// 需要确认时：全部列出，这个程序、这台主机用不了的灰着；现在的写法
     pub confirm_items: Vec<ConfirmItem>,
     pub confirm_name: String,
@@ -266,16 +258,6 @@ fn choice<T>(id: T, name: impl Into<String>) -> Choice<T> {
         id,
         name: name.into(),
     }
-}
-
-#[derive(Debug, Clone, PartialEq, Serialize)]
-pub struct PresetChoice {
-    pub id: String,
-    pub name: String,
-    pub tool: Tool,
-    /// 预设已经删了（任务留着原来的命令）
-    pub gone: bool,
-    pub icon: IconView,
 }
 
 /// 能给任务选的预设：显示着的、有命令的。
@@ -582,44 +564,9 @@ pub fn look(board: &Board, draft: &Draft, host: &str, root: bool) -> Look {
     let kit = Kit::of(board.machine());
     let ai = draft.job.key.is_empty();
     let preset = chosen(board, draft);
-    let mut presets: Vec<PresetChoice> = listed(board)
-        .iter()
-        .map(|preset| PresetChoice {
-            id: preset.id.clone(),
-            name: preset.name.clone(),
-            tool: tool_named(&preset::program_of(&preset.run())).unwrap_or(Tool::Command),
-            gone: false,
-            icon: icon_view(&preset.icon, preset.hue),
-        })
-        .collect();
-    // 任务存着的预设主机上已经没有了：照列，标出来。只给了命令的任务（命令行建的）没有预设，不列
-    if let Some(old) = (preset.as_ref())
-        .filter(|old| !old.name.is_empty() && !presets.iter().any(|one| one.id == old.id))
-    {
-        presets.push(PresetChoice {
-            id: old.id.clone(),
-            name: old.name.clone(),
-            tool: tool_named(&preset::program_of(&old.command)).unwrap_or(Tool::Command),
-            gone: true,
-            icon: icon_view(
-                Program::with_args(&old.command)
-                    .and_then(|program| program.logo)
-                    .unwrap_or("prompt"),
-                None,
-            ),
-        });
-    }
     let program = program_of(board, draft, preset.as_ref());
-    let takes_model = !draft.custom && term_takes_model(program);
-    let efforts = match program.filter(|_| takes_model) {
-        Some(program) if !(program.effort_needs_model() && draft.model.trim().is_empty()) => {
-            term_efforts(program, draft.model.trim())
-        }
-        _ => Vec::new(),
-    };
-    // 模型下面的说明（同电脑版 `render_model`）：自定义的说明写在思考深度下面
     let model_note = match program {
-        _ if draft.custom => String::new(),
+        _ if draft.custom => tr("模型、思考深度及确认方式以自定义命令为准。").to_string(),
         None => tr("无法识别预设程序。请在预设命令中指定模型和思考深度。").to_string(),
         Some(program) if !program.term_model() && !draft.model.trim().is_empty() => tf!(
             "指定模型时使用 {command}，完成即退出，输出保留在终端。",
@@ -668,23 +615,6 @@ pub fn look(board: &Board, draft: &Draft, host: &str, root: bool) -> Look {
         .unwrap_or_default();
     let usable_model = program.is_some() && !draft.custom;
     let model = draft.model.trim();
-    let in_model = program.and_then(|program| program.effort_in_model(model));
-    let effort_usable = program.is_some_and(|program| {
-        (!program.effort_needs_model() || !model.is_empty())
-            && in_model.is_none()
-            && program.term_effort()
-    });
-    let effort_tip = match program {
-        _ if draft.custom => tr("模型、思考深度及确认方式以自定义命令为准。").to_string(),
-        _ if in_model.is_some() => tr("模型名称已含思考深度。").to_string(),
-        Some(program) if program.term_model() && !program.term_effort() => {
-            tf!("{program} 不支持指定思考深度。", program = program.name)
-        }
-        Some(program) if program.effort_needs_model() && !effort_usable => {
-            tf!("请先选择 {program} 模型。", program = program.name)
-        }
-        _ => String::new(),
-    };
     let stays = ai
         && Program::with_args_on(board.machine(), &launch.command)
             .or(program)
@@ -739,9 +669,10 @@ pub fn look(board: &Board, draft: &Draft, host: &str, root: bool) -> Look {
     let run_icon = match program {
         _ if !ai => None,
         Some(program) if draft.custom => Some(icon_view(program.logo.unwrap_or("prompt"), None)),
-        _ => (presets.iter())
-            .find(|one| one.id == draft.preset)
-            .map(|one| one.icon.clone()),
+        _ => preset.as_ref().map(|preset| {
+            let logo = program.and_then(|program| program.logo);
+            icon_view(logo.unwrap_or(&preset.icon), preset.hue)
+        }),
     };
     let first = |text: &str| text.trim().lines().next().unwrap_or_default().to_string();
     let place = match draft.repo.is_empty() {
@@ -788,17 +719,6 @@ pub fn look(board: &Board, draft: &Draft, host: &str, root: bool) -> Look {
             true => task::model_problem(model).unwrap_or_default().to_string(),
             false => String::new(),
         },
-        effort_items: std::iter::once(String::new())
-            .chain(task::EFFORTS.iter().map(|effort| effort.to_string()))
-            .map(|effort| choice(effort.clone(), task_text::effort(&effort)))
-            .collect(),
-        effort_usable: effort_usable && !draft.custom,
-        effort_now: match (in_model, effort_usable) {
-            (Some(effort), _) => effort.to_string(),
-            (None, true) => draft.effort.clone(),
-            (None, false) => String::new(),
-        },
-        effort_tip,
         confirm_items: std::iter::once(Confirm::Default)
             .chain(Confirm::CHOICES)
             .map(|confirm| ConfirmItem {
@@ -814,10 +734,6 @@ pub fn look(board: &Board, draft: &Draft, host: &str, root: bool) -> Look {
         cron_text: (schedule.as_ref().ok())
             .and_then(|schedule| schedule.cron_text())
             .unwrap_or_default(),
-        presets,
-        repos: board.repo_views(),
-        takes_model,
-        efforts,
         model_note,
         confirm_tip: match draft.custom {
             true => String::new(),
@@ -1120,218 +1036,50 @@ pub fn detach_label(board: &Board, run: &str) -> Option<String> {
     ))
 }
 
-/// 编辑框的模型列表读到哪了（界面去主机读，传进来）。
-#[derive(Debug, Deserialize)]
-#[serde(tag = "state", rename_all = "snake_case")]
-pub enum ListIn {
-    Loading,
-    Failed { err: String },
-    Ready { list: tasks::ModelList },
-}
-
-/// 编辑框的模型一块（同电脑版 `render_model`、`model_list`）。
-#[derive(Debug, Serialize)]
-pub struct ModelsView {
-    /// 下面直接点的几个
-    pub chips: Vec<String>,
-    /// 列表一共几个（不筛）；0 是没有列表
-    pub total: usize,
-    /// 模型下面写一句（读着、读不到）；`loading` 时前面转圈
-    pub status: String,
-    pub loading: bool,
-    /// 按 `query` 筛过、分好组的
-    pub groups: Vec<ModelGroup>,
-    /// 列表里没有可列的时写的
-    pub empty: String,
-    /// 列表下面：从哪读的
-    pub source: String,
-    /// 能「重新读取」
-    pub reload: bool,
-    /// 要去主机上读：调它（`models.list`）；不用读的是 None
-    pub ask: Option<Call>,
-}
-
-#[derive(Debug, Serialize)]
-pub struct ModelGroup {
-    pub name: String,
-    pub models: Vec<tasks::ModelInfo>,
-}
-
-/// 模型多于这么多个时列表上面有搜索框（同电脑版 `SEARCH_FROM`）。
-pub const SEARCH_FROM: usize = 12;
-
-fn model_hit(query: &str, id: &str, name: &str) -> bool {
-    let text = format!("{id} {name}").to_lowercase();
-    (query.to_lowercase().split_whitespace()).all(|word| text.contains(word))
-}
-
-/// 模型一块怎么画：`list` 是界面读到哪了（还没去读的当在读），`now` 是现在（秒）、`online` 主机连着。
-pub fn models_view(
-    board: &Board,
-    draft: &Draft,
-    host: &str,
-    list: ListIn,
-    query: &str,
-    now: u64,
-    online: bool,
-) -> ModelsView {
-    let preset = chosen(board, draft);
-    let program = preset
-        .as_ref()
-        .and_then(|preset| Program::with_args_on(board.machine(), &preset.command));
-    let command = preset
-        .as_ref()
-        .map_or_else(String::new, |preset| preset.command.clone());
-    let at_host = |text: String| task_text::fit_host(text, host);
-    let mut view = ModelsView {
-        chips: Vec::new(),
-        total: 0,
-        status: String::new(),
-        loading: false,
-        groups: Vec::new(),
-        empty: String::new(),
-        source: String::new(),
-        reload: false,
-        ask: None,
-    };
-    let push = |chips: &mut Vec<String>, id: &str, most: usize| {
-        if !id.is_empty() && !chips.iter().any(|chip| chip == id) && chips.len() < most {
-            chips.push(id.to_string());
-        }
-    };
-    let common = program.map_or(&[][..], Program::common_models);
-    let mut groups: Vec<ModelGroup> = Vec::new();
-    let mut add = |group: String, model: tasks::ModelInfo| match groups.last_mut() {
-        Some(last) if last.name == group => last.models.push(model),
-        _ => groups.push(ModelGroup {
-            name: group,
-            models: vec![model],
-        }),
-    };
-    let word = task::program_word(&command)
-        .map(task::program_name)
-        .unwrap_or_default();
-    match program {
-        // 认不出程序、主机没连着：只有几个常用的
-        None => {
-            for id in common {
-                push(&mut view.chips, id, 4);
-            }
-        }
-        Some(program) if !program.lists_models() => {
-            for id in common {
-                push(&mut view.chips, id, 4);
-            }
-            let aliases = task_text::claude_aliases();
-            view.total = aliases.len();
-            for (id, name, group) in aliases {
-                let model = tasks::ModelInfo {
-                    id: id.to_string(),
-                    name: name.to_string(),
-                };
-                if model_hit(query, &model.id, &model.name) {
-                    add(group.to_string(), model);
-                }
-            }
-            view.source = tr("Claude Code 内置别名，也可输入完整模型名称。").to_string();
-        }
-        Some(_) if !online => {
-            for id in common {
-                push(&mut view.chips, id, 4);
-            }
-        }
-        Some(program) => {
-            view.ask = Some(Call {
-                method: fr_core::protocol::method::MODELS_LIST,
-                params: json!(tasks::ModelAsk {
-                    command: command.clone(),
-                    refresh: false,
-                    wait: false,
-                }),
-            });
-            let source = program.model_list();
-            match list {
-                ListIn::Loading => {
-                    view.loading = true;
-                    view.status = at_host(tf!("正在读取 {host} 上的模型…", host));
-                    view.empty = at_host(match source {
-                        Some(fr_core::program::Models::CodexCache) => {
-                            tf!("正在读取 {host} 的 Codex 模型记录…", host)
-                        }
-                        _ => tf!(
-                            "{host} · {command} · 运行中…",
-                            host,
-                            command = task_text::models_command(source, &word)
-                        ),
-                    });
-                }
-                ListIn::Failed { err } => {
-                    view.status = tr("模型列表读取失败，请手动输入。").to_string();
-                    view.empty = at_host(tf!(
-                        "无法读取 {host} 的模型列表：{err}。请手动输入模型名称。",
-                        host,
-                        err
-                    ));
-                    view.reload = true;
-                }
-                ListIn::Ready { list } => {
-                    let by_provider = source.is_some_and(fr_core::program::Models::by_provider);
-                    let listed = |id: &str| list.models.iter().any(|model| model.id == id);
-                    // 这台主机上别的任务用这个程序时填过的，加上常用的（主机上有的）
-                    let used: Vec<String> = (board.task_file().tasks.iter())
-                        .filter(|task| task.program() == Some(program) && !task.custom)
-                        .map(|task| task.model.clone())
-                        .collect();
-                    for id in used
-                        .iter()
-                        .map(String::as_str)
-                        .chain(common.iter().copied())
-                    {
-                        if listed(id) {
-                            push(&mut view.chips, id, 3);
-                        }
-                    }
-                    if !by_provider {
-                        for model in &list.models {
-                            push(&mut view.chips, &model.id, 3);
-                        }
-                    }
-                    view.total = list.models.len();
-                    for model in (list.models.iter())
-                        .filter(|model| model_hit(query, &model.id, &model.name))
-                    {
-                        let group = match by_provider {
-                            true => model.id.split('/').next().unwrap_or_default().to_string(),
-                            false => String::new(),
-                        };
-                        add(group, model.clone());
-                    }
-                    let ago = task_text::ago(list.fetched, now);
-                    view.source = at_host(match source {
-                        Some(fr_core::program::Models::CodexCache) => {
-                            tf!("{host} · Codex 账号可用模型 · {ago}", host, ago)
-                        }
-                        _ => tf!(
-                            "{host} · {command} · {n} 个模型 · {ago}",
-                            host,
-                            command = task_text::models_command(source, &word),
-                            n = list.models.len(),
-                            ago
-                        ),
-                    });
-                    view.reload = true;
-                }
-            }
-        }
+/// 第一排：能选的预设；任务存着的预设主机上已经没有了的照列，写明。`used`：各预设本周额度用了百分之几。
+pub fn seats(board: &Board, draft: &Draft, used: &BTreeMap<String, u8>) -> Vec<AiSeat> {
+    let presets = listed(board);
+    let mut seats = pick::seats(
+        &presets,
+        |preset| used.get(&preset.name).copied(),
+        false,
+        false,
+    );
+    // 只给了命令的任务（命令行建的）没有预设，不列
+    let gone = chosen(board, draft)
+        .filter(|old| !old.name.is_empty() && !seats.iter().any(|one| one.id == old.id));
+    if let Some(old) = gone {
+        let program = Program::with_args_on(board.machine(), &old.command);
+        let icon = program.and_then(|program| program.logo).unwrap_or("prompt");
+        seats.push(AiSeat {
+            program: program.map_or(String::new(), |program| program.id.into()),
+            icon: icon.into(),
+            color: icon_color(icon, None),
+            command: old.command,
+            tip: tr("预设已删除，任务保留原命令").into(),
+            id: old.id,
+            name: old.name,
+            ..AiSeat::default()
+        });
     }
-    if view.total > 0 && groups.is_empty() {
-        view.empty = tf!(
-            "未找到匹配「{query}」的模型，可手动输入。",
-            query = query.trim()
-        );
-    }
-    view.groups = groups;
-    view
+    seats
+}
+
+/// 命令认得出、能在后面加模型的程序；自己写命令的没有。
+fn model_program(board: &Board, draft: &Draft) -> Option<(Program, String)> {
+    let preset = chosen(board, draft).filter(|_| !draft.custom)?;
+    let program = Program::with_args_on(board.machine(), &preset.command)?;
+    Some((program, preset.command))
+}
+
+/// 选着的预设有哪些模型（同 [`crate::start::models`]）。
+pub fn models(board: &Board, draft: &Draft, refresh: bool, wait: bool) -> ModelSource {
+    let (program, command) = model_program(board, draft).unzip();
+    term_models(program, command.unwrap_or_default(), refresh, wait)
+}
+
+pub fn models_from(board: &Board, draft: &Draft, result: Value) -> Result<ModelChoices> {
+    term_models_from(model_program(board, draft).map(|one| one.0), result)
 }
 
 #[cfg(test)]
@@ -1339,6 +1087,7 @@ mod tests {
     use super::*;
     use fr_core::store::Store;
     use fr_core::tasks::TaskFile;
+    use fr_front::pick::AiSource;
 
     fn board() -> Board {
         let mut board = Board::new(false);
@@ -1642,7 +1391,7 @@ mod tests {
         assert_eq!(task.confirm, Confirm::Default);
         let look = look(&board, &draft, "host", false);
         assert_eq!(look.confirms.len(), 1);
-        assert!(!look.takes_model);
+        assert!(matches!(source(&board, &draft), AiSource::None));
     }
 
     #[test]
@@ -1703,25 +1452,67 @@ mod tests {
         );
     }
 
+    /// 不用问主机的
+    fn source(board: &Board, draft: &Draft) -> AiSource {
+        match models(board, draft, false, false) {
+            ModelSource::Ready { choices } => choices.source,
+            ModelSource::Ask { known, .. } => known,
+        }
+    }
+
     #[test]
     fn 切到高级带过去表达式_claude_的模型列内置别名() {
         let board = board();
-        let draft = filled(&board);
+        let mut draft = filled(&board);
         let look = look(&board, &draft, "dev", false);
         assert_eq!(look.cron_text, "0 9 * * *");
-        assert!(look.model_usable && look.effort_usable);
-        let view = models_view(&board, &draft, "dev", ListIn::Loading, "", 0, true);
-        assert!(view.ask.is_none() && view.total > 0);
-        assert!(
-            view.groups
-                .iter()
-                .any(|group| group.models.iter().any(|model| model.id == "opus"))
+        assert!(look.model_usable);
+        let claude = source(&board, &draft);
+        assert!(matches!(&claude, AiSource::Known { program } if program == "claude"));
+        // 别家的去主机上读，读到的换成列表
+        draft.preset = "codex".into();
+        let ModelSource::Ask { call, .. } = models(&board, &draft, true, false) else {
+            panic!()
+        };
+        assert_eq!(
+            (call.method, call.params["refresh"].clone()),
+            ("models.list", json!(true))
         );
-        let view = models_view(&board, &draft, "dev", ListIn::Loading, "sonnet", 0, true);
-        let ids: Vec<&str> = (view.groups.iter())
-            .flat_map(|group| group.models.iter().map(|model| model.id.as_str()))
-            .collect();
-        // 编号、名字里有就算（opusplan 写着「Sonnet 执行」）
-        assert!(ids.contains(&"sonnet") && ids.contains(&"opusplan") && !ids.contains(&"opus"));
+        let got = json!({ "models": [{ "id": "gpt-6.2-sol", "name": "" }], "stale": true });
+        let got = models_from(&board, &draft, got).unwrap();
+        assert!(got.stale);
+        assert!(
+            matches!(got.source, AiSource::List { program, list } if program == "codex" && list.models.len() == 1)
+        );
+    }
+
+    #[test]
+    fn 预设删了的任务照列着它() {
+        let _zh = fr_core::i18n::scoped(Some(fr_core::i18n::Lang::Zh));
+        let mut board = board();
+        let used = BTreeMap::from([("Codex".to_string(), 40)]);
+        let mut task = saved(&save(&board, &filled(&board), false, 42).unwrap());
+        (task.preset.id, task.preset.name) = ("custom-9".into(), "旧预设".into());
+        board.set_tasks(&TaskFile {
+            tasks: vec![task.clone()],
+            ..TaskFile::default()
+        });
+        let draft = draft(&board, &task.id).unwrap();
+        let seats = seats(&board, &draft, &used);
+        let gone = seats.last().unwrap();
+        assert_eq!(
+            (gone.id.as_str(), gone.name.as_str()),
+            ("custom-9", "旧预设")
+        );
+        assert_eq!(
+            (gone.icon.as_str(), gone.tip.as_str()),
+            ("claude-code", "预设已删除，任务保留原命令")
+        );
+        let codex = seats.iter().find(|seat| seat.id == "codex").unwrap();
+        assert_eq!(codex.tip, "Codex · 本周额度已用 40%");
+        assert!(
+            seats.iter().all(|seat| !seat.id.is_empty()),
+            "没有只开终端的"
+        );
     }
 }

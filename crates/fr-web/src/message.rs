@@ -1,7 +1,6 @@
-//! 自动写提交说明的按钮、说明框下面那一行、选程序和模型的弹层（[`fr_front::message`]）。写到哪了
-//! （`Writing`）由网页按仓库存着，原样传回来。
+//! 自动写提交说明的按钮、说明框下面那一行（[`fr_front::message`]）。写到哪了（`Writing`）由网页按仓库存着，原样
+//! 传回来。
 
-use fr_core::agent::Caps;
 use fr_core::oneshot::{Message, Setting};
 use fr_core::protocol::ApiError;
 use fr_front::message::{self, Writing};
@@ -42,18 +41,4 @@ pub fn writing_done(made: &str, was: &str) -> Result<String, JsError> {
 pub fn writing_failed(err: &str) -> Result<String, JsError> {
     let err: ApiError = serde_json::from_str(err).map_err(bad)?;
     Ok(json(&Writing::failed(&err)))
-}
-
-/// 弹层左边的几家（`WriterProgram`）。
-#[wasm_bindgen]
-pub fn writer_programs(setting: &str) -> Result<String, JsError> {
-    let setting: Setting = serde_json::from_str(setting).map_err(bad)?;
-    Ok(json(&message::programs(&setting)))
-}
-
-/// 弹层右边的模型（`WriterModel`）。`caps`：`chat.caps` 回的；`picked`：选着的，空的是默认。
-#[wasm_bindgen]
-pub fn writer_models(caps: &str, picked: &str) -> Result<String, JsError> {
-    let caps: Caps = serde_json::from_str(caps).map_err(bad)?;
-    Ok(json(&message::models(&caps, picked)))
 }

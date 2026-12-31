@@ -185,8 +185,6 @@
     <string name="ok">확인</string>
     <string name="start">시작</string>
     <string name="search_repos">저장소 검색</string>
-    <string name="search_models">모델 검색</string>
-    <string name="no_match_repos">검색 조건에 맞는 저장소가 없습니다</string>
     <string name="loading_models">모델을 불러오는 중…</string>
     <string name="models_failed">모델을 불러오지 못했습니다: %1$s</string>
     <string name="resets_at">초기화: %1$s</string>
@@ -459,7 +457,13 @@
     <string name="smarter">더 똑똑하게</string>
     <string name="handoff">인계</string>
     <string name="handoff_title">새 세션에서 계속하기</string>
-    <string name="handoff_note">새 세션은 기존 세션의 기록을 이어받습니다. 기존 세션은 열린 상태로 유지됩니다.</string>
+    <string name="handoff_note">새 세션이 이 대화를 읽고 이어서 진행합니다. 기존 세션은 유지됩니다.</string>
+    <string name="handoff_to">%1$s에 인계</string>
+    <string name="workspace">작업 공간</string>
+    <string name="pick_some">%1$d/%2$d개 선택됨</string>
+    <plurals name="pick_projects">
+        <item quantity="other">프로젝트 %d개</item>
+    </plurals>
     <string name="switch_to_chat">채팅으로 전환</string>
     <string name="language">언어</string>
     <string name="time_zone">시간대</string>

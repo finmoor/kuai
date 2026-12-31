@@ -78,6 +78,13 @@ export function weeklyUsed(preset: string): number | null {
   return row?.long ?? null;
 }
 
+/** 各预设本周已用多少，交给核心的 `*_seats`（悬停写的）。 */
+export function weekUsed(): string {
+  const used: Record<string, number> = {};
+  for (const row of book.value.rows ?? []) if (row.long !== null) for (const name of [row.name, ...row.also]) used[name] = Math.round(row.long);
+  return JSON.stringify(used);
+}
+
 /** 正在问。上一次连接上问的不算：重新连接时旧连接可能很久才关上，算上它就一直不问了。 */
 function asking(): boolean {
   return book.value.asking && book.value.round === generation.value;

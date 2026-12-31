@@ -189,8 +189,6 @@
     <string name="ok">OK</string>
     <string name="start">Starten</string>
     <string name="search_repos">Repositories suchen</string>
-    <string name="search_models">Modelle suchen</string>
-    <string name="no_match_repos">Keine passenden Repositories</string>
     <string name="loading_models">Modelle werden geladen…</string>
     <string name="models_failed">Modelle konnten nicht geladen werden: %1$s</string>
     <string name="resets_at">Zurücksetzung: %1$s</string>
@@ -468,7 +466,14 @@
     <string name="smarter">Intelligenter</string>
     <string name="handoff">Übergeben</string>
     <string name="handoff_title">In einer neuen Sitzung fortsetzen</string>
-    <string name="handoff_note">Die neue Sitzung knüpft an den Verlauf der ursprünglichen Sitzung an. Die ursprüngliche Sitzung bleibt geöffnet.</string>
+    <string name="handoff_note">Die neue Sitzung liest diese Unterhaltung und setzt sie fort. Die ursprüngliche Sitzung bleibt erhalten.</string>
+    <string name="handoff_to">An %1$s übergeben</string>
+    <string name="workspace">Arbeitsbereich</string>
+    <string name="pick_some">%1$d/%2$d ausgewählt</string>
+    <plurals name="pick_projects">
+        <item quantity="one">%d Projekt</item>
+        <item quantity="other">%d Projekte</item>
+    </plurals>
     <string name="switch_to_chat">Zum Chat wechseln</string>
     <string name="language">Sprache</string>
     <string name="time_zone">Zeitzone</string>

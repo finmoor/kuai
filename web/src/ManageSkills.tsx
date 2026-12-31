@@ -23,7 +23,7 @@ import {
 } from "./core/fr_web";
 import { Markdown } from "./ChatRows";
 import { lang, t, tf } from "./i18n";
-import { Icon, Logo, type Mark } from "./icons";
+import { Icon, type Mark, ProgramIcon, Tile } from "./icons";
 import { Cell, CreateButton, FilterField, Strip } from "./lay";
 import { PCheck } from "./ManagePresets";
 import { DiffFile } from "./PluginBlocks";
@@ -250,12 +250,6 @@ function act(row: Row): void {
 
 // ---------- 小件 ----------
 
-const Tile = (props: { mark: Mark }) => (
-  <span class="mcp-tile" aria-hidden="true">
-    {props.mark.letter}
-  </span>
-);
-
 /** 状态旁边的按钮。 */
 function ActButton(props: { row: Row; off: boolean }) {
   const { row } = props;
@@ -291,7 +285,7 @@ function Seats(props: { row: Row; off: boolean }) {
           disabled={props.off || seat.look === "absent"}
           onClick={() => void flip(props.row.name, seat)}
         >
-          <Logo name={seat.logo} />
+          <ProgramIcon icon={seat.logo} />
         </button>
       ))}
     </span>
@@ -584,7 +578,7 @@ function OnePage(props: { name: string; off: boolean }) {
           <Card>
             {row.seats.map((seat) => (
               <div key={seat.id} class="pf-line mcp-prog">
-                <Logo name={seat.logo} />
+                <ProgramIcon icon={seat.logo} />
                 <Name title={seat.name} note={seat.note} />
                 <div class="pf-ctl">
                   <Switch small label={seat.name} on={seat.on} disabled={off || seat.look === "absent"} onChange={() => void flip(name, seat)} />
@@ -846,7 +840,7 @@ function AddPage(props: { off: boolean }) {
       ) : (
         <Section title={t("常用来源")}>
           <List>
-            {read<{ source: string; by: string; mark: string }[]>(skill_sources()).map((one) => (
+            {read<{ source: string; by: string; mark: Mark }[]>(skill_sources()).map((one) => (
               <ListRow key={one.source} class="mcp-row">
                 <Tile mark={one.mark} />
                 <Named name={one.by} about={one.source} />

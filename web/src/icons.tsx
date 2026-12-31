@@ -1,6 +1,7 @@
 // 图标：线条画，24 格，跟着文字的颜色。路径照 Lucide 的画法（和原型同一套）。
 import { useId } from "preact/hooks";
-import { file_icon, logo_svg } from "./core/fr_web";
+import { file_icon, icon_color, logo_art, logo_svg } from "./core/fr_web";
+import { tint } from "./marks";
 const PATHS: Record<string, string> = {
   activity: '<path d="M22 12h-2.48a2 2 0 0 0-1.93 1.46l-2.35 8.36a.25.25 0 0 1-.48 0L9.24 2.18a.25.25 0 0 0-.48 0l-2.35 8.36A2 2 0 0 1 4.49 12H2"/>',
   slash: '<circle cx="12" cy="12" r="10"/><path d="m9 15 6-6"/>',
@@ -196,33 +197,79 @@ const LOGOS: Record<string, [string, string]> = {
   "antigravity": ["11.5 13.7 88 88", "<path d=\"M89.6992 93.695C94.3659 97.195 101.366 94.8617 94.9492 88.445C75.6992 69.7783 79.7825 18.445 55.8659 18.445C31.9492 18.445 36.0325 69.7783 16.7825 88.445C9.78251 95.445 17.3658 97.195 22.0325 93.695C40.1159 81.445 38.9492 59.8617 55.8659 59.8617C72.7825 59.8617 71.6159 81.445 89.6992 93.695Z\"/>"],
   "claude-code": ["0 0 24 24", "<path d=\"M21 10.5h3v3h-3v3h-1.5v3H18v-3h-1.5v3H15v-3H9v3H7.5v-3H6v3H4.5v-3H3v-3H0v-3h3v-6h18Zm-15 0h1.5v-3H6Zm10.5 0H18v-3h-1.5z\"/>"],
   "openai": ["0 0 24 24", "<path d=\"M22.2819 9.8211a5.9847 5.9847 0 0 0-.5157-4.9108 6.0462 6.0462 0 0 0-6.5098-2.9A6.0651 6.0651 0 0 0 4.9807 4.1818a5.9847 5.9847 0 0 0-3.9977 2.9 6.0462 6.0462 0 0 0 .7427 7.0966 5.98 5.98 0 0 0 .511 4.9107 6.051 6.051 0 0 0 6.5146 2.9001A5.9847 5.9847 0 0 0 13.2599 24a6.0557 6.0557 0 0 0 5.7718-4.2058 5.9894 5.9894 0 0 0 3.9977-2.9001 6.0557 6.0557 0 0 0-.7475-7.0729zm-9.022 12.6081a4.4755 4.4755 0 0 1-2.8764-1.0408l.1419-.0804 4.7783-2.7582a.7948.7948 0 0 0 .3927-.6813v-6.7369l2.02 1.1686a.071.071 0 0 1 .038.052v5.5826a4.504 4.504 0 0 1-4.4945 4.4944zm-9.6607-4.1254a4.4708 4.4708 0 0 1-.5346-3.0137l.142.0852 4.783 2.7582a.7712.7712 0 0 0 .7806 0l5.8428-3.3685v2.3324a.0804.0804 0 0 1-.0332.0615L9.74 19.9502a4.4992 4.4992 0 0 1-6.1408-1.6464zM2.3408 7.8956a4.485 4.485 0 0 1 2.3655-1.9728V11.6a.7664.7664 0 0 0 .3879.6765l5.8144 3.3543-2.0201 1.1685a.0757.0757 0 0 1-.071 0l-4.8303-2.7865A4.504 4.504 0 0 1 2.3408 7.872zm16.5963 3.8558L13.1038 8.364 15.1192 7.2a.0757.0757 0 0 1 .071 0l4.8303 2.7913a4.4944 4.4944 0 0 1-.6765 8.1042v-5.6772a.79.79 0 0 0-.407-.667zm2.0107-3.0231l-.142-.0852-4.7735-2.7818a.7759.7759 0 0 0-.7854 0L9.409 9.2297V6.8974a.0662.0662 0 0 1 .0284-.0615l4.8303-2.7866a4.4992 4.4992 0 0 1 6.6802 4.66zM8.3065 12.863l-2.02-1.1638a.0804.0804 0 0 1-.038-.0567V6.0742a4.4992 4.4992 0 0 1 7.3757-3.4537l-.142.0805L8.704 5.459a.7948.7948 0 0 0-.3927.6813zm1.0976-2.3654l2.602-1.4998 2.6069 1.4998v2.9994l-2.5974 1.4997-2.6067-1.4997Z\"/>"],
-  "opencode": ["0 0 24 24", "<path d=\"M22 24H2V0h20zM17 4.8H7v14.4h10z\"/>"],
+  "opencode": ["2 0 20 24", "<path d=\"M8 10h8v8H8z\" opacity=\".38\"/><path fill-rule=\"evenodd\" d=\"M16 6H8v12h8V6zm4 16H4V2h16v20z\"/>"],
   "pi": ["-50 -50 660 660", "<path d=\"M420 280H280V140H0V0H420V280ZM560 560H420V280H560V560ZM140 560H0V140H140V280H280V420H140V560Z\"/>"],
 };
 
-/** 程序的标志；不是标志的名字画线条图标（预设的图标：`play`、`terminal`、`sparkles` 这些）。 */
-export function Logo(props: { name: string; class?: string }) {
+/** 官方彩色的标志（核心给的 SVG），画过的记着 */
+const arts = new Map<string, string>();
+function artOf(name: string): string {
+  let art = arts.get(name);
+  if (art === undefined) {
+    const svg = logo_art(name);
+    arts.set(name, (art = svg && `data:image/svg+xml,${encodeURIComponent(svg)}`));
+  }
+  return art;
+}
+
+/** 程序、预设的图标，哪里都用它画：官方配色；给预设挑过颜色的（`hue<n>`）照挑的填单色。`color` 不给的照程序自己的。
+ *  不是标志的名字画线条图标（`play`、`terminal`、`sparkles`），空的画终端。 */
+export function ProgramIcon(props: { icon: string; color?: string; class?: string }) {
+  const color = props.color ?? icon_color(props.icon);
+  const art = color.startsWith("hue") ? "" : artOf(props.icon);
+  return (
+    <span class={props.class ?? "agi"} style={{ color: tint(color) }}>
+      {art ? (
+        // 当图片画：里面渐变、蒙版的编号互不相干
+        <svg viewBox="0 0 24 24" class="logo" aria-hidden="true">
+          <image href={art} width="24" height="24" />
+        </svg>
+      ) : (
+        <Logo name={props.icon || "terminal"} />
+      )}
+    </span>
+  );
+}
+
+/** 单色的标志、线条图标。只由 [`ProgramIcon`] 用：直接画会漏了颜色。 */
+function Logo(props: { name: string }) {
   const logo = LOGOS[props.name];
   const plugged = logo ? "" : logo_svg(props.name);
-  if (plugged) return <PluggedLogo svg={plugged} class={props.class} />;
+  if (plugged) return <PluggedLogo svg={plugged} />;
   // 认不出的名字画成三角（同电脑版 `presets::icon`）
   if (!logo) {
     const glyph = GLYPH[props.name] ?? props.name;
-    return <Icon name={glyph in PATHS ? glyph : "play"} class={props.class} />;
+    return <Icon name={glyph in PATHS ? glyph : "play"} />;
   }
-  return <svg viewBox={logo[0]} class={`logo ${props.class ?? ""}`} aria-hidden="true" dangerouslySetInnerHTML={{ __html: logo[1] }} />;
+  return <svg viewBox={logo[0]} class="logo" aria-hidden="true" dangerouslySetInnerHTML={{ __html: logo[1] }} />;
 }
 
 /** 插件带来的标志：当图片画（里面的脚本不运行），照字的颜色上色。 */
-function PluggedLogo(props: { svg: string; class?: string }) {
+function PluggedLogo(props: { svg: string }) {
   const id = useId();
   return (
-    <svg viewBox="0 0 24 24" class={`logo ${props.class ?? ""}`} aria-hidden="true">
+    <svg viewBox="0 0 24 24" class="logo" aria-hidden="true">
       <mask id={id} style={{ maskType: "alpha" }}>
         <image href={`data:image/svg+xml,${encodeURIComponent(props.svg)}`} width="24" height="24" />
       </mask>
       <rect width="24" height="24" mask={`url(#${id})`} />
     </svg>
+  );
+}
+
+/** MCP 服务、技能前面的方块。 */
+export function Tile(props: { mark: Mark; class?: string }) {
+  const { path, letter, dark, light } = props.mark;
+  return (
+    <span class={`tile ${dark ? "" : "plain"} ${props.class ?? ""}`} style={{ "--hd": dark, "--hl": light }} aria-hidden="true">
+      {path ? (
+        <svg viewBox="0 0 24 24">
+          <path d={path} />
+        </svg>
+      ) : (
+        letter
+      )}
+    </span>
   );
 }
 

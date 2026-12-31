@@ -30,6 +30,7 @@ pub mod offers;
 pub mod pair;
 pub mod past;
 pub mod pdiff;
+pub mod pick;
 pub mod plog;
 pub mod plugins;
 pub mod prompts;

@@ -185,8 +185,6 @@
     <string name="ok">確定</string>
     <string name="start">開始</string>
     <string name="search_repos">搜尋儲存庫</string>
-    <string name="search_models">搜尋模型</string>
-    <string name="no_match_repos">沒有匹配的儲存庫</string>
     <string name="loading_models">正在讀取模型列表…</string>
     <string name="models_failed">模型列表讀取失敗：%1$s</string>
     <string name="resets_at">%1$s 重設</string>
@@ -459,7 +457,13 @@
     <string name="smarter">更聰明</string>
     <string name="handoff">轉交</string>
     <string name="handoff_title">在新工作階段中繼續</string>
-    <string name="handoff_note">新工作階段讀取原工作階段的記錄後繼續，原工作階段保留。</string>
+    <string name="handoff_note">新工作階段讀取此對話後繼續，原工作階段保留。</string>
+    <string name="handoff_to">轉交給 %1$s</string>
+    <string name="workspace">工作區</string>
+    <string name="pick_some">已選 %1$d/%2$d</string>
+    <plurals name="pick_projects">
+        <item quantity="other">%d 個專案</item>
+    </plurals>
     <string name="switch_to_chat">切換到對話</string>
     <string name="language">語言</string>
     <string name="time_zone">時區</string>

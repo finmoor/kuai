@@ -9,9 +9,9 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
@@ -28,17 +28,18 @@ import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import io.github.finmoor.kuai.R
+import io.github.finmoor.kuai.core.AiPast
+import io.github.finmoor.kuai.core.aiOneshotRule
 import io.github.finmoor.kuai.core.memKinds
 import io.github.finmoor.kuai.core.memReady
 import io.github.finmoor.kuai.core.memSetup
 import io.github.finmoor.kuai.core.memTidying
 import io.github.finmoor.kuai.core.memTurningOn
+import io.github.finmoor.kuai.front.AiNow
 import io.github.finmoor.kuai.front.MemDraft
 import io.github.finmoor.kuai.front.MemNote
 import io.github.finmoor.kuai.front.MemTidied
 import io.github.finmoor.kuai.front.MemWay
-import io.github.finmoor.kuai.front.Tool
-import io.github.finmoor.kuai.front.WriterModel
 import kotlinx.coroutines.launch
 
 // 记忆的几个弹层和页面（清单、一个项目在 Memory.kt）：开启、整理、选程序和模型，整理结果，新建和编辑。
@@ -93,7 +94,7 @@ internal fun MemTidySheet(desk: MemDesk, place: String, live: Boolean, onDismiss
     }
     val shelf = desk.shelf
     val setup = remember(shelf, desk.setting) { shelf?.let { memSetup(it, desk.setting) } }
-    if (writer) return Sheet({ writer = false }, stringResource(R.string.mem_model), scroll = true) { MemWriterRows(desk, live) { writer = false } }
+    if (writer) return MemWriterSheet(desk, live) { writer = false }
     Sheet({ if (!busy) onDismiss() }, view.title, scroll = true) {
         MemWays(view.scopes, at, !busy) { at = it }
         MenuSep()
@@ -113,44 +114,44 @@ internal fun MemTidySheet(desk: MemDesk, place: String, live: Boolean, onDismiss
     }
 }
 
-/** 整理用哪家程序、哪个模型：沿用一次性问答的，或者另选。选好存在主机上。 */
+/** 整理用哪个预设、哪个模型：沿用一次性问答的，或者另选。选好存在主机上。 */
 @Composable
-internal fun MemWriterRows(desk: MemDesk, live: Boolean, onDone: () -> Unit) {
+internal fun MemWriterSheet(desk: MemDesk, live: Boolean, onDismiss: () -> Unit) {
     val shelf = desk.shelf ?: return
     val setup = remember(shelf, desk.setting) { memSetup(shelf, desk.setting) }
-    val used = setup.programs.firstOrNull { it.on }
-    var models by remember(used?.id) { mutableStateOf<List<WriterModel>?>(null) }
-    var error by remember(used?.id) { mutableStateOf<String?>(null) }
+    val rule = remember { aiOneshotRule() }
+    // 点了、主机还没回的：接着点的照它算
+    var put by remember(setup.now) { mutableStateOf<AiNow?>(null) }
+    LaunchedEffect(desk.error) { if (desk.error != null) put = null }
+    val past = remember { AiPast() }
+    DisposableEffect(past) { onDispose { past.destroy() } }
     var round by remember { mutableIntStateOf(0) }
-    LaunchedEffect(used?.id, used?.command, round, live) {
-        if (used == null || !live) return@LaunchedEffect
-        error = null
-        call { desk.core.memoryModels(desk.host, used.id, used.command, used.model, round > 0) }.fold({ models = it }, { error = it.reason() })
+    val now = put ?: setup.now
+    val seat = setup.seats.firstOrNull { it.id == now.seat }
+    val models = rememberModels(seat?.let { it.program to it.command }, live, round) { refresh, wait ->
+        desk.core.memoryModels(desk.host, seat?.program.orEmpty(), seat?.command.orEmpty(), refresh, wait)
     }
-    PickLine(setup.follow, setup.follows, lines = 2) {
-        desk.set(memSet(program = ""))
-        onDone()
+    fun set(next: AiNow) {
+        put = next
+        val program = setup.seats.firstOrNull { it.id == next.seat }?.program ?: return
+        desk.set(memSet(program = program, now = next))
     }
-    setup.programs.forEach { one ->
-        val lead = @Composable { ToolIco(Tool.Program(one.id), 20.dp, faint = !one.installed) }
-        val sub = if (one.installed) "" else stringResource(R.string.not_installed)
-        PickLine(one.name, one.on, sub = sub, icon = lead, enabled = live && one.installed) { if (!one.on) desk.set(memSet(program = one.id)) }
-    }
-    if (used == null) return
-    SectionLabel(stringResource(R.string.model))
-    val list = models
-    when {
-        error != null -> {
-            ErrorLine(error)
-            TextLink(stringResource(R.string.retry), enabled = live) { round++ }
+    PickSheet(stringResource(R.string.mem_model), onDismiss, scroll = false, steady = true) {
+        PickLine(setup.follow, setup.follows, lines = 2, enabled = live) {
+            desk.set(memSet(program = ""))
+            onDismiss()
         }
-        list == null -> Waiting(stringResource(R.string.reading))
-        else -> list.forEach { one ->
-            PickLine(one.name, one.id == used.model, sub = one.detail, enabled = live) {
-                desk.set(memSet(program = used.id, model = one.id))
-                onDone()
-            }
-        }
+        AiPanel(
+            setup.seats,
+            settled(models, rule, now),
+            models,
+            rule,
+            enabled = live,
+            onSeat = { set(past.turn(now, it)) },
+            onPick = { set(settled(models, rule, it)) },
+            onReload = { round++ },
+        )
+        ErrorLine(desk.error)
     }
 }
 

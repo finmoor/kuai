@@ -3,7 +3,7 @@
 import { useEffect, useRef } from "preact/hooks";
 import { worktree_same_path as same_dir } from "./core/fr_web";
 import { groupName } from "./Head";
-import { Icon, Logo } from "./icons";
+import { Icon, ProgramIcon } from "./icons";
 import { t, tf } from "./i18n";
 import { openDir } from "./openPath";
 import {
@@ -15,7 +15,6 @@ import {
   togglePinRepo,
   toggleShut,
 } from "./sessionMenu";
-import { tint } from "./marks";
 import { pair } from "./sessionSplit";
 import { archives, awayCount, clearAway, go, groups, hostName, link, narrow, reconnect, revealGroup, route, see, type Route, type SessionGroup, type SessionRow, type SideLook } from "./state";
 import { focusTerm, keepSide } from "./Term";
@@ -35,11 +34,7 @@ export function AgentIcon(props: { look: SideLook }) {
       </span>
     );
   }
-  return (
-    <span class={`agi ${look.tone}`} style={{ color: tint(look.color) }}>
-      <Logo name={look.icon} />
-    </span>
-  );
+  return <ProgramIcon icon={look.icon} color={look.color} class={`agi ${look.tone}`} />;
 }
 
 /** 会话那一行的右边，只有一格（同电脑版 `row_cell`）：要处理的写原因，正在运行是筷子，新回复是蓝点，休眠是月亮，

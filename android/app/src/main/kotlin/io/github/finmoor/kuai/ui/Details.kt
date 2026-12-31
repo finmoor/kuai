@@ -1,6 +1,5 @@
 package io.github.finmoor.kuai.ui
 
-import androidx.compose.foundation.background
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -12,7 +11,6 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -34,7 +32,6 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalClipboard
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.contentDescription
@@ -55,7 +52,6 @@ import io.github.finmoor.kuai.core.memPlaceOf
 import io.github.finmoor.kuai.core.memSeat
 import io.github.finmoor.kuai.front.AboutView
 import io.github.finmoor.kuai.front.ChatInfo
-import io.github.finmoor.kuai.front.Mark
 import io.github.finmoor.kuai.front.ModTree
 import io.github.finmoor.kuai.front.PaneTab
 import io.github.finmoor.kuai.front.ServerRow
@@ -240,7 +236,7 @@ private fun ColumnScope.DetailsBody(core: Core, host: String, id: String, info: 
         SectionLabel(stringResource(R.string.mcp_servers))
         if (about.late && live) LateLine(core, host, id, able = !info.busy) { turn++ }
         about.servers.forEach { one ->
-            RowItem(one.name, lead = { Badge(one.mark) }, onClick = { server = one.name }) { Tail(one.state, if (one.warn) p.wait else p.mute) }
+            RowItem(one.name, lead = { MarkTile(one.mark, 22.dp, 6.dp) }, onClick = { server = one.name }) { Tail(one.state, if (one.warn) p.wait else p.mute) }
         }
     }
     if (changes != null && changes.files.isNotEmpty()) {
@@ -297,16 +293,6 @@ private fun LateLine(core: Core, host: String, id: String, able: Boolean, onDone
         }
     }
     ErrorLine(error)
-}
-
-/** 名字头一个字的小方块。 */
-@Composable
-private fun Badge(mark: Mark) {
-    // 方块不跟着系统字号变大，字也不变
-    val size = with(LocalDensity.current) { 12.5.dp.toSp() }
-    Box(Modifier.size(22.dp).background(kuai.hov, RoundedCornerShape(6.dp)), contentAlignment = Alignment.Center) {
-        Text(mark.letter, color = kuai.mute, fontSize = size, lineHeight = size * 1.3f, maxLines = 1)
-    }
 }
 
 /** 改动的一个文件：路径放不下时留着文件名。 */
