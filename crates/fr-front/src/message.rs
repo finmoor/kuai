@@ -1,7 +1,6 @@
-//! 自动写提交说明（`repo.message`）：提交框里的按钮、说明框下面那一行、选程序和模型的弹层。写到哪了是
-//! [`Writing`]，由画它的那一端按仓库存着；换了页、断线重连都还在。
+//! 自动写提交说明（`repo.message`）：提交框里的按钮、说明框下面那一行；选程序和模型的弹层在 [`crate::pick`]。
+//! 写到哪了是 [`Writing`]，由画它的那一端按仓库存着；换了页、断线重连都还在。
 
-use fr_core::agent::{Caps, Model};
 use fr_core::i18n::tr;
 use fr_core::oneshot::{Message, Setting, Why};
 use fr_core::program::Program;
@@ -76,30 +75,6 @@ pub struct WritingLook {
     pub usable: bool,
     pub busy: bool,
     pub line: Option<WritingLine>,
-}
-
-/// 选程序的一行。
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
-pub struct WriterProgram {
-    pub id: String,
-    pub name: String,
-    pub logo: String,
-    pub color: String,
-    pub installed: bool,
-    /// 有哪些模型照它问（`chat.caps`）
-    pub command: String,
-    pub on: bool,
-    /// 选着的模型（选着的那家才有）；空的是默认
-    pub model: String,
-}
-
-/// 选模型的一行；`id` 空的是「默认」。
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
-#[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
-pub struct WriterModel {
-    pub id: String,
-    pub name: String,
-    pub detail: String,
 }
 
 fn name_of(program: &str) -> &str {
@@ -203,61 +178,6 @@ pub fn look(setting: Option<&Setting>, writing: &Writing, text: &str, ready: boo
         busy,
         line: writing.line(text),
     }
-}
-
-/// 弹层左边：做得了的几家。
-pub fn programs(setting: &Setting) -> Vec<WriterProgram> {
-    let using = setting.using.as_ref();
-    (setting.programs.iter())
-        .map(|one| {
-            let logo = Program::by_id(&one.program).and_then(|program| program.logo);
-            let logo = logo.unwrap_or("bot");
-            let using = using.filter(|using| using.program == one.program);
-            WriterProgram {
-                id: one.program.clone(),
-                name: name_of(&one.program).to_string(),
-                logo: logo.to_string(),
-                color: crate::board::icon_color(logo, None),
-                installed: one.installed,
-                command: one.command.clone(),
-                on: using.is_some(),
-                model: using.map_or(String::new(), |using| using.model.clone()),
-            }
-        })
-        .collect()
-}
-
-/// 弹层右边：默认的在头一个，写着它是哪个模型。`picked`：选着的，列表里没有的也列上。
-pub fn models(caps: &Caps, picked: &str) -> Vec<WriterModel> {
-    // 程序自己也报一个叫「默认」的（Claude Code）：和头一行是同一个
-    let own = |model: &&Model| model.id == "default";
-    let detail = match caps.models.iter().find(|model| model.default) {
-        Some(model) if own(&model) => model.detail.clone(),
-        Some(model) => model.label().to_string(),
-        None => String::new(),
-    };
-    let mut rows = vec![WriterModel {
-        id: String::new(),
-        name: tr("默认").to_string(),
-        detail,
-    }];
-    if !picked.is_empty() && caps.model(picked).is_none() {
-        rows.push(WriterModel {
-            id: picked.to_string(),
-            name: picked.to_string(),
-            detail: String::new(),
-        });
-    }
-    rows.extend(
-        (caps.models.iter())
-            .filter(|model| !own(model))
-            .map(|model| WriterModel {
-                id: model.id.clone(),
-                name: model.label().to_string(),
-                detail: model.detail.clone(),
-            }),
-    );
-    rows
 }
 
 #[cfg(test)]
@@ -400,48 +320,5 @@ mod tests {
             shown("生成失败：连接已断开", WritingAct::Retry)
         );
         assert_eq!(failed(ErrorCode::Cancelled, "已取消", ""), Writing::Idle);
-    }
-
-    #[test]
-    fn 选程序和模型() {
-        let rows = programs(&setting());
-        let seen: Vec<(&str, bool, bool, &str)> = (rows.iter())
-            .map(|row| (row.name.as_str(), row.installed, row.on, row.model.as_str()))
-            .collect();
-        assert_eq!(
-            seen,
-            [
-                ("Claude Code", true, true, "haiku"),
-                ("Codex", true, false, ""),
-                ("OpenCode", false, false, ""),
-            ]
-        );
-        assert!(!rows[0].color.is_empty());
-
-        let caps: Caps = serde_json::from_value(json!({ "models": [
-            { "id": "default", "name": "Default (recommended)", "detail": "Opus", "default": true },
-            { "id": "haiku", "name": "Haiku" },
-        ] }))
-        .unwrap();
-        let list = |caps: &Caps, picked: &str| -> Vec<(String, String, String)> {
-            (models(caps, picked).into_iter())
-                .map(|row| (row.id, row.name, row.detail))
-                .collect()
-        };
-        let row = |id: &str, name: &str, detail: &str| (id.into(), name.into(), detail.into());
-        assert_eq!(
-            list(&caps, "haiku"),
-            [row("", "默认", "Opus"), row("haiku", "Haiku", "")]
-        );
-        // 选着的已经不在列表里：照样列上
-        assert_eq!(list(&caps, "old")[1], row("old", "old", ""));
-        let caps: Caps = serde_json::from_value(json!({ "models": [
-            { "id": "big", "name": "Big", "default": true },
-        ] }))
-        .unwrap();
-        assert_eq!(
-            list(&caps, ""),
-            [row("", "默认", "Big"), row("big", "Big", "")]
-        );
     }
 }

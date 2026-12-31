@@ -438,7 +438,7 @@ mod tests {
         assert!(mem_sharing(peers, Vec::new()).starts_with("取消与 1 个项目共用"));
         assert_eq!(mem_tidying(place, Some("修登录".into()), 0).scopes.len(), 2);
         // 程序还没读到的，选程序那一处空着
-        assert!(mem_setup(shelf, String::new()).programs.is_empty());
+        assert!(mem_setup(shelf, String::new()).seats.is_empty());
         let book =
             json!({ "place": { "key": "k", "on": true, "count": 1 }, "items": [{ "name": "a" }] });
         let book = book.to_string();

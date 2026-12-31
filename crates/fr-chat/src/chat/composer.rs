@@ -13,13 +13,11 @@ use std::rc::Rc;
 use fr_core::agent::{AskKind, Body, Choice, ChoiceKind, Model, Set};
 use fr_core::agent_view::{PickShape, dismisses, pick_label, pick_shape};
 use fr_core::i18n::{tr, trc};
-use fr_core::preset::Preset;
-use fr_core::program::Program;
 use fr_core::tf;
 use fr_front::pick::{AiNow, AiSeat, AiSource};
 use fr_ui::ai_pick::{AiEvent, AiGive, AiPick, AiRead};
 use fr_ui::ui::Faces as _;
-use fr_ui::{fonts, presets, ui};
+use fr_ui::{fonts, ui};
 use gpui_kit::assets::IconName;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::input::Textarea;
@@ -41,29 +39,6 @@ const ASK_WHAT_HIGH: f32 = 220.;
 const ASK_QUESTIONS_HIGH: f32 = 360.;
 /// 额度用到这么多（百分比）时在输入框上方提示
 pub(super) const USAGE_WARN: u8 = 75;
-
-/// 开这个会话的预设删了、认不出来时，它在弹层第一排的编号
-const OWN: &str = "@talk";
-
-/// 会话是从 `all` 里的哪个预设开的：名字、命令对得上的；手动运行的算程序的头一个预设。`agent` 是对着的程序。
-fn opened_by<'a>(
-    all: &'a [Preset],
-    agent: Program,
-    start: Option<&presets::Start>,
-) -> Option<&'a Preset> {
-    let same = |preset: &&Preset| preset.program() == Some(agent);
-    let first = || all.iter().find(same);
-    let Some(start) = start else {
-        return first();
-    };
-    (all.iter().filter(same))
-        .find(|preset| preset.name == start.name)
-        .or_else(|| all.iter().find(|preset| preset.run() == start.command))
-        .or_else(|| {
-            let typed = start.name == fr_core::preset::program_of(&start.command);
-            typed.then(first).flatten()
-        })
-}
 
 impl ChatView {
     /// 输入框的占位字跟着状态换：等确认、等回答、干活、休眠、闲着。
@@ -668,50 +643,25 @@ impl ChatView {
         AiPick::popover(&self.ai, trigger, |drop| drop, window, cx).into_any_element()
     }
 
-    /// 弹层第一排：开这个会话的预设（编号另外给），能转交的后面还有别的。
+    /// 弹层第一排，和开这个会话的是其中哪一个；能转交的后面还有别的。
     fn seats(&self, cx: &App) -> (Vec<AiSeat>, String) {
         let machine = &self.id.machine;
-        let (all, agent) = (presets::all(machine, cx), self.agent());
         let board = cx.try_global::<fr_term::term_board::BoardHandle>();
         let start = board.and_then(|board| board.0.read(cx).start_of(&self.id));
-        let own = opened_by(&all, agent, start);
-        let mut listed = match self.hands_off.is_some()
+        let (mut seats, own) = fr_front::pick::talk_seats(
+            &super::handoff::takers(machine, cx),
+            start.map(|start| (start.name.as_str(), start.command.as_str())),
+            self.agent(),
+            |preset| fr_ui::quota_state::weekly_used(machine, &preset.name, cx),
+        );
+        let hands_off = self.hands_off.is_some()
             && !self.archived
             && !self.state.items.is_empty()
-            && self.conn.can(fr_core::protocol::CAP_HANDOFF)
-        {
-            true => super::handoff::takers(machine, cx),
-            false => Vec::new(),
-        };
-        if let Some(own) = own.filter(|own| !listed.iter().any(|one| one.id == own.id)) {
-            listed.insert(0, own.clone());
+            && self.conn.can(fr_core::protocol::CAP_HANDOFF);
+        if !hands_off {
+            seats.retain(|seat| seat.id == own);
         }
-        let used = |preset: &Preset| fr_ui::quota_state::weekly_used(machine, &preset.name, cx);
-        let mut seats = fr_front::pick::seats(&listed, used, true, false);
-        if let Some(own) = own {
-            return (seats, own.id.clone());
-        }
-        // 开它的预设删了
-        let (name, icon, hue) = match start {
-            Some(start) => (start.name.clone(), start.icon.as_str(), start.hue),
-            None => (agent.label().to_string(), "", None),
-        };
-        let icon = agent
-            .logo
-            .unwrap_or(if icon.is_empty() { "bot" } else { icon });
-        seats.insert(
-            0,
-            AiSeat {
-                id: OWN.into(),
-                program: agent.id.into(),
-                tip: name.clone(),
-                name,
-                icon: icon.into(),
-                color: fr_front::board::icon_color(icon, hue),
-                ..AiSeat::default()
-            },
-        );
-        (seats, OWN.into())
+        (seats, own)
     }
 
     /// 弹层里点了什么。
