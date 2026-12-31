@@ -28,6 +28,11 @@ impl Sources for Arc<Fake> {
         None
     }
 
+    fn folders(&self) -> Vec<String> {
+        let folders = self.folders.locked();
+        folders.iter().map(|dir| fr_core::dir::show(dir)).collect()
+    }
+
     fn auto(&self) -> Vec<(String, Vec<Listed>)> {
         let list = |dir: &PathBuf| {
             let names = std::fs::read_dir(dir).unwrap().flatten();
@@ -844,6 +849,35 @@ fn 接管链接来的_留在原处_各家能开关_停止管理不碰内容() {
     for name in ["a", "b"] {
         assert!(bench.at(&format!("mine/{name}/SKILL.md")).is_file());
     }
+}
+
+#[test]
+fn 放在来源的子目录里的_算这个来源的_名单变了跟着变() {
+    let bench = Bench::new();
+    bench.write("kit/skills/a/SKILL.md", &skill("a", "text"));
+    let at = |path: &str| fr_core::dir::show(&bench.at(path));
+    let of = |path: &str| {
+        let source = bench.row("a").skill.source;
+        assert!(fr_core::worktree::same_path(&source, &at(path)), "{source}");
+    };
+    bench.add("kit", &["a"]).unwrap();
+    // 不在名单上的写它所在的目录
+    of("kit/skills");
+    bench.sources.follow(&bench.at("kit")).unwrap();
+    bench.lib.join_new();
+    of("kit");
+    // 几个都包着的取最里面的
+    bench.sources.follow(&bench.at("kit/skills")).unwrap();
+    bench.lib.join_new();
+    of("kit/skills");
+    bench.sources.folders.locked().pop();
+    bench.lib.join_new();
+    of("kit");
+    // 移除来源，连它里面的一起
+    bench.sources.folders.locked().clear();
+    bench.lib.left(&at("kit"), true).unwrap();
+    let left = bench.lib.shelf().skills;
+    assert!(left.iter().all(|row| row.skill.name != "a"));
 }
 
 #[test]

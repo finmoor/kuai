@@ -5,6 +5,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use fr_core::i18n::{sentences, tr};
+use fr_core::library::same;
 use fr_core::mcp_market::{self, Listed as Service};
 use fr_core::skills::{Fetch, Listed as Skill};
 use fr_core::source::{self as rules, Items, Kind, Source, What};
@@ -110,7 +111,7 @@ pub struct SrcRemoval {
 
 pub fn removal(one: &Source, shelf: &skills::Shelf) -> SrcRemoval {
     let count = (shelf.skills.iter())
-        .filter(|row| row.skill.source == one.url)
+        .filter(|row| same(&row.skill.source, &one.url))
         .count();
     SrcRemoval {
         title: tf!("移除来源 {name}？", name = one.name.as_str()),
@@ -451,11 +452,6 @@ fn skill_rows(url: &str, list: &[Skill], have: &Have) -> Vec<SrcRow> {
 }
 
 /// 两个写法说的是同一个仓库。
-fn same(a: &str, b: &str) -> bool {
-    let key = |text: &str| fr_core::library::key(&fr_core::library::address(text));
-    key(a) == key(b)
-}
-
 fn joined<const N: usize>(parts: [String; N]) -> String {
     let parts: Vec<String> = parts.into_iter().filter(|one| !one.is_empty()).collect();
     parts.join(" · ")

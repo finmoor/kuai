@@ -1315,6 +1315,14 @@ impl Library {
         Some(staged.map(|staged| (staged, found.clone())))
     }
 
+    /// 名单上的文件夹。
+    pub fn folders(&self) -> Vec<String> {
+        (self.all().into_iter())
+            .filter(|one| one.kind == Kind::Dir)
+            .map(|one| one.url.clone())
+            .collect()
+    }
+
     /// 开着「自动加入新增的技能」的几个来源里现在有的技能。
     pub fn auto(&self) -> Vec<(String, Vec<skills::Listed>)> {
         (self.all().into_iter())

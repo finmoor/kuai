@@ -85,6 +85,8 @@ pub trait Sources: Send + Sync {
         name: &str,
         beside: &Path,
     ) -> Option<Result<(source::Staged, Listed), String>>;
+    /// 名单上的文件夹
+    fn folders(&self) -> Vec<String>;
     /// 自动加入新增的几个来源，和里面现在有哪些
     fn auto(&self) -> Vec<(String, Vec<Listed>)>;
     /// 把一个文件夹加进名单，以后新增的自动加入
@@ -1316,20 +1318,12 @@ impl Lib {
         let failed = |why: String| refuse(ErrorCode::Failed, why);
         let files = sums(dir).map_err(failed)?;
         let text = tree::read(dir, FILE, TEXT)?;
+        let source = self.origin(&from, &self.around.sources.folders());
         let _one = self.settling.locked();
         if !matches!(from, From::Stay { .. }) {
             tree::remove(&self.home(name));
             self.store(name, dir, &files, renews(&from), (None, &[]))?;
         }
-        let source = match &from {
-            From::Git { url, .. } | From::Site { url, .. } => url.clone(),
-            From::Dir { path } | From::Stay { path, .. } => {
-                let dir = PathBuf::from(crate::dirs::real(path));
-                let above = dir.parent().unwrap_or(&dir);
-                crate::dirs::shown(&fr_core::dir::show(above))
-            }
-            _ => String::new(),
-        };
         self.kept.locked().change(|kept| {
             kept.skills.retain(|one| one.name != name);
             kept.skills.push(Skill {
@@ -1342,6 +1336,22 @@ impl Lib {
                 ..Skill::default()
             });
         })
+    }
+
+    /// 从哪个来源来的（[`Skill::source`]）。文件夹里的是名单上包着它的那个，几个都包着的取最里面的；都没有的是它所在的目录。
+    fn origin(&self, from: &From, folders: &[String]) -> String {
+        let path = match from {
+            From::Git { url, .. } | From::Site { url, .. } => return url.clone(),
+            From::Dir { path } | From::Stay { path, .. } => path,
+            _ => return String::new(),
+        };
+        let dir = fr_core::dir::show(Path::new(&crate::dirs::real(path)));
+        let holds = |folder: &&String| fr_core::worktree::inside(&dir, &crate::dirs::real(folder));
+        if let Some(folder) = folders.iter().filter(holds).max_by_key(|one| one.len()) {
+            return folder.clone();
+        }
+        let above = Path::new(&dir).parent().unwrap_or(Path::new(&dir));
+        crate::dirs::shown(&fr_core::dir::show(above))
     }
 
     /// 库里的正文换成 `dir` 里的。`base`：留一份原样。`was` 是以前装的那一份的散列：用户改过的文件留着，`take` 里的备份了再换。

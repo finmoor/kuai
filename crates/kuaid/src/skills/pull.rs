@@ -137,7 +137,7 @@ impl Lib {
     /// 自动加入新增的：开着的几个来源里，以前没见过的装上。头一次看的只记下有哪些。
     pub fn join_new(&self) {
         let sources = (self.around.sources).auto();
-        let mut added = false;
+        let mut added = self.regroup();
         for (url, list) in &sources {
             let names: BTreeSet<String> = list.iter().map(|one| one.name.clone()).collect();
             let known = self.kept.locked().get().known.get(url).cloned();
@@ -177,10 +177,28 @@ impl Lib {
         }
     }
 
+    /// 名单变了：文件夹里的几个重新看属于哪个来源。有改的回 true。
+    fn regroup(&self) -> bool {
+        let folders = (self.around.sources).folders();
+        let mut moved = false;
+        self.kept.locked().apply(|kept| {
+            for skill in &mut kept.skills {
+                let source = self.origin(&skill.from, &folders);
+                if matches!(skill.from, From::Dir { .. } | From::Stay { .. })
+                    && skill.source != source
+                {
+                    skill.source = source;
+                    moved = true;
+                }
+            }
+        });
+        moved
+    }
+
     /// 来源 `url` 移除了：`all` 是从它装的一起删，不然留着，不再查更新。
     pub fn left(&self, url: &str, all: bool) -> Result<()> {
         let names: Vec<String> = (self.kept.locked().get().skills.iter())
-            .filter(|one| one.source == url)
+            .filter(|one| fr_core::library::same(&one.source, url))
             .map(|one| one.name.clone())
             .collect();
         if all {

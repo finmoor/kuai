@@ -818,6 +818,11 @@ impl crate::skills::Sources for SkillSources {
         (shared.native.plugins().library).take_skill(url, name, beside)
     }
 
+    fn folders(&self) -> Vec<String> {
+        let shared = self.0.upgrade();
+        shared.map_or_else(Vec::new, |shared| shared.native.plugins().library.folders())
+    }
+
     fn auto(&self) -> Vec<(String, Vec<fr_core::skills::Listed>)> {
         let shared = self.0.upgrade();
         shared.map_or_else(Vec::new, |shared| shared.native.plugins().library.auto())

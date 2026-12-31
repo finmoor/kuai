@@ -143,6 +143,11 @@ pub fn key(url: &str) -> String {
     }
 }
 
+/// 两处写的是同一个来源；`owner/repo` 和它的完整地址一样。
+pub fn same(a: &str, b: &str) -> bool {
+    key(&address(a)) == key(&address(b))
+}
+
 /// 用户写的地址：`owner/repo` 是 GitHub 上的，别的原样。
 pub fn address(text: &str) -> String {
     let text = text.trim();
