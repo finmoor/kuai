@@ -1,4 +1,5 @@
-//! 「管理此主机 › MCP」：粘贴添加、按程序开关、使用范围、删除，填密钥，导入，会话里加的先确认，别的主机加的自己出现。
+//! 「管理此主机 › MCP」：粘贴添加、按程序开关、使用范围、删除，填密钥，接管各程序自己配的，会话里加的先确认，别的主机加的
+//! 自己出现。
 //!
 //! 服务是一个假的（[`serve`]）；各家 AI 程序的配置在测试的主目录里（[`Ui::own_home`]）。
 
@@ -105,6 +106,25 @@ pub(super) fn click(cx: &mut TestAppContext, handle: AnyWindowHandle, id: impl I
     in_window(cx, handle, |window, cx| window.click(id, cx));
 }
 
+/// 官方的来源换成一个空仓库：测试不联网。在 [`Ui::workspace`] 之前调。
+pub(super) fn offline(ui: &mut Ui) {
+    let none = ui.git_repo("no-store", &[]);
+    ui.plugin_store(&none);
+}
+
+/// 公开目录都关掉：搜索词不发出去。
+pub(super) fn quiet(ui: &Ui) {
+    for url in [fr_core::source::REGISTRY, fr_core::source::SKILLS_SH] {
+        let set = json!({ "url": url, "off": true });
+        ui.kuai(&["api", "source.set", &set.to_string()]);
+    }
+}
+
+/// 添加一个来源。
+pub(super) fn source(ui: &Ui, url: &str) {
+    ui.kuai(&["api", "source.add", &json!({ "url": url }).to_string()]);
+}
+
 pub(super) fn open(cx: &mut TestAppContext, handle: AnyWindowHandle, ws: &Entity<Workspace>) {
     in_window(cx, handle, |window, cx| {
         ws.update(cx, |ws, cx| ws.open_host_section(Section::Mcp, window, cx))
@@ -119,13 +139,13 @@ async fn paste(cx: &mut TestAppContext, handle: AnyWindowHandle, text: &str) {
     .await;
     click(cx, handle, "mcp-add");
     until(cx, handle, "添加页，列着常用的", |window, _| {
-        shown(window, "mcp-find") && shown(window, ("mcp-common", 0usize))
+        shown(window, "mcp-find") && shown(window, ("shelf-row", 0usize))
     })
     .await;
     // 打开就能粘贴，不用先点进框里
     in_window(cx, handle, |window, cx| window.input(text, cx));
     until(cx, handle, "认出来了", |window, _| {
-        ready(window, ("mcp-paste-add", 0usize)) && !shown(window, ("mcp-common", 0usize))
+        ready(window, ("mcp-paste-add", 0usize)) && !shown(window, ("shelf-row", 0usize))
     })
     .await;
 }
@@ -158,6 +178,7 @@ pub(super) fn with_programs(ui: &mut Ui, names: &[&str]) {
 async fn 粘贴网址添加_按程序开关_改使用范围_删除(cx: &mut TestAppContext) {
     let mut ui = Ui::new(cx);
     ui.own_home();
+    offline(&mut ui);
     with_claude(&mut ui);
     let url = serve("");
     let repo = changed_repo(&ui, "mochi");
@@ -310,6 +331,7 @@ async fn 粘贴网址添加_按程序开关_改使用范围_删除(cx: &mut Test
 async fn 要密钥的先填_编辑时留空不改_左栏画点(cx: &mut TestAppContext) {
     let mut ui = Ui::new(cx);
     ui.own_home();
+    offline(&mut ui);
     let (handle, ws, app) = ui.workspace(Ui::settings(), cx);
     ui.local_ready(&app, cx).await;
     let url = serve("k2");
@@ -378,7 +400,7 @@ async fn 要密钥的先填_编辑时留空不改_左栏画点(cx: &mut TestAppC
 }
 
 #[gpui_kit::test]
-async fn 会话里加的先确认_各程序自己配的能导入(cx: &mut TestAppContext) {
+async fn 会话里加的先确认_允许以后检查(cx: &mut TestAppContext) {
     let mut ui = Ui::new(cx);
     ui.own_home();
     // 会话里的 AI 加的
@@ -390,13 +412,6 @@ async fn 会话里加的先确认_各程序自己配的能导入(cx: &mut TestAp
     let root = ui.dir.join("kuaid-home").join(".kuai");
     std::fs::create_dir_all(&root).unwrap();
     std::fs::write(root.join("mcp.json"), asked.to_string()).unwrap();
-    // Claude Code 自己配着的
-    let home = ui.dir.join("home").join(".claude");
-    std::fs::create_dir_all(&home).unwrap();
-    let own = json!({ "mcpServers": { "demo": { "command": "no-such-mcp" } } });
-    for file in [home.join(".claude.json"), ui.dir.join("home/.claude.json")] {
-        std::fs::write(file, own.to_string()).unwrap();
-    }
     let (handle, ws, app) = ui.workspace(Ui::settings(), cx);
     ui.local_ready(&app, cx).await;
     open(cx, handle, &ws);
@@ -422,27 +437,178 @@ async fn 会话里加的先确认_各程序自己配的能导入(cx: &mut TestAp
         label(window, ("mcp-state", 0usize)) == "2 个工具" && !shown(window, "mcp-need")
     })
     .await;
+    ui.finish(cx);
+}
 
-    // 导入：默认复制，原配置不动
-    until(cx, handle, "「导入…」", |window, _| {
-        label(window, ("mcp-own", 0usize)) == "demo" && ready(window, "mcp-import")
+/// Claude Code 自己的配置里写上几个服务；回配置文件。
+fn claude_has(ui: &Ui, servers: Value) -> PathBuf {
+    let home = ui.dir.join("home").join(".claude");
+    std::fs::create_dir_all(&home).unwrap();
+    let text = json!({ "mcpServers": servers }).to_string();
+    // 设了配置目录的读里面那份，没设的读主目录下那份
+    for file in [home.join(".claude.json"), ui.dir.join("home/.claude.json")] {
+        std::fs::write(file, &text).unwrap();
+    }
+    home.join(".claude.json")
+}
+
+/// 「各程序自行配置」里叫 `name` 的在第几行。
+fn own_at(window: &Window, name: &str) -> Option<usize> {
+    (0..20).find(|at| label(window, ("mcp-own", *at)) == name)
+}
+
+#[gpui_kit::test]
+async fn 接管各程序自己配的_选放在哪_移走后又出现_去掉(
+    cx: &mut TestAppContext,
+) {
+    let mut ui = Ui::new(cx);
+    ui.own_home();
+    offline(&mut ui);
+    let here = serve("");
+    let command = |name: &str| json!({ "command": name });
+    let servers = json!({
+        "demo": command("no-such-mcp"), "near": { "type": "http", "url": here },
+        "old": command("no-old-mcp"),
+    });
+    let file = claude_has(&ui, servers);
+    let has = |name: &str| std::fs::read_to_string(&file).unwrap().contains(name);
+    let (handle, ws, app) = ui.workspace(Ui::settings(), cx);
+    ui.local_ready(&app, cx).await;
+    open(cx, handle, &ws);
+    until(cx, handle, "三行，能一起接管", |window, _| {
+        own_at(window, "old").is_some() && ready(window, "mcp-adopt-all")
     })
     .await;
-    click(cx, handle, "mcp-import");
-    until(cx, handle, "导入的框", settled("mcp-import-go")).await;
-    click(cx, handle, "mcp-import-go");
-    until(cx, handle, "写结果", |window, _| {
-        label(window, ("mcp-took", 0usize)) == "已复制"
+
+    // 一个：默认移到 Kuai，原配置里去掉；都成了直接回清单
+    let at = in_window(cx, handle, |window, _| own_at(window, "demo").unwrap());
+    click(cx, handle, ("mcp-adopt", at));
+    until(cx, handle, "接管的框", settled("ok")).await;
+    let place = |window: &Window, at: usize| {
+        let one = window.try_find(("mcp-place", at));
+        one.is_some_and(|one| one.selected() == Some(true) || one.checked() == Some(true))
+    };
+    in_window(cx, handle, |window, _| {
+        assert!(place(window, 0) && !place(window, 1), "{}", dump(window));
+        assert!(shown(window, ("mcp-adopt-line", 0usize)), "写着从哪移除");
+    });
+    click(cx, handle, "ok");
+    until(cx, handle, "回清单", |window, cx| {
+        closed(window, cx)
+            && label(window, ("mcp-row", 0usize)) == "demo"
+            && own_at(window, "demo").is_none()
     })
     .await;
-    click(cx, handle, "mcp-import-done");
     let row = until_kept(cx, &ui, "demo", "检查过", |row| row.checked.is_some()).await;
     let end = row.checked.unwrap().end;
     assert!(
         matches!(&end, End::NoCommand { command } if command == "no-such-mcp"),
         "{end:?}"
     );
-    assert_eq!(row.shadowed, ["claude"], "Claude Code 照旧用它自己的");
+    assert!(!has("no-such-mcp"), "原配置里去掉了");
+
+    // 剩下的一起：地址在本机的建议留在原处，不勾的不动
+    click(cx, handle, "mcp-adopt-all");
+    until(cx, handle, "两条", |window, _| {
+        shown(window, ("mcp-group", 1usize))
+    })
+    .await;
+    until(cx, handle, "开好了", settled("ok")).await;
+    let (near, old) = in_window(cx, handle, |window, _| {
+        let at = |name: &str| (0..2usize).find(|at| label(window, ("mcp-group", *at)) == name);
+        (at("near").unwrap(), at("old").unwrap())
+    });
+    in_window(cx, handle, |window, _| {
+        assert_eq!(
+            label(window, ("mcp-why", near)),
+            "地址在此主机上，可能由本机软件维护"
+        );
+    });
+    click(cx, handle, ("mcp-group", old));
+    until(cx, handle, "不勾了", |window, _| {
+        let one = window.try_find(("mcp-group", old));
+        one.is_some_and(|one| one.selected() == Some(false))
+    })
+    .await;
+    click(cx, handle, "ok");
+    let row = until_kept(cx, &ui, "near", "留在原处的也由 Kuai 列着", |_| {
+        true
+    })
+    .await;
+    assert!(has(&here) && kept(&ui, "old").is_none());
+    until(
+        cx,
+        handle,
+        "两行，「old」还在下面",
+        |window, cx| {
+            closed(window, cx)
+                && shown(window, ("mcp-row", 1usize))
+                && own_at(window, "old").is_some()
+        },
+    )
+    .await;
+
+    // 留在原处的：写着在哪，不能编辑
+    let at = in_window(cx, handle, |window, _| {
+        (0..2usize).find(|at| label(window, ("mcp-row", *at)) == row.server.name)
+    });
+    click(cx, handle, ("mcp-row", at.unwrap()));
+    until(cx, handle, "单个服务", |window, _| {
+        ready(window, "mcp-more") && label(window, "mcp-stay").contains(".claude.json")
+    })
+    .await;
+    click(cx, handle, "mcp-more");
+    until(cx, handle, "菜单", settled("mcp-remove")).await;
+    in_window(cx, handle, |window, cx| {
+        assert!(!shown(window, "mcp-edit"));
+        window.press("escape", cx);
+    });
+    click(cx, handle, "mcp-back");
+
+    // 去掉一个：先确认
+    until(cx, handle, "清单", |window, _| {
+        own_at(window, "old").is_some()
+    })
+    .await;
+    let at = in_window(cx, handle, |window, _| own_at(window, "old").unwrap());
+    click(cx, handle, ("mcp-own-more", at));
+    until(cx, handle, "菜单", settled("mcp-own-drop")).await;
+    click(cx, handle, "mcp-own-drop");
+    until(cx, handle, "先确认", settled("ok")).await;
+    assert!(has("no-old-mcp"), "还没确认");
+    click(cx, handle, "ok");
+    until(cx, handle, "没了", |window, cx| {
+        closed(window, cx) && own_at(window, "old").is_none()
+    })
+    .await;
+    assert!(!has("no-old-mcp"));
+
+    // 移走的又被写回去：说一声，改成留在原处
+    claude_has(&ui, json!({ "demo": command("no-such-mcp") }));
+    open(cx, handle, &ws);
+    let back = ("mcp-back-at", 0usize);
+    until(cx, handle, "又出现了", |window, _| {
+        (0..2usize).any(|at| label(window, ("mcp-back-at", at)) == "原配置中再次出现")
+    })
+    .await;
+    let at = in_window(cx, handle, |window, _| {
+        (0..2usize).find(|at| label(window, ("mcp-row", *at)) == "demo")
+    });
+    click(cx, handle, ("mcp-row", at.unwrap()));
+    until(cx, handle, "提示条", |window, _| {
+        ready(window, "mcp-mend-stay") && label(window, "mcp-back-strip").contains("已再次写入")
+    })
+    .await;
+    click(cx, handle, "mcp-mend-stay");
+    until(cx, handle, "留在原处了", |window, _| {
+        !shown(window, "mcp-back-strip") && label(window, "mcp-stay").contains(".claude.json")
+    })
+    .await;
+    click(cx, handle, "mcp-back");
+    until(cx, handle, "不再提", |window, _| {
+        ready(window, "mcp-add") && !shown(window, back)
+    })
+    .await;
     ui.finish(cx);
 }
 

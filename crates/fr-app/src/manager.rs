@@ -101,6 +101,8 @@ pub struct ManagerView {
     memory: Option<Entity<crate::memory_page::MemoryPage>>,
     /// 「插件」那一页（哪台主机的）：「AI 程序」的提供方、左栏的数也读它
     plugins: Option<(Entity<crate::plugins_page::PluginsPage>, Subscription)>,
+    /// 「来源」那一页（哪台主机的）
+    sources: Option<(Entity<crate::source_page::SourcePage>, Subscription)>,
     /// 右边那一块滚到哪了；插件库看完介绍回来停在原处
     scroll: ScrollHandle,
     /// 「通知」页
@@ -145,6 +147,8 @@ pub enum Section {
     Memory,
     /// 主机上的插件（见 `plugins_page.rs`）
     Plugins,
+    /// 插件、技能、MCP 服务从哪来（见 `source_page.rs`）
+    Sources,
     /// 通知渠道（见 `notify_page.rs`）
     Notify,
     /// 各主机名是哪种托管平台（见 `forges_page.rs`）
@@ -257,6 +261,7 @@ impl ManagerView {
             skills: None,
             memory: None,
             plugins: None,
+            sources: None,
             scroll: ScrollHandle::new(),
             notify: None,
             forges: None,
@@ -765,6 +770,9 @@ impl ManagerView {
             Section::Memory if self.lacks(fr_core::protocol::CAP_MEMORY, host, cx) => {
                 self.first_section(host, cx)
             }
+            Section::Sources if self.lacks(fr_core::protocol::CAP_SOURCES, host, cx) => {
+                self.first_section(host, cx)
+            }
             section => section,
         }
     }
@@ -864,18 +872,6 @@ impl ManagerView {
         Some(page)
     }
 
-    /// 开着的「技能」页（界面测试用）。
-    #[cfg(test)]
-    pub(crate) fn skills(&self) -> Option<Entity<crate::skill_page::SkillsPage>> {
-        self.skills.clone()
-    }
-
-    /// 开着的「MCP」页（界面测试用）。
-    #[cfg(test)]
-    pub(crate) fn mcp(&self) -> Option<Entity<crate::mcp_page::McpPage>> {
-        self.mcp.clone()
-    }
-
     /// 「插件」那一页：主机认得 `plugins` 才有，换了主机重新建。
     fn plugins_page(
         &mut self,
@@ -914,6 +910,31 @@ impl ManagerView {
         if let Some(page) = self.plugins_page(key, cx) {
             page.update(cx, |page, cx| page.show_place(place, cx));
         }
+    }
+
+    /// 「来源」那一页：主机认得 `sources` 才有，换了主机重新建。
+    fn sources_page(
+        &mut self,
+        key: &str,
+        cx: &mut Context<Self>,
+    ) -> Option<Entity<crate::source_page::SourcePage>> {
+        use crate::source_page::{Moved, SourcePage};
+        let conn = self.app.read(cx).live_conn(key);
+        let kept = (self.sources.as_ref())
+            .filter(|(page, _)| page.read(cx).key() == key)
+            .map(|(page, _)| page.clone());
+        if !crate::source_page::has(conn.as_deref()) || kept.is_some() {
+            return kept;
+        }
+        let app = self.app.clone();
+        let page = cx.new(|cx| SourcePage::new(app, key, cx));
+        let watch = cx.subscribe(&page, |this, _, _: &Moved, cx| {
+            if let Some((plugins, _)) = &this.plugins {
+                plugins.update(cx, |page, cx| page.sources_moved(cx));
+            }
+        });
+        self.sources = Some((page.clone(), watch));
+        Some(page)
     }
 
     /// 「托管平台」那一页：主机认得才有，换了主机重新建。
@@ -1134,6 +1155,9 @@ impl ManagerView {
         self.adding = None;
         self.selected = None;
         self.worktrees = None;
+        if self.section == Section::Skills && section != Section::Skills {
+            self.left_skills(cx);
+        }
         self.section = section;
         if let Some(filter) = filter {
             self.filter = filter;
@@ -1173,6 +1197,12 @@ impl ManagerView {
                 page.home(cx);
                 page.load(cx)
             });
+        }
+        // 回到「来源」：再读一遍（插件库刷新过，命令行可能加过）
+        if section == Section::Sources
+            && let Some((page, _)) = &self.sources
+        {
+            page.update(cx, |page, cx| page.reload(cx));
         }
         // 「插件」和「AI 程序」的提供方：再读一遍（命令行可能装过、改过，文件可能变了）
         if matches!(section, Section::Programs | Section::Plugins)
@@ -1425,8 +1455,17 @@ impl ManagerView {
     }
 
     /// 这一页不显示了。
-    pub fn hidden(&mut self) {
+    pub fn hidden(&mut self, cx: &mut Context<Self>) {
+        if self.visible && self.section == Section::Skills {
+            self.left_skills(cx);
+        }
         self.visible = false;
+    }
+
+    fn left_skills(&self, cx: &mut Context<Self>) {
+        if let Some(page) = &self.skills {
+            page.update(cx, |page, cx| page.left(cx));
+        }
     }
 
     fn want_scan(&mut self, cx: &mut Context<Self>) {
@@ -1696,6 +1735,7 @@ impl ManagerView {
         let web = (app.live_conn(&host)).is_some_and(|conn| conn.can(fr_core::protocol::CAP_WEB));
         let notify =
             (app.live_conn(&host)).is_some_and(|conn| conn.can(fr_core::protocol::CAP_NOTIFY));
+        let sources = crate::source_page::has(app.live_conn(&host).as_deref());
         let syncs =
             (app.live_conn(&host)).is_some_and(|conn| conn.can(fr_core::protocol::CAP_SYNC));
         let interlinks =
@@ -1832,6 +1872,10 @@ impl ManagerView {
                     })
                     .into_any_element(),
             );
+        }
+        if sources {
+            let label = trc("列表", "来源");
+            rows.push(item(Section::Sources, IconName::Library, label, None).into_any_element());
         }
         if notify {
             rows.push(item(Section::Notify, IconName::Bell, tr("通知"), None).into_any_element());
@@ -2977,6 +3021,10 @@ impl ManagerView {
             Section::Memory => match self.memory_page(host, cx) {
                 Some(page) => page.into_any_element(),
                 None => self.offline_page(tr("记忆"), cx),
+            },
+            Section::Sources => match self.sources_page(host, cx) {
+                Some(page) => page.into_any_element(),
+                None => self.offline_page(trc("列表", "来源"), cx),
             },
             Section::Forges => match self.forges_page(host, cx) {
                 Some(page) => page.into_any_element(),

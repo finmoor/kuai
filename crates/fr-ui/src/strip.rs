@@ -16,6 +16,8 @@ use crate::{fonts, ui};
 pub struct Card {
     pub key: String,
     pub name: SharedString,
+    /// 标签后面的数；空的不写
+    pub count: SharedString,
     /// 悬停写的；空的不写
     pub tip: SharedString,
     pub logo: Option<Logo>,
@@ -175,7 +177,10 @@ impl Strip {
                 .text_size(ui::text_px(12.5 * scale))
                 .whitespace_nowrap()
                 .children(logo(13.))
-                .child(div().max_w(px(190.)).truncate().child(card.name.clone())),
+                .child(div().max_w(px(190.)).truncate().child(card.name.clone()))
+                .when(!card.count.is_empty(), |tab| {
+                    tab.child(div().opacity(0.6).child(card.count.clone()))
+                }),
             false => v_flex()
                 .items_center()
                 .gap(px(6. * scale))

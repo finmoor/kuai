@@ -30,7 +30,7 @@ const SHEET_LOW: f32 = 120.;
 pub(crate) type Changed = Rc<dyn Fn(&mut App)>;
 /// 「在文件页中打开」：文件的绝对路径。
 pub(crate) type OpenFile = Rc<dyn Fn(String, &mut Window, &mut App)>;
-/// 「开启…」：改用 Kuai 的项目记忆。
+/// 「开启…」「使用」：改用 Kuai 的项目记忆。
 pub(crate) type TurnOn = Rc<dyn Fn(&mut Window, &mut App)>;
 
 // ---------- 改一个文件 ----------
@@ -890,12 +890,12 @@ fn memory_high(window: &Window) -> Pixels {
     (window.viewport_size().height - px(200.)).clamp(px(260.), px(480.))
 }
 
-/// 程序自己的「记忆」：左边一列，右边是选着的那一条，能改能删。`on`：此项目能开启 Kuai 的记忆。
+/// 程序自己的「记忆」：左边一列，右边是选着的那一条，能改能删。`on`：此项目能改用 Kuai 的记忆，按钮上写什么。
 pub(crate) fn memory_dialog(
     conn: Arc<Connection>,
     term: String,
     changed: Changed,
-    on: Option<TurnOn>,
+    on: Option<(&'static str, TurnOn)>,
     window: &mut Window,
     cx: &mut App,
 ) {
@@ -907,7 +907,7 @@ pub(crate) fn memory_dialog(
             let view = view.clone();
             Leave::new(move |cx| view.read(cx).filling(cx))
         };
-        let offer = on.clone().map(|on| {
+        let offer = on.clone().map(|(label, on)| {
             let muted = cx.theme().muted_foreground;
             h_flex()
                 .mb(px(12.))
@@ -927,7 +927,7 @@ pub(crate) fn memory_dialog(
                     Button::new("memory-turn-on")
                         .secondary()
                         .small()
-                        .label(tr("开启…"))
+                        .label(label)
                         .on_click(move |_, window, cx| {
                             window.close_dialog(cx);
                             on(window, cx)

@@ -1,19 +1,23 @@
-//! 记忆的几个对话框：开启（怎么处理 Claude Code 已有的）、关闭、整理、整理结果、新建和编辑一条，会话右侧栏点开的整个
-//! 项目（[`from_session`]）。
+//! 记忆的几个对话框：开启（用在哪些项目、导不导入 Claude Code 已有的）、关闭、选项目、与其他项目共用、整理、整理结果、
+//! 新建和编辑一条，会话右侧栏点开的整个项目（[`from_session`]）。
 
 use std::collections::BTreeSet;
 
-use fr_core::memory::{Note, Pick, Place, Scope, Switch as Turn, Take, Tidied, Tidy, Undo};
+use fr_core::memory::{Ask, Book, Note, Peers, Pick, Place, Scope, Take, Tidied, Tidy, Undo};
 use fr_core::tf;
-use fr_front::memory::{MemDraft, MemNote, MemStep, MemWay};
+use fr_front::memory::{MemDraft, MemNote, MemOn, MemPeers, MemStep, MemWay};
+use fr_front::pick::LOOSE;
 use fr_ui::leave::{self, Filling, Leave};
+use fr_ui::machines::own_entry;
+use fr_ui::repo_pick::{self, RepoEvent, RepoGive, RepoPick};
+use gpui_kit::component::checkbox::Checkbox;
 use gpui_kit::component::dialog::DialogFooter;
 use gpui_kit::component::input::TextareaState;
-use gpui_kit::component::radio::Radio;
 
 use super::*;
 use crate::mcp_page::rolling;
 use crate::plugin_view::diff_file;
+use crate::ways::ways;
 
 /// 出了什么错，写在对话框里。
 fn bad_line(why: &Option<SharedString>, cx: &App) -> Option<impl IntoElement + use<>> {
@@ -38,40 +42,11 @@ fn small(text: impl Into<SharedString>, color: Hsla) -> Div {
         .child(text.into())
 }
 
-/// 几种办法里选一个，带着各自的后果。
-fn ways<V: 'static>(
-    id: &'static str,
-    list: &[MemWay],
-    now: &str,
-    pick: fn(&mut V, String),
-    cx: &mut Context<V>,
-) -> Div {
-    let muted = cx.theme().muted_foreground;
-    let rows: Vec<Div> = (list.iter().enumerate())
-        .map(|(at, one)| {
-            let code = one.code.clone();
-            v_flex()
-                .gap(px(3.))
-                .child(
-                    Radio::new((id, at))
-                        .label(one.title.clone())
-                        .checked(one.code == now)
-                        .on_click(cx.listener(move |this, _, _, cx| {
-                            pick(this, code.clone());
-                            cx.notify();
-                        })),
-                )
-                .child(
-                    div()
-                        .pl(px(24.))
-                        .whitespace_normal()
-                        .text_size(ui::text_px(12.))
-                        .text_color(muted)
-                        .child(one.note.clone()),
-                )
-        })
-        .collect();
-    v_flex().gap(px(10.)).children(rows)
+/// 几种办法，画成单选的。
+fn listed(list: &[MemWay]) -> Vec<(String, String, String)> {
+    (list.iter())
+        .map(|one| (one.code.clone(), one.title.clone(), one.note.clone()))
+        .collect()
 }
 
 /// 一个对话框：「取消」和一个主按钮。`now` 是在不在等主机。
@@ -120,35 +95,25 @@ fn framed<V: Render>(
 
 // ---------- 开启、关闭 ----------
 
-/// 哪个项目：这台主机上有目录的写目录，没开过的也认得。
-fn turn(place: &Place, on: bool, take: Take) -> Value {
-    json!(Turn {
-        key: place.key.clone(),
-        dir: place.dir.clone(),
-        on,
-        take,
-    })
-}
-
 struct TurnOn {
     host: Host,
-    place: Place,
-    take: String,
+    view: MemOn,
+    /// 使用范围的编号
+    range: String,
+    import: bool,
     waiting: bool,
     bad: Option<SharedString>,
 }
 
-/// 开启。Claude Code 已有的先问怎么处理；没有的直接开，`ask` 是照样先确认（右侧栏上点的）。
-pub(crate) fn turn_on(host: Host, place: Place, ask: bool, window: &mut Window, cx: &mut App) {
-    let view = memory::turning_on(&place);
-    if view.ways.is_empty() && !ask {
-        return host.send(method::SWITCH, turn(&place, true, Take::None), window, cx);
-    }
-    let take = (view.ways.first()).map_or("none".into(), |way| way.code.clone());
+/// 开总开关。
+pub(super) fn turn_on(host: Host, shelf: Shelf, window: &mut Window, cx: &mut App) {
+    let view = memory::turning_on(&shelf);
+    let (title, action) = (view.title.clone(), tr("开启"));
     let form = cx.new(|_| TurnOn {
         host,
-        place,
-        take,
+        range: (view.ranges.first()).map_or(String::new(), |way| way.code.clone()),
+        import: !view.import.is_empty(),
+        view,
         waiting: false,
         bad: None,
     });
@@ -159,15 +124,7 @@ pub(crate) fn turn_on(host: Host, place: Place, ask: bool, window: &mut Window, 
         };
         (filling, true)
     };
-    framed(
-        form,
-        (view.title, 480.),
-        tr("开启"),
-        now,
-        TurnOn::send,
-        window,
-        cx,
-    );
+    framed(form, (title, 480.), action, now, TurnOn::send, window, cx);
 }
 
 impl TurnOn {
@@ -177,9 +134,241 @@ impl TurnOn {
         }
         (self.waiting, self.bad) = (true, None);
         cx.notify();
-        let take = serde_json::from_value(json!(self.take)).unwrap_or_default();
-        let params = turn(&self.place, true, take);
+        let take = match self.import {
+            true => Take::Copy,
+            false => Take::None,
+        };
+        let params = json!({ "on": true, "range": self.range, "take": take });
         let ask = self.host.call::<Shelf>(method::SWITCH, params, cx);
+        let ask = async move { ask.await.map_err(|err| err.message) };
+        leave::wait(ask, window, cx, |form, got, window, cx| {
+            form.waiting = false;
+            match got {
+                Ok(shelf) => {
+                    window.close_dialog(cx);
+                    // 接着选项目
+                    if shelf.range == Range::Picked {
+                        names(form.host.clone(), shelf, window, cx);
+                    }
+                }
+                Err(why) => form.bad = Some(why.into()),
+            }
+            cx.notify();
+        });
+    }
+}
+
+impl Render for TurnOn {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let look = Look::of(cx);
+        let view = &self.view;
+        let pick = |form: &mut TurnOn, code| form.range = code;
+        let ranges = ways("mem-on-range", listed(&view.ranges), &self.range, pick, cx);
+        let import = (!view.import.is_empty()).then(|| {
+            let note = match self.import {
+                true => view.import_on.clone(),
+                false => view.import_off.clone(),
+            };
+            v_flex()
+                .gap(px(3.))
+                .child(
+                    Checkbox::new("mem-take")
+                        .label(view.import.clone())
+                        .checked(self.import)
+                        .on_click(cx.listener(|form, on: &bool, _, cx| {
+                            form.import = *on;
+                            cx.notify();
+                        })),
+                )
+                .child(
+                    small(note, look.muted)
+                        .pl(px(24.))
+                        .text_size(ui::text_px(12.)),
+                )
+        });
+        v_flex()
+            .w_full()
+            .gap(px(14.))
+            .child(small(view.lead.clone(), look.muted))
+            .child(ranges)
+            .children(import)
+            .children(bad_line(&self.bad, cx))
+    }
+}
+
+pub(super) fn turn_off(host: Host, window: &mut Window, cx: &mut App) {
+    let ask = memory::turning_off();
+    let run = move |window: &mut Window, cx: &mut App| {
+        host.send(method::SWITCH, json!({ "on": false }), window, cx)
+    };
+    ui::confirm_in(ask.title, ask.body, ask.action, false, window, cx, run);
+}
+
+/// 右侧栏、一个项目的页面上点的：总开关关着的开它，开着的用上这个项目。
+pub(crate) fn put_to_use(host: Host, book: &Book, window: &mut Window, cx: &mut App) {
+    if !book.main {
+        let ask = host.call::<Shelf>(method::LIST, json!({}), cx);
+        return then(ask, window, cx, move |shelf, window, cx| {
+            turn_on(host, shelf, window, cx)
+        });
+    }
+    let ask = json!({ "key": book.place.key, "dir": book.place.dir, "used": true });
+    let ask = host.call::<Value>(method::SWITCH, ask, cx);
+    then(ask, window, cx, |_, window, cx| {
+        let said = tr("已在此项目中使用，重启会话后生效");
+        window.push_notification(ui::done_note(said), cx)
+    });
+}
+
+/// 等主机回了接着做 `go`；没成的弹出原因。
+fn then<T: 'static>(
+    ask: impl Future<Output = Result<T, ApiError>> + 'static,
+    window: &mut Window,
+    cx: &mut App,
+    go: impl FnOnce(T, &mut Window, &mut App) + 'static,
+) {
+    window
+        .spawn(cx, async move |cx| {
+            let got = ask.await;
+            cx.update(|window, cx| match got {
+                Ok(got) => go(got, window, cx),
+                Err(err) => window.push_notification(fr_ui::failure::from_text(&err.message), cx),
+            })
+            .ok();
+        })
+        .detach();
+}
+
+// ---------- 使用范围的名单 ----------
+
+/// 选着的几个，勾了就存。
+struct Listing {
+    host: Host,
+    shelf: Shelf,
+    /// 一次一次存
+    order: Rc<Mutex<()>>,
+    _heard: Subscription,
+}
+
+/// 排除哪些项目，或者选哪些。
+pub(super) fn names(host: Host, shelf: Shelf, window: &mut Window, cx: &mut App) {
+    let title = match shelf.range {
+        Range::All => tr("排除项目"),
+        Range::Picked => tr("选择项目"),
+    };
+    let pick = cx.new(|cx| RepoPick::new("mem-projects", window, cx));
+    let list = cx.new(|cx| Listing {
+        host,
+        shelf,
+        order: Rc::default(),
+        _heard: cx.subscribe_in(&pick, window, |this: &mut Listing, _, event, window, cx| {
+            if let RepoEvent::Set(list) = event {
+                this.set(list.clone(), window, cx);
+            }
+        }),
+    });
+    let give = move |cx: &mut App| list.read(cx).give(cx);
+    RepoPick::dialog(&pick, title, give, window, cx);
+}
+
+impl Listing {
+    fn give(&self, cx: &App) -> RepoGive {
+        let (app, key) = (self.host.app.read(cx), &self.host.key);
+        let windows = app.machine(key).is_some_and(|own| own.windows);
+        let spaces = |dir: &str| match dir.is_empty() {
+            true => Vec::new(),
+            false => repo_pick::spaces_of(app, key, &own_entry(key, windows, dir)),
+        };
+        RepoGive {
+            items: memory::choices(&self.shelf, spaces),
+            named: repo_pick::spaces(app, key),
+            chosen: memory::chosen(&self.shelf),
+            ..RepoGive::default()
+        }
+    }
+
+    fn set(&mut self, list: Vec<String>, window: &mut Window, cx: &mut Context<Self>) {
+        relist(&mut self.shelf, list.clone());
+        cx.notify();
+        let ask = json!({ "list": list });
+        let ask = self.host.call::<Value>(method::SWITCH, ask, cx);
+        let order = self.order.clone();
+        let ask = async move {
+            let _one = order.lock().await;
+            ask.await
+        };
+        then(ask, window, cx, |_, _, _| {});
+    }
+}
+
+// ---------- 与其他项目共用 ----------
+
+struct ShareForm {
+    host: Host,
+    peers: Peers,
+    view: MemPeers,
+    on: Vec<String>,
+    pick: Entity<RepoPick>,
+    waiting: bool,
+    bad: Option<SharedString>,
+    _heard: Subscription,
+}
+
+/// 项目 `key` 和几台主机上的哪些项目共用一份：选好才存。
+pub(super) fn share(host: Host, key: &str, window: &mut Window, cx: &mut App) {
+    let ask = Ask {
+        key: key.to_string(),
+        ..Ask::default()
+    };
+    let ask = host.call::<Peers>(method::PEERS, json!(ask), cx);
+    then(ask, window, cx, move |peers, window, cx| {
+        let view = memory::peers(&peers);
+        let title = view.title.clone();
+        let form = cx.new(|cx| {
+            let pick = cx.new(|cx| RepoPick::new("mem-peers", window, cx).tall());
+            let _heard = cx.subscribe(&pick, |form: &mut ShareForm, _, event, cx| {
+                if let RepoEvent::Set(on) = event {
+                    form.on = on.clone();
+                    cx.notify();
+                }
+            });
+            ShareForm {
+                host,
+                peers,
+                on: view.on.clone(),
+                view,
+                pick,
+                waiting: false,
+                bad: None,
+                _heard,
+            }
+        });
+        let now = |form: &ShareForm, _: &App| {
+            let filling = Filling {
+                changed: form.changed(),
+                saving: form.waiting,
+            };
+            (filling, form.changed())
+        };
+        let label = tr("保存");
+        framed(form, (title, 500.), label, now, ShareForm::send, window, cx);
+    });
+}
+
+impl ShareForm {
+    fn changed(&self) -> bool {
+        let was = &self.view.on;
+        was.len() != self.on.len() || was.iter().any(|one| !self.on.contains(one))
+    }
+
+    fn send(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.waiting || !self.changed() {
+            return;
+        }
+        (self.waiting, self.bad) = (true, None);
+        cx.notify();
+        let ask = json!(memory::share(&self.peers, &self.on));
+        let ask = self.host.call::<Value>(method::SHARE, ask, cx);
         let ask = async move { ask.await.map_err(|err| err.message) };
         leave::wait(ask, window, cx, |form, got, window, cx| {
             form.waiting = false;
@@ -192,29 +381,35 @@ impl TurnOn {
     }
 }
 
-impl Render for TurnOn {
+impl Render for ShareForm {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let look = Look::of(cx);
-        let view = memory::turning_on(&self.place);
-        v_flex()
-            .w_full()
-            .gap(px(14.))
-            .child(small(view.lead, look.muted))
-            .when(!view.ways.is_empty(), |body| {
-                let pick = |form: &mut TurnOn, code| form.take = code;
-                body.child(ways("mem-take", &view.ways, &self.take, pick, cx))
-            })
+        let body = v_flex().w_full().gap(px(12.));
+        if self.view.items.is_empty() {
+            return body.child(small(tr("没有其他项目"), look.muted));
+        }
+        // 「全部」由部件自己加
+        let hosts = self.view.groups.iter();
+        let hosts = hosts.filter(|one| !one.key.is_empty() && one.key != LOOSE);
+        let give = RepoGive {
+            items: self.view.items.clone(),
+            named: hosts
+                .map(|one| (one.key.clone(), one.name.clone()))
+                .collect(),
+            chosen: self.on.clone(),
+            ..RepoGive::default()
+        };
+        self.pick.update(cx, |pick, _| pick.give(give));
+        let said = memory::sharing(&self.peers, &self.on);
+        let said = div()
+            .id("mem-sharing")
+            .test_support()
+            .aria_label(said.clone())
+            .child(small(said, look.muted));
+        body.child(self.pick.clone())
+            .child(said)
             .children(bad_line(&self.bad, cx))
     }
-}
-
-pub(super) fn turn_off(host: Host, place: &Place, window: &mut Window, cx: &mut App) {
-    let ask = memory::turning_off(place);
-    let params = turn(place, false, Take::None);
-    let run = move |window: &mut Window, cx: &mut App| {
-        host.send(method::SWITCH, params.clone(), window, cx)
-    };
-    ui::confirm_in(ask.title, ask.body, ask.action, false, window, cx, run);
 }
 
 // ---------- 整理 ----------
@@ -318,7 +513,13 @@ impl Render for TidyForm {
         v_flex()
             .w_full()
             .gap(px(16.))
-            .child(ways("mem-scope", &view.scopes, &self.scope, pick, cx))
+            .child(ways(
+                "mem-scope",
+                listed(&view.scopes),
+                &self.scope,
+                pick,
+                cx,
+            ))
             .child(
                 h_flex()
                     .gap(px(12.))

@@ -4,6 +4,7 @@ use fr_core::view::OpenAsk;
 use fr_front::store::{LAYOUT_KEY, StoreLayout};
 use gpui_kit::Window;
 
+use super::picks::tap;
 use super::*;
 use crate::testkit::until;
 
@@ -269,7 +270,7 @@ async fn 插件库_搜索_看介绍_装上_启用_更新和停用前说关掉哪
     ui.finish(cx);
 }
 
-/// 在「插件源」对话框的地址框里换成 `text`。
+/// 在添加来源的地址框里换成 `text`。
 fn type_source(window: &mut gpui_kit::Window, text: &str, cx: &mut gpui_kit::App) {
     window.click("source-url", cx);
     window.press("ctrl-a", cx);
@@ -277,9 +278,7 @@ fn type_source(window: &mut gpui_kit::Window, text: &str, cx: &mut gpui_kit::App
 }
 
 #[gpui_kit::test]
-async fn 插件源_添加_按来源筛选_读不到的点过去看_移除前先问(
-    cx: &mut TestAppContext,
-) {
+async fn 来源_添加_按来源筛选_读不到的点过去看_移除(cx: &mut TestAppContext) {
     let mut ui = Ui::new(cx);
     let store = ui.git_repo("store", &[]);
     plugin(&store, "alpha", "1.0.0", "官方的");
@@ -293,41 +292,53 @@ async fn 插件源_添加_按来源筛选_读不到的点过去看_移除前先�
     let (handle, ws, app) = ui.workspace(Ui::settings(), cx);
     ui.local_ready(&app, cx).await;
     open_store(&ws, handle, cx).await;
-    // 只有官方的：没有小牌、下拉
+    // 只有官方的：没有小牌、那一排来源
     cx.wait_for(handle, WAIT, |window, _| {
         label(window, ("store-row", 0usize)) == "alpha" && ready(window, "store-sources")
     })
     .await;
     in_window(cx, handle, |window, cx| {
-        assert!(!shown(window, "store-source") && !shown(window, ("store-from", 0usize)));
+        assert!(!shown(window, ("store-source", 0usize)));
+        assert!(!shown(window, ("store-from", 0usize)));
         window.click("store-sources", cx);
     });
-    cx.wait_for(handle, WAIT, settled("source-add")).await;
-    in_window(cx, handle, |window, _| {
-        assert_eq!(label(window, ("source-row", 0usize)), "Kuai 官方");
-        assert!(!shown(window, ("source-remove", 0usize)), "内置的不能移除");
-        assert!(!ready(window, "source-add"), "还没填地址");
-    });
 
-    // 读不到的写原因；关掉再打开，填着的还在
-    let nowhere = more.with_file_name("nowhere").display().to_string();
-    in_window(cx, handle, |window, cx| type_source(window, &nowhere, cx));
-    cx.wait_for(handle, WAIT, |window, _| ready(window, "source-add"))
-        .await;
-    in_window(cx, handle, |window, cx| window.click("source-add", cx));
-    cx.wait_for(handle, WAIT, |window, _| {
-        label(window, "source-tip").starts_with("找不到目录")
+    // 「来源」页：内置的不能移除，公开目录能关
+    until(cx, handle, "三个内置的", |window, _| {
+        label(window, ("source-row", 0usize)) == "Kuai 官方"
+            && label(window, ("source-row", 2usize)) == "skills.sh"
+            && ready(window, ("source-on", 2usize))
     })
     .await;
-    in_window(cx, handle, |window, cx| window.click("sources-close", cx));
-    cx.wait_for(handle, WAIT, |window, _| !shown(window, "source-add"))
-        .await;
-    in_window(cx, handle, |window, cx| window.click("store-sources", cx));
-    cx.wait_for(handle, WAIT, settled("source-add")).await;
-    in_window(cx, handle, |window, _| {
-        assert!(ready(window, "source-add"));
-        assert!(label(window, "source-tip").contains("不审查"));
+    in_window(cx, handle, |window, cx| {
+        for at in [0usize, 1, 2] {
+            assert!(!shown(window, ("source-more", at)), "{}", dump(window));
+        }
+        window.click(("source-on", 2usize), cx);
     });
+    until(cx, handle, "关了", |window, _| {
+        let one = window.try_find(("source-on", 2usize));
+        one.is_some_and(|one| one.checked() == Some(false))
+    })
+    .await;
+
+    // 读不到的写原因，框留着
+    in_window(cx, handle, |window, cx| window.click("source-add", cx));
+    until(cx, handle, "添加的框", settled("source-url")).await;
+    in_window(cx, handle, |window, _| {
+        assert!(!ready(window, "source-add-go"), "还没填地址");
+    });
+    let nowhere = more.with_file_name("nowhere").display().to_string();
+    in_window(cx, handle, |window, cx| type_source(window, &nowhere, cx));
+    until(cx, handle, "能添加", |window, _| {
+        ready(window, "source-add-go")
+    })
+    .await;
+    in_window(cx, handle, |window, cx| window.click("source-add-go", cx));
+    until(cx, handle, "没读到", |window, _| {
+        !label(window, "source-bad").is_empty() && ready(window, "source-add-go")
+    })
+    .await;
 
     // 添加；再加一次说重复
     let url = more.display().to_string();
@@ -335,44 +346,46 @@ async fn 插件源_添加_按来源筛选_读不到的点过去看_移除前先�
         type_source(window, &url, cx);
         window.press("enter", cx);
     });
-    cx.wait_for(handle, WAIT, |window, _| {
-        label(window, ("source-note", 1usize)).starts_with("2 个插件")
-            && !ready(window, "source-add")
+    until(cx, handle, "多了一行", |window, cx| {
+        closed(window, cx)
+            && shown(window, ("source-row", 3usize))
+            && label(window, ("source-line", 1usize)).starts_with("2 个插件")
     })
     .await;
+    in_window(cx, handle, |window, cx| window.click("source-add", cx));
+    until(cx, handle, "添加的框", settled("source-url")).await;
     in_window(cx, handle, |window, cx| {
         type_source(window, &url, cx);
         window.press("enter", cx);
     });
-    cx.wait_for(handle, WAIT, |window, _| {
-        label(window, "source-tip") == "已添加过该插件源"
+    until(cx, handle, "加过了", |window, _| {
+        !label(window, "source-bad").is_empty()
     })
     .await;
-    in_window(cx, handle, |window, cx| window.click("sources-close", cx));
-    cx.wait_for(handle, WAIT, |window, _| !shown(window, "source-add"))
-        .await;
+    in_window(cx, handle, |window, cx| {
+        type_source(window, "", cx);
+        window.press("backspace", cx);
+        window.press("escape", cx);
+    });
+    until(cx, handle, "框关了", |window, _| {
+        window.find_all("source-url").is_empty()
+    })
+    .await;
 
-    // 各写各的来源，同名的都在；只看一个源里的
+    // 插件库里各写各的来源，同名的都在；点标签只看一个来源里的
+    open_store(&ws, handle, cx).await;
     let from = |window: &gpui_kit::Window, at: usize| label(window, ("store-from", at));
+    until(cx, handle, "三个", |window, _| {
+        label(window, ("store-row", 2usize)) == "beta"
+    })
+    .await;
     let second = in_window(cx, handle, |window, _| {
-        let names: Vec<String> = (0..4usize)
-            .map(|at| label(window, ("store-row", at)))
-            .collect();
-        assert_eq!(names, ["alpha", "alpha", "beta", ""]);
         assert_eq!(from(window, 0), "");
         assert_eq!(from(window, 1), from(window, 2));
         from(window, 1)
     });
     assert!(second.ends_with("/more"), "{second}");
-    in_window(cx, handle, |window, cx| window.click("store-source", cx));
-    cx.wait_for(handle, WAIT, |window, _| {
-        shown(window, ("store-source-pick", 2usize))
-    })
-    .await;
-    in_window(cx, handle, |window, cx| {
-        assert_eq!(label(window, ("store-source-pick", 2usize)), second);
-        window.click(("store-source-pick", 2usize), cx);
-    });
+    tap(cx, handle, "store-source", &second).await;
     cx.wait_for(handle, WAIT, |window, _| {
         from(window, 0) == second && !shown(window, ("store-row", 2usize))
     })
@@ -399,15 +412,8 @@ async fn 插件源_添加_按来源筛选_读不到的点过去看_移除前先�
     })
     .await;
 
-    // 看全部来源时有一个读不到：提示条点过去是「插件源」
-    in_window(cx, handle, |window, cx| window.click("store-source", cx));
-    cx.wait_for(handle, WAIT, |window, _| {
-        shown(window, ("store-source-pick", 2usize))
-    })
-    .await;
-    in_window(cx, handle, |window, cx| {
-        window.click(("store-source-pick", 0usize), cx)
-    });
+    // 看全部来源时有一个读不到：提示条点过去是「来源」页，写着原因
+    tap(cx, handle, "store-source", "全部来源").await;
     let away = more.with_file_name("away");
     std::fs::rename(&more, &away).unwrap();
     in_window(cx, handle, |window, cx| window.click("store-refresh", cx));
@@ -416,47 +422,40 @@ async fn 插件源_添加_按来源筛选_读不到的点过去看_移除前先�
     })
     .await;
     in_window(cx, handle, |window, cx| window.click("store-look", cx));
-    cx.wait_for(handle, WAIT, settled("source-add")).await;
-    cx.wait_for(handle, WAIT, |window, _| {
-        ready(window, ("source-retry", 1usize))
+    let line = |window: &gpui_kit::Window| label(window, ("source-line", 1usize));
+    until(cx, handle, "写着没读成", |window, _| {
+        shown(window, ("source-error", 1usize)) && ready(window, "source-refresh")
     })
     .await;
-    in_window(cx, handle, |window, _| {
-        assert!(label(window, ("source-note", 1usize)).starts_with("更新失败"));
-        assert!(!shown(window, ("source-retry", 0usize)));
-    });
     std::fs::rename(&away, &more).unwrap();
-    in_window(cx, handle, |window, cx| {
-        window.click(("source-retry", 1usize), cx)
-    });
-    cx.wait_for(handle, WAIT, |window, _| {
-        label(window, ("source-note", 1usize)).starts_with("2 个插件")
-            && !shown(window, "store-stale")
+    in_window(cx, handle, |window, cx| window.click("source-refresh", cx));
+    until(cx, handle, "又读到了", |window, _| {
+        !shown(window, ("source-error", 1usize)) && line(window).starts_with("2 个插件")
     })
     .await;
 
-    // 有从它装的：移除前先问，问完还是这个对话框
+    // 移除：先问；装着的留着
     in_window(cx, handle, |window, cx| {
-        window.click(("source-remove", 1usize), cx)
+        window.click(("source-more", 1usize), cx)
     });
-    cx.wait_for(handle, WAIT, settled("ok")).await;
+    until(cx, handle, "菜单", settled("source-remove")).await;
+    in_window(cx, handle, |window, cx| window.click("source-remove", cx));
+    until(cx, handle, "先问", settled("ok")).await;
     in_window(cx, handle, |window, cx| {
-        assert!(shown(window, ("source-row", 1usize)), "还没点「移除」");
+        assert!(shown(window, ("source-row", 3usize)), "还没点「移除」");
         window.click("ok", cx)
     });
-    cx.wait_for(handle, WAIT, |window, _| {
-        !shown(window, ("source-row", 1usize)) && ready(window, "sources-close")
+    until(cx, handle, "没有这一行了", |window, cx| {
+        closed(window, cx) && !shown(window, ("source-row", 3usize))
     })
     .await;
-    cx.wait_for(handle, WAIT, closed).await;
-    in_window(cx, handle, |window, cx| window.click("sources-close", cx));
-    cx.wait_for(handle, WAIT, |window, _| {
-        !shown(window, "source-add")
-            && !shown(window, "store-source")
+    open_store(&ws, handle, cx).await;
+    until(cx, handle, "只剩官方的", |window, _| {
+        shown(window, ("store-row", 0usize))
+            && !shown(window, ("store-source", 0usize))
             && !shown(window, ("store-row", 1usize))
     })
     .await;
-    // 装着的留着
     assert!(ui.kuai(&["plugin", "list"]).contains("beta"));
     ui.finish(cx);
 }

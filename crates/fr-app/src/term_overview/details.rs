@@ -458,7 +458,7 @@ impl TermOverview {
         if about.servers.is_empty() {
             return None;
         }
-        let warning = cx.theme().warning;
+        let (warning, muted) = (cx.theme().warning, cx.theme().muted_foreground);
         let late = about.late.then(|| self.late_strip(row, cx));
         let rows = about.servers.iter().enumerate().map(|(at, server)| {
             let name = server.name.clone();
@@ -466,7 +466,15 @@ impl TermOverview {
                 .test_support()
                 .aria_label(server.name.clone())
                 .child(fr_ui::logo::tile(&server.mark, 18., cx).mx(px(-1.5)))
-                .child(ui::clipped(("details-mcp-name", at), server.name.clone()).flex_1())
+                .child(ui::clipped(("details-mcp-name", at), server.name.clone()).flex_shrink(1.))
+                // 从哪来，放不下时先截它
+                .child(
+                    ui::clipped(("details-mcp-from", at), server.from.clone())
+                        .flex_1()
+                        .flex_shrink(4.)
+                        .text_size(ui::text_px(12.))
+                        .text_color(muted),
+                )
                 .child(match server.warn {
                     false => Item::end(server.state.clone(), cx).into_any_element(),
                     // 没带上的原因可能很长：最多占一半多，点开看全文
@@ -565,8 +573,8 @@ impl TermOverview {
         );
     }
 
-    /// 「记忆」右边写的；没有这回事的是 None。项目开着 Kuai 的记忆的写它有几条；没开的，程序自己有的写它的几条，
-    /// 没有的写「未开启」。
+    /// 「记忆」右边写的；没有这回事的是 None。用着 Kuai 的记忆的写它有几条；没用的，程序自己有的写它的几条，没有的写
+    /// 「未开启」「未在此项目中使用」。
     fn memory_end(&self, id: &TermId, cx: &App) -> Option<String> {
         let own = self.about_of(id)?.memories.map(|count| count.to_string());
         let conn = self.board.read(cx).conn(&id.machine)?;
@@ -583,29 +591,35 @@ impl TermOverview {
     }
 
     fn open_memory(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        use crate::memory_page::{Host, from_session, turn_on};
+        use crate::memory_page::{Host, from_session, put_to_use};
         let Some((id, conn)) = self.about_conn(cx) else {
             return;
         };
         let host = Host::new(self.app.clone(), &id.machine);
-        let place = (self.mind_of(&id).flatten()).map(|book| book.place.clone());
+        let book = self.mind_of(&id).flatten().cloned();
         let own = self.about_of(&id).and_then(|about| about.memories);
-        let place = match place {
-            Some(place) if place.on => {
+        let book = match book {
+            Some(book) if book.place.on => {
                 let row = self.board.read(cx).row(&id);
                 let title = row.map_or(String::new(), |row| row.label.to_string());
-                let dir = place.dir.clone();
-                return from_session(host, (id.term, title), &place, dir, window, cx);
+                let dir = book.place.dir.clone();
+                return from_session(host, (id.term, title), &book.place, dir, window, cx);
             }
-            Some(place) if own.is_none_or(|count| count == 0) => {
-                return turn_on(host, place, true, window, cx);
+            Some(book) if own.is_none_or(|count| count == 0) => {
+                return put_to_use(host, &book, window, cx);
             }
-            place => place,
+            book => book,
         };
         // 程序自己的记忆：照旧能看，能改用 Kuai 的
         let changed = Self::when_changed(cx);
-        let on = place.map(|place| -> crate::session_notes::TurnOn {
-            Rc::new(move |window, cx| turn_on(host.clone(), place.clone(), true, window, cx))
+        let on = book.map(|book| {
+            let label = match book.main {
+                true => tr("使用"),
+                false => tr("开启…"),
+            };
+            let on: crate::session_notes::TurnOn =
+                Rc::new(move |window, cx| put_to_use(host.clone(), &book, window, cx));
+            (label, on)
         });
         crate::session_notes::memory_dialog(conn, id.term, changed, on, window, cx);
     }

@@ -1,23 +1,23 @@
-//! 「插件」页的插件库和一个插件的介绍（原型 plugin-store.html、plugin-sources.html、file-viewers.html）。一行
-//! 一行、按钮、介绍写什么由 [`fr_front::store`] 算，有哪些由主机去各个插件源取。插件库排成卡片或列表，随时切换。
+//! 「插件」页的插件库和一个插件的介绍（原型 plugin-store.html、file-viewers.html）。一行一行、按钮、介绍写什么
+//! 由 [`fr_front::store`] 算，有哪些由主机去各个来源取（在「来源」页添加）。插件库排成卡片或列表，随时切换。
 
 use std::rc::Rc;
 
 use anyhow::Result;
-use fr_core::i18n::tr;
+use fr_core::i18n::{tr, trc};
 use fr_core::library::{Intro, ListAsk, Listing, ShowAsk};
 use fr_core::plugins::Plugins;
 use fr_core::tf;
 use fr_front::store::{
-    IntroView, SourceRow, StoreAct, StoreHere, StoreLayout, StoreRow, StoreTag, StoreView,
-    intro_view, layouts, source_rows, store_view,
+    IntroView, StoreAct, StoreHere, StoreLayout, StoreRow, StoreTag, StoreView, intro_view,
+    layouts, store_view,
 };
+use fr_ui::strip::Card;
 use fr_ui::ui::{self, Faces as _};
 use fr_ui::{lay, prefs};
 use gpui_kit::assets::IconName;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::input::InputState;
-use gpui_kit::component::menu::{DropdownMenu as _, PopupMenuItem};
 use gpui_kit::component::text::TextView;
 use gpui_kit::component::{ActiveTheme as _, Disableable as _, Icon, Sizable as _, h_flex, v_flex};
 use gpui_kit::prelude::*;
@@ -34,7 +34,7 @@ const NARROW: f32 = 760.;
 const CARD: f32 = 272.;
 
 /// 只要主机手上的，不等它去读。
-pub(super) const KEPT: ListAsk = ListAsk {
+const KEPT: ListAsk = ListAsk {
     query: String::new(),
     refresh: false,
     kept: true,
@@ -120,7 +120,7 @@ pub(super) fn tags(
 
 impl PluginsPage {
     /// 读目录；`refresh` 是让主机再去取一遍。连不上主机的也写成没读成。头一次先画主机手上的，再照常读：
-    /// 有的插件源很慢。
+    /// 有的来源很慢。
     pub(super) fn load_store(&mut self, refresh: bool, cx: &mut Context<Self>) {
         let Some(conn) = self.live(cx) else {
             return;
@@ -161,10 +161,17 @@ impl PluginsPage {
         cx.notify();
     }
 
-    /// 插件源加了、移除了，`listing` 是那以后主机手上的。
-    pub(super) fn moved(&mut self, listing: Result<Listing>, cx: &mut Context<Self>) {
+    /// 在「来源」页加了、移除了、重新读了：主机手上的换了。
+    pub(crate) fn sources_moved(&mut self, cx: &mut Context<Self>) {
         self.again |= self.reading;
-        self.take(listing, cx);
+        let Some(conn) = self.live(cx).filter(|_| self.listing.is_some()) else {
+            return;
+        };
+        cx.spawn(async move |this, cx| {
+            let got = conn.plugin_store(&KEPT).await;
+            this.update(cx, |this, cx| this.take(got, cx)).ok();
+        })
+        .detach();
     }
 
     fn take(&mut self, got: Result<Listing>, cx: &mut Context<Self>) {
@@ -181,15 +188,7 @@ impl PluginsPage {
         cx.notify();
     }
 
-    /// 插件源各是什么样；还没读到过是空的。
-    pub(super) fn origins(&self, cx: &App) -> Vec<SourceRow> {
-        let (host, none) = (self.host.read(cx), Plugins::default());
-        let plugins = host.plugins().unwrap_or(&none);
-        let rows = |all| source_rows(all, plugins, &self.here(cx));
-        self.listing.as_ref().map_or_else(Vec::new, rows)
-    }
-
-    /// 读插件源 `source` 里插件 `name` 的说明；装着的版本变了再读一次。
+    /// 读来源 `source` 里插件 `name` 的说明；装着的版本变了再读一次。
     pub(super) fn load_intro(&mut self, name: &str, source: &str, cx: &mut Context<Self>) {
         let Some(conn) = self.live(cx) else {
             return;
@@ -289,18 +288,22 @@ impl PluginsPage {
         self.drawn(cx).map(|view| view.fetched).unwrap_or_default()
     }
 
-    /// 插件库的页头右边：刷新，插件源。
+    /// 插件库的页头右边：刷新，到「来源」页。
     pub(super) fn store_tools(&self, window: &Window, cx: &mut Context<Self>) -> Div {
         let live = self.live(cx).is_some();
         let narrow = window.viewport_size().width.as_f32() <= NARROW;
-        let sources = match narrow {
-            true => Button::new("store-sources")
-                .ghost()
-                .small()
-                .icon(ui::icon(IconName::FolderGit2).text_color(cx.theme().muted_foreground))
-                .tooltip(tr("插件源…")),
-            false => lay::aside("store-sources", tr("插件源…")),
-        };
+        let sources = crate::source_page::has(self.live(cx).as_deref()).then(|| {
+            let text = trc("列表", "来源");
+            let button = match narrow {
+                true => Button::new("store-sources")
+                    .ghost()
+                    .small()
+                    .icon(ui::icon(IconName::Library).text_color(cx.theme().muted_foreground))
+                    .tooltip(text),
+                false => lay::aside("store-sources", text),
+            };
+            button.on_click(|_, _, cx| crate::source_page::open(cx))
+        });
         h_flex()
             .gap(px(6.))
             .child(
@@ -308,14 +311,10 @@ impl PluginsPage {
                     .disabled(!live || self.reading)
                     .on_click(cx.listener(|this, _, _, cx| this.load_store(true, cx))),
             )
-            .child(
-                sources
-                    .disabled(!live)
-                    .on_click(cx.listener(|this, _, window, cx| this.sources_dialog(window, cx))),
-            )
+            .children(sources)
     }
 
-    /// 右边那一格：能点的是按钮，不能点的只写字。`source` 是哪个插件源里的，`big` 是介绍里的。
+    /// 右边那一格：能点的是按钮，不能点的只写字。`source` 是哪个来源里的，`big` 是介绍里的。
     fn act_cell(
         &self,
         at: usize,
@@ -458,7 +457,7 @@ impl PluginsPage {
                     .small()
                     .label(view.stale_act.label.clone())
                     .disabled(!live)
-                    .on_click(cx.listener(|this, _, window, cx| this.sources_dialog(window, cx))),
+                    .on_click(|_, _, cx| crate::source_page::open(cx)),
                 false => retry(cx),
             };
             div()
@@ -473,10 +472,10 @@ impl PluginsPage {
             .flex_none()
             .ml_auto()
             .gap(px(8.))
-            .children(self.source_pick(&view, cx))
             .child(self.layout_switch(layout, cx));
         let top = vec![find_field(&find, cx), looks.into_any_element()];
         let picking = view.bar.is_some();
+        let sources = self.source_strip(&view, cx);
         let rows = view.rows.iter().enumerate();
         let list = match layout {
             _ if view.rows.is_empty() => {
@@ -510,6 +509,7 @@ impl PluginsPage {
             .child(self.gauge(cx))
             .children(view.note.map(|note| self.render_note(&note, cx)))
             .children(stale)
+            .children(sources)
             .child(tags.ml(px(-11.)).mb(px(10.)))
             .child(list);
         let bar = view.bar.map(|bar| self.render_bar(&bar, cx));
@@ -540,45 +540,20 @@ impl PluginsPage {
         h_flex().flex_none().gap(px(2.)).children(options)
     }
 
-    /// 只看一个插件源里的；只有一个源时没有。
-    fn source_pick(&self, view: &StoreView, cx: &mut Context<Self>) -> Option<AnyElement> {
-        let picked = view.sources.iter().find(|one| one.id == view.source)?;
-        let this = cx.entity().downgrade();
-        let (all, source) = (view.sources.clone(), view.source.clone());
-        let pick = ui::field_button(Button::new("store-source"), cx)
-            .small()
-            .child(ui::clipped("store-source-name", picked.label.clone()).max_w(px(210.)))
-            .dropdown_caret(true)
-            .dropdown_menu_with_anchor(Anchor::TopRight, move |menu, _, _| {
-                all.iter().enumerate().fold(menu, |menu, (at, one)| {
-                    let (this, id, label) = (this.clone(), one.id.clone(), one.label.clone());
-                    let count = (!id.is_empty()).then(|| one.count.to_string());
-                    let item = PopupMenuItem::element(move |_, cx| {
-                        h_flex()
-                            .id(("store-source-pick", at))
-                            .test_support()
-                            .aria_label(label.clone())
-                            .w_full()
-                            .min_w(px(170.))
-                            .max_w(px(420.))
-                            .gap(px(16.))
-                            .child(ui::clipped(("store-source-label", at), label.clone()).flex_1())
-                            .children(count.clone().map(|count| {
-                                (div().flex_none().text_xs())
-                                    .text_color(cx.theme().muted_foreground)
-                                    .child(count)
-                            }))
-                    });
-                    menu.item(item.checked(one.id == source).on_click(move |_, _, cx| {
-                        this.update(cx, |this, cx| {
-                            this.from = id.clone();
-                            cx.notify();
-                        })
-                        .ok();
-                    }))
-                })
-            });
-        Some(pick.into_any_element())
+    /// 上面一排来源，选一个只看它里面的；只有一个来源时没有。
+    fn source_strip(&self, view: &StoreView, cx: &mut Context<Self>) -> Option<Div> {
+        if view.sources.is_empty() {
+            return None;
+        }
+        let cards = view.sources.iter().map(|one| Card {
+            key: one.id.clone(),
+            name: one.label.clone().into(),
+            count: one.count.to_string().into(),
+            ..Card::default()
+        });
+        let cards = cards.collect();
+        (self.origins).update(cx, |origins, _| origins.give(cards, &view.source));
+        Some(div().mb(px(10.)).child(self.origins.clone()))
     }
 
     /// 一张卡片、一行点了打开介绍，按空格勾选。
@@ -736,7 +711,7 @@ impl PluginsPage {
         self.reach(line, &stop, open, cx).into_any_element()
     }
 
-    /// 插件源 `source` 里一个插件的介绍；`store` 是从插件库来的（返回到那里）。
+    /// 来源 `source` 里一个插件的介绍；`store` 是从插件库来的（返回到那里）。
     pub(super) fn render_intro(
         &mut self,
         name: &str,
@@ -918,7 +893,7 @@ impl PluginsPage {
     }
 }
 
-/// 第三方插件源的名字，悬停看它的地址；官方的没有。和名称排在一行，放不下时先截它。
+/// 第三方来源的名字，悬停看它的地址；官方的没有。和名称排在一行，放不下时先截它。
 fn from_chip(at: usize, from: &str, url: &str, cx: &App) -> Option<AnyElement> {
     let url = SharedString::from(url.to_string());
     (!from.is_empty()).then(|| {
@@ -967,16 +942,6 @@ fn name_line(at: usize, name: &str, version: &str, size: f32, cx: &App) -> Div {
                 .text_color(cx.theme().muted_foreground)
                 .child(version.to_string()),
         )
-}
-
-pub(super) fn message(text: String, muted: Hsla) -> Stateful<Div> {
-    div()
-        .id("store-message")
-        .px(px(14.))
-        .py(px(12.))
-        .text_color(muted)
-        .whitespace_normal()
-        .child(text)
 }
 
 fn wait(text: impl Into<SharedString>, muted: Hsla) -> Div {

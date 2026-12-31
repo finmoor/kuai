@@ -17,7 +17,6 @@ use serde::{Deserialize, Serialize};
 use crate::board::SpaceView;
 use crate::chat::{FileView, file_diff};
 use crate::mcp::{self, McpAsk};
-use crate::message::{self, WriterProgram};
 use crate::pick::{self, AiNow, AiSeat, PickItem};
 use crate::skills::hunks;
 use crate::sync::Clock;
@@ -354,27 +353,9 @@ pub struct MemSetup {
     pub follow: String,
     /// 正沿用着
     pub follows: bool,
-    /// 做得了的几家；沿用着时哪家都没选着
-    pub programs: Vec<MemWriter>,
     /// 选模型的部件（[`crate::pick`]）列的、选着的：沿用着时照沿用的那个写
     pub seats: Vec<AiSeat>,
     pub now: AiNow,
-}
-
-/// 选程序的一行。
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
-#[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
-pub struct MemWriter {
-    pub id: String,
-    pub name: String,
-    pub logo: String,
-    pub color: String,
-    pub installed: bool,
-    /// 有哪些模型照它问（`chat.caps`）
-    pub command: String,
-    pub on: bool,
-    /// 选着的模型；空的是默认
-    pub model: String,
 }
 
 fn every_text(hours: u32) -> String {
@@ -419,22 +400,6 @@ pub fn setup(setup: &Setup, setting: Option<&Setting>) -> MemSetup {
             usual.map_or(String::new(), |usual| pick::choice_text(setting, usual)),
         ]),
     };
-    let programs = setting.map(|setting| {
-        message::programs(&Setting {
-            using: setup.model.clone(),
-            ..setting.clone()
-        })
-    });
-    let writer = |one: WriterProgram| MemWriter {
-        id: one.id,
-        name: one.name,
-        logo: one.logo,
-        color: one.color,
-        installed: one.installed,
-        command: one.command,
-        on: one.on,
-        model: one.model,
-    };
     MemSetup {
         auto: setup.auto,
         every: every_text(setup.every),
@@ -447,9 +412,6 @@ pub fn setup(setup: &Setup, setting: Option<&Setting>) -> MemSetup {
         },
         follow,
         follows: setup.model.is_none(),
-        programs: (programs.unwrap_or_default().into_iter())
-            .map(writer)
-            .collect(),
         seats: setting.map_or(Vec::new(), |setting| pick::oneshot_seats(setting, |_| None)),
         now: setting.map_or(AiNow::default(), |setting| {
             pick::oneshot_now(setting, setup.model.as_ref().or(usual))
@@ -1292,7 +1254,7 @@ mod tests {
         let view = setup(&now, Some(&setting));
         assert_eq!((&*view.every, &*view.floor), ("每天", "30%"));
         assert_eq!(view.model, "沿用一次性问答 · Claude Code · haiku");
-        assert!(view.follows && !view.programs[0].on);
+        assert!(view.follows && view.seats.len() == 1);
         let labels = |list: &[MemPick]| {
             let labels: Vec<_> = list.iter().map(|one| one.label.clone()).collect();
             labels.join(" ")
@@ -1315,7 +1277,7 @@ mod tests {
         assert_eq!((&*view.model, &*view.every), ("Codex · 高", "每 12 小时"));
         assert_eq!((&*view.now.seat, &*view.now.effort), ("@codex", "high"));
         assert_eq!(next.model.clone().unwrap_or_default().preset, "");
-        assert!(!view.follows && view.programs[0].on && view.everys.len() == 5);
+        assert!(!view.follows && view.everys.len() == 5);
         let back = MemSet {
             program: Some(String::new()),
             ..MemSet::default()

@@ -218,7 +218,7 @@ pub fn refresh(id: &'static str, busy: bool, cx: &App) -> Button {
 }
 
 /// 详情里的「⋯」。
-pub fn more(id: &'static str) -> Button {
+pub fn more(id: impl Into<ElementId>) -> Button {
     Button::new(id)
         .ghost()
         .small()

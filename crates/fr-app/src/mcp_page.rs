@@ -1,5 +1,5 @@
 //! 「管理此主机 → MCP」（同网页 `ManageMcp.tsx`）：由 Kuai 启动的会话用的 MCP 服务。清单、单个服务在这里，添加页在
-//! `add`，添加和编辑、导入、确认的对话框在 `dialogs`，登录的在 `login`。
+//! `add`，添加和编辑、接管、确认的对话框在 `dialogs`，登录的在 `login`。
 //!
 //! 写什么字、点了是什么都由 [`fr_front::mcp`] 定，这里只画、只调接口：改动都回改完以后的整份 [`Board`]，整个换掉。
 
@@ -9,7 +9,7 @@ use std::sync::Weak;
 use fr_channel::Connection;
 use fr_core::i18n::{tr, trc};
 use fr_core::ledger::Class;
-use fr_core::mcp::{Agree, Board, Check, Imported, Range, Switch as Turn, method};
+use fr_core::mcp::{Adopt, Adopted, Agree, Board, Check, Mend, Range, Switch as Turn, method};
 use fr_front::mcp::{
     self, McpAct, McpAsk, McpLook, McpOne, McpOwn, McpRange, McpRow, McpSeat, McpSide, McpState,
     McpTone, McpVar,
@@ -210,7 +210,7 @@ impl McpPage {
         let order = self.order.clone();
         async move {
             let conn = conn.ok_or_else(|| tr("主机未连接").to_string())?;
-            let slow = matches!(method, method::CHECK | method::LOGOUT | method::MARKET);
+            let slow = matches!(method, method::CHECK | method::LOGOUT);
             let _one = match slow {
                 true => None,
                 false => Some(order.lock().await),
@@ -335,7 +335,7 @@ impl McpPage {
                 self.turn(id, &seat.id, seat.look == McpLook::Off, window, cx)
             }
             McpLook::Agree => self.agree(id, seat, window, cx),
-            McpLook::Own => self.take_over(id, seat, window, cx),
+            McpLook::Own => self.take_over(id, &seat.id, window, cx),
             McpLook::Absent | McpLook::Unsupported => {}
         }
     }
@@ -399,48 +399,96 @@ impl McpPage {
     }
 
     /// 程序自己配着同名的：移到 Kuai，之后照开关来。
-    fn take_over(&mut self, id: &str, seat: &McpSeat, window: &mut Window, cx: &mut Context<Self>) {
+    fn take_over(&mut self, id: &str, program: &str, window: &mut Window, cx: &mut Context<Self>) {
         let Some(board) = &self.board else {
             return;
         };
-        let Some(ask) = mcp::takeover(board, id, &seat.id) else {
+        let Some(ask) = mcp::takeover(board, id, program) else {
             return;
         };
-        let items = json!(mcp::takeover_items(board, id, &seat.id));
-        let (id, program) = (id.to_string(), seat.id.clone());
+        let items = mcp::takeover_items(board, id, program);
+        let (id, program) = (id.to_string(), program.to_string());
         self.ask(ask, false, window, cx, move |this, window, cx| {
-            let ask = this.call::<Imported>(method::IMPORT, items.clone(), cx);
             let (id, program) = (id.clone(), program.clone());
-            cx.spawn_in(window, async move |this, cx| {
-                let got = ask.await;
-                this.update_in(cx, |this, window, cx| {
-                    let got = match got {
-                        Ok(got) => got,
-                        Err(why) => {
-                            this.took(Err(why), window, cx);
-                            return;
-                        }
-                    };
-                    let bad: Vec<String> = (mcp::took(&got, true).into_iter())
-                        .filter(|one| one.bad)
-                        .flat_map(|one| [one.text, one.backup])
-                        .filter(|line| !line.is_empty())
-                        .collect();
-                    this.took(Ok(got.board), window, cx);
-                    if !bad.is_empty() {
-                        let note = fr_ui::failure::from_text(&bad.join("\n"));
-                        return window.push_notification(note, cx);
-                    }
-                    let seat = this.seat(&id, &program);
-                    let shut = |seat: &McpSeat| matches!(seat.look, McpLook::Agree | McpLook::Off);
-                    if let Some(seat) = seat.filter(shut) {
-                        this.flip(&id, &seat, window, cx);
-                    }
-                })
-                .ok();
-            })
-            .detach();
+            let then = move |this: &mut Self, window: &mut Window, cx: &mut Context<Self>| {
+                let seat = this.seat(&id, &program);
+                let shut = |seat: &McpSeat| matches!(seat.look, McpLook::Agree | McpLook::Off);
+                if let Some(seat) = seat.filter(shut) {
+                    this.flip(&id, &seat, window, cx);
+                }
+            };
+            this.settle(method::ADOPT, &items, window, cx, then);
         });
+    }
+
+    /// 从各程序自己的配置里去掉一行。
+    fn drop_own(&mut self, key: &str, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(board) = &self.board else {
+            return;
+        };
+        let Some(ask) = mcp::dropping(board, key) else {
+            return;
+        };
+        let items = mcp::drop_items(board, key);
+        self.ask(ask, true, window, cx, move |this, window, cx| {
+            this.settle(method::DROP, &items, window, cx, |_, _, _| {});
+        });
+    }
+
+    /// 由 Kuai 接管一行：已有同名的是并过去。
+    fn adopt_own(&mut self, own: &McpOwn, window: &mut Window, cx: &mut Context<Self>) {
+        match own.twin.is_empty() {
+            true => self.adopt_dialog(&own.key, window, cx),
+            false => self.take_over(&own.twin, &own.program, window, cx),
+        }
+    }
+
+    /// 动各程序自己的配置（`mcp.adopt`、`mcp.drop`）：没做成的写原因，都成了做 `then`。
+    fn settle(
+        &mut self,
+        method: &'static str,
+        items: &Adopt,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+        then: impl FnOnce(&mut Self, &mut Window, &mut Context<Self>) + 'static,
+    ) {
+        let ask = self.call::<Adopted>(method, json!(items), cx);
+        cx.spawn_in(window, async move |this, cx| {
+            let got = ask.await;
+            this.update_in(cx, |this, window, cx| {
+                let got = match got {
+                    Ok(got) => got,
+                    Err(why) => {
+                        this.took(Err(why), window, cx);
+                        return;
+                    }
+                };
+                let bad: Vec<String> = (mcp::took(&got).into_iter())
+                    .filter(|one| one.bad)
+                    .flat_map(|one| [one.text, one.backup])
+                    .filter(|line| !line.is_empty())
+                    .collect();
+                this.took(Ok(got.board), window, cx);
+                match bad.is_empty() {
+                    true => then(this, window, cx),
+                    false => {
+                        let note = fr_ui::failure::from_text(&bad.join("\n"));
+                        window.push_notification(note, cx)
+                    }
+                }
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    /// 移走以后又写回去了：再移一次，或者改成留在原处。
+    fn mend(&mut self, id: &str, stay: bool, window: &mut Window, cx: &mut Context<Self>) {
+        let ask = json!(Mend {
+            id: id.to_string(),
+            stay,
+        });
+        self.change(method::MEND, ask, window, cx, |_, _, _, _| {});
     }
 
     fn seat(&self, id: &str, program: &str) -> Option<McpSeat> {
@@ -596,7 +644,19 @@ impl McpPage {
         let id = row.id.clone();
         let from = (!row.plugin.is_empty()).then(|| tr("插件").to_string());
         let range = Some(row.range.clone()).filter(|range| !range.is_empty());
-        let chips = from.into_iter().chain(range).map(|text| chip(text, look));
+        let stay = (!row.stay.is_empty()).then(|| tr("留在原处").to_string());
+        let chips = from.into_iter().chain(stay).chain(range);
+        let chips = chips.map(|text| chip(text, look));
+        let back = (!row.back.is_empty()).then(|| {
+            let (text, tip) = (tr("原配置中再次出现"), SharedString::from(row.back.clone()));
+            lay::cell(look)
+                .id(("mcp-back-at", at))
+                .test_support()
+                .aria_label(text)
+                .text_color(look.warning)
+                .child(text)
+                .tooltip(move |window, cx| ui::tip(tip.clone(), window, cx))
+        });
         let act = self.act_button(at, row, off, cx);
         let seats = (!row.asked).then(|| self.seats(at, row, off, cx));
         prefs::list_row(("mcp-row", at), cx)
@@ -613,6 +673,7 @@ impl McpPage {
                 row.plugin.is_empty(),
                 look,
             ))
+            .children(back)
             .child(state_cell(at, &row.state, look))
             .children(act)
             .children(seats)
@@ -662,8 +723,9 @@ impl McpPage {
         parts.push(prefs::section(None, prefs::list(rows, cx), cx).into_any_element());
         if let Some(page) = page {
             if !page.own.is_empty() {
-                parts.push(self.render_own(&page.own, page.importable, off, cx));
+                parts.push(self.render_own(&page.own, page.adoptable, off, cx));
             }
+            parts.push(prefs::lead(page.tail, cx).into_any_element());
             if !page.writes.is_empty() {
                 let rows: Vec<AnyElement> = (page.writes.into_iter().enumerate())
                     .map(|(at, one)| {
@@ -684,25 +746,37 @@ impl McpPage {
         prefs::page("host-mcp", head, prefs::WIDE, None, parts)
     }
 
-    /// 各程序自己配的：只看，能导入。
+    /// 各程序自己配的：接管，去掉。
     fn render_own(
         &self,
         own: &[McpOwn],
-        importable: u32,
+        adoptable: u32,
         off: bool,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let look = Look::of(cx);
-        let import = (importable > 0).then(|| {
-            prefs::button("mcp-import", tr("导入…"))
+        let all = (adoptable > 1).then(|| {
+            prefs::button("mcp-adopt-all", tr("全部由 Kuai 管理…"))
+                .flex_none()
                 .disabled(off)
-                .on_click(cx.listener(|this, _, window, cx| this.import_dialog(window, cx)))
+                .on_click(cx.listener(|this, _, window, cx| this.adopt_dialog("", window, cx)))
         });
         let rows: Vec<AnyElement> = (own.iter().enumerate())
             .map(|(at, one)| {
                 let tag = Some(one.tag.clone()).filter(|tag| !tag.is_empty());
                 let chips = tag.into_iter().map(|text| chip(text, look));
                 let paths = SharedString::from(one.paths.clone());
+                let adopt =
+                    (!one.adopt.is_empty()).then(|| {
+                        let own = one.clone();
+                        prefs::button(("mcp-adopt", at), one.adopt.clone())
+                            .flex_none()
+                            .disabled(off)
+                            .on_click(cx.listener(move |this, _, window, cx| {
+                                this.adopt_own(&own, window, cx)
+                            }))
+                    });
+                let more = (!one.drop.is_empty()).then(|| self.own_menu(at, one, off, cx));
                 prefs::list_row(("mcp-own", at), cx)
                     .test_support()
                     .aria_label(one.name.clone())
@@ -725,6 +799,8 @@ impl McpPage {
                                 cell.tooltip(move |window, cx| ui::tip(paths.clone(), window, cx))
                             }),
                     )
+                    .children(adopt)
+                    .children(more)
                     .into_any_element()
             })
             .collect();
@@ -733,16 +809,34 @@ impl McpPage {
             .mb(px(18.))
             .child(
                 counted(tr("各程序自行配置"), own.len(), cx)
+                    .child(tr("照常生效，不受以上开关控制"))
                     .child(div().flex_1())
-                    .children(import),
+                    .children(all),
             )
             .child(prefs::list(rows, cx))
-            .child(
-                prefs::lead(tr("照常生效，不受以上开关控制"), cx)
-                    .mt(px(8.))
-                    .mb_0(),
-            )
             .into_any_element()
+    }
+
+    fn own_menu(
+        &self,
+        at: usize,
+        one: &McpOwn,
+        off: bool,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement + use<> {
+        let (page, key) = (cx.entity().downgrade(), one.key.clone());
+        let text = SharedString::from(one.drop.clone());
+        lay::more(("mcp-own-more", at))
+            .disabled(off)
+            .dropdown_menu_with_anchor(Anchor::TopRight, move |menu, _, _| {
+                let (page, key) = (page.clone(), key.clone());
+                let drop = menu_item("mcp-own-drop", text.clone(), true);
+                menu.min_w(px(150.))
+                    .item(drop.on_click(move |_, window, cx| {
+                        page.update(cx, |page, cx| page.drop_own(&key, window, cx))
+                            .ok();
+                    }))
+            })
     }
 
     // ---------- 单个服务 ----------
@@ -772,7 +866,7 @@ impl McpPage {
                         })),
                 )
                 .child(match row.plugin.is_empty() {
-                    true => self.more(&id, off, cx),
+                    true => self.more(&id, row.stay.is_empty(), off, cx),
                     false => lay::aside("mcp-plugins", tr("管理插件"))
                         .on_click(cx.listener(|this, _, window, cx| {
                             hooks::plugin_place(&this.key, PluginPlace::Installed, window, cx)
@@ -812,6 +906,9 @@ impl McpPage {
                     .into_any_element(),
             );
         }
+        if !row.back.is_empty() {
+            parts.push(self.back_strip(row, off, cx));
+        }
         let title = trc("标题", "连接").into();
         let card = self.render_link(&one, off, cx);
         parts.push(prefs::section(Some(title), card, cx).into_any_element());
@@ -837,44 +934,54 @@ impl McpPage {
         prefs::page("host-mcp-one", head, prefs::NARROW, None, parts)
     }
 
-    /// 「⋯」：编辑、删除。
-    fn more(&self, id: &str, off: bool, cx: &mut Context<Self>) -> AnyElement {
+    /// 移走以后又写回去了：说清楚，给两个按钮。
+    fn back_strip(&self, row: &McpRow, off: bool, cx: &mut Context<Self>) -> AnyElement {
+        let look = Look::of(cx);
+        let button = |id: &'static str, text: &'static str, stay: bool| {
+            let own = row.id.clone();
+            prefs::button(id, text)
+                .flex_none()
+                .disabled(off)
+                .on_click(cx.listener(move |this, _, window, cx| this.mend(&own, stay, window, cx)))
+        };
+        let text = div()
+            .id("mcp-back-strip")
+            .test_support()
+            .aria_label(row.back.clone())
+            .flex_1()
+            .min_w_0()
+            .whitespace_normal()
+            .child(row.back.clone());
+        lay::strip(IconName::TriangleAlert, look.warning, cx)
+            .mb(px(16.))
+            .child(text)
+            .child(button("mcp-mend-again", tr("再次移除"), false))
+            .child(button("mcp-mend-stay", tr("改为留在原处"), true).primary())
+            .into_any_element()
+    }
+
+    /// 「⋯」：编辑、删除。留在原处的不能编辑。
+    fn more(&self, id: &str, edits: bool, off: bool, cx: &mut Context<Self>) -> AnyElement {
         let (page, id) = (cx.entity().downgrade(), id.to_string());
-        Button::new("mcp-more")
-            .ghost()
-            .small()
-            .size(px(30.))
-            .rounded(px(8.))
-            .icon(ui::icon(IconName::Ellipsis))
-            .tooltip(tr("更多"))
+        lay::more("mcp-more")
             .disabled(off)
             .dropdown_menu_with_anchor(Anchor::TopRight, move |menu, _, _| {
-                let item = |name: &'static str, text: &'static str, red: bool| {
-                    PopupMenuItem::element(move |_, cx| {
-                        div()
-                            .id(name)
-                            .test_support()
-                            .when(red, |item| item.text_color(cx.theme().danger))
-                            .child(text)
-                    })
-                };
                 let (edit, edited) = (page.clone(), id.clone());
                 let (remove, removed) = (page.clone(), id.clone());
+                let edit =
+                    menu_item("mcp-edit", tr("编辑…"), false).on_click(move |_, window, cx| {
+                        edit.update(cx, |page, cx| page.edit(&edited, window, cx))
+                            .ok();
+                    });
+                let remove =
+                    menu_item("mcp-remove", tr("删除…"), true).on_click(move |_, window, cx| {
+                        remove
+                            .update(cx, |page, cx| page.remove(&removed, window, cx))
+                            .ok();
+                    });
                 menu.min_w(px(130.))
-                    .item(
-                        item("mcp-edit", tr("编辑…"), false).on_click(move |_, window, cx| {
-                            edit.update(cx, |page, cx| page.edit(&edited, window, cx))
-                                .ok();
-                        }),
-                    )
-                    .separator()
-                    .item(
-                        item("mcp-remove", tr("删除…"), true).on_click(move |_, window, cx| {
-                            remove
-                                .update(cx, |page, cx| page.remove(&removed, window, cx))
-                                .ok();
-                        }),
-                    )
+                    .when(edits, |menu| menu.item(edit).separator())
+                    .item(remove)
             })
             .into_any_element()
     }
@@ -895,7 +1002,12 @@ impl McpPage {
                 prefs::line(title, note, at, cx).into_any_element()
             }
         }];
-        let mine = row.plugin.is_empty() && !row.asked;
+        if !row.stay.is_empty() {
+            let at = code_text("mcp-stay", &row.stay, look.muted).test_support();
+            let note = Some(tr("仅此主机，改动自动生效").into());
+            rows.push(prefs::line(tr("配置"), note, at, cx).into_any_element());
+        }
+        let mine = row.plugin.is_empty() && !row.asked && row.stay.is_empty();
         rows.extend(one.vars.iter().enumerate().map(|(at, var)| {
             let color = match var.missing {
                 true => look.warning,
@@ -1172,7 +1284,7 @@ impl McpPage {
             },
             id: one.key,
             name: one.name,
-            note: one.place,
+            note: one.dir,
         });
         RepoGive {
             items: items.collect(),
@@ -1213,7 +1325,7 @@ impl Render for McpPage {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let off = !self.live(cx);
         match self.at.clone() {
-            At::Add => self.render_add(off, window, cx),
+            At::Add => self.render_add(off, cx),
             At::List => self.render_list(off, cx),
             At::One(id) => {
                 let board = self.board.as_ref();
@@ -1246,8 +1358,24 @@ fn back(cx: &mut Context<McpPage>) -> Button {
         .on_click(cx.listener(|this, _, _, cx| this.home(cx)))
 }
 
+/// 菜单里的一项。
+pub(crate) fn menu_item(
+    id: &'static str,
+    text: impl Into<SharedString>,
+    red: bool,
+) -> PopupMenuItem {
+    let text = text.into();
+    PopupMenuItem::element(move |_, cx| {
+        div()
+            .id(id)
+            .test_support()
+            .when(red, |item| item.text_color(cx.theme().danger))
+            .child(text.clone())
+    })
+}
+
 /// 名称后面的小牌：「插件」「仅 mochi-web」。
-fn chip(text: impl Into<SharedString>, look: Look) -> Div {
+pub(crate) fn chip(text: impl Into<SharedString>, look: Look) -> Div {
     div()
         .flex_none()
         .max_w(px(180.))

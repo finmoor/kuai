@@ -6,7 +6,6 @@
 
 mod batch;
 mod shots;
-mod sources;
 mod store;
 
 use std::collections::HashMap;
@@ -22,6 +21,7 @@ use fr_front::store::{InstalledRow, installed_view};
 use fr_ui::app_state::AppState;
 use fr_ui::hooks::PluginPlace;
 use fr_ui::images::KeptImage;
+use fr_ui::strip::{Chosen, Strip};
 use fr_ui::sync::HostSync;
 use fr_ui::{lay, prefs, ui};
 use gpui_kit::assets::IconName;
@@ -56,7 +56,7 @@ impl EventEmitter<PluginsEvent> for PluginsPage {}
 enum Shown {
     Installed,
     Store,
-    /// 一个插件的介绍；`source` 是哪个插件源里的，空的先看装着的；`store` 是从插件库来的，返回到那里
+    /// 一个插件的介绍；`source` 是哪个来源里的，空的先看装着的；`store` 是从插件库来的，返回到那里
     Intro {
         name: String,
         source: String,
@@ -76,17 +76,17 @@ pub struct PluginsPage {
     listing: Option<Listing>,
     /// 正在读目录
     reading: bool,
-    /// 读的路上插件源加了、移除了：那一份里没有，读完再要一遍
+    /// 读的路上来源加了、移除了：那一份里没有，读完再要一遍
     again: bool,
     /// 搜索框，「已安装」和插件库同一个。搜索的字、选着的用途、滚到哪了，看完介绍回来还在
     find: Option<Entity<InputState>>,
     tag: String,
     /// 「已安装」选着的用途
     mine: String,
-    /// 选着的插件源（地址）；空的是「全部来源」
+    /// 选着的来源（地址）；空的是全部
     from: String,
-    /// 「插件源」对话框；打开过才有
-    sources: Option<Entity<sources::Sources>>,
+    /// 插件库上面那一排来源
+    origins: Entity<Strip>,
     scrolled: Point<Pixels>,
     /// 外面那一块的滚动（归「管理此主机」页）
     scroll: ScrollHandle,
@@ -105,7 +105,7 @@ pub struct PluginsPage {
     led: String,
     /// 整页：点了一行打开介绍，那一行没了，焦点放到它上面，接着按 Tab 从页首开始走
     inside: FocusHandle,
-    _watch: [Subscription; 3],
+    _watch: [Subscription; 4],
 }
 
 impl PluginsPage {
@@ -119,6 +119,7 @@ impl PluginsPage {
         host.update(cx, |host, cx| host.load(cx));
         let conn =
             (app.read(cx).live_conn(key)).map_or_else(Weak::new, |conn| Arc::downgrade(&conn));
+        let origins = cx.new(|cx| Strip::tabs("store-source", cx));
         let shots = Shots::all(cx);
         shots.update(cx, |shots, _| shots.retry(key));
         Self {
@@ -129,6 +130,10 @@ impl PluginsPage {
                 }),
                 cx.observe(&app, |this, _, cx| this.follow_conn(cx)),
                 cx.observe(&shots, |_, _, cx| cx.notify()),
+                cx.subscribe(&origins, |this, _, Chosen(from), cx| {
+                    this.from = from.clone();
+                    cx.notify();
+                }),
             ],
             app,
             key: key.to_string(),
@@ -142,7 +147,7 @@ impl PluginsPage {
             tag: String::new(),
             mine: String::new(),
             from: String::new(),
-            sources: None,
+            origins,
             scrolled: Point::default(),
             scroll,
             intros: HashMap::new(),
@@ -913,7 +918,7 @@ impl PluginsPage {
     }
 }
 
-/// 插件源 `source` 里的 `name` 那一处（[`batch::Stop`]）；「已安装」里的没有源。
+/// 来源 `source` 里的 `name` 那一处（[`batch::Stop`]）；「已安装」里的没有源。
 fn stop_key(name: &str, source: &str) -> String {
     format!("{source} {name}")
 }
@@ -932,7 +937,7 @@ fn doing_now(index: usize, doing: String, look: lay::Look) -> AnyElement {
         .into_any_element()
 }
 
-/// 一块小牌：状态、「常驻」、来自哪个插件源。`tone` 是 `ok`、`warn`、`bad`；空的不上色。
+/// 一块小牌：状态、「常驻」、来自哪个来源。`tone` 是 `ok`、`warn`、`bad`；空的不上色。
 fn chip(text: impl Into<SharedString>, tone: &str, cx: &App) -> Div {
     let look = lay::Look::of(cx);
     div()

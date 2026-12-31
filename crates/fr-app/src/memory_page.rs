@@ -1,5 +1,6 @@
-//! 「管理此主机 → 记忆」（同网页 `ManageMemory.tsx`）：各个项目的记忆、自动整理的设置。一个项目的各条在 [`pane`]，会话的
-//! 右侧栏点开的是同一个部件；开启、关闭、整理、结果、新建和编辑的对话框在 [`dialogs`]，选程序和模型的在 [`writer`]。
+//! 「管理此主机 → 记忆」（同网页 `ManageMemory.tsx`）：总开关和使用范围、各个项目的记忆、自动整理的设置。一个项目的各条在
+//! [`pane`]，会话的右侧栏点开的是同一个部件；开启、关闭、选项目、共用、整理、结果、新建和编辑的对话框在 [`dialogs`]，选程序
+//! 和模型的在 [`writer`]。
 //!
 //! 写什么字由 [`fr_front::memory`] 定，这里只画、只调接口。记忆变了、整理有进展，主机都推一次，照着重读。
 
@@ -10,21 +11,22 @@ use fr_channel::Connection;
 use fr_core::i18n::{tr, trc};
 use fr_core::ledger::Class;
 use fr_core::mcp::Agree;
-use fr_core::memory::{Shelf, method};
+use fr_core::memory::{Range, Shelf, method};
 use fr_core::oneshot::Setting;
 use fr_core::protocol::{ApiError, ErrorCode};
 use fr_front::mcp::McpAsk;
-use fr_front::memory::{self, MemPending, MemPick, MemProject, MemSet, MemSide};
+use fr_front::memory::{self, MemHome, MemPending, MemPick, MemProject, MemSet, MemSide};
 use fr_front::sync::Clock;
 use fr_ui::app_state::AppState;
 use fr_ui::lay::{self, Look};
+use fr_ui::repo_pick::{Dropped, Names};
 use fr_ui::settings::RepoEntry;
 use fr_ui::{prefs, ui};
 use futures::lock::Mutex;
 use gpui_kit::assets::IconName;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::input::{InputEvent, InputState};
-use gpui_kit::component::menu::{DropdownMenu as _, PopupMenuItem};
+use gpui_kit::component::menu::{DropdownMenu as _, PopupMenu, PopupMenuItem};
 use gpui_kit::component::switch::Switch;
 use gpui_kit::component::{
     ActiveTheme as _, Disableable as _, Sizable as _, WindowExt as _, h_flex, v_flex,
@@ -38,7 +40,7 @@ mod dialogs;
 mod pane;
 mod writer;
 
-pub(crate) use dialogs::{from_session, turn_on};
+pub(crate) use dialogs::{from_session, put_to_use};
 use pane::Pane;
 use writer::Writer;
 
@@ -66,7 +68,15 @@ impl Host {
         }
     }
 
-    fn live(&self, cx: &App) -> bool {
+    pub(crate) fn app(&self) -> &Entity<AppState> {
+        &self.app
+    }
+
+    pub(crate) fn key(&self) -> &str {
+        &self.key
+    }
+
+    pub(crate) fn live(&self, cx: &App) -> bool {
         self.app.read(cx).live_conn(&self.key).is_some()
     }
 
@@ -110,7 +120,7 @@ impl Host {
     }
 
     /// 这台主机上的目录 `dir`，在文件页中打开。
-    fn open_files(&self, dir: &str, cx: &mut App) {
+    pub(crate) fn open_files(&self, dir: &str, cx: &mut App) {
         let entry = RepoEntry {
             server: (self.key != fr_ui::machines::LOCAL).then(|| self.key.clone()),
             path: dir.to_string(),
@@ -123,11 +133,19 @@ impl Host {
 }
 
 /// 这台电脑现在几点。
-fn clock() -> Clock {
+pub(crate) fn clock() -> Clock {
     let now = fr_ui::clock::now();
     Clock {
         now: now.timestamp_millis().max(0) as u64,
         offset: now.offset().local_minus_utc() / 60,
+    }
+}
+
+/// 换掉现在这种使用范围的名单。
+fn relist(shelf: &mut Shelf, list: Vec<String>) {
+    match shelf.range {
+        Range::All => shelf.skip = list,
+        Range::Picked => shelf.picked = list,
     }
 }
 
@@ -142,6 +160,8 @@ pub struct MemoryPage {
     /// 有一次读排着，还没开始
     queued: bool,
     seen: Option<Turn>,
+    /// 使用范围的名单
+    names: Option<(Entity<Names>, Subscription)>,
     /// 筛选框，项目多了才有
     find: Option<(Entity<InputState>, Subscription)>,
     /// 选整理用的程序和模型
@@ -163,6 +183,7 @@ impl MemoryPage {
             order: Rc::default(),
             queued: false,
             seen: None,
+            names: None,
             find: None,
             writer: None,
             open: None,
@@ -177,7 +198,7 @@ impl MemoryPage {
         &self.host.key
     }
 
-    /// 左栏写的：开着几个、几个的索引满了（写在点上）。
+    /// 左栏写的：几个项目在用、几个的索引满了（写在点上）。
     pub fn side(&self) -> Option<MemSide> {
         self.shelf.as_ref().map(memory::side)
     }
@@ -283,19 +304,6 @@ impl MemoryPage {
         self.change(method::SETUP, params, window, cx);
     }
 
-    /// 开、关一个项目。
-    fn flip(&mut self, key: &str, window: &mut Window, cx: &mut Context<Self>) {
-        let shelf = self.shelf.iter().flat_map(|shelf| &shelf.projects);
-        let Some(place) = shelf.into_iter().find(|place| place.key == key).cloned() else {
-            return;
-        };
-        let host = self.host.clone();
-        match place.on {
-            true => dialogs::turn_off(host, &place, window, cx),
-            false => dialogs::turn_on(host, place, false, window, cx),
-        }
-    }
-
     // ---------- 清单 ----------
 
     fn project_row(
@@ -389,23 +397,34 @@ impl MemoryPage {
                     }
                 }))
         });
-        let turn = {
-            let key = row.key.clone();
-            let control = Switch::new(("mem-on", at))
-                .small()
-                .accessibility_label(row.name.clone())
-                .checked(row.on)
-                .disabled(off || !row.turn)
-                .on_click(
-                    cx.listener(move |this, _: &bool, window, cx| this.flip(&key, window, cx)),
-                );
+        // 用着的给「⋯」，没用的给「使用」
+        let more = row.on.then(|| {
+            let (host, key) = (self.host.clone(), row.key.clone());
+            let menu = lay::more(("mem-row-more", at))
+                .disabled(off)
+                .dropdown_menu_with_anchor(Anchor::TopRight, move |menu, _, _| {
+                    let menu = menu.min_w(px(180.));
+                    project_items(&host, &key)
+                        .into_iter()
+                        .fold(menu, PopupMenu::item)
+                });
             div()
-                .id(("mem-switch", at))
+                .id(("mem-row-menu", at))
                 .flex_none()
-                // 点开关不打开这一行
+                // 点菜单不打开这一行
                 .on_click(|_, _, cx| cx.stop_propagation())
-                .child(control)
-        };
+                .child(menu)
+        });
+        let using = (!row.on).then(|| {
+            let ask = json!({ "key": row.key, "used": true });
+            prefs::button(("mem-use", at), tr("使用"))
+                .flex_none()
+                .disabled(off)
+                .on_click(cx.listener(move |this, _, window, cx| {
+                    cx.stop_propagation();
+                    this.change(method::SWITCH, ask.clone(), window, cx);
+                }))
+        });
         let key = row.key.clone();
         prefs::list_row(("mem-row", at), cx)
             .test_support()
@@ -427,8 +446,106 @@ impl MemoryPage {
             .children(cancel)
             .children(news)
             .children(tidy)
-            .child(turn)
+            .children(more)
+            .children(using)
             .into_any_element()
+    }
+
+    /// 名单里去掉一个。
+    fn drop_name(
+        &mut self,
+        _: &Entity<Names>,
+        Dropped(key): &Dropped,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(shelf) = &mut self.shelf else { return };
+        let mut list = memory::chosen(shelf);
+        list.retain(|one| one != key);
+        // 先照改了的算：接着点的不把它带回来
+        relist(shelf, list.clone());
+        self.change(method::SWITCH, json!({ "list": list }), window, cx);
+    }
+
+    /// 总开关、使用范围，下面是名单：排除的，或者选着的。
+    fn render_main(
+        &mut self,
+        page: &MemHome,
+        off: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Div {
+        let label = tr("使用记忆");
+        let on = page.on;
+        let switch = Switch::new("mem-main")
+            .small()
+            .accessibility_label(label)
+            .checked(on)
+            .disabled(off)
+            .on_click(cx.listener(move |this, _: &bool, window, cx| {
+                let host = this.host.clone();
+                match (on, &this.shelf) {
+                    (true, _) => dialogs::turn_off(host, window, cx),
+                    (false, Some(shelf)) => dialogs::turn_on(host, shelf.clone(), window, cx),
+                    (false, None) => {}
+                }
+            }));
+        let note = (!page.note.is_empty()).then(|| page.note.clone().into());
+        let mut rows = vec![prefs::line(label, note, switch, cx).into_any_element()];
+        if !on {
+            return prefs::card(rows, cx);
+        }
+        let ranges = [
+            (Range::All, tr("所有项目")),
+            (Range::Picked, tr("仅所选项目")),
+        ];
+        let ranges = ranges.map(|(range, label)| {
+            let on = (range == Range::All) == page.all;
+            ui::seg(("mem-range", range as usize), label, on, cx)
+                .test_support()
+                .aria_label(label)
+                .aria_selected(on)
+                .when(!on && !off, |seg| {
+                    seg.on_click(cx.listener(move |this, _, window, cx| {
+                        this.change(method::SWITCH, json!({ "range": range }), window, cx)
+                    }))
+                })
+        });
+        let note = page.all.then(|| tr("包括以后添加的项目").into());
+        let ranges = ui::segs(cx).children(ranges);
+        rows.push(prefs::line(tr("使用范围"), note, ranges, cx).into_any_element());
+        let names = (self.names.get_or_insert_with(|| {
+            let names = cx.new(|_| Names::new("", false));
+            let dropped = cx.subscribe_in(&names, window, Self::drop_name);
+            (names, dropped)
+        }))
+        .0
+        .clone();
+        names.update(cx, |names, _| {
+            let list = page.names.iter();
+            let list = list.map(|one| (one.key.clone(), one.name.clone()));
+            names.say(page.names_none.clone(), !page.all);
+            names.give(list.collect(), off);
+        });
+        let add = prefs::button("mem-names", page.names_add.clone())
+            .flex_none()
+            .disabled(off)
+            .on_click(cx.listener(|this, _, window, cx| {
+                if let Some(shelf) = this.shelf.clone() {
+                    dialogs::names(this.host.clone(), shelf, window, cx);
+                }
+            }));
+        let line = h_flex()
+            .w_full()
+            .min_h(px(50.))
+            .pl(px(16.))
+            .pr(px(14.))
+            .py(px(10.))
+            .gap(px(12.))
+            .child(div().flex_1().min_w_0().child(names))
+            .child(add);
+        rows.push(line.into_any_element());
+        prefs::card(rows, cx)
     }
 
     fn render_list(&mut self, off: bool, window: &mut Window, cx: &mut Context<Self>) -> Div {
@@ -452,39 +569,48 @@ impl MemoryPage {
             });
             self.find = Some((find, heard));
         }
-        let mut rows: Vec<AnyElement> = Vec::new();
-        match &page {
-            None => {
-                let text = match &self.error {
-                    Some(error) => error.clone(),
-                    None if off => tr("主机未连接").to_string(),
-                    None => tr("正在读取…").to_string(),
+        let Some(page) = &page else {
+            let text = match &self.error {
+                Some(error) => error.clone(),
+                None if off => tr("主机未连接").to_string(),
+                None => tr("正在读取…").to_string(),
+            };
+            let said = prefs::list([prefs::nothing(text, cx)], cx);
+            let parts = vec![prefs::section(None, said, cx).into_any_element()];
+            return prefs::page("host-memory", head, prefs::WIDE, None, parts);
+        };
+        let mut parts: Vec<AnyElement> = Vec::new();
+        parts.extend((self.error.iter()).map(|why| prefs::nothing(why.clone(), cx)));
+        let main = self.render_main(page, off, window, cx);
+        parts.push(prefs::section(None, main, cx).into_any_element());
+        if !page.pending.is_empty() {
+            let lines = self.render_pending(&page.pending, off, cx);
+            parts.push(prefs::section(None, lines, cx).into_any_element());
+        }
+        if page.on {
+            let mut rows: Vec<AnyElement> = Vec::new();
+            if let Some((find, _)) = self.find.as_ref().filter(|_| page.filter) {
+                rows.push(prefs::free(ui::filter_field(find, cx)).into_any_element());
+            }
+            if page.rows.is_empty() {
+                let text = match page.filter {
+                    true => tr("没有匹配的项目"),
+                    false => tr("暂无记忆"),
                 };
                 rows.push(prefs::nothing(text, cx));
             }
-            Some(page) => {
-                rows.extend((self.error.iter()).map(|why| prefs::nothing(why.clone(), cx)));
-                if let Some((find, _)) = self.find.as_ref().filter(|_| page.filter) {
-                    rows.push(prefs::free(ui::filter_field(find, cx)).into_any_element());
-                }
-                if page.rows.is_empty() {
-                    let text = match page.filter {
-                        true => tr("没有匹配的项目"),
-                        false => trc("仓库", "暂无项目"),
-                    };
-                    rows.push(prefs::nothing(text, cx));
-                }
-                let all = page.rows.iter().enumerate();
-                rows.extend(all.map(|(at, row)| self.project_row(at, row, page.busy, off, cx)));
-            }
-        }
-        let mut parts = Vec::new();
-        if let Some(pending) = page.as_ref().filter(|page| !page.pending.is_empty()) {
-            let lines = self.render_pending(&pending.pending, off, cx);
-            parts.push(prefs::section(None, lines, cx).into_any_element());
-        }
-        parts.push(prefs::section(None, prefs::list(rows, cx), cx).into_any_element());
-        if page.is_some() {
+            let all = page.rows.iter().enumerate();
+            rows.extend(all.map(|(at, row)| self.project_row(at, row, page.busy, off, cx)));
+            let idle = (!page.idle.is_empty()).then(|| {
+                lay::cell(Look::of(cx))
+                    .id("mem-idle")
+                    .test_support()
+                    .aria_label(page.idle.clone())
+                    .child(page.idle.clone())
+            });
+            let title = prefs::heading_with(trc("记忆", "项目"), h_flex().children(idle), cx);
+            let list = v_flex().child(title).child(prefs::list(rows, cx));
+            parts.push(prefs::section(None, list, cx).into_any_element());
             let setup = self.render_setup(off, window, cx);
             parts.push(prefs::section(Some(tr("自动整理").into()), setup, cx).into_any_element());
             let note = tr("会话开始时只加载索引，正文在用到时读取。");
@@ -689,6 +815,28 @@ impl MemoryPage {
                 .child(pane.clone()),
         )
     }
+}
+
+/// 用着记忆的项目 `key` 的菜单里，行上的、页头的都有：和谁共用、不用了。
+fn project_items(host: &Host, key: &str) -> [PopupMenuItem; 2] {
+    let item = |id: &'static str, label: &'static str| {
+        PopupMenuItem::element(move |_, _| div().id(id).test_support().child(label))
+    };
+    let (share, leave) = (
+        (host.clone(), key.to_string()),
+        (host.clone(), key.to_string()),
+    );
+    [
+        item("mem-share", tr("与其他项目共用…")).on_click(move |_, window, cx| {
+            let (host, key) = share.clone();
+            dialogs::share(host, &key, window, cx)
+        }),
+        item("mem-leave", tr("不在此项目中使用")).on_click(move |_, window, cx| {
+            let (host, key) = &leave;
+            let ask = json!({ "key": key, "used": false });
+            host.send(method::SWITCH, ask, window, cx)
+        }),
+    ]
 }
 
 impl Render for MemoryPage {

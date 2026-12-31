@@ -163,6 +163,12 @@ impl RepoPick {
         }
     }
 
+    /// 放进别的对话框里：列表和自己的对话框一样高。
+    pub fn tall(mut self) -> Self {
+        self.high = DIALOG.1;
+        self
+    }
+
     /// 开着弹层。没开着的不用算列哪些。
     pub fn is_open(&self) -> bool {
         self.open
@@ -888,6 +894,11 @@ impl Names {
             plates: HashMap::new(),
             first: true,
         }
+    }
+
+    /// 换一句空着时写的。
+    pub fn say(&mut self, empty: impl Into<SharedString>, bad: bool) {
+        self.empty = (empty.into(), bad);
     }
 
     /// `off`：灰着，去不掉。

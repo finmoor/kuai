@@ -3,7 +3,7 @@
 
 use std::time::Duration;
 
-use fr_core::memory::{Act, Ask, Book, Change, Note, Pick, Place};
+use fr_core::memory::{Act, Ask, Book, Change, Item, Note, Pick, Place};
 use fr_front::memory::{MemBook, MemBy, MemGroup, MemItem, MemNote};
 use fr_ui::ui::Faces as _;
 use gpui_kit::component::text::TextView;
@@ -236,6 +236,13 @@ impl Pane {
         }
     }
 
+    /// 看着的那一条，在清单里的样子。
+    fn item(&self) -> Option<&Item> {
+        let found = self.found.as_ref().map(|(_, book)| book);
+        let book = found.or(self.book.as_ref())?;
+        book.items.iter().find(|item| item.name == self.on)
+    }
+
     fn key(&self) -> String {
         self.book
             .as_ref()
@@ -335,11 +342,12 @@ impl Pane {
     }
 
     fn remove(&mut self, about: &str, window: &mut Window, cx: &mut Context<Self>) {
-        let key = memory::sync_key(&self.key(), &self.on);
-        let also = match self.place().is_some_and(|place| place.alone) {
-            true => String::new(),
-            false => {
-                fr_ui::sync::with_also(&self.host.app, &self.host.key, &key, String::new(), cx)
+        let sync = self.item().map(|item| item.sync.clone());
+        // 同步着的才问别的主机跟不跟着删
+        let also = match sync.filter(|sync| !sync.is_empty()) {
+            None => String::new(),
+            Some(sync) => {
+                fr_ui::sync::with_also(&self.host.app, &self.host.key, &sync, String::new(), cx)
             }
         };
         let ask = memory::removal(about, &also);
@@ -400,24 +408,20 @@ impl Pane {
         let warn = || mark(IconName::TriangleAlert, look.warning);
         let mut made = Vec::new();
         let project = &view.project;
-        if !project.on {
-            let button = project.turn.then(|| {
-                prefs::button("mem-pane-on", tr("开启…"))
-                    .disabled(off)
-                    .on_click(cx.listener(|this, _, window, cx| {
-                        if let Some(place) = this.place().cloned() {
-                            dialogs::turn_on(this.host.clone(), place, true, window, cx);
-                        }
-                    }))
-            });
-            let text = tr("此项目未开启记忆，内容仅供查看。");
-            made.push(self.strip(
-                "mem-off",
-                mark(IconName::Info, look.muted),
-                text,
-                button,
-                cx,
-            ));
+        if let Some(book) = self.book.as_ref().filter(|_| !project.on) {
+            let (label, text) = match book.main {
+                true => (tr("使用"), tr("未在此项目中使用，内容仅供查看。")),
+                false => (tr("开启…"), tr("记忆未开启，内容仅供查看。")),
+            };
+            let button = prefs::button("mem-pane-on", label)
+                .disabled(off)
+                .on_click(cx.listener(|this, _, window, cx| {
+                    if let Some(book) = &this.book {
+                        dialogs::put_to_use(this.host.clone(), book, window, cx);
+                    }
+                }));
+            let icon = mark(IconName::Info, look.muted);
+            made.push(self.strip("mem-off", icon, text, Some(button), cx));
         }
         if !project.run.is_empty() {
             let cancel = prefs::button("mem-pane-cancel", tr("取消"))
@@ -629,23 +633,29 @@ impl Pane {
             Ok(note) => memory::note(note, clock()),
             Err(why) => return Some(said(why.clone(), look.danger)),
         };
-        let items = self
-            .found
-            .as_ref()
-            .map(|(_, book)| book)
-            .or(self.book.as_ref());
-        let item = items?.items.iter().find(|item| item.name == *name)?;
+        let item = self.item()?;
+        let host = (!item.host.is_empty()).then(|| {
+            let tip =
+                |window: &mut Window, cx: &mut App| ui::tip(tr("写入此记忆的主机"), window, cx);
+            div()
+                .id("mem-note-host")
+                .test_support()
+                .aria_label(item.host.clone())
+                .tooltip(tip)
+                .child(item.host.clone())
+        });
         let title = lay::title("mem-note-about", note.about.clone());
         let meta = lay::meta(look)
             .child(note.kind.clone())
             .child(by(&note.by))
+            .children(host)
             .child(note.when.clone())
             .child(
                 div()
                     .font_family(fr_ui::fonts::mono())
                     .child(note.file.clone()),
             );
-        let acts = self.acts(&note, (item.pinned, item.archived), view.edit, off, cx);
+        let acts = self.acts(&note, item, view.edit, off, cx);
         let quote = (!note.quote.is_empty()).then(|| {
             v_flex()
                 .flex_none()
@@ -709,7 +719,7 @@ impl Pane {
     fn acts(
         &self,
         note: &MemNote,
-        (pinned, archived): (bool, bool),
+        item: &Item,
         edit: bool,
         off: bool,
         cx: &mut Context<Self>,
@@ -723,11 +733,7 @@ impl Pane {
         let remove = prefs::button("mem-remove", tr("删除"))
             .disabled(off)
             .on_click(cx.listener(move |this, _, window, cx| this.remove(&about, window, cx)));
-        let pin = match pinned {
-            true => button("mem-pin", tr("取消置顶"), Act::Unpin, cx),
-            false => button("mem-pin", tr("置顶"), Act::Pin, cx),
-        };
-        let archive = match archived {
+        let archive = match item.archived {
             true => button("mem-archive", trc("记忆", "取消归档"), Act::Restore, cx),
             false => button("mem-archive", tr("归档"), Act::Archive, cx),
         };
@@ -735,13 +741,42 @@ impl Pane {
             .disabled(off)
             .on_click(cx.listener(|this, _, window, cx| this.edit(window, cx)));
         lay::acts()
-            .when(edit, |acts| {
-                acts.child(change)
-                    // 归档的不进索引，置顶没有用
-                    .when(!archived, |acts| acts.child(pin))
-                    .child(archive)
-            })
+            .when(edit, |acts| acts.child(change).child(archive))
             .child(remove)
+            .when(edit, |acts| acts.child(self.note_menu(item, off, cx)))
+    }
+
+    /// 一条的「⋯」：置顶、仅此主机。
+    fn note_menu(
+        &self,
+        item: &Item,
+        off: bool,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement + use<> {
+        let pane = cx.entity().downgrade();
+        let (pinned, archived, here) = (item.pinned, item.archived, item.only_here);
+        let menu = lay::more("mem-note-more").disabled(off);
+        menu.dropdown_menu_with_anchor(Anchor::TopRight, move |menu, _, _| {
+            let entry = |id: &'static str, label: &'static str, act: Act| {
+                let pane = pane.clone();
+                PopupMenuItem::element(move |_, _| div().id(id).test_support().child(label))
+                    .on_click(move |_, window, cx| {
+                        pane.update(cx, |pane, cx| pane.act(act, window, cx)).ok();
+                    })
+            };
+            let pin = match pinned {
+                true => entry("mem-pin", tr("取消置顶"), Act::Unpin),
+                false => entry("mem-pin", tr("置顶"), Act::Pin),
+            };
+            let only = match here {
+                true => entry("mem-here", tr("仅此主机"), Act::Everywhere),
+                false => entry("mem-here", tr("仅此主机"), Act::Here),
+            };
+            // 归档的不进索引，置顶没有用
+            menu.min_w(px(160.))
+                .when(!archived, |menu| menu.item(pin))
+                .item(only.checked(here))
+        })
     }
 }
 
@@ -766,7 +801,7 @@ pub(super) fn more(pane: &Entity<Pane>, view: &MemBook, off: bool) -> impl IntoE
         .icon(ui::icon(IconName::Ellipsis))
         .tooltip(tr("更多"))
         .disabled(off)
-        .dropdown_menu_with_anchor(Anchor::TopRight, move |menu, _, _| {
+        .dropdown_menu_with_anchor(Anchor::TopRight, move |menu, _, cx| {
             type Act = fn(&mut Pane, &mut Window, &mut Context<Pane>);
             let item = |id: &'static str, label: String, act: Act| {
                 let (pane, label) = (pane.clone(), SharedString::from(label));
@@ -796,23 +831,17 @@ pub(super) fn more(pane: &Entity<Pane>, view: &MemBook, off: bool) -> impl IntoE
                     }
                 },
             );
-            let close = item(
-                "mem-close",
-                tr("关闭记忆…").into(),
-                |pane, window, cx| {
-                    if let Some(place) = pane.place().cloned() {
-                        dialogs::turn_off(pane.host.clone(), &place, window, cx)
-                    }
-                },
-            );
             let menu = menu
                 .min_w(px(180.))
                 .when(view.tidied, |menu| menu.item(result))
                 .when(!view.fresh.is_empty(), |menu| menu.item(import))
                 .when(!view.files.is_empty(), |menu| menu.item(files));
-            match view.project.on {
-                true => menu.separator().item(close),
-                false => menu,
+            let host = pane.read_with(cx, |pane, _| pane.host.clone());
+            match host {
+                Ok(host) if view.project.on => project_items(&host, &view.project.key)
+                    .into_iter()
+                    .fold(menu.separator(), PopupMenu::item),
+                _ => menu,
             }
         })
 }

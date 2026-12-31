@@ -1,26 +1,28 @@
-//! 「添加技能」：一个框，粘贴仓库地址、写主机上的目录，或者去 skills.sh 里搜；空着列几个常用的仓库。取回来以后换成
-//! 选哪几个的那一页：看过内容、要留意的几处，再装。
+//! 「添加技能」：一个框，粘贴仓库地址、写主机上的目录，或者在各个来源里搜（[`Shelf`]）；没搜的下面列几个常用的仓库。取回来
+//! 以后换成选哪几个的那一页：看过内容、要留意的几处，再装。
 
 use std::rc::Rc;
-use std::time::Duration;
 
-use fr_core::skills::{Add, Fetch, Fetched, Market};
-use fr_core::tf;
-use fr_front::skills::{SkillFound, SkillListed, SkillPick, SkillSource};
+use fr_core::skills::{Add, Fetch, Fetched};
+use fr_core::source::What;
+use fr_front::skills::{SkillFound, SkillPick, SkillSource};
+use fr_front::sources::Have;
 use fr_ui::leave;
 use gpui_kit::component::input::{InputEvent, InputState};
 
 use super::reader::{OpenFile, findings};
 use super::*;
 use crate::mcp_page::find_field;
-
-/// 停手多久才去搜
-const PAUSE: Duration = Duration::from_millis(400);
+use crate::memory_page::Host;
+use crate::shelf::{self, ShelfEvent, ShelfGive};
+use crate::source_page;
+use crate::ways::ways;
 
 #[derive(Default)]
 pub(super) struct Adding {
     find: Option<(Entity<InputState>, Subscription)>,
-    market: Option<Searching>,
+    /// 按来源分的几段
+    shelf: Option<(Entity<shelf::Shelf>, Subscription)>,
     /// 正在取哪一个（源、只要的那个）；改了框里的字就丢掉
     fetching: Option<(Fetch, Task<()>)>,
     /// 没取到的原因
@@ -28,20 +30,15 @@ pub(super) struct Adding {
     got: Option<Got>,
 }
 
-/// 搜一个词。
-struct Searching {
-    query: String,
-    /// 还没回来的是 None
-    got: Option<Result<Market, String>>,
-    /// 换了词就丢掉：先发出去的不会盖掉后来的
-    _task: Task<()>,
-}
-
 /// 取回来、还没装的一批。
 struct Got {
     source: String,
     fetched: Fetched,
+    /// 装完回清单；从来源里点的留在添加页，那一行变成「已安装」
+    home: bool,
     picked: Vec<String>,
+    /// 主机上的文件夹里的：留在原处
+    stay: bool,
     waiting: bool,
     bad: Option<String>,
 }
@@ -58,13 +55,16 @@ impl SkillsPage {
                 InputEvent::Change => {
                     this.adding.fetching = None;
                     this.adding.bad = None;
-                    this.search(cx);
+                    let query = skills::typed(&this.typed(cx)).query;
+                    if let Some((shelf, _)) = &this.adding.shelf {
+                        shelf.update(cx, |shelf, cx| shelf.search(&query, cx));
+                    }
                     cx.notify();
                 }
                 InputEvent::PressEnter { .. } => {
                     let source = skills::typed(&this.typed(cx)).source;
                     if !source.is_empty() {
-                        this.fetch(source, String::new(), cx);
+                        this.fetch(whole(source), true, cx);
                     }
                 }
                 _ => {}
@@ -72,6 +72,24 @@ impl SkillsPage {
         );
         find.update(cx, |find, cx| find.focus(window, cx));
         self.adding.find = Some((find, heard));
+        let (app, key) = (self.app.clone(), self.key.clone());
+        let shelf = cx.new(|cx| shelf::Shelf::new(app, &key, What::Skill, cx));
+        let taken = cx.subscribe(&shelf, |this, _, event: &ShelfEvent, cx| {
+            if let ShelfEvent::Skill(fetch) = event {
+                this.fetch(fetch.clone(), false, cx);
+            }
+        });
+        self.adding.shelf = Some((shelf, taken));
+    }
+
+    /// 「从此主机添加…」：选一个文件夹，看里面有哪些。
+    fn add_folder(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let host = Host::new(self.app.clone(), &self.key);
+        let page = cx.entity().downgrade();
+        source_page::pick_folder(&host, String::new(), window, cx, move |dir, _, cx| {
+            page.update(cx, |page, cx| page.fetch(whole(dir), true, cx))
+                .ok();
+        });
     }
 
     /// 框里写着的。
@@ -80,57 +98,12 @@ impl SkillsPage {
         find.map_or(String::new(), |(find, _)| find.read(cx).value().to_string())
     }
 
-    /// 框里的字拿去搜；词没变的不再搜，不用搜的收掉。
-    fn search(&mut self, cx: &mut Context<Self>) {
-        let query = skills::typed(&self.typed(cx)).query;
-        if query.is_empty() {
-            self.adding.market = None;
-        } else if (self.adding.market.as_ref()).is_none_or(|now| now.query != query) {
-            self.look_up(query, PAUSE, cx);
-        }
-    }
-
-    fn look_up(&mut self, query: String, pause: Duration, cx: &mut Context<Self>) {
-        let ask = json!({ "query": query });
-        let task = cx.spawn(async move |this, cx| {
-            cx.background_executor().timer(pause).await;
-            let ask = this.update(cx, |this, cx| this.call::<Market>(method::MARKET, ask, cx));
-            let Ok(ask) = ask else { return };
-            let got = ask.await;
-            this.update(cx, |this, cx| {
-                if let Some(market) = &mut this.adding.market {
-                    market.got = Some(got);
-                }
-                cx.notify();
-            })
-            .ok();
-        });
-        self.adding.market = Some(Searching {
-            query,
-            got: None,
-            _task: task,
-        });
-        cx.notify();
-    }
-
-    /// 当成搜到的是 `got`（界面测试用）。
-    #[cfg(test)]
-    pub(crate) fn listed(&mut self, got: Result<Market, String>, cx: &mut Context<Self>) {
-        self.adding.market = Some(Searching {
-            query: skills::typed(&self.typed(cx)).query,
-            got: Some(got),
-            _task: Task::ready(()),
-        });
-        cx.notify();
-    }
-
-    /// 取 `source` 来看有哪些；`only` 是只要这一个。
-    fn fetch(&mut self, source: String, only: String, cx: &mut Context<Self>) {
+    /// 取来看有哪些；`home` 是装完回清单。
+    fn fetch(&mut self, fetch: Fetch, home: bool, cx: &mut Context<Self>) {
         if self.adding.fetching.is_some() || !self.live(cx) {
             return;
         }
         self.adding.bad = None;
-        let fetch = Fetch { source, only };
         let ask = self.call::<Fetched>(method::FETCH, json!(fetch), cx);
         let source = fetch.source.clone();
         let task = cx.spawn(async move |this, cx| {
@@ -144,10 +117,13 @@ impl SkillsPage {
                             [one] if one.bad.is_empty() && !one.has => vec![one.name.clone()],
                             _ => Vec::new(),
                         };
+                        let ways = skills::adding(&source);
                         this.adding.got = Some(Got {
                             source,
                             fetched,
+                            home,
                             picked,
+                            stay: ways.first().is_some_and(|way| way.stay),
                             waiting: false,
                             bad: None,
                         });
@@ -162,7 +138,7 @@ impl SkillsPage {
         cx.notify();
     }
 
-    /// 装选着的几个，装好了回清单。
+    /// 装选着的几个。
     fn install(&mut self, anyway: bool, window: &mut Window, cx: &mut Context<Self>) {
         let Some(got) = (self.adding.got.as_mut()).filter(|got| !got.waiting) else {
             return;
@@ -172,14 +148,19 @@ impl SkillsPage {
             key: got.fetched.key.clone(),
             names: got.picked.clone(),
             anyway,
+            stay: got.stay,
         });
+        let home = got.home;
         cx.notify();
         let ask = self.call::<Shelf>(method::ADD, ask, cx);
-        leave::wait(ask, window, cx, |this, got, _, cx| {
+        leave::wait(ask, window, cx, move |this, got, _, cx| {
             match got {
                 Ok(shelf) => {
                     this.put(shelf);
-                    this.home(cx);
+                    match home {
+                        true => this.home(cx),
+                        false => this.adding.got = None,
+                    }
                 }
                 Err(why) => {
                     if let Some(got) = &mut this.adding.got {
@@ -197,7 +178,20 @@ impl SkillsPage {
             return self.render_pick(got, view, off, cx);
         }
         let back = back("skill-back", cx, |this, cx| this.home(cx));
-        let head = lay::back_head(back, tr("添加技能"), "", div(), cx);
+        let conn = self.app.read(cx).live_conn(&self.key);
+        let sources = source_page::has(conn.as_deref()).then(|| {
+            lay::aside("skill-sources", trc("列表", "来源"))
+                .on_click(|_, _, cx| source_page::open(cx))
+        });
+        let folder = lay::aside("skill-folder", tr("从此主机添加…"))
+            .disabled(off || self.adding.fetching.is_some())
+            .on_click(cx.listener(|this, _, window, cx| this.add_folder(window, cx)));
+        let buttons = h_flex()
+            .flex_none()
+            .gap(px(6.))
+            .children(sources)
+            .child(folder);
+        let head = lay::back_head(back, tr("添加技能"), "", buttons, cx);
         let find = self.adding.find.as_ref();
         let find = find.map(|(find, _)| find_field("skill-find", find, cx));
         // 框不跟着滚
@@ -210,10 +204,20 @@ impl SkillsPage {
         let source = skills::typed(&self.typed(cx)).source;
         if !source.is_empty() {
             parts.push(self.render_source(source, off, cx));
-        } else if self.adding.market.is_some() {
-            parts.push(self.render_market(off, cx));
-        } else {
-            parts.push(self.render_sources(off, cx));
+        } else if let Some((shelf, _)) = &self.adding.shelf {
+            let shelf = shelf.clone();
+            let give = ShelfGive {
+                have: Have::of(self.shelf.as_ref(), None),
+                off,
+                busy: (self.adding.fetching.as_ref()).map(|(fetch, _)| fetch.clone()),
+                rest: true,
+            };
+            shelf.update(cx, |shelf, _| shelf.give(give));
+            let resting = shelf.read(cx).resting();
+            parts.push(shelf.into_any_element());
+            if resting {
+                parts.push(self.render_sources(off, cx));
+            }
         }
         prefs::page("host-skill-add", head, prefs::WIDE, None, parts)
     }
@@ -232,18 +236,13 @@ impl SkillsPage {
             .flex_none()
             .loading(now.is_some_and(|(now, _)| *now == fetch))
             .disabled(off || now.is_some())
-            .on_click(cx.listener(move |this, _, _, cx| {
-                this.fetch(fetch.source.clone(), fetch.only.clone(), cx)
-            }))
+            .on_click(cx.listener(move |this, _, _, cx| this.fetch(fetch.clone(), true, cx)))
     }
 
     /// 框里写的是地址、目录。
     fn render_source(&self, source: String, off: bool, cx: &mut Context<Self>) -> AnyElement {
         let look = Look::of(cx);
-        let fetch = Fetch {
-            source: source.clone(),
-            only: String::new(),
-        };
+        let fetch = whole(source.clone());
         let go = self
             .fetch_button("skill-fetch", tr("继续"), fetch, off, cx)
             .primary();
@@ -265,109 +264,25 @@ impl SkillsPage {
         let rows: Vec<AnyElement> = (skills::sources().into_iter().enumerate())
             .map(|(at, one)| {
                 let SkillSource { source, by, mark } = one;
-                let fetch = Fetch {
-                    source: source.clone(),
-                    only: String::new(),
-                };
+                let fetch = whole(source.clone());
                 prefs::list_row(("skill-common", at), cx)
                     .test_support()
                     .aria_label(source.clone())
                     .child(tile(&mark, 28., cx))
-                    .child(named(("skill-common-name", at), &by, "", &source, look))
+                    .child(named(
+                        ("skill-common-name", at),
+                        &by,
+                        &[],
+                        "",
+                        &source,
+                        look,
+                    ))
                     .child(self.fetch_button(("skill-common-open", at), tr("查看"), fetch, off, cx))
                     .into_any_element()
             })
             .collect();
         let title = tr("常用来源").into();
         prefs::section(Some(title), prefs::list(rows, cx), cx).into_any_element()
-    }
-
-    /// 搜到的；正在搜、没有、没读到分开写。
-    fn render_market(&self, off: bool, cx: &mut Context<Self>) -> AnyElement {
-        let look = Look::of(cx);
-        let got = self.adding.market.as_ref().and_then(|one| one.got.as_ref());
-        let said = |text: String| {
-            div()
-                .id("skill-market-said")
-                .test_support()
-                .aria_label(text.clone())
-                .flex_1()
-                .min_w_0()
-                .whitespace_normal()
-                .text_size(ui::text_px(13.))
-                .text_color(look.muted)
-                .child(text)
-        };
-        let line = || h_flex().w_full().px(px(16.)).py(px(12.)).gap(px(10.));
-        let rows: Vec<AnyElement> = match got {
-            None => {
-                let sticks = fr_ui::marks::sticks(14.);
-                let line = line().child(sticks).child(said(tr("正在搜索…").into()));
-                vec![line.into_any_element()]
-            }
-            Some(Err(why)) => {
-                let again = prefs::button("skill-market-again", tr("重试"))
-                    .flex_none()
-                    .disabled(off)
-                    .on_click(cx.listener(|this, _, _, cx| {
-                        if let Some(market) = &this.adding.market {
-                            this.look_up(market.query.clone(), Duration::ZERO, cx);
-                        }
-                    }));
-                let text = tf!("读取失败：{err}", err = why);
-                vec![line().child(said(text)).child(again).into_any_element()]
-            }
-            Some(Ok(found)) => {
-                let shelf = self.shelf.as_ref();
-                let list = shelf.map_or(Vec::new(), |shelf| skills::market(shelf, found));
-                match list.is_empty() {
-                    true => {
-                        let none = said(tr("没有匹配的技能").into());
-                        vec![line().child(none).into_any_element()]
-                    }
-                    false => (list.iter().enumerate())
-                        .map(|(at, one)| self.market_row(at, one, off, look, cx))
-                        .collect(),
-                }
-            }
-        };
-        let title = "skills.sh".into();
-        prefs::section(Some(title), prefs::list(rows, cx), cx).into_any_element()
-    }
-
-    fn market_row(
-        &self,
-        at: usize,
-        one: &SkillListed,
-        off: bool,
-        look: Look,
-        cx: &mut Context<Self>,
-    ) -> AnyElement {
-        let act = match one.has {
-            true => lay::cell(look).child(tr("已添加")).into_any_element(),
-            false => {
-                let fetch = Fetch {
-                    source: one.source.clone(),
-                    only: one.name.clone(),
-                };
-                self.fetch_button(("skill-market-open", at), tr("查看"), fetch, off, cx)
-                    .into_any_element()
-            }
-        };
-        prefs::list_row(("skill-market", at), cx)
-            .test_support()
-            .aria_label(one.name.clone())
-            .child(tile(&one.mark, 28., cx))
-            .child(named(
-                ("skill-market-name", at),
-                &one.name,
-                "",
-                &one.source,
-                look,
-            ))
-            .child(lay::cell(look).child(one.installs.clone()))
-            .child(act)
-            .into_any_element()
     }
 
     // ---------- 选哪几个 ----------
@@ -435,6 +350,19 @@ impl SkillsPage {
         parts.push(list.into_any_element());
         if !view.note.is_empty() {
             parts.push(prefs::lead(view.note, cx).into_any_element());
+        }
+        let where_to = skills::adding(&got.source);
+        if !where_to.is_empty() {
+            let list = where_to.into_iter();
+            let list = list.map(|way| (way.stay, way.title, way.note));
+            let pick = |this: &mut Self, stay| {
+                if let Some(got) = &mut this.adding.got {
+                    got.stay = stay;
+                }
+            };
+            let ways = ways("skill-add-way", list, &got.stay, pick, cx);
+            let card = prefs::card([prefs::free(ways).into_any_element()], cx);
+            parts.push(prefs::section(Some(tr("位置").into()), card, cx).into_any_element());
         }
         prefs::page("host-skill-pick", head, prefs::WIDE, None, parts)
     }
@@ -539,6 +467,14 @@ impl SkillsPage {
             .child(words)
             .child(see)
             .into_any_element()
+    }
+}
+
+/// 整个来源，不挑哪一个。
+fn whole(source: String) -> Fetch {
+    Fetch {
+        source,
+        ..Fetch::default()
     }
 }
 

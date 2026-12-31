@@ -993,65 +993,6 @@ fn facts(listed: Option<&Listed>, plugin: Option<&Plugin>) -> Vec<IntroFact> {
     all
 }
 
-/// 「插件源」里的一行。
-#[derive(Debug, Clone, Default, PartialEq, Eq, serde::Serialize)]
-#[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
-pub struct SourceRow {
-    /// 地址（[`Origin::url`]）：移除时交回去
-    pub url: String,
-    pub label: String,
-    /// 名字后面的小牌「内置」；添加的是空的
-    pub chip: String,
-    /// 名字底下的地址；和名字一样的不重复，是空的
-    pub address: String,
-    /// 「33 个插件 · 今天 09:12 更新」；没读成的是原因
-    pub note: String,
-    pub bad: bool,
-    /// 能移除：内置的不能
-    pub removable: bool,
-    /// 移除前先问的一句；没有从它装的不用问
-    pub ask: Option<StoreAsk>,
-}
-
-/// 各个插件源，官方的在前。`plugins` 是装着的。
-pub fn source_rows(listing: &Listing, plugins: &Plugins, here: &StoreHere) -> Vec<SourceRow> {
-    let row = |one: &Origin| {
-        let (label, when) = (one.label(), here.when(one.fetched));
-        let trouble = one.trouble(&when);
-        let address = one.url.strip_prefix("https://").unwrap_or(&one.url);
-        let ask = (!one.official).then(|| one.removal(plugins)).flatten();
-        SourceRow {
-            url: one.url.clone(),
-            chip: match one.official {
-                true => tr("内置").to_string(),
-                false => String::new(),
-            },
-            address: match address == label {
-                true => String::new(),
-                false => address.to_string(),
-            },
-            note: match (trouble.is_empty(), one.fetched) {
-                (false, _) => trouble,
-                (true, 0) => tr("正在读取…").to_string(),
-                (true, _) => tf!(
-                    "{count} 个插件 · {time} 更新",
-                    count = one.count,
-                    time = when.as_str()
-                ),
-            },
-            bad: !one.error.is_empty(),
-            removable: !one.official,
-            ask: ask.map(|body| StoreAsk {
-                title: tf!("移除插件源「{label}」？", label = label.as_str()),
-                body,
-                button: tr("移除").to_string(),
-            }),
-            label,
-        }
-    };
-    listing.sources.iter().map(row).collect()
-}
-
 /// 更新、停用、卸载前先问的一句。
 #[derive(Debug, Clone, Default, PartialEq, Eq, serde::Serialize)]
 #[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
@@ -1535,54 +1476,6 @@ mod tests {
             view(&listing, "").stale,
             "更新失败：主机没有回应。以下为今天 09:12 的内容。"
         );
-    }
-
-    #[test]
-    fn 插件源_一行一个_移除前说清楚从它装的怎样() {
-        let mut listing = both(vec![listed("todo", &["page"]), other("k8s", &["connect"])]);
-        listing.sources.push(Origin {
-            url: "https://git.example.com/tools/plugins".into(),
-            error: "连接超时".into(),
-            ..Origin::default()
-        });
-        let third = Plugin {
-            official: false,
-            source: ACME.into(),
-            ..plugin("k8s", State::Enabled)
-        };
-        let rows = source_rows(&listing, &having(vec![third]), &here());
-        let shown: Vec<[&str; 4]> = (rows.iter())
-            .map(|row| [&*row.label, &*row.chip, &*row.address, &*row.note])
-            .collect();
-        assert_eq!(
-            shown,
-            [
-                [
-                    "Kuai 官方",
-                    "内置",
-                    "github.com/finmoor/kuai-plugins-official",
-                    "1 个插件 · 今天 09:12 更新"
-                ],
-                [
-                    "acme/kuai-plugins",
-                    "",
-                    "github.com/acme/kuai-plugins",
-                    "1 个插件 · 今天 09:12 更新"
-                ],
-                [
-                    "git.example.com/tools/plugins",
-                    "",
-                    "",
-                    "读取失败：连接超时"
-                ],
-            ]
-        );
-        let removable: Vec<bool> = rows.iter().map(|row| row.removable).collect();
-        assert_eq!(removable, [false, true, true]);
-        let ask = rows[1].ask.as_ref().unwrap();
-        assert_eq!(ask.title, "移除插件源「acme/kuai-plugins」？");
-        assert_eq!(ask.body, "从该来源安装的 1 个插件继续可用，不再更新：k8s。");
-        assert!(rows[0].ask.is_none() && rows[2].ask.is_none() && rows[2].bad);
     }
 
     #[test]

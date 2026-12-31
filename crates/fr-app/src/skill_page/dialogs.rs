@@ -216,22 +216,81 @@ impl SkillsPage {
         }
         self.updating.push(name.to_string());
         cx.notify();
-        let ask = json!(Update {
-            name: name.to_string(),
-            ..Update::default()
-        });
-        let ask = self.call::<Updated>(method::UPDATE, ask, cx);
+        let ask = self.updated(name, cx);
         let name = name.to_string();
         cx.spawn_in(window, async move |this, cx| {
             let got = ask.await;
             this.update_in(cx, |this, window, cx| {
-                this.updating.retain(|one| *one != name);
-                let (shelf, found) = match got {
-                    Ok(got) => (Ok(got.shelf), got.findings),
-                    Err(why) => (Err(why), Vec::new()),
-                };
-                this.took(shelf, window, cx);
+                let found = this.took_new(&name, got, window, cx);
                 if !found.is_empty() {
+                    this.update_dialog(&name, found, window, cx);
+                }
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    fn updated(
+        &self,
+        name: &str,
+        cx: &App,
+    ) -> impl Future<Output = Result<Updated, String>> + 'static + use<> {
+        let ask = json!(Update {
+            name: name.to_string(),
+            ..Update::default()
+        });
+        self.call::<Updated>(method::UPDATE, ask, cx)
+    }
+
+    /// 收下更新一个的结果；回要留意的几处，有的是还没更新。
+    fn took_new(
+        &mut self,
+        name: &str,
+        got: Result<Updated, String>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Vec<Finding> {
+        self.updating.retain(|one| one != name);
+        let (shelf, found) = match got {
+            Ok(got) => (Ok(got.shelf), got.findings),
+            Err(why) => (Err(why), Vec::new()),
+        };
+        self.took(shelf, window, cx);
+        found
+    }
+
+    /// 有新版的逐个更新。改过的、新版里有要留意的先跳过，别的都更新完了，照更新一个的问头一个。
+    pub(super) fn update_all(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(shelf) = &self.shelf else { return };
+        let page = skills::page(shelf);
+        let groups = page.groups.iter().flat_map(|group| &group.rows);
+        let (mine, calm): (Vec<String>, Vec<String>) = (page.rows.iter().chain(groups))
+            .filter(|row| row.act == SkillAct::Update)
+            .map(|row| row.name.clone())
+            .partition(|name| !self.places(name).is_empty());
+        self.updating.extend(calm.iter().cloned());
+        cx.notify();
+        let went = self.went;
+        cx.spawn_in(window, async move |this, cx| {
+            let mut skipped = mine.into_iter().next().map(|name| (name, Vec::new()));
+            for name in calm {
+                let Ok(ask) = this.update(cx, |this, cx| this.updated(&name, cx)) else {
+                    return;
+                };
+                let got = ask.await;
+                let found =
+                    this.update_in(cx, |this, window, cx| this.took_new(&name, got, window, cx));
+                let Ok(found) = found else { return };
+                if skipped.is_none() && !found.is_empty() {
+                    skipped = Some((name, found));
+                }
+            }
+            this.update_in(cx, |this, window, cx| {
+                if let Some((name, found)) = skipped
+                    && this.went == went
+                    && this.at == At::List
+                {
                     this.update_dialog(&name, found, window, cx);
                 }
             })
@@ -307,7 +366,7 @@ impl SkillsPage {
     }
 }
 
-fn close_button() -> Button {
+pub(super) fn close_button() -> Button {
     Button::new("skill-close")
         .secondary()
         .label(tr("关闭"))
