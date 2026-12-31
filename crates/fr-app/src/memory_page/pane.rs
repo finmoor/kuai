@@ -1,0 +1,861 @@
+//! 一个项目的记忆：左边一列，右边是看着的那一条，上面是要留意的几句（正在整理、索引已满、疑似含有密钥）。管理页和会话
+//! 右侧栏点开的对话框共用。
+
+use std::time::Duration;
+
+use fr_core::memory::{Act, Ask, Book, Change, Note, Pick, Place};
+use fr_front::memory::{MemBook, MemBy, MemGroup, MemItem, MemNote};
+use fr_ui::ui::Faces as _;
+use gpui_kit::component::text::TextView;
+
+use super::*;
+
+/// 左边一列多宽
+const LIST: f32 = 300.;
+/// 停下打字这么久才搜
+const PAUSE: Duration = Duration::from_millis(250);
+
+/// 哪个项目：键，或者主机上的目录（会话开在的）。
+#[derive(Clone)]
+pub(super) enum At {
+    Key(String),
+    Dir(String),
+}
+
+impl At {
+    pub(super) fn ask(&self, query: &str) -> Value {
+        let ask = match self {
+            At::Key(key) => Ask {
+                key: key.clone(),
+                ..Ask::default()
+            },
+            At::Dir(dir) => Ask {
+                dir: dir.clone(),
+                ..Ask::default()
+            },
+        };
+        json!(Ask {
+            query: query.to_string(),
+            ..ask
+        })
+    }
+}
+
+/// 页头写的。
+pub(super) struct Head {
+    pub name: String,
+    pub note: String,
+    pub view: Option<MemBook>,
+}
+
+pub(super) struct Pane {
+    host: Host,
+    at: At,
+    /// 还没读到时先写着的名称
+    name: String,
+    /// 从哪个会话点开的：编号、标题
+    session: Option<(String, String)>,
+    book: Option<Book>,
+    error: Option<SharedString>,
+    order: Rc<Mutex<()>>,
+    queued: bool,
+    seen: Option<Turn>,
+    query: Entity<InputState>,
+    /// 搜出来的，和搜的是什么；没在搜是 None
+    found: Option<(String, Book)>,
+    searching: Option<Task<()>>,
+    /// 看着归档的
+    kept: bool,
+    /// 看着哪一条
+    on: String,
+    /// 刚存的，清单里还没有：到了就看它
+    coming: Option<String>,
+    /// 看着的那条的正文，和它是哪一条
+    note: Option<(String, Result<Note, SharedString>)>,
+    reading: Option<Task<()>>,
+    /// 疑似含有密钥的几个展开着
+    holds: bool,
+    _heard: [Subscription; 2],
+}
+
+impl Pane {
+    pub(super) fn new(
+        host: Host,
+        at: At,
+        name: String,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        let query = cx.new(|cx| InputState::new(window, cx).placeholder(tr("搜索")));
+        let heard = [
+            cx.observe(&host.app, |this: &mut Self, _, cx| this.follow(cx)),
+            cx.subscribe(&query, |this, _, event: &InputEvent, cx| {
+                if matches!(event, InputEvent::Change) {
+                    this.search(PAUSE, cx);
+                }
+            }),
+        ];
+        let mut pane = Self {
+            host,
+            at,
+            name,
+            session: None,
+            book: None,
+            error: None,
+            order: Rc::default(),
+            queued: false,
+            seen: None,
+            query,
+            found: None,
+            searching: None,
+            kept: false,
+            on: String::new(),
+            coming: None,
+            note: None,
+            reading: None,
+            holds: false,
+            _heard: heard,
+        };
+        pane.follow(cx);
+        pane
+    }
+
+    /// 从会话 `term` 点开的：整理时能只看它。
+    pub(super) fn of_session(mut self, term: String, title: String) -> Self {
+        self.session = Some((term, title));
+        self
+    }
+
+    fn follow(&mut self, cx: &mut Context<Self>) {
+        let Some(turn) = self.host.turn(cx) else {
+            return cx.notify();
+        };
+        if self.seen.as_ref() == Some(&turn) {
+            return;
+        }
+        self.seen = Some(turn);
+        self.load(cx);
+    }
+
+    pub(super) fn load(&mut self, cx: &mut Context<Self>) {
+        if self.queued || !self.host.live(cx) {
+            return;
+        }
+        self.queued = true;
+        let order = self.order.clone();
+        cx.spawn(async move |this, cx| {
+            let one = order.lock().await;
+            let ask = this.update(cx, |this, cx| {
+                this.queued = false;
+                this.host.call::<Book>(method::BOOK, this.at.ask(""), cx)
+            });
+            let Ok(ask) = ask else { return };
+            let got = ask.await;
+            drop(one);
+            this.update(cx, |this, cx| {
+                match got {
+                    Ok(book) => this.came(book, cx),
+                    Err(why) => this.error = Some(why.message.into()),
+                }
+                cx.notify();
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    fn came(&mut self, book: Book, cx: &mut Context<Self>) {
+        let there = |name: &mut String| book.items.iter().any(|item| item.name == *name);
+        if let Some(name) = self.coming.take_if(there) {
+            self.on = name;
+        }
+        self.book = Some(book);
+        self.error = None;
+        // 正搜着的照新的再搜一遍
+        if self.found.is_some() {
+            self.search(Duration::ZERO, cx);
+        }
+        self.settle(cx);
+    }
+
+    /// 搜索框里的字变了。
+    fn search(&mut self, pause: Duration, cx: &mut Context<Self>) {
+        let query = self.query.read(cx).value().trim().to_string();
+        if query.is_empty() {
+            (self.found, self.searching) = (None, None);
+            return self.settle(cx);
+        }
+        self.searching = Some(cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(pause).await;
+            let ask = this.update(cx, |this, cx| {
+                this.host
+                    .call::<Book>(method::BOOK, this.at.ask(&query), cx)
+            });
+            let Ok(ask) = ask else { return };
+            let got = ask.await;
+            this.update(cx, |this, cx| {
+                match got {
+                    Ok(book) => this.found = Some((query, book)),
+                    Err(why) => this.error = Some(why.message.into()),
+                }
+                this.settle(cx);
+            })
+            .ok();
+        }));
+    }
+
+    /// 列表里现在有哪几条：名称、哪一版。
+    fn listed(&self) -> Vec<(String, String)> {
+        let (book, searching) = match (&self.found, &self.book) {
+            (Some((_, book)), _) => (book, true),
+            (None, Some(book)) => (book, false),
+            (None, None) => return Vec::new(),
+        };
+        (book.items.iter())
+            .filter(|item| searching || item.archived == self.kept)
+            .map(|item| (item.name.clone(), item.rev.clone()))
+            .collect()
+    }
+
+    /// 看着的不在列表里了，换到头一条；没读过、变了的读正文。
+    fn settle(&mut self, cx: &mut Context<Self>) {
+        cx.notify();
+        let listed = self.listed();
+        let now = listed.iter().find(|(name, _)| *name == self.on);
+        let Some((name, rev)) = now.or(listed.first()) else {
+            self.on.clear();
+            (self.note, self.reading) = (None, None);
+            return;
+        };
+        self.on = name.clone();
+        let have = self.note.as_ref().is_some_and(|(own, note)| {
+            own == name && note.as_ref().is_ok_and(|note| note.rev() == *rev)
+        });
+        if !have {
+            self.read(cx);
+        }
+    }
+
+    fn key(&self) -> String {
+        self.book
+            .as_ref()
+            .map_or(String::new(), |book| book.place.key.clone())
+    }
+
+    fn read(&mut self, cx: &mut Context<Self>) {
+        let name = self.on.clone();
+        let pick = Pick {
+            key: self.key(),
+            name: name.clone(),
+        };
+        let ask = self.host.call::<Note>(method::READ, json!(pick), cx);
+        self.reading = Some(cx.spawn(async move |this, cx| {
+            let got = ask.await;
+            this.update(cx, |this, cx| {
+                this.note = Some((name, got.map_err(|err| err.message.into())));
+                cx.notify();
+            })
+            .ok();
+        }));
+    }
+
+    fn pick(&mut self, name: &str, cx: &mut Context<Self>) {
+        self.coming = None;
+        self.on = name.to_string();
+        self.settle(cx);
+    }
+
+    /// 看名叫 `name` 的（刚存的、正文里的链接指的）：不在这个标签里的换过去。
+    pub(super) fn go(&mut self, name: &str, window: &mut Window, cx: &mut Context<Self>) {
+        let items = self.book.iter().flat_map(|book| &book.items);
+        let kept = (items.into_iter().find(|item| item.name == name)).map(|item| item.archived);
+        self.kept = kept.unwrap_or_default();
+        if self.found.take().is_some() {
+            self.searching = None;
+            self.query
+                .update(cx, |query, cx| query.set_value("", window, cx));
+        }
+        self.pick(name, cx);
+        self.coming = kept.is_none().then(|| name.to_string());
+    }
+
+    // ---------- 点了做什么 ----------
+
+    pub(super) fn head(&self, _: &App) -> Head {
+        let view = self.view();
+        Head {
+            name: match &self.book {
+                Some(book) => book.place.name.clone(),
+                None => self.name.clone(),
+            },
+            note: view
+                .as_ref()
+                .map_or(String::new(), |view| view.note.clone()),
+            view,
+        }
+    }
+
+    pub(super) fn view(&self) -> Option<MemBook> {
+        (self.book.as_ref()).map(|book| memory::book(book, clock()))
+    }
+
+    pub(super) fn place(&self) -> Option<&Place> {
+        self.book.as_ref().map(|book| &book.place)
+    }
+
+    pub(super) fn tidy(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(place) = self.place().cloned() {
+            let host = self.host.clone();
+            dialogs::tidy(host, place, self.session.clone(), window, cx);
+        }
+    }
+
+    /// 「新建…」：存好了看它。
+    pub(super) fn add(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        dialogs::edit(self.host.clone(), self.key(), None, cx.entity(), window, cx);
+    }
+
+    fn edit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some((_, Ok(note))) = &self.note {
+            let note = memory::note(note, clock());
+            let host = self.host.clone();
+            dialogs::edit(host, self.key(), Some(note), cx.entity(), window, cx);
+        }
+    }
+
+    fn act(&mut self, act: Act, window: &mut Window, cx: &mut Context<Self>) {
+        let change = Change {
+            key: self.key(),
+            names: vec![self.on.clone()],
+            act,
+        };
+        self.host
+            .clone()
+            .send(method::CHANGE, json!(change), window, cx);
+    }
+
+    fn remove(&mut self, about: &str, window: &mut Window, cx: &mut Context<Self>) {
+        let key = memory::sync_key(&self.key(), &self.on);
+        let also = match self.place().is_some_and(|place| place.alone) {
+            true => String::new(),
+            false => {
+                fr_ui::sync::with_also(&self.host.app, &self.host.key, &key, String::new(), cx)
+            }
+        };
+        let ask = memory::removal(about, &also);
+        let pane = cx.entity().downgrade();
+        let run = move |window: &mut Window, cx: &mut App| {
+            pane.update(cx, |pane, cx| pane.act(Act::Remove, window, cx))
+                .ok();
+        };
+        ui::confirm_in(ask.title, ask.body, ask.action, true, window, cx, run);
+    }
+
+    // ---------- 画 ----------
+
+    /// 上面要留意的一条。
+    fn strip(
+        &self,
+        id: &'static str,
+        icon: impl IntoElement,
+        text: &str,
+        button: Option<Button>,
+        cx: &App,
+    ) -> Div {
+        h_flex()
+            .flex_none()
+            .w_full()
+            .min_h(px(38.))
+            .pl(px(14.))
+            .pr(px(8.))
+            .py(px(6.))
+            .gap(px(10.))
+            .rounded(px(11.))
+            .card_face(cx)
+            .text_size(ui::text_px(13.))
+            .line_height(px(20.))
+            .child(icon)
+            .child(
+                div()
+                    .id(id)
+                    .test_support()
+                    .aria_label(text.to_string())
+                    .flex_1()
+                    .min_w_0()
+                    .whitespace_normal()
+                    .child(text.to_string()),
+            )
+            .children(button)
+    }
+
+    fn strips(&self, view: &MemBook, off: bool, cx: &mut Context<Self>) -> Vec<Div> {
+        let look = Look::of(cx);
+        let mark = |icon: IconName, color: Hsla| {
+            gpui_kit::component::Icon::new(icon)
+                .size(px(16.))
+                .flex_none()
+                .text_color(color)
+                .into_any_element()
+        };
+        let warn = || mark(IconName::TriangleAlert, look.warning);
+        let mut made = Vec::new();
+        let project = &view.project;
+        if !project.on {
+            let button = project.turn.then(|| {
+                prefs::button("mem-pane-on", tr("开启…"))
+                    .disabled(off)
+                    .on_click(cx.listener(|this, _, window, cx| {
+                        if let Some(place) = this.place().cloned() {
+                            dialogs::turn_on(this.host.clone(), place, true, window, cx);
+                        }
+                    }))
+            });
+            let text = tr("此项目未开启记忆，内容仅供查看。");
+            made.push(self.strip(
+                "mem-off",
+                mark(IconName::Info, look.muted),
+                text,
+                button,
+                cx,
+            ));
+        }
+        if !project.run.is_empty() {
+            let cancel = prefs::button("mem-pane-cancel", tr("取消"))
+                .disabled(off)
+                .on_click(cx.listener(|this, _, window, cx| {
+                    let host = this.host.clone();
+                    host.send(method::CANCEL, json!({}), window, cx);
+                }));
+            let sticks = fr_ui::marks::sticks(16.);
+            made.push(self.strip("mem-pane-run", sticks, &project.run, Some(cancel), cx));
+        }
+        if !view.full.is_empty() {
+            let tidy = prefs::button("mem-pane-full-tidy", memory::tidy_label())
+                .disabled(off || view.busy)
+                .on_click(cx.listener(|this, _, window, cx| this.tidy(window, cx)));
+            made.push(self.strip("mem-pane-full", warn(), &view.full, Some(tidy), cx));
+        }
+        if !project.trouble.is_empty() {
+            made.push(self.strip("mem-pane-trouble", warn(), &project.trouble, None, cx));
+        }
+        // 做完了、还有没采用的：看结果
+        let news = match (project.news, project.asked.is_empty()) {
+            (true, _) => tr("整理完成"),
+            (false, false) => project.asked.as_str(),
+            (false, true) => "",
+        };
+        if !news.is_empty() {
+            let see = prefs::button("mem-pane-news", tr("查看结果"))
+                .disabled(off)
+                .on_click(cx.listener(|this, _, window, cx| {
+                    dialogs::result(this.host.clone(), &this.key(), window, cx)
+                }));
+            let icon = mark(IconName::Sparkles, look.muted);
+            made.push(self.strip("mem-pane-done", icon, news, Some(see), cx));
+        }
+        if !view.held.is_empty() {
+            let label = match self.holds {
+                true => tr("收起"),
+                false => tr("查看"),
+            };
+            let see =
+                prefs::button("mem-held-see", label).on_click(cx.listener(|this, _, _, cx| {
+                    this.holds = !this.holds;
+                    cx.notify();
+                }));
+            let icon = mark(IconName::ShieldAlert, look.warning);
+            made.push(self.strip("mem-held", icon, &view.held, Some(see), cx));
+            if self.holds {
+                let lines = view.holds.iter().enumerate().map(|(at, line)| {
+                    crate::mcp_page::code_text(("mem-hold", at), line, look.muted).test_support()
+                });
+                made.push(v_flex().pl(px(40.)).gap(px(2.)).children(lines));
+            }
+        }
+        made
+    }
+
+    fn row(&self, at: usize, item: &MemItem, cx: &mut Context<Self>) -> AnyElement {
+        let theme = cx.theme();
+        let (muted, hover, selected, warning) = (
+            theme.muted_foreground,
+            theme.list_hover,
+            theme.list_active,
+            theme.warning,
+        );
+        let (on, name) = (item.name == self.on, item.name.clone());
+        let mark = (!item.mark.is_empty()).then(|| {
+            div()
+                .id(("mem-item-mark", at))
+                .test_support()
+                .aria_label(item.mark.clone())
+                .flex_none()
+                .text_color(if item.warn { warning } else { muted })
+                .child(item.mark.clone())
+        });
+        v_flex()
+            .id(("mem-item", at))
+            .test_support()
+            .aria_label(item.about.clone())
+            .aria_selected(on)
+            .w_full()
+            .flex_none()
+            .px(px(10.))
+            .py(px(7.))
+            .gap(px(2.))
+            .rounded(px(8.))
+            .map(|row| match on {
+                true => row.bg(selected),
+                false => row
+                    .cursor_pointer()
+                    .hover(|s| s.bg(hover))
+                    .on_click(cx.listener(move |this, _, _, cx| this.pick(&name, cx))),
+            })
+            .child(
+                ui::clamped(("mem-item-about", at), item.about.clone(), 2)
+                    .text_size(ui::text_px(13.))
+                    .line_height(px(19.)),
+            )
+            .child(
+                h_flex()
+                    .min_w_0()
+                    .gap(px(6.))
+                    .text_size(ui::text_px(12.))
+                    .text_color(muted)
+                    .child(by(&item.by, cx))
+                    .child(div().flex_none().child(format!("· {}", item.when)))
+                    .child(div().flex_1())
+                    .children(mark),
+            )
+            .into_any_element()
+    }
+
+    fn render_items(&self, view: &MemBook, cx: &mut Context<Self>) -> Div {
+        let look = Look::of(cx);
+        let found = (self.found.as_ref()).map(|(query, book)| {
+            let items = memory::found(book, clock());
+            (query.clone(), items)
+        });
+        let groups: Vec<MemGroup> = match (&found, self.kept) {
+            (Some((_, items)), _) if items.is_empty() => Vec::new(),
+            (Some((_, items)), _) => vec![MemGroup {
+                title: String::new(),
+                items: items.clone(),
+            }],
+            (None, false) => view.lives.clone(),
+            (None, true) => view.keeps.clone(),
+        };
+        let mut rows: Vec<AnyElement> = Vec::new();
+        let mut at = 0;
+        for group in &groups {
+            if !group.title.is_empty() {
+                let title = prefs::heading(group.title.clone(), cx);
+                rows.push(title.px(px(10.)).mt(px(6.)).into_any_element());
+            }
+            for item in &group.items {
+                rows.push(self.row(at, item, cx));
+                at += 1;
+            }
+        }
+        if rows.is_empty() {
+            let text = match (&found, self.kept) {
+                (Some((query, _)), _) => fr_core::tf!("未找到「{query}」", query),
+                (None, true) => trc("记忆", "暂无归档").to_string(),
+                (None, false) => tr("暂无记忆").to_string(),
+            };
+            let said = div()
+                .id("mem-none")
+                .test_support()
+                .aria_label(text.clone())
+                .child(lay::nt(text, look).px(px(10.)).py(px(8.)));
+            rows.push(said.into_any_element());
+        }
+        let searching = found.is_some();
+        let tabs = [
+            (false, "mem-tab-live", trc("记忆", "使用中"), view.live),
+            (true, "mem-tab-kept", tr("已归档"), view.kept),
+        ]
+        .map(|(kept, id, label, count)| {
+            let on = !searching && self.kept == kept;
+            let label = format!("{label} {count}");
+            ui::seg(id, label.clone(), on, cx)
+                .test_support()
+                .aria_label(label)
+                .aria_selected(on)
+                .when(!on, |tab| {
+                    tab.on_click(cx.listener(move |this, _, window, cx| {
+                        this.kept = kept;
+                        (this.found, this.searching) = (None, None);
+                        this.query
+                            .update(cx, |query, cx| query.set_value("", window, cx));
+                        this.settle(cx);
+                    }))
+                })
+        });
+        v_flex()
+            .flex_none()
+            .w(px(LIST))
+            .h_full()
+            .gap(px(8.))
+            .child(h_flex().child(ui::segs(cx).children(tabs)))
+            .child(ui::search_field(&self.query, cx))
+            .child(
+                v_flex()
+                    .id("mem-items")
+                    .flex_1()
+                    .min_h_0()
+                    .overflow_y_scroll()
+                    .gap(px(1.))
+                    .children(rows),
+            )
+    }
+
+    fn render_note(&self, view: &MemBook, off: bool, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let look = Look::of(cx);
+        let (name, note) = self.note.as_ref()?;
+        if *name != self.on {
+            return None;
+        }
+        let said = |text: SharedString, color: Hsla| {
+            div()
+                .p(px(20.))
+                .whitespace_normal()
+                .text_size(ui::text_px(13.))
+                .text_color(color)
+                .child(text)
+                .into_any_element()
+        };
+        let note = match note {
+            Ok(note) => memory::note(note, clock()),
+            Err(why) => return Some(said(why.clone(), look.danger)),
+        };
+        let items = self
+            .found
+            .as_ref()
+            .map(|(_, book)| book)
+            .or(self.book.as_ref());
+        let item = items?.items.iter().find(|item| item.name == *name)?;
+        let title = lay::title("mem-note-about", note.about.clone());
+        let meta = lay::meta(look)
+            .child(note.kind.clone())
+            .child(by(&note.by, cx))
+            .child(note.when.clone())
+            .child(
+                div()
+                    .font_family(fr_ui::fonts::mono())
+                    .child(note.file.clone()),
+            );
+        let acts = self.acts(&note, (item.pinned, item.archived), view.edit, off, cx);
+        let quote = (!note.quote.is_empty()).then(|| {
+            v_flex()
+                .flex_none()
+                .mt(px(16.))
+                .pl(px(12.))
+                .gap(px(2.))
+                .border_l_2()
+                .border_color(cx.theme().border)
+                .child(
+                    div()
+                        .text_size(ui::text_px(12.))
+                        .text_color(look.muted)
+                        .child(tr("原话")),
+                )
+                .child(
+                    div()
+                        .id("mem-quote")
+                        .test_support()
+                        .aria_label(note.quote.clone())
+                        .whitespace_normal()
+                        .text_size(ui::text_px(13.))
+                        .line_height(px(20.))
+                        .child(note.quote.clone()),
+                )
+        });
+        let pane = cx.entity().downgrade();
+        let id = SharedString::from(format!("mem-text-{name}"));
+        let face = StyleRefinement::default().card_face(cx);
+        let body = fr_ui::code_copy::code_blocks(TextView::markdown(id, note.text.clone()), face)
+            .selectable(true)
+            .w_full()
+            .text_size(ui::text_px(13.5))
+            .line_height(relative(1.65))
+            .on_link_click(move |url, _, window, cx| {
+                pane.update(cx, |pane, cx| pane.follow_link(url, window, cx))
+                    .ok();
+            });
+        Some(
+            lay::info("mem-note")
+                .child(title)
+                .child(meta)
+                .child(acts)
+                .children(quote)
+                .child(div().flex_none().mt(px(16.)).child(body))
+                .into_any_element(),
+        )
+    }
+
+    /// 正文里的链接：指着别的记忆的在这里看，网址打开。
+    fn follow_link(&mut self, url: &str, window: &mut Window, cx: &mut Context<Self>) {
+        let name = url.trim_start_matches("./").trim_end_matches(".md");
+        let items = self.book.iter().flat_map(|book| &book.items);
+        if items.into_iter().any(|item| item.name == name) {
+            return self.go(name, window, cx);
+        }
+        if url.starts_with("https://") || url.starts_with("http://") {
+            fr_ui::plugin_work::open_url(&self.host.app, &self.host.key, url, window, cx);
+        }
+    }
+
+    fn acts(
+        &self,
+        note: &MemNote,
+        (pinned, archived): (bool, bool),
+        edit: bool,
+        off: bool,
+        cx: &mut Context<Self>,
+    ) -> Div {
+        let button = |id: &'static str, label: &'static str, act: Act, cx: &mut Context<Self>| {
+            prefs::button(id, label)
+                .disabled(off)
+                .on_click(cx.listener(move |this, _, window, cx| this.act(act, window, cx)))
+        };
+        let about = note.about.clone();
+        let remove = prefs::button("mem-remove", tr("删除"))
+            .disabled(off)
+            .on_click(cx.listener(move |this, _, window, cx| this.remove(&about, window, cx)));
+        let pin = match pinned {
+            true => button("mem-pin", tr("取消置顶"), Act::Unpin, cx),
+            false => button("mem-pin", tr("置顶"), Act::Pin, cx),
+        };
+        let archive = match archived {
+            true => button("mem-archive", trc("记忆", "取消归档"), Act::Restore, cx),
+            false => button("mem-archive", tr("归档"), Act::Archive, cx),
+        };
+        let change = prefs::button("mem-edit", tr("编辑"))
+            .disabled(off)
+            .on_click(cx.listener(|this, _, window, cx| this.edit(window, cx)));
+        lay::acts()
+            .when(edit, |acts| {
+                acts.child(change)
+                    // 归档的不进索引，置顶没有用
+                    .when(!archived, |acts| acts.child(pin))
+                    .child(archive)
+            })
+            .child(remove)
+    }
+}
+
+/// 谁写的：程序带图标。
+fn by(by: &MemBy, cx: &App) -> Div {
+    let logo = (!by.logo.is_empty()).then(|| {
+        fr_ui::presets::icon(&by.logo)
+            .size(px(13.))
+            .flex_none()
+            .text_color(fr_ui::presets::color(&by.logo, None, cx))
+    });
+    h_flex()
+        .min_w_0()
+        .gap(px(5.))
+        .children(logo)
+        .child(div().min_w_0().truncate().child(by.text.clone()))
+}
+
+/// 页头、对话框里的「⋯」。
+pub(super) fn more(pane: &Entity<Pane>, view: &MemBook, off: bool) -> impl IntoElement + use<> {
+    let (pane, view) = (pane.downgrade(), view.clone());
+    Button::new("mem-more")
+        .ghost()
+        .small()
+        .size(px(30.))
+        .rounded(px(8.))
+        .icon(ui::icon(IconName::Ellipsis))
+        .tooltip(tr("更多"))
+        .disabled(off)
+        .dropdown_menu_with_anchor(Anchor::TopRight, move |menu, _, _| {
+            type Act = fn(&mut Pane, &mut Window, &mut Context<Pane>);
+            let item = |id: &'static str, label: String, act: Act| {
+                let (pane, label) = (pane.clone(), SharedString::from(label));
+                PopupMenuItem::element(move |_, _| div().id(id).test_support().child(label.clone()))
+                    .on_click(move |_, window, cx| {
+                        pane.update(cx, |pane, cx| act(pane, window, cx)).ok();
+                    })
+            };
+            let result = item(
+                "mem-result",
+                tr("上次整理的结果").into(),
+                |pane, window, cx| dialogs::result(pane.host.clone(), &pane.key(), window, cx),
+            );
+            let import = item("mem-import", view.fresh.clone(), |pane, window, cx| {
+                let ask = At::Key(pane.key()).ask("");
+                pane.host.clone().send(method::IMPORT, ask, window, cx)
+            });
+            let files = item(
+                "mem-files",
+                tr("在文件页中打开").into(),
+                |pane, window, cx| {
+                    let dir = pane.book.as_ref().map(|book| book.files.clone());
+                    // 在对话框里点的：先关上，不挡着文件页
+                    window.close_all_dialogs(cx);
+                    if let Some(dir) = dir {
+                        pane.host.open_files(&dir, cx)
+                    }
+                },
+            );
+            let close = item(
+                "mem-close",
+                tr("关闭记忆…").into(),
+                |pane, window, cx| {
+                    if let Some(place) = pane.place().cloned() {
+                        dialogs::turn_off(pane.host.clone(), &place, window, cx)
+                    }
+                },
+            );
+            let menu = menu
+                .min_w(px(180.))
+                .when(view.tidied, |menu| menu.item(result))
+                .when(!view.fresh.is_empty(), |menu| menu.item(import))
+                .when(!view.files.is_empty(), |menu| menu.item(files));
+            match view.project.on {
+                true => menu.separator().item(close),
+                false => menu,
+            }
+        })
+}
+
+impl Render for Pane {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let look = Look::of(cx);
+        let off = !self.host.live(cx);
+        let body = v_flex().size_full().gap(px(8.));
+        let Some(view) = self.view() else {
+            let text: SharedString = match &self.error {
+                Some(why) => why.clone(),
+                None if off => tr("主机未连接").into(),
+                None => tr("正在读取…").into(),
+            };
+            return body.child(lay::nt(text, look));
+        };
+        let failed = (self.error.clone()).map(|why| lay::nt(why, look).text_color(look.danger));
+        let strips = self.strips(&view, off, cx);
+        let list = self.render_items(&view, cx);
+        let note = self.render_note(&view, off, cx);
+        body.children(failed).children(strips).child(
+            h_flex()
+                .flex_1()
+                .min_h_0()
+                .items_stretch()
+                .gap(px(14.))
+                .child(list)
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .h_full()
+                        .rounded(px(14.))
+                        .sheet_face(cx)
+                        .overflow_hidden()
+                        .children(note),
+                ),
+        )
+    }
+}

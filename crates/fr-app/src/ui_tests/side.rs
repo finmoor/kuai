@@ -25,7 +25,7 @@ fn press_key(cx: &mut TestAppContext, handle: AnyWindowHandle, key: &str) {
 }
 
 /// 假 Claude Code 的预设，返回它的配置目录。
-fn prepare(ui: &Ui) -> PathBuf {
+pub(super) fn prepare(ui: &Ui) -> PathBuf {
     let (command, config) = fake_claude(ui);
     let home = config.to_string_lossy().into_owned();
     let args = ["preset", "add", "--name", "替身", "--program", "claude"];
@@ -43,7 +43,7 @@ fn project(config: &Path, cwd: &Path) -> PathBuf {
 }
 
 /// 在 `repo` 里从预设开一个对话会话，等它显示出来、空闲着。返回它的编号。
-async fn talk(
+pub(super) async fn talk(
     ui: &Ui,
     handle: AnyWindowHandle,
     ws: &Entity<Workspace>,
@@ -76,7 +76,7 @@ async fn talk(
     id
 }
 
-fn settings() -> Settings {
+pub(super) fn settings() -> Settings {
     let mut settings = Ui::settings();
     settings.terminal_shell = if cfg!(windows) { "cmd" } else { "sh" }.to_string();
     settings.layout.details_shown = true;

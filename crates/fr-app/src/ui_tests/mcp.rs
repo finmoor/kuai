@@ -132,19 +132,26 @@ async fn paste(cx: &mut TestAppContext, handle: AnyWindowHandle, text: &str) {
 
 /// 主机上装着 `claude`：不是 Windows 的，测试环境里没有替身。
 pub(super) fn with_claude(ui: &mut Ui) {
+    with_programs(ui, &["claude"]);
+}
+
+/// 装着这几个程序。
+pub(super) fn with_programs(ui: &mut Ui, names: &[&str]) {
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt as _;
         let dir = ui.dir.join("programs");
         std::fs::create_dir_all(&dir).unwrap();
-        let file = dir.join("claude");
-        std::fs::write(&file, "#!/bin/sh\nexit 9\n").unwrap();
-        std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o755)).unwrap();
+        for name in names {
+            let file = dir.join(name);
+            std::fs::write(&file, "#!/bin/sh\nexit 9\n").unwrap();
+            std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o755)).unwrap();
+        }
         let path = std::env::var("PATH").unwrap_or_default();
         ui.var("FR_TEST_PATH", &format!("{}:{path}", dir.display()));
     }
     #[cfg(not(unix))]
-    let _ = ui;
+    let _ = (ui, names);
 }
 
 #[gpui_kit::test]

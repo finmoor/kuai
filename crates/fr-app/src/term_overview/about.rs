@@ -5,9 +5,21 @@
 
 use std::sync::Weak;
 
+use fr_core::memory::Book;
 use fr_front::mods::{AboutView, ModTree, PaneTab, ServerRow};
 
 use super::*;
+use crate::memory_page::{Host, Turn};
+
+/// 会话所在项目的记忆。
+#[derive(Default)]
+struct Mind {
+    /// 照哪条连接、哪一次变化，问的哪个目录
+    seen: Option<(Turn, String)>,
+    /// 还没问到是 None；不在仓库里的里层是 None
+    got: Option<Option<Book>>,
+    asking: Option<Task<()>>,
+}
 
 #[derive(Default)]
 pub(super) struct About {
@@ -30,6 +42,7 @@ pub(super) struct About {
     joining: Option<(String, Task<()>)>,
     /// 正在重启会话
     restarting: bool,
+    mind: Mind,
 }
 
 /// 读到的一个面板。
@@ -74,6 +87,41 @@ impl TermOverview {
         (self.about.at.as_ref() == Some(id)).then_some(self.about.view.as_ref())?
     }
 
+    /// 会话 `id` 所在项目的记忆：主机不认、还没问到是 None，不在仓库里的里层是 None。
+    pub(super) fn mind_of(&self, id: &TermId) -> Option<Option<&Book>> {
+        let mind = (self.about.at.as_ref() == Some(id)).then_some(&self.about.mind)?;
+        mind.got.as_ref().map(Option::as_ref)
+    }
+
+    /// 会话所在项目的记忆：换了会话、记忆变了（主机推来的）再问。
+    fn sync_mind(&mut self, id: &TermId, dir: &str, cx: &mut Context<Self>) {
+        let host = Host::new(self.app.clone(), &id.machine);
+        let Some(turn) = host.turn(cx) else { return };
+        let mind = &mut self.about.mind;
+        if (mind.seen.as_ref()).is_some_and(|(old, at)| *old == turn && at == dir) {
+            return;
+        }
+        mind.seen = Some((turn, dir.to_string()));
+        let ask = serde_json::json!({ "dir": dir });
+        let ask = host.call::<Book>(fr_core::memory::method::BOOK, ask, cx);
+        mind.asking = Some(cx.spawn(async move |this, cx| {
+            let got = ask.await;
+            this.update(cx, |this, cx| {
+                let mind = &mut this.about.mind;
+                match got {
+                    Ok(book) => mind.got = Some(Some(book)),
+                    Err(err) if err.code == fr_core::protocol::ErrorCode::NotFound => {
+                        mind.got = Some(None)
+                    }
+                    // 没读到的留着上次的
+                    Err(err) => log::info!("Could not read project memory: {}", err.message),
+                }
+                cx.notify();
+            })
+            .ok();
+        }));
+    }
+
     /// 画右侧栏之前调：换了会话、说完一轮的再问，看着的面板变了的再读。
     pub(super) fn sync_about(&mut self, hub: &[RepoGroup], cx: &mut Context<Self>) {
         let shown = self.details_shown(cx) && self.details_entry(hub, cx).is_some();
@@ -84,10 +132,14 @@ impl TermOverview {
             let talk = row.talk.as_ref()?;
             let conn = self.board.read(cx).conn(&row.id.machine)?;
             let busy = talk.status.busy();
+            let dir = match row.tree.is_empty() {
+                true => row.entry.path.clone(),
+                false => row.tree.clone(),
+            };
             conn.can(fr_core::protocol::CAP_SIDE)
-                .then(|| (row.id.clone(), conn, busy))
+                .then(|| (row.id.clone(), conn, busy, dir))
         });
-        let Some((id, conn, busy)) = found else {
+        let Some((id, conn, busy, dir)) = found else {
             self.about.conn = None;
             return;
         };
@@ -107,6 +159,9 @@ impl TermOverview {
             self.ask_about(&id, &conn, cx);
         }
         self.read_pane(&id, &conn, cx);
+        if conn.can(fr_core::protocol::CAP_MEMORY) {
+            self.sync_mind(&id, &dir, cx);
+        }
     }
 
     fn ask_about(&mut self, id: &TermId, conn: &Arc<Connection>, cx: &mut Context<Self>) {

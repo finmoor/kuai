@@ -93,6 +93,7 @@ pub struct WriterProgram {
 
 /// 选模型的一行；`id` 空的是「默认」。
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
 pub struct WriterModel {
     pub id: String,
     pub name: String,
@@ -103,7 +104,7 @@ fn name_of(program: &str) -> &str {
     Program::by_id(program).map_or(program, |one| one.name)
 }
 
-fn choice_text(choice: &Choice) -> String {
+pub(crate) fn choice_text(choice: &Choice) -> String {
     let name = name_of(&choice.program);
     match choice.model.is_empty() {
         true => name.to_string(),

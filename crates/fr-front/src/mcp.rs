@@ -7,7 +7,7 @@ use std::collections::BTreeMap;
 
 use fr_core::i18n::{sentences, tr};
 use fr_core::mcp::{
-    self, Allow, Board, End, Entry, Import, Imported, Kind, Own, Pasted, Pick, Row, Save,
+    self, Allow, Board, End, Entry, Import, Imported, Kind, Own, Pasted, Pick, Row, Save, Seat,
     SeatState, Server, Signed, Var, same_name, slug,
 };
 use fr_core::mcp_common::{self, Auth, Common};
@@ -1429,8 +1429,13 @@ pub fn takeover_items(board: &Board, id: &str, program: &str) -> Import {
 /// 开始（`on`）、停止往程序 `program` 的配置文件里写。
 pub fn agree(board: &Board, program: &str, on: bool) -> Option<McpAsk> {
     let seat = (board.programs.iter()).find(|seat| seat.id == program)?;
+    Some(agreeing(seat, on))
+}
+
+/// 同 [`agree`]：记忆页也问这一句。
+pub(crate) fn agreeing(seat: &Seat, on: bool) -> McpAsk {
     let (name, path) = (&seat.name, &seat.writes);
-    Some(match on {
+    match on {
         true => McpAsk {
             title: tf!("写入 {name} 的配置？", name),
             body: tf!(
@@ -1451,7 +1456,7 @@ pub fn agree(board: &Board, program: &str, on: bool) -> Option<McpAsk> {
             action: tr("停止写入").into(),
             ..McpAsk::default()
         },
-    })
+    }
 }
 
 /// 同步的账上它叫什么：问「别的主机跟不跟着删」（`sync_also_gone`）用。

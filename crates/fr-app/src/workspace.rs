@@ -2497,6 +2497,17 @@ impl Workspace {
         self.show_page(Page::Servers, window, cx);
     }
 
+    /// 到「管理此主机 › 记忆」，打开项目 `key`。
+    pub(crate) fn open_memory(&mut self, key: &str, window: &mut Window, cx: &mut Context<Self>) {
+        self.open_host_section(crate::manager::Section::Memory, window, cx);
+        let host = self.host.clone();
+        self.manager.update(cx, |manager, cx| {
+            if let Some(page) = manager.memory_page(&host, cx) {
+                page.update(cx, |page, cx| page.show(key, cx));
+            }
+        });
+    }
+
     /// 界面测试：显示本机的会话 `term`；列表里还没有它回 false。
     #[cfg(test)]
     pub fn show_session(

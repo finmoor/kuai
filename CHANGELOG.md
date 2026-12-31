@@ -27,6 +27,14 @@
 - Skills installed from Git sync between your hosts.
 - The kuai skill moved from the Presets page to the Skills page.
 - New commands: `kuai skill add`, `remove`, `on`, `off` and `update`.
+- New Memory page under Manage This Host. Claude Code, Codex, OpenCode, Antigravity and pi sessions started by Kuai in the same project share one memory: what you asked for, decisions made and causes found. It is off until you turn it on for a project.
+- Turning memory on can import what Claude Code already remembers about the project. The original files are kept.
+- Read, search, add, edit, pin, archive and delete what is remembered, and see which program wrote each entry. Entries that appear to contain a password or key are left out.
+- Tidy up memory from recent sessions, by hand or automatically: duplicates are merged, outdated entries are archived and the index stays short. Every change is listed with its reason and can be undone.
+- The details of a session show how much is remembered about its project, and open it from there.
+- The Memory page tells you when Antigravity cannot use memory yet, and asks before writing to its settings file.
+- Project memory syncs between your hosts.
+- New command: `kuai memory`.
 - Android: Install, update, turn on or off and delete skills from the host page, and read their files.
 - Android: Add, import, edit and check MCP servers from the host page, sign in to them in the phone's browser, and search the official registry.
 - Sessions in a run environment can no longer be opened in a directory that contains Kuai's own data, such as your home directory, because programs inside could reach it. Choose a subdirectory instead.

@@ -32,6 +32,7 @@ mod links;
 mod mail;
 mod mcp;
 mod mcp_login;
+mod memory;
 mod new_spaces;
 mod notify;
 mod outside;
