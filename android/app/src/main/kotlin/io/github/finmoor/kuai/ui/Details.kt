@@ -50,6 +50,9 @@ import io.github.finmoor.kuai.core.ChangesView
 import io.github.finmoor.kuai.core.Core
 import io.github.finmoor.kuai.core.SessionProvider
 import io.github.finmoor.kuai.core.SidePlace
+import io.github.finmoor.kuai.core.memBook
+import io.github.finmoor.kuai.core.memPlaceOf
+import io.github.finmoor.kuai.core.memSeat
 import io.github.finmoor.kuai.front.AboutView
 import io.github.finmoor.kuai.front.ChatInfo
 import io.github.finmoor.kuai.front.ModTree
@@ -78,6 +81,8 @@ internal val LocalGo = compositionLocalOf<Go?> { null }
 internal sealed interface DetailPage {
     data object Rules : DetailPage
     data object Memories : DetailPage
+    /** 目录所在项目的记忆（由 Kuai 管理的） */
+    class Mind(val dir: String) : DetailPage
     class Diff(val dir: String, val file: ChangedView) : DetailPage
 }
 
@@ -93,6 +98,9 @@ internal class Details(val onPanel: (ViewTab) -> Unit) {
     var tab by mutableStateOf("")
     var place by mutableStateOf<SidePlace?>(null)
     var about by mutableStateOf<AboutView?>(null)
+
+    /** 所在项目的记忆（核心认的 JSON）；没读到、不在哪个项目里是空的 */
+    var mind by mutableStateOf<String?>(null)
     var changes by mutableStateOf<ChangesView?>(null)
     val panes = mutableStateMapOf<String, ModTree>()
     val unfolded = mutableStateMapOf<String, Boolean>()
@@ -179,6 +187,13 @@ private fun ColumnScope.DetailsBody(core: Core, host: String, id: String, info: 
         if (side) launch { call { core.chatAbout(host, id) }.onSuccess { details.about = it } }
         call { core.repoChanges(host, place.dir) }.onSuccess { details.changes = it }
     }
+    val scope = rememberCoroutineScope()
+    val desk = remember(core, host) { MemDesk(core, host, scope) }
+    val dir = details.place?.dir
+    LaunchedEffect(live, dir, syncTurn(host), desk.turn) {
+        if (!live || dir == null || !core.canMemory(host)) return@LaunchedEffect
+        call { core.memoryBook(host, "", dir, "") }.onSuccess { details.mind = it }
+    }
     var folder by remember { mutableStateOf(false) }
     var server by remember { mutableStateOf<String?>(null) }
     val (place, about, changes) = Triple(details.place, details.about, details.changes)
@@ -219,9 +234,7 @@ private fun ColumnScope.DetailsBody(core: Core, host: String, id: String, info: 
             Tail(if (set == 0) stringResource(R.string.rules_none) else pluralStringResource(R.plurals.rules_count, set, set))
         }
     }
-    about?.memories?.let { count ->
-        RowItem(stringResource(R.string.memories), icon = R.drawable.ic_brain, onClick = { details.page = DetailPage.Memories }) { Tail(count.toString()) }
-    }
+    if (about != null) MemoryLine(details, desk, about.memories)
     if (!about?.servers.isNullOrEmpty()) {
         SectionLabel(stringResource(R.string.mcp_servers))
         if (about.late && live) LateLine(core, host, id, able = !info.busy) { turn++ }
@@ -244,6 +257,22 @@ private fun ColumnScope.DetailsBody(core: Core, host: String, id: String, info: 
     about?.servers?.firstOrNull { it.name == server }?.let { one ->
         ServerSheet(core, host, id, one, live, onDone = { turn++ }) { server = null }
     }
+    desk.opening?.let { MemOnSheet(desk, it, live) { desk.opening = null } }
+}
+
+/** 「记忆」：项目开着 Kuai 的记忆的写它有几条；没开的，程序自己有的写它的几条（[own]），没有的写「未开启」、点了开启。 */
+@Composable
+private fun MemoryLine(details: Details, desk: MemDesk, own: UInt?) {
+    val mind = details.mind
+    val on = remember(mind) { mind != null && memBook(mind, 0).project.on }
+    val text = if (mind != null && (on || own == null || own == 0u)) memSeat(mind) else own?.toString() ?: return
+    RowItem(stringResource(R.string.memories), icon = R.drawable.ic_brain, onClick = {
+        when {
+            mind != null && on -> details.place?.let { details.page = DetailPage.Mind(it.dir) }
+            mind != null && (own == null || own == 0u) -> desk.opening = memPlaceOf(mind)
+            else -> details.page = DetailPage.Memories
+        }
+    }) { Tail(text) }
 }
 
 /** MCP 服务的清单改过，会话带着的还是旧的那份：重启会话（休眠再接上）后生效。 */

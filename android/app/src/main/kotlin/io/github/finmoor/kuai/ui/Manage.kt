@@ -56,8 +56,10 @@ import io.github.finmoor.kuai.core.HostStatus
 import io.github.finmoor.kuai.core.HostView
 import io.github.finmoor.kuai.core.SessionActions
 import io.github.finmoor.kuai.core.mcpSide
+import io.github.finmoor.kuai.core.memSide
 import io.github.finmoor.kuai.core.skillSide
 import io.github.finmoor.kuai.front.McpSide
+import io.github.finmoor.kuai.front.MemSide
 import io.github.finmoor.kuai.front.SkillSide
 import io.github.finmoor.kuai.front.RollAct
 import io.github.finmoor.kuai.front.RollView
@@ -215,7 +217,7 @@ internal fun Field(label: String, value: String, mono: Boolean = false, note: St
 private const val REDIAL = 15_000L
 
 /** 主机页：占用、网速、占用最多的进程（点占用进「概览」，见 HostInfo.kt），地址、账户、连接方式；下面是「AI 程序」「MCP」「技能」
- * 「插件」「通知」「同步」（各进一页，见 Plugins.kt、Mcp.kt、Skills.kt、Notify.kt、Sync.kt）。主机有这几项功能才有。没连着的写原因，底下是去连接、去处理的按钮。
+ * 「插件」「通知」「同步」（各进一页，见 Plugins.kt、Mcp.kt、Skills.kt、Memory.kt、Notify.kt、Sync.kt）。主机有这几项功能才有。没连着的写原因，底下是去连接、去处理的按钮。
  * 电脑另有主机密钥；经它连接的主机由电脑核对主机密钥。「移除主机…」：电脑是从手机上移除，别的从各台的名单里移除。
  * `hub` 是电脑，`others` 是经它连接的主机有几台，`roll` 是电脑的主机名单。 */
 @Composable
@@ -243,6 +245,8 @@ fun HostScreen(
     var mcp by remember { mutableStateOf<McpSide?>(null) }
     // 技能，同上
     var skills by remember { mutableStateOf<SkillSide?>(null) }
+    // 开着记忆的项目，同上
+    var memory by remember { mutableStateOf<MemSide?>(null) }
     // 主机编号；旧版主机没有
     var code by remember { mutableStateOf("") }
     var sub by rememberSaveable { mutableStateOf<String?>(null) }
@@ -258,6 +262,8 @@ fun HostScreen(
         mcp = if (servers) call { mcpSide(core.mcpList(host.id)) }.getOrDefault(McpSide(0u, "")) else null
         val shelf = call { core.canSkills(host.id) }.getOrDefault(false)
         skills = if (shelf) call { skillSide(core.skillsList(host.id)) }.getOrDefault(SkillSide(0u, "")) else null
+        val minds = call { core.canMemory(host.id) }.getOrDefault(false)
+        memory = if (minds) call { memSide(core.memoryList(host.id)) }.getOrDefault(MemSide(0u, "")) else null
         code = call { core.interlink(host.id).code }.getOrDefault("")
     }
     val connected = host.status is HostStatus.Connected
@@ -271,6 +277,7 @@ fun HostScreen(
         "programs" -> return ProgramsScreen(core, host.id) { sub = null }
         "mcp" -> return McpScreen(core, host.id, connected, onPlugins = { sub = "plugins" }) { sub = null }
         "skills" -> return SkillsScreen(core, host.id, connected) { sub = null }
+        "memory" -> return ProjectMemoryScreen(core, host.id, connected) { sub = null }
         "plugins" -> return PluginsScreen(core, host.id) { sub = null }
         "notify" -> return NotifyScreen(core, host.id) { sub = null }
         "sync" -> return SyncScreen(core, host.id, host.name) { sub = null }
@@ -362,8 +369,8 @@ fun HostScreen(
             AccessRow(core, host, hub, access)
             ErrorLine(access.error)
             val (programs, plugins) = listOf("programs" in extras, "plugins" in extras)
-            val (servers, shelf) = mcp to skills
-            if (programs || plugins || notify || servers != null || shelf != null || connected) {
+            val (servers, shelf, minds) = Triple(mcp, skills, memory)
+            if (programs || plugins || notify || servers != null || shelf != null || minds != null || connected) {
                 SectionLabel(stringResource(R.string.this_host))
                 if (programs) ValueRow(stringResource(R.string.ai_programs), "") { sub = "programs" }
                 if (servers != null) {
@@ -373,6 +380,10 @@ fun HostScreen(
                 if (shelf != null) {
                     val text = shelf.need.ifEmpty { if (shelf.count > 0u) shelf.count.toString() else "" }
                     ValueRow(stringResource(R.string.skills), text, valueColor = if (shelf.need.isEmpty()) null else p.wait) { sub = "skills" }
+                }
+                if (minds != null) {
+                    val text = minds.need.ifEmpty { if (minds.count > 0u) minds.count.toString() else "" }
+                    ValueRow(stringResource(R.string.memories), text, valueColor = if (minds.need.isEmpty()) null else p.wait) { sub = "memory" }
                 }
                 if (plugins) {
                     // 等着确认的插件有几个（未确认、文件变了）

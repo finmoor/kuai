@@ -35,6 +35,7 @@
 - The Memory page tells you when Antigravity cannot use memory yet, and asks before writing to its settings file.
 - Project memory syncs between your hosts.
 - New command: `kuai memory`.
+- Android: View and edit project memory from the host page or a session's details, tidy it up and undo changes.
 - Android: Install, update, turn on or off and delete skills from the host page, and read their files.
 - Android: Add, import, edit and check MCP servers from the host page, sign in to them in the phone's browser, and search the official registry.
 - Sessions in a run environment can no longer be opened in a directory that contains Kuai's own data, such as your home directory, because programs inside could reach it. Choose a subdirectory instead.
