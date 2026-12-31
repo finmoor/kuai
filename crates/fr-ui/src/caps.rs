@@ -1,13 +1,17 @@
-//! 各台主机上 Claude、Codex、OpenCode 的能力（模型、思考深度、模式，见 [`Caps`]）：新建会话页列模型用，
-//! 问过的记着，再打开页面时先照记着的列、悄悄再问一次。kuaid 那边也存着，头一次问才要启动程序，几秒。
+//! 各台主机上 Claude、Codex、OpenCode 的能力（模型、思考深度、模式，见 [`Caps`]）：选模型的弹层列模型用，
+//! 问过的记着，再打开时先照记着的列、悄悄再问一次。kuaid 那边也存着，头一次问才要启动程序，几秒。
 
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
 use fr_channel::Connection;
 use fr_core::agent::{Caps, CapsAsk};
+use fr_core::i18n::tr;
 use fr_core::program::Program;
+use fr_front::pick::{AiSeat, AiSource};
 use gpui_kit::*;
+
+use crate::ai_pick::AiRead;
 
 /// 问到哪一步了。
 #[derive(Clone, Debug)]
@@ -96,4 +100,43 @@ pub fn load(
         }
     })
     .detach();
+}
+
+/// 选模型的弹层里 `seat` 这一家的模型读到哪了；没读过的去读。认不出的程序没有模型可选。
+pub fn read(conn: Option<&Arc<Connection>>, machine: &str, seat: &AiSeat, cx: &mut App) -> AiRead {
+    let Some(agent) = Program::by_id(&seat.program) else {
+        return AiRead::Ready(AiSource::None);
+    };
+    match get(machine, agent, &seat.command, cx) {
+        Some(CapsState::Ready(caps)) => AiRead::Ready(AiSource::Caps {
+            caps: Box::new(caps),
+            live: false,
+        }),
+        Some(CapsState::Failed(why)) => AiRead::Failed(why),
+        Some(CapsState::Loading) => AiRead::Loading,
+        None if conn.is_none() => AiRead::Failed(tr("主机未连接").into()),
+        None => {
+            ask(conn, machine, seat, false, cx);
+            AiRead::Loading
+        }
+    }
+}
+
+/// 重新读 `seat` 的模型，不用主机上存着的。
+pub fn reload(conn: Option<&Arc<Connection>>, machine: &str, seat: &AiSeat, cx: &mut App) {
+    ask(conn, machine, seat, true, cx);
+}
+
+/// 弹层打开了：列着的照旧，悄悄再问一次。
+pub fn renew(conn: Option<&Arc<Connection>>, machine: &str, seat: &AiSeat, cx: &mut App) {
+    ask(conn, machine, seat, false, cx);
+}
+
+fn ask(conn: Option<&Arc<Connection>>, machine: &str, seat: &AiSeat, refresh: bool, cx: &mut App) {
+    let (Some(conn), Some(agent)) = (conn.cloned(), Program::by_id(&seat.program)) else {
+        return;
+    };
+    let (machine, command) = (machine.to_string(), seat.command.clone());
+    // 可能正在画
+    cx.defer(move |cx| load(conn, &machine, agent, &command, refresh, cx));
 }

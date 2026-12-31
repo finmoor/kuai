@@ -12,6 +12,7 @@ use fr_core::i18n::tr;
 use fr_core::tf;
 use fr_ui::app_state::AppState;
 use fr_ui::keymap::{self, Check, Entry, Group, InTerminal};
+use fr_ui::logo::{logo, on_button};
 use fr_ui::ui::{self, Faces as _};
 use gpui_kit::assets::IconName;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
@@ -967,15 +968,10 @@ impl KeysPage {
             };
             let chips = candidates.into_iter().enumerate().map(|(ix, entry)| {
                 let (id, keys) = (entry.id.clone(), free.clone());
-                let icon = entry.preset.as_ref().map(|preset| {
-                    match fr_ui::presets::everywhere(fr_ui::machines::LOCAL, cx)
+                let preset = entry.preset.as_ref().map(|preset| {
+                    fr_ui::presets::everywhere(fr_ui::machines::LOCAL, cx)
                         .into_iter()
                         .find(|p| p.id == *preset)
-                    {
-                        Some(p) => fr_ui::presets::icon(&p.icon)
-                            .text_color(fr_ui::presets::color(&p.icon, p.hue, cx)),
-                        None => ui::icon_small(IconName::SquareTerminal).text_color(muted),
-                    }
                 });
                 // 名字太长的写一截，悬停看全名
                 let full = entry.name.clone();
@@ -986,9 +982,15 @@ impl KeysPage {
                 Button::new(("keys-assign", ix))
                     .secondary()
                     .xsmall()
-                    .when_some(icon, |button, icon| button.icon(icon))
                     .when(short != full, |button| button.tooltip(full.clone()))
-                    .label(short)
+                    .map(|button| match preset {
+                        Some(Some(p)) => on_button(button, logo(p.icon, p.hue, 13.), short),
+                        Some(None) => {
+                            let icon = ui::icon_small(IconName::SquareTerminal);
+                            button.icon(icon.text_color(muted)).label(short)
+                        }
+                        None => button.label(short),
+                    })
                     .on_click(cx.listener(move |this, _, window, cx| {
                         this.assign(id.clone(), keys.clone(), window, cx)
                     }))
@@ -1123,10 +1125,8 @@ impl KeysPage {
                 .into_iter()
                 .find(|p| p.id == *preset)
             {
-                Some(p) => fr_ui::presets::icon(&p.icon)
-                    .size_4()
-                    .text_color(fr_ui::presets::color(&p.icon, p.hue, cx)),
-                None => ui::icon(IconName::SquareTerminal).text_color(muted),
+                Some(p) => logo(p.icon, p.hue, 16.).into_any_element(),
+                None => (ui::icon(IconName::SquareTerminal).text_color(muted)).into_any_element(),
             }
         });
         let id = entry.id.clone();

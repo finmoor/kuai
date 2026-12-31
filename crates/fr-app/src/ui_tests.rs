@@ -37,6 +37,7 @@ mod memory;
 mod new_spaces;
 mod notify;
 mod outside;
+mod picks;
 mod plugin_places;
 mod plugins;
 mod plugins_store;

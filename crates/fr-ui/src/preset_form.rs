@@ -33,7 +33,7 @@ use gpui_kit::*;
 
 use crate::app_state::AppState;
 use crate::plugin_form::Layout;
-use crate::presets::{color, icon};
+use crate::presets::color;
 use crate::runner::{self, RunnerEvent, RunnerField};
 use crate::ui::Faces as _;
 use crate::{leave, ui};
@@ -504,7 +504,7 @@ impl PresetForm {
                             .flex_1()
                             .min_w_0()
                             .gap(px(7.))
-                            .child(icon(&logo).small().text_color(color(&logo, None, cx)))
+                            .child(crate::logo::logo(logo.clone(), None, 14.))
                             .child(div().min_w_0().truncate().child(name)),
                     )
                     .dropdown_caret(true)
@@ -825,11 +825,7 @@ impl Render for PresetForm {
                 .rounded(px(ui::RADIUS))
                 .when(on, |el| el.picked_face(cx))
                 .cursor_pointer()
-                .child(
-                    icon(choice)
-                        .size_4()
-                        .text_color(color(choice, chosen_hue, cx)),
-                )
+                .child(crate::logo::logo(choice, chosen_hue, 16.))
                 .on_click(cx.listener(move |this, _, _, cx| {
                     this.icon = choice.to_string();
                     this.icon_set = true;

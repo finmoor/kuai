@@ -845,7 +845,6 @@ impl RepoView {
         self.retranslate_compare(window, cx);
         self.retranslate_files(window, cx);
         self.retranslate_recover(window, cx);
-        self.writer.retranslate(window, cx);
         self.diff_search.retranslate(window, cx);
         cx.notify();
     }
@@ -1390,7 +1389,7 @@ impl RepoView {
             self.render_placeholder(tr("正在读取仓库状态…").into(), false, cx)
         } else {
             match self.mode {
-                Mode::Changes => self.render_changes(cx),
+                Mode::Changes => self.render_changes(window, cx),
                 Mode::History => self.render_history(cx),
                 Mode::Blame => self.render_blame(cx),
                 Mode::Merge => self.render_merge(cx),

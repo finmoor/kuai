@@ -1,129 +1,21 @@
-//! 对话页、新建会话页共用的弹层零件：输入框底下点开弹层的按钮（第六版 `.ctlb`）、模式、思考深度和速度档的
-//! 说法、各家的图标。分栏的标题和行、搜索框在 [`fr_ui::pick`]。
+//! 对话页、新建会话页共用的弹层零件：输入框底下点开弹层的按钮（第六版 `.ctlb`）、模式。选模型的弹层是
+//! [`fr_ui::ai_pick`]，分栏的标题和行在 [`fr_ui::pick`]。
 
 use std::rc::Rc;
 
-use fr_core::agent::{Model, TIER_STANDARD, Tier};
+use fr_core::agent::TIER_STANDARD;
 use fr_core::i18n::tr;
 use fr_core::program::Program;
-use fr_ui::{fonts, presets, ui};
+use fr_ui::{fonts, ui};
 use gpui_kit::assets::IconName;
 use gpui_kit::component::{ActiveTheme as _, Icon, Selectable, h_flex, v_flex};
 use gpui_kit::prelude::*;
 use gpui_kit::*;
 
-pub use fr_ui::pick::{
-    check, empty, list_high, mark, model_line, row, search_box, section_head, sub,
-};
-pub use fr_ui::ui::{SEARCH_FROM, model_hit};
-
-/// 速度档写成字（和手机版共用）。
-pub(crate) use fr_core::agent_view::tier_label;
-
-/// 悬停时的说明（和手机版共用）。
-pub(crate) use fr_core::agent_view::tier_detail;
-
-/// 模型能选的速度档（和手机版共用）。
-pub use fr_core::agent_view::tier_choices;
-
-/// 速度一节的各行：这个程序所有模型的速度档合在一起，换模型时这一节高度不变、弹层不跳；这个模型
-/// 没有的那档灰着（`false`）。程序的模型都没有速度档时是空的。
-pub fn tier_rows(models: &[Model], model: Option<&Model>) -> Vec<(Tier, bool)> {
-    let mut all: Vec<&Tier> = Vec::new();
-    for tier in models.iter().flat_map(|model| &model.tiers) {
-        if !all.iter().any(|seen| seen.id == tier.id) {
-            all.push(tier);
-        }
-    }
-    if all.is_empty() {
-        return Vec::new();
-    }
-    let own = |id: &str| model.and_then(|model| model.tiers.iter().find(|tier| tier.id == id));
-    let standard = Tier {
-        id: TIER_STANDARD.to_string(),
-        ..Default::default()
-    };
-    std::iter::once((standard, true))
-        .chain(all.into_iter().map(|tier| match own(&tier.id) {
-            Some(mine) => (mine.clone(), true),
-            None => (tier.clone(), false),
-        }))
-        .collect()
-}
+pub use fr_ui::pick::{check, empty, mark, row};
 
 /// 这个模型实际用的速度档（和手机版共用）。
 pub use fr_core::agent_view::tier_in;
-
-/// 选了一档速度（给的是编号）。
-pub(crate) type PickTier = Rc<dyn Fn(String, &mut Window, &mut App)>;
-
-/// 「速度」（行见 [`tier_rows`]）：右边一排分段，悬停看说明；这个模型没有的灰着、点不了。`current`
-/// 空着（模型没有速度档）算标准。`prefix` 是 `chat` 的在对话里换，另说一句会改默认。
-pub fn tier_section(
-    prefix: &'static str,
-    choices: &[(Tier, bool)],
-    current: &str,
-    on_pick: PickTier,
-    cx: &App,
-) -> Div {
-    let current = match current {
-        "" => TIER_STANDARD,
-        current => current,
-    };
-    let theme = cx.theme();
-    let (fg, muted) = (theme.foreground, theme.muted_foreground);
-    let (primary, on_primary) = (theme.primary, theme.primary_foreground);
-    let segs = choices.iter().map(|(tier, usable)| {
-        let (id, pick) = (tier.id.clone(), on_pick.clone());
-        let detail = match usable {
-            true => tier_detail(tier, prefix == "chat"),
-            false => tr("当前模型不支持此速度。").to_string(),
-        };
-        let on = tier.id == current;
-        let label = tier_label(&tier.id, &tier.name);
-        h_flex()
-            .id(SharedString::from(format!("{prefix}-tier-{id}")))
-            .test_support()
-            .aria_label(label.clone())
-            .h(px(24.))
-            .px(px(10.))
-            .rounded(px(6.))
-            .text_size(fonts::chat_px(12.5))
-            .text_color(if on { on_primary } else { muted })
-            .when(on, |el| el.bg(primary))
-            .when(!usable, |el| el.opacity(0.42))
-            .child(label)
-            .when(!detail.is_empty(), |el| {
-                el.tooltip(move |window, cx| ui::tip(detail.clone(), window, cx))
-            })
-            .when(*usable && !on, |el| {
-                el.cursor_pointer()
-                    .hover(|s| s.text_color(fg))
-                    .on_click(move |_, window, cx| pick(id.clone(), window, cx))
-            })
-    });
-    h_flex()
-        .pl(px(10.))
-        .pr(px(6.))
-        .py(px(6.))
-        .gap(px(10.))
-        .child(
-            div()
-                .flex_1()
-                .text_size(fonts::chat_px(12.))
-                .text_color(muted)
-                .child(tr("速度")),
-        )
-        .child(
-            h_flex()
-                .flex_none()
-                .gap(px(2.))
-                .p(px(2.))
-                .rounded(px(8.))
-                .bg(theme.list_hover)
-                .children(segs),
-        )
-}
 
 /// 按钮上模型名后面的闪电：不是标准速度时有。
 pub fn tier_mark(tier: &str, cx: &App) -> Option<Icon> {
@@ -350,123 +242,12 @@ pub fn modes_section(
     }))
 }
 
-/// 选了一档思考深度（给的是编号）。
-pub type PickEffort = Rc<dyn Fn(String, &mut Window, &mut App)>;
-
-/// 思考深度：标题右边写现在的一档，下面一条能点的刻度，左边快、右边深。按程序设置的（`levels` 里空的那
-/// 档）写「默认」，刻度上没有圆点；选过别的时右边能点回「默认」。`key` 让各处的元素编号不重。
-pub fn effort_section(
-    key: &str,
-    levels: &[String],
-    current: &str,
-    on_pick: PickEffort,
-    cx: &App,
-) -> Div {
-    let theme = cx.theme();
-    let (fg, muted, primary) = (theme.foreground, theme.muted_foreground, theme.primary);
-    let track = fg.opacity(0.14);
-    let back = levels.iter().any(String::is_empty) && !current.is_empty();
-    let levels: Vec<&String> = levels.iter().filter(|level| !level.is_empty()).collect();
-    let at = levels.iter().position(|level| *level == current);
-    let last = levels.len().saturating_sub(1);
-    let stops = levels.iter().enumerate().map(|(n, level)| {
-        let half = |shown: bool, used: bool| {
-            div()
-                .flex_1()
-                .h(px(4.))
-                .when(shown, |el| el.bg(if used { primary } else { track }))
-        };
-        let (id, pick) = (level.to_string(), on_pick.clone());
-        let name = effort_label(level);
-        let tip = SharedString::from(name.clone());
-        div()
-            .id(SharedString::from(format!("{key}-effort-{level}")))
-            .test_support()
-            .aria_label(name)
-            .relative()
-            .flex_1()
-            .h(px(26.))
-            .flex()
-            .items_center()
-            .cursor_pointer()
-            .child(half(n > 0, at.is_some_and(|at| n <= at)))
-            .child(half(n < last, at.is_some_and(|at| n < at)))
-            .child(
-                div()
-                    .absolute()
-                    .inset_0()
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .child(match at == Some(n) {
-                        true => div().size(px(16.)).rounded_full().bg(primary),
-                        false => div().size(px(7.)).rounded_full().bg(match at {
-                            Some(at) if n < at => primary,
-                            _ => theme.muted_foreground.opacity(0.55),
-                        }),
-                    }),
-            )
-            .tooltip(move |window, cx| ui::tip(tip.clone(), window, cx))
-            .on_click(move |_, window, cx| pick(id.clone(), window, cx))
-    });
-    let small = |text: &'static str| {
-        div()
-            .text_size(fonts::chat_px(12.))
-            .text_color(muted)
-            .child(text)
-    };
-    v_flex()
-        .child(
-            section_head(tr("思考深度"), cx)
-                .when(back, |head| {
-                    let pick = on_pick.clone();
-                    head.child(
-                        ui::link_text(
-                            SharedString::from(format!("{key}-effort-")),
-                            effort_label(""),
-                            cx,
-                        )
-                        .test_support()
-                        .on_click(move |_, window, cx| pick(String::new(), window, cx)),
-                    )
-                })
-                .child(div().text_color(fg).child(effort_label(current))),
-        )
-        .child(h_flex().px(px(4.)).children(stops))
-        .child(
-            h_flex()
-                .justify_between()
-                .px(px(10.))
-                .pb(px(6.))
-                .child(small(tr("更快")))
-                .child(small(tr("更聪明"))),
-        )
-}
-
-/// 各家的图标（程序表的 `logo`，和预设里的一样）；没有的画机器人。
-pub fn agent_icon(agent: Program, size: f32, cx: &App) -> Icon {
-    let name = agent.spec().logo.unwrap_or("bot");
-    presets::icon(name)
-        .size(px(size))
-        .text_color(presets::color(name, None, cx))
-}
-
-/// 开对话会话时程序的图标：程序表里没有图标的（通用的 ACP 程序），画开它的预设的图标（`icon`、`hue`，
-/// 空的画 [`agent_icon`] 的）。
-pub fn chat_icon(agent: Program, icon: &str, hue: Option<usize>, size: f32, cx: &App) -> Icon {
-    match (agent.logo, icon.is_empty()) {
-        (None, false) => presets::icon(icon)
-            .size(px(size))
-            .text_color(presets::color(icon, hue, cx)),
-        _ => agent_icon(agent, size, cx),
-    }
-}
-
 #[cfg(test)]
 mod tests {
     // 不整个引进来：界面库里也有一个叫 test 的属性宏，会顶掉标准的 #[test]
-    use super::{mode_about, model_hit, tier_choices, tier_detail, tier_in, tier_label, tier_rows};
+    use super::{mode_about, tier_in};
     use fr_core::agent::{Model, TIER_STANDARD, Tier};
+    use fr_core::agent_view::{tier_choices, tier_detail, tier_label};
 
     fn model(tiers: &[&str]) -> Model {
         Model {
@@ -480,16 +261,6 @@ mod tests {
                 .collect(),
             ..Default::default()
         }
-    }
-
-    #[test]
-    fn 模型搜索每个词都要对上() {
-        let hit = |query| model_hit(query, "claude-opus-5-5", "Opus 5.5", "Most capable");
-        assert!(hit(""));
-        assert!(hit("OPUS"));
-        assert!(hit("opus 5"));
-        assert!(hit("capable 5-5"));
-        assert!(!hit("opus haiku"));
     }
 
     #[test]
@@ -527,35 +298,6 @@ mod tests {
         assert!(tier_detail(&tier("priority", "Fastest"), true).starts_with("Fastest\n"));
         assert!(!tier_detail(&tier("fast", ""), false).is_empty());
         assert!(tier_detail(&tier("flex", ""), false).is_empty());
-    }
-
-    /// 速度一节列这个程序所有模型的档（换模型时弹层不跳），这个模型没有的灰着。
-    #[test]
-    fn 速度一节的行() {
-        let models = [
-            model(&["priority", "ultrafast"]),
-            model(&["priority"]),
-            model(&[]),
-        ];
-        let rows = |model: Option<&Model>| -> Vec<(String, bool)> {
-            tier_rows(&models, model)
-                .into_iter()
-                .map(|(tier, usable)| (tier.id, usable))
-                .collect()
-        };
-        let all = |a: bool, b: bool| {
-            vec![
-                (TIER_STANDARD.to_string(), true),
-                ("priority".to_string(), a),
-                ("ultrafast".to_string(), b),
-            ]
-        };
-        assert_eq!(rows(Some(&models[0])), all(true, true));
-        assert_eq!(rows(Some(&models[1])), all(true, false));
-        assert_eq!(rows(Some(&models[2])), all(false, false));
-        assert_eq!(rows(None), all(false, false));
-        // 程序的模型都没有速度档：没有这一节
-        assert!(tier_rows(&[model(&[])], None).is_empty());
     }
 
     /// 模式说明照各家自己的客户端，不认得的用通用的。

@@ -458,29 +458,14 @@ impl TermOverview {
         if about.servers.is_empty() {
             return None;
         }
-        let theme = cx.theme();
-        let (muted, hover, warning) = (theme.muted_foreground, theme.list_hover, theme.warning);
+        let warning = cx.theme().warning;
         let late = about.late.then(|| self.late_strip(row, cx));
         let rows = about.servers.iter().enumerate().map(|(at, server)| {
             let name = server.name.clone();
             Self::line(("details-mcp", at), cx)
                 .test_support()
                 .aria_label(server.name.clone())
-                .child(
-                    div()
-                        .flex_none()
-                        .size(px(18.))
-                        .ml(px(-1.5))
-                        .mr(px(-1.5))
-                        .rounded(px(5.))
-                        .bg(hover)
-                        .flex()
-                        .items_center()
-                        .justify_center()
-                        .text_size(ui::text_px(11.))
-                        .text_color(muted)
-                        .child(server.mark.letter.clone()),
-                )
+                .child(fr_ui::logo::tile(&server.mark, 18., cx).mx(px(-1.5)))
                 .child(ui::clipped(("details-mcp-name", at), server.name.clone()).flex_1())
                 .child(match server.warn {
                     false => Item::end(server.state.clone(), cx).into_any_element(),

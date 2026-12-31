@@ -9,11 +9,12 @@ use fr_core::i18n::tr;
 use fr_core::tf;
 use gpui_kit::component::WindowExt as _;
 use gpui_kit::component::button::ButtonVariants as _;
-use gpui_kit::component::menu::{PopupMenu, PopupMenuItem};
+use gpui_kit::component::menu::PopupMenu;
 use gpui_kit::component::notification::Notification;
 use gpui_kit::*;
 
 use fr_core::write::{self, Write, WriteAsk};
+use fr_ui::logo;
 use fr_ui::presets::{self, Place, Preset, Vars};
 
 use super::RepoView;
@@ -68,16 +69,15 @@ pub(super) fn items(
     }
     let mut menu = menu.separator();
     for preset in commands {
-        let icon =
-            presets::icon(&preset.icon).text_color(presets::color(&preset.icon, preset.hue, cx));
+        let mark = logo::logo(preset.icon.clone(), preset.hue, 13.);
+        let name = preset.name.clone();
+        let item = logo::in_menu(mark, move |_, _| div().child(name.clone()));
         let (view, at) = (view.clone(), at.clone());
-        menu = menu.item(PopupMenuItem::new(preset.name.clone()).icon(icon).on_click(
-            move |_, window, cx| {
-                let (preset, at) = (preset.clone(), at.clone());
-                view.update(cx, |this, cx| this.run_custom(preset, at, window, cx))
-                    .ok();
-            },
-        ));
+        menu = menu.item(item.on_click(move |_, window, cx| {
+            let (preset, at) = (preset.clone(), at.clone());
+            view.update(cx, |this, cx| this.run_custom(preset, at, window, cx))
+                .ok();
+        }));
     }
     menu
 }

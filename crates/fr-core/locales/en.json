@@ -7359,5 +7359,6 @@
   "转交给 {name}": "Hand off to {name}",
   "选择项目": "Select projects",
   "{n} 个项目": "{n} {n|project|projects}",
-  "已选 {n}/{total}": "{n}/{total} selected"
+  "已选 {n}/{total}": "{n}/{total} selected",
+  "移除 {name}": "Remove {name}"
 }

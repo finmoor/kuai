@@ -2,6 +2,7 @@
 //! 终端页和详情面板、远程页都用。
 
 use fr_core::i18n::tr;
+use fr_ui::logo::logo;
 use fr_ui::ui;
 use fr_ui::{marks, presets};
 use gpui_kit::assets::IconName;
@@ -53,16 +54,23 @@ pub fn state_text(row: &Row) -> SharedString {
 
 /// 会话的程序图标（15 见方）：认得出的程序画它的标志，自己加的预设画它的图标（挑了颜色的用挑的），别的是
 /// 星芒（AI 助手）、三角（别的命令）、提示符（只有 shell）。没报程序的画状态圆点。主机没连着、程序结束了、
-/// 休眠了的淡一些。
+/// 休眠了的去掉颜色、淡一些。
 pub fn agent_icon(row: &Row, cx: &App) -> Div {
-    let known = known_icon(row, cx).unwrap_or_default();
-    let color = presets::color(&known.0, known.1, cx);
-    let color = match (row.alive && row.online, row.dimmed()) {
-        (true, false) => color,
-        (true, true) => color.opacity(0.5),
-        (false, _) => color.opacity(0.55),
-    };
-    mark(row, color, cx)
+    let slot = h_flex().flex_none().size(px(15.)).justify_center();
+    let faded = !row.alive || !row.online || row.dimmed();
+    if let Some((icon, hue)) = known_icon(row, cx) {
+        let mark = logo(icon, hue, 14.).plain(faded);
+        return slot.when(faded, |slot| slot.opacity(0.55)).child(mark);
+    }
+    let muted = cx.theme().muted_foreground;
+    let color = if faded { muted.opacity(0.55) } else { muted };
+    let glyph = |name: IconName| Icon::new(name).size(px(14.)).text_color(color);
+    match row.program() {
+        Program::Unknown => slot.child(dot(row.state, 7., cx)),
+        Program::Agent => slot.child(glyph(IconName::Sparkles)),
+        Program::Command => slot.child(glyph(IconName::Play)),
+        Program::Shell => slot.child(glyph(IconName::Terminal)),
+    }
 }
 
 /// 认得出的程序画哪个图标、挑了什么颜色。进程名认不出（npm 装的程序在 Windows 上叫 node）、这个终端又是
@@ -76,20 +84,6 @@ fn known_icon(row: &Row, cx: &App) -> Option<(String, Option<usize>)> {
         .map(|icon| (icon, None));
     let started = || (row.start.as_ref()).map(|start| (start.icon.clone(), start.hue));
     (running.or_else(started)).filter(|(icon, _)| !icon.is_empty())
-}
-
-fn mark(row: &Row, color: Hsla, cx: &App) -> Div {
-    let slot = h_flex().flex_none().size(px(15.)).justify_center();
-    if let Some((icon, _)) = known_icon(row, cx) {
-        return slot.child(presets::icon(&icon).size(px(14.)).text_color(color));
-    }
-    let glyph = |name: IconName| Icon::new(name).size(px(14.)).text_color(color);
-    match row.program() {
-        Program::Unknown => slot.child(dot(row.state, 7., cx)),
-        Program::Agent => slot.child(glyph(IconName::Sparkles)),
-        Program::Command => slot.child(glyph(IconName::Play)),
-        Program::Shell => slot.child(glyph(IconName::Terminal)),
-    }
 }
 
 /// 会话那一行的右边，只有一格（和 [`fr_front::board::SideLook::cell`] 同一套）：要人处理的写原因（等着的

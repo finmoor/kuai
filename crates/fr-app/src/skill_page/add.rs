@@ -272,7 +272,7 @@ impl SkillsPage {
                 prefs::list_row(("skill-common", at), cx)
                     .test_support()
                     .aria_label(source.clone())
-                    .child(tile(&mark, look))
+                    .child(tile(&mark, 28., cx))
                     .child(named(("skill-common-name", at), &by, "", &source, look))
                     .child(self.fetch_button(("skill-common-open", at), tr("查看"), fetch, off, cx))
                     .into_any_element()
@@ -357,7 +357,7 @@ impl SkillsPage {
         prefs::list_row(("skill-market", at), cx)
             .test_support()
             .aria_label(one.name.clone())
-            .child(tile(&one.mark, look))
+            .child(tile(&one.mark, 28., cx))
             .child(named(
                 ("skill-market-name", at),
                 &one.name,
@@ -535,7 +535,7 @@ impl SkillsPage {
             .items_start()
             .py(px(12.))
             .children(tick)
-            .child(tile(&one.mark, look))
+            .child(tile(&one.mark, 28., cx))
             .child(words)
             .child(see)
             .into_any_element()

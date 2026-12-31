@@ -2219,7 +2219,11 @@ impl RepoView {
             .update(cx, |state, cx| state.set_placeholder(text, window, cx));
     }
 
-    pub(super) fn render_changes(&mut self, cx: &mut Context<Self>) -> AnyElement {
+    pub(super) fn render_changes(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
         let c = colors(cx);
         let list_width = self.sizes(cx).changes_list;
         // 一个改动都没有：左边说一声，右边不画
@@ -2231,7 +2235,7 @@ impl RepoView {
                 true => vec![self.render_clean(cx)],
                 false => self.render_lists(c, cx),
             })
-            .child(self.render_commit_box(c, cx));
+            .child(self.render_commit_box(c, window, cx));
         let page = div()
             .size_full()
             .track_focus(&self.changes.focus)
@@ -2848,7 +2852,12 @@ impl RepoView {
             .collect()
     }
 
-    fn render_commit_box(&mut self, c: Colors, cx: &mut Context<Self>) -> AnyElement {
+    fn render_commit_box(
+        &mut self,
+        c: Colors,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
         let busy = self.op.is_some();
         let amend = self.changes.amend;
         let staged = self.changes.staged.len();
@@ -3055,7 +3064,7 @@ impl RepoView {
                         ),
                 )
         });
-        let writer = self.render_writer(&look, cx);
+        let writer = self.render_writer(&look, window, cx);
         let held = busy || writing;
         let recent_button = div()
             .id("recent-messages-tip")

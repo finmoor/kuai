@@ -892,7 +892,7 @@ impl TermOverview {
         let (on, blocked) = (one.on, SharedString::from(one.blocked.clone()));
         let usable = blocked.is_empty();
         let id = one.id.clone();
-        let icon = (!one.id.is_empty()).then(|| Self::program_mark(&one.icon, 13., cx));
+        let icon = (!one.id.is_empty()).then(|| logo(one.icon.clone(), None, 13.).plain(!usable));
         h_flex()
             .id(("search-program", at))
             .test_support()
@@ -924,15 +924,6 @@ impl TermOverview {
             .into_any_element()
     }
 
-    /// 程序的图标。
-    fn program_mark(icon: &str, size: f32, cx: &App) -> Icon {
-        let color = presets::color(icon, None, cx);
-        presets::icon(icon)
-            .size(px(size))
-            .flex_none()
-            .text_color(color)
-    }
-
     /// 搜到的一个对话：头是程序图标、名字、运行环境，小字是哪个仓库、「已归档」这些，右边什么时候；下面一处
     /// 一行。
     /// `first` 是它的头一处在全部里排第几，`on` 是选着的第几处。
@@ -947,6 +938,8 @@ impl TermOverview {
         window: &Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
+        // 归档的去掉颜色
+        let old = matches!(card.open, TalkOpen::Archive { .. });
         let theme = cx.theme();
         let (hover, active, muted, fg) = (
             theme.list_hover,
@@ -991,7 +984,12 @@ impl TermOverview {
             .rounded(px(8.))
             .hover(|s| s.bg(hover))
             .on_click(cx.listener(move |this, _, window, cx| this.open_hit(at, 0, window, cx)))
-            .child(Self::program_mark(&card.icon, 15., cx))
+            .child(
+                div()
+                    .flex_none()
+                    .when(old, |el| el.opacity(0.6))
+                    .child(logo(card.icon.clone(), None, 15.).plain(old)),
+            )
             .child(
                 ui::clipped(("search-title", at), card.title.clone())
                     .test_support()
@@ -1097,7 +1095,7 @@ impl TermOverview {
                         cx.listener(|this, _, window, cx| this.show_search(None, window, cx)),
                     ),
             )
-            .child(Self::program_mark(&peek.icon, 15., cx))
+            .child(logo(peek.icon.clone(), None, 15.))
             .child(
                 ui::clipped("outside-title", title.clone())
                     .test_support()

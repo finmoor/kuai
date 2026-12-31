@@ -6,6 +6,8 @@ use fr_ui::mapping::Notice;
 use gpui_kit::{App, Pixels, TestAppContext, Window, px, size};
 use serde_json::{Value, json};
 
+use super::picks::tap;
+use super::writer::Fakes;
 use super::*;
 use crate::testkit::{click_top, until};
 
@@ -709,5 +711,71 @@ async fn 窗口窄了_详情排到列表下面_一次运行折成两行(cx: &mut
 
     cx.simulate_window_resize(handle, size(px(1200.), px(800.)));
     wait(handle, cx, |window, _| tall(window) < px(40.)).await;
+    ui.finish(cx);
+}
+
+#[gpui_kit::test]
+async fn 编辑框_弹层里换预设_填列表外的模型_换仓库(cx: &mut TestAppContext) {
+    let ui = Ui::new(cx);
+    let _fakes = Fakes::new(&ui);
+    let [one, two] = ["task-one", "task-two"].map(|name| {
+        let repo = changed_repo(&ui, name).to_string_lossy().into_owned();
+        ui.kuai(&["repo", "add", &repo]);
+        repo
+    });
+    let ai = ["--preset", "claude", "--prompt", "hi"];
+    let id = add(&ui, &[&["--repo", &one][..], &ai].concat());
+    let (handle, _) = open(&ui, &id, cx).await;
+    let edit = async |cx: &mut TestAppContext| {
+        in_window(cx, handle, |window, cx| window.click("task-edit", cx));
+        wait(handle, cx, settled("task-save")).await;
+    };
+    let save = async |cx: &mut TestAppContext| {
+        in_window(cx, handle, |window, cx| window.click("task-save", cx));
+        wait(handle, cx, |window, _| !shown(window, "task-save")).await;
+        wait(handle, cx, |window, _| ready(window, "task-edit")).await;
+        task(&ui, &id)
+    };
+
+    edit(cx).await;
+    wait(handle, cx, settled("task-ai")).await;
+    in_window(cx, handle, |window, cx| window.click("task-ai", cx));
+    tap(cx, handle, "ai-seat", "codex").await;
+    // 列表外的：打字，点「使用 …」
+    wait(handle, cx, |window, _| shown(window, ("ai-model", 0usize))).await;
+    in_window(cx, handle, |window, cx| window.input("my-model", cx));
+    wait(handle, cx, settled("ai-custom")).await;
+    in_window(cx, handle, |window, cx| window.click("ai-custom", cx));
+    wait(handle, cx, |window, _| {
+        label(window, "task-ai") == "codex · my-model"
+    })
+    .await;
+    in_window(cx, handle, |window, cx| window.press("escape", cx));
+    wait(handle, cx, |window, _| !shown(window, "ai-pick")).await;
+    in_window(cx, handle, |window, cx| window.click("task-repo", cx));
+    tap(cx, handle, "repo-row", "task-two").await;
+    wait(handle, cx, |window, _| {
+        !shown(window, "repo-pick") && label(window, "task-repo") == "task-two"
+    })
+    .await;
+    let saved = save(cx).await;
+    assert_eq!(saved["preset"]["name"], "codex", "{saved}");
+    assert_eq!(saved["model"], "my-model", "{saved}");
+    let place = |saved: &Value| {
+        let repo = saved["repo"].as_str().unwrap_or_default();
+        repo.replace('\\', "/")
+    };
+    assert_eq!(place(&saved), two.replace('\\', "/"));
+
+    // 头一行是「不选仓库」
+    edit(cx).await;
+    wait(handle, cx, settled("task-repo")).await;
+    in_window(cx, handle, |window, cx| window.click("task-repo", cx));
+    tap(cx, handle, "repo-row", "不选仓库").await;
+    wait(handle, cx, |window, _| {
+        label(window, "task-repo") == "不选仓库"
+    })
+    .await;
+    assert_eq!(place(&save(cx).await), "");
     ui.finish(cx);
 }

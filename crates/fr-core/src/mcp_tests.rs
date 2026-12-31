@@ -78,6 +78,14 @@ fn 网址_命令_搜索词分得开() {
 
 #[test]
 fn 各家的添加命令() {
+    // 只写了名称和网址
+    let linear = one("linear https://mcp.linear.app/mcp");
+    assert_eq!(linear.server.name, "linear");
+    assert_eq!(linear.server.kind, url("https://mcp.linear.app/mcp"));
+    assert_eq!(
+        cmd(&one("npx https://x.test/a.tgz")),
+        "npx https://x.test/a.tgz"
+    );
     let sentry =
         one("claude mcp add --transport http sentry https://mcp.sentry.dev/mcp -H \"X-Team: a b\"");
     assert_eq!(sentry.server.name, "sentry");

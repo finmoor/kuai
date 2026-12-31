@@ -1,41 +1,26 @@
-//! 提交框里自动写说明（同网页 `CommitWriter.tsx`）：按钮、选程序和模型的弹层、说明框下面那一行。写什么字、什么时候能
-//! 点由 [`fr_front::message`] 算；用哪家程序存在主机上，各端共用。
+//! 提交框里自动写说明（同网页 `CommitWriter.tsx`）：按钮、选程序和模型的弹层（[`AiPick`]）、说明框下面那一行。写
+//! 什么字、什么时候能点由 [`fr_front::message`] 算；用哪个预设存在主机上，各端共用。
 
-use std::collections::HashMap;
 use std::sync::Arc;
 
 use fr_channel::Connection;
-use fr_core::agent::{Caps, CapsAsk};
 use fr_core::i18n::tr;
-use fr_core::oneshot::{Choice, MessageAsk, Setting};
-use fr_core::program::Program;
+use fr_core::oneshot::{MessageAsk, Setting};
 use fr_core::protocol::ApiError;
 use fr_core::state::InProgress;
-use fr_core::tf;
-use fr_front::message::{
-    WriterModel, WriterProgram, Writing, WritingAct, WritingLine, WritingLook, look, models,
-    programs,
-};
-use fr_ui::ui::{SEARCH_FROM, model_hit};
-use fr_ui::{fonts, hooks, pick, presets, ui};
+use fr_front::message::{Writing, WritingAct, WritingLine, WritingLook, look};
+use fr_front::pick::{AiNow, oneshot_choice, oneshot_now};
+use fr_ui::ai_pick::{self, AiEvent, AiPick, AiRead};
+use fr_ui::{caps, hooks, ui};
 use gpui_kit::assets::IconName;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
-use gpui_kit::component::input::{Enter, InputState};
-use gpui_kit::component::popover::{Popover, PopoverState};
 use gpui_kit::component::{
-    ActiveTheme as _, Disableable as _, Icon, Selectable, WindowExt as _, h_flex, v_flex,
+    ActiveTheme as _, Disableable as _, Icon, Selectable, WindowExt as _, h_flex,
 };
 use gpui_kit::prelude::*;
 use gpui_kit::*;
 
 use super::RepoView;
-
-/// 弹层右边：选着的那家有哪些模型。
-enum Models {
-    Loading,
-    Failed(String),
-    Ready(Box<Caps>),
-}
 
 pub(super) struct Writer {
     /// 主机上用哪家。外层 None 是还没读到，里层 None 是主机不支持
@@ -46,25 +31,25 @@ pub(super) struct Writer {
     writing: Writing,
     /// 正在写；丢掉就是取消
     task: Option<Task<()>>,
-    /// 弹层打开以后各家选过的模型：换过来换过去不丢
-    picked: HashMap<String, String>,
-    models: Models,
-    models_task: Option<Task<()>>,
-    query: Entity<InputState>,
+    /// 选预设、模型的弹层
+    ai: Entity<AiPick>,
+    /// 刚在弹层里选的，主机还没回
+    picked: Option<AiNow>,
 }
 
 impl Writer {
     pub(super) fn new(window: &mut Window, cx: &mut Context<RepoView>) -> Self {
+        let ai = cx.new(|cx| AiPick::new("commit-writer-pick", window, cx));
+        cx.subscribe_in(&ai, window, RepoView::writer_event)
+            .detach();
         Self {
             setting: None,
             from: 0,
             read: None,
             writing: Writing::Idle,
             task: None,
-            picked: HashMap::new(),
-            models: Models::Loading,
-            models_task: None,
-            query: cx.new(|cx| InputState::new(window, cx).placeholder(tr("搜索模型"))),
+            ai,
+            picked: None,
         }
     }
 
@@ -91,32 +76,8 @@ impl Writer {
         }
     }
 
-    pub(super) fn retranslate(&self, window: &mut Window, cx: &mut Context<RepoView>) {
-        self.query.update(cx, |state, cx| {
-            state.set_placeholder(tr("搜索模型"), window, cx)
-        });
-    }
-
-    fn programs(&self) -> Vec<WriterProgram> {
-        let setting = self.setting.as_ref().and_then(Option::as_ref);
-        setting.map(programs).unwrap_or_default()
-    }
-
-    fn used(&self) -> Option<WriterProgram> {
-        self.programs().into_iter().find(|one| one.on)
-    }
-
-    /// 弹层右边的各行；还没读到的是空的。
-    fn rows(&self, used: &WriterProgram) -> Vec<WriterModel> {
-        match &self.models {
-            Models::Ready(caps) => models(caps, &used.model),
-            _ => Vec::new(),
-        }
-    }
-
-    /// 模型多到要搜索框。
-    fn searches(&self) -> bool {
-        (self.used()).is_some_and(|used| self.rows(&used).len() > SEARCH_FROM)
+    fn setting(&self) -> Option<&Setting> {
+        self.setting.as_ref().and_then(Option::as_ref)
     }
 }
 
@@ -223,86 +184,75 @@ impl RepoView {
         cx.notify();
     }
 
-    /// 换一家程序、换个模型，存在主机上。
-    fn set_writer(
+    /// 弹层里点了什么。
+    fn writer_event(
         &mut self,
-        program: String,
-        model: String,
+        ai: &Entity<AiPick>,
+        event: &AiEvent,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        let machine = fr_ui::machines::machine_of(&self.entry).to_string();
+        let conn = self.writer_conn(cx);
+        match event {
+            AiEvent::Set(next) => self.set_writer(next.clone(), window, cx),
+            AiEvent::Reload(seat) => caps::reload(conn.as_ref(), &machine, seat, cx),
+            AiEvent::Open(true) => {
+                if let Some(seat) = ai.read(cx).seat().cloned() {
+                    caps::renew(conn.as_ref(), &machine, &seat, cx);
+                }
+            }
+            AiEvent::Open(false) | AiEvent::HandOff(_) | AiEvent::Follow => {}
+        }
+        cx.notify();
+    }
+
+    /// 换一个预设、模型，存在主机上。
+    fn set_writer(&mut self, next: AiNow, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(setting) = self.writer.setting() else {
+            return;
+        };
         let Some(conn) = self.writer_conn(cx) else {
             let note = fr_ui::failure::from_text(tr("主机未连接"));
             return window.push_notification(note, cx);
         };
-        (self.writer.picked).insert(program.clone(), model.clone());
-        let before = self.writer.used().map(|used| used.id);
-        let set = conn.oneshot_set(&Choice {
-            program,
-            model,
-            ..Choice::default()
-        });
+        let set = conn.oneshot_set(&oneshot_choice(setting, &next));
+        self.writer.picked = Some(next);
         self.writer.read = Some(cx.spawn_in(window, async move |this, cx| {
             let got = set.await;
-            this.update_in(cx, |this, window, cx| match got {
-                Ok(setting) => {
-                    this.writer.setting = Some(Some(setting));
-                    if this.writer.used().map(|used| used.id) != before {
-                        this.load_models(false, window, cx);
-                    }
-                    cx.notify();
-                }
-                Err(err) => {
-                    let note = fr_ui::failure::from_text(&format!("{err:#}"));
-                    window.push_notification(note, cx);
-                }
-            })
-            .ok();
-        }));
-    }
-
-    /// 弹层打开了：从现在用的那家开始。
-    fn open_writer(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let used = self.writer.used();
-        self.writer.picked = used.into_iter().map(|one| (one.id, one.model)).collect();
-        self.load_models(false, window, cx);
-    }
-
-    /// 读选着的那家有哪些模型；`again` 是不用主机上存着的。
-    fn load_models(&mut self, again: bool, window: &mut Window, cx: &mut Context<Self>) {
-        self.writer.models = Models::Loading;
-        self.writer.models_task = None;
-        let query = self.writer.query.clone();
-        query.update(cx, |state, cx| state.set_value("", window, cx));
-        cx.notify();
-        let Some(used) = self.writer.used() else {
-            return;
-        };
-        let (Some(conn), Some(agent)) = (self.writer_conn(cx), Program::by_id(&used.id)) else {
-            self.writer.models = Models::Failed(tr("主机未连接").into());
-            return;
-        };
-        let read = conn.agent_caps(&CapsAsk {
-            agent,
-            command: used.command,
-            refresh: again,
-            wait: false,
-        });
-        self.writer.models_task = Some(cx.spawn_in(window, async move |this, cx| {
-            let got = read.await;
             this.update_in(cx, |this, window, cx| {
-                this.writer.models = match got {
-                    Ok(reply) => Models::Ready(Box::new(reply.caps)),
-                    Err(err) => Models::Failed(format!("{err:#}")),
-                };
-                // 有搜索框的：直接能打字
-                if this.writer.searches() {
-                    query.update(cx, |state, cx| state.focus(window, cx));
+                this.writer.picked = None;
+                match got {
+                    Ok(setting) => this.writer.setting = Some(Some(setting)),
+                    Err(err) => {
+                        let note = fr_ui::failure::from_text(&format!("{err:#}"));
+                        window.push_notification(note, cx);
+                    }
                 }
                 cx.notify();
             })
             .ok();
         }));
+    }
+
+    /// 画之前交给弹层：主机上做得了的几个预设，用着的那个。
+    fn give_writer(&self, cx: &mut Context<Self>) {
+        let machine = fr_ui::machines::machine_of(&self.entry).to_string();
+        let conn = self.writer_conn(cx);
+        let setting = self.writer.setting().cloned().unwrap_or_default();
+        let now = match &self.writer.picked {
+            Some(picked) => picked.clone(),
+            None => oneshot_now(&setting, setting.using.as_ref()),
+        };
+        let give = ai_pick::oneshot(&setting, now, &machine, cx);
+        self.writer.ai.update(cx, |ai, cx| {
+            let open = ai.is_open();
+            ai.give(give, |seat| match open {
+                true => ai_pick::read_oneshot(&setting, conn.as_ref(), &machine, seat, cx),
+                // 按钮上不写模型，没打开的不用读
+                false => AiRead::Loading,
+            })
+        });
     }
 
     // ---- 画 ----
@@ -311,6 +261,7 @@ impl RepoView {
     pub(super) fn render_writer(
         &self,
         look: &WritingLook,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Option<AnyElement> {
         if !look.shown {
@@ -334,39 +285,20 @@ impl RepoView {
                     .into_any_element(),
             })
             .on_click(cx.listener(|this, _, window, cx| this.write_message(window, cx)));
-        let view = cx.entity().downgrade();
-        let (opened, search) = (view.clone(), self.writer.searches());
-        let query = self.writer.query.clone();
         let caret = Caret {
             width: 16.,
             off: look.busy || !matches!(self.writer.setting, Some(Some(_))),
             open: false,
         };
-        let picker = Popover::new("commit-writer-pick")
-            .anchor(Anchor::BottomLeft)
-            .p_0()
-            .when(search, |popover| {
-                popover.track_focus(&query.focus_handle(cx))
-            })
-            .on_open_change(move |open, window, cx| {
-                if *open {
-                    opened
-                        .update(cx, |this, cx| this.open_writer(window, cx))
-                        .ok();
-                }
-            })
-            .trigger(caret)
-            .content(move |_, _, cx| {
-                let popover = cx.entity().downgrade();
-                writer_pick(&view, &popover, cx)
-            });
+        self.give_writer(cx);
+        let picker = AiPick::popover(&self.writer.ai, caret, |drop| drop, window, cx);
         Some(
             h_flex()
                 .flex_none()
                 .rounded(px(7.))
                 .when(!look.busy, |group| group.hover(|s| s.bg(hover)))
                 .child(write)
-                .child(picker)
+                .child(picker.flex_none())
                 .into_any_element(),
         )
     }
@@ -444,125 +376,4 @@ impl RenderOnce for Caret {
             })
             .test_support()
     }
-}
-
-/// 上面一排程序，下面是它的模型。点程序就换成它，点了模型关上。
-fn writer_pick(
-    view: &WeakEntity<RepoView>,
-    popover: &WeakEntity<PopoverState>,
-    cx: &mut App,
-) -> AnyElement {
-    let Some(entity) = view.upgrade() else {
-        return div().into_any_element();
-    };
-    let writer = &entity.read(cx).writer;
-    let (all, used) = (writer.programs(), writer.used());
-    let link = cx.theme().link;
-    let programs = all.into_iter().enumerate().map(|(ix, one)| {
-        let color = presets::color(&one.logo, None, cx);
-        let (view, id) = (view.clone(), one.id.clone());
-        let tip = (!one.installed).then(|| tr("未安装"));
-        pick::program(
-            ("commit-writer-program", ix),
-            presets::icon(&one.logo).text_color(color),
-            one.name.clone(),
-            (one.on, one.installed),
-            cx,
-        )
-        .test_support()
-        .when_some(tip, |row, tip| {
-            row.tooltip(move |window, cx| ui::tip(tip, window, cx))
-        })
-        .when(one.installed && !one.on, |row| {
-            row.on_click(move |_, window, cx| {
-                let id = id.clone();
-                view.update(cx, |this, cx| {
-                    let model = this.writer.picked.get(&id).cloned();
-                    this.set_writer(id, model.unwrap_or_default(), window, cx)
-                })
-                .ok();
-            })
-        })
-    });
-    let programs = pick::programs(programs.map(|one| one.into_any_element()).collect());
-    // 选了模型：存到主机上，关上弹层
-    let choose = {
-        let (view, popover) = (view.clone(), popover.clone());
-        let program = used.as_ref().map(|used| used.id.clone());
-        move |model: String, window: &mut Window, cx: &mut App| {
-            let Some(program) = program.clone() else {
-                return;
-            };
-            view.update(cx, |this, cx| this.set_writer(program, model, window, cx))
-                .ok();
-            popover
-                .update(cx, |popover, cx| popover.dismiss(window, cx))
-                .ok();
-        }
-    };
-    let rows = (used.as_ref()).map_or(Vec::new(), |used| writer.rows(used));
-    let search = rows.len() > SEARCH_FROM;
-    let query = match search {
-        true => writer.query.read(cx).value().trim().to_string(),
-        false => String::new(),
-    };
-    let shown: Vec<(usize, &WriterModel)> = (rows.iter().enumerate())
-        .filter(|(_, one)| model_hit(&query, &one.id, &one.name, &one.detail))
-        .collect();
-    let list = v_flex()
-        .id("commit-writer-models")
-        .max_h(pick::list_high(search))
-        .overflow_y_scroll();
-    let list = match (&used, &writer.models) {
-        (None, _) => list.child(pick::empty(tr("没有可用的程序"), cx)),
-        (_, Models::Loading) => list.child(pick::empty(tr("正在读取模型列表…"), cx)),
-        (_, Models::Failed(why)) => {
-            let view = view.clone();
-            let text = tf!("模型列表读取失败：{err}", err = why.as_str());
-            list.child(pick::empty(text, cx).whitespace_normal()).child(
-                div()
-                    .id("commit-writer-again")
-                    .px(px(10.))
-                    .cursor_pointer()
-                    .text_size(fonts::chat_px(13.))
-                    .text_color(link)
-                    .child(tr("重试"))
-                    .on_click(move |_, window, cx| {
-                        view.update(cx, |this, cx| this.load_models(true, window, cx))
-                            .ok();
-                    }),
-            )
-        }
-        (Some(_), _) if shown.is_empty() => list.child(pick::empty(tr("没有匹配的模型"), cx)),
-        (Some(used), _) => list.children(shown.iter().map(|(ix, one)| {
-            let on = one.id == used.model;
-            let (choose, id, detail) = (choose.clone(), one.id.clone(), one.detail.clone());
-            pick::row(("commit-writer-model", *ix), true, on, cx)
-                .aria_label(one.name.clone())
-                .test_support()
-                .child(pick::model_line(one.name.clone(), &detail, search, cx))
-                .when(!detail.is_empty(), |row| {
-                    row.tooltip(move |window, cx| ui::tip(detail.clone(), window, cx))
-                })
-                .when(on, |row| row.child(pick::check(cx)))
-                .on_click(move |_, window, cx| choose(id.clone(), window, cx))
-        })),
-    };
-    // 搜索框里按 Enter：选第一个（输入框先处理按键动作，在捕获阶段截下）
-    let first = shown.first().map(|(_, one)| one.id.clone());
-    let box_ = search.then(|| pick::search_box(&writer.query, cx));
-    v_flex()
-        .w(px(300.))
-        .p(px(5.))
-        .capture_action(move |_: &Enter, window, cx| {
-            if let Some(id) = &first {
-                cx.stop_propagation();
-                choose(id.clone(), window, cx);
-            }
-        })
-        .child(programs)
-        .child(pick::section_head(tr("模型"), cx))
-        .children(box_)
-        .child(list)
-        .into_any_element()
 }

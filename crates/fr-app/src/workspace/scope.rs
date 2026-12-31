@@ -4,9 +4,9 @@
 //! 文件必须有仓库。「这台主机的仓库」是登记在它上面的，加上它的工作区里放着的（可以是经它连的
 //! 别的主机上的）。
 
-use fr_core::i18n::tr;
 use fr_ui::app_state::AppState;
 use fr_ui::machines::{WorkspaceKey, machine_of, split_relay};
+use fr_ui::repo_pick::inside;
 use fr_ui::settings::{RepoEntry, WsPick};
 
 /// 仓库算不算这台主机的（经它连的别的主机上的也算它的）。
@@ -53,13 +53,6 @@ pub(crate) fn candidates(app: &AppState, host: &str) -> Vec<RepoEntry> {
     repos
 }
 
-/// 仓库在不在工作区 `key` 里（子仓库跟着它所在的仓库算）。
-fn inside(app: &AppState, key: &WorkspaceKey, entry: &RepoEntry) -> bool {
-    app.members(key)
-        .iter()
-        .any(|member| member.same_repo(entry) || member.contains(entry))
-}
-
 /// 仓库在这台主机的哪个工作区里（在几个里的是排在前面的那个）；都不在是「未加入工作区」。
 pub(crate) fn group_of(app: &AppState, host: &str, entry: &RepoEntry) -> WsPick {
     groups(app, host)
@@ -79,7 +72,7 @@ pub(crate) fn in_group(app: &AppState, host: &str, entry: &RepoEntry, pick: &WsP
     }
 }
 
-/// 新建会话页照哪一组列仓库：选着的仓库 `repo` 不在 `pick` 里的换成它在的那一组，不在这台主机仓库里的目录是全部。
+/// 选仓库的弹层先看哪一组：选着的仓库 `repo` 不在 `pick` 里的换成它在的那一组，不在这台主机仓库里的目录是全部。
 /// 没选过的、选的工作区删了的也是全部。
 pub(crate) fn space_for(
     app: &AppState,
@@ -103,28 +96,6 @@ pub(crate) fn space_for(
         },
         _ => pick,
     }
-}
-
-/// 新建会话页上列的几组和各有几个仓库：全部、各个工作区（空着的不列）、未加入工作区（没有就不列）。一个工作区都
-/// 没有（或都空着）时不分组，是空的。
-pub(crate) fn spaces(app: &AppState, host: &str) -> Vec<(WsPick, String, usize)> {
-    let mut list: Vec<(WsPick, String, usize)> = (groups(app, host).into_iter())
-        .map(|(key, name)| {
-            let count = app.members(&key).len();
-            (WsPick::Workspace(key.id), name, count)
-        })
-        .filter(|(_, _, count)| *count > 0)
-        .collect();
-    if list.is_empty() {
-        return list;
-    }
-    let all = candidates(app, host).len();
-    list.insert(0, (WsPick::All, tr("全部").to_string(), all));
-    let loose = unbound(app, host).len();
-    if loose > 0 {
-        list.push((WsPick::Unbound, tr("未加入工作区").to_string(), loose));
-    }
-    list
 }
 
 /// 选的那一组现在是哪一组：还没选过、选的工作区已经删了，就是第一个工作区；一个工作区都没有是

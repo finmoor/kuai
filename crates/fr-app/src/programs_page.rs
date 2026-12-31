@@ -10,6 +10,7 @@ use fr_core::programs::{Home, Login, Programs, ProgramsAsk, State};
 use fr_core::store::{QUOTA_CHOICES, every_text};
 use fr_core::tf;
 use fr_ui::app_state::AppState;
+use fr_ui::logo::logo;
 use fr_ui::presets::{self, Start};
 use fr_ui::{lay, prefs, ui};
 use gpui_kit::assets::IconName;
@@ -256,7 +257,8 @@ impl ProgramsPage {
         let muted = look.muted;
         let label = state.program.spec().name;
         let icon = state.program.spec().logo.unwrap_or_default();
-        let color = presets::color(icon, None, cx);
+        // 没装的去掉颜色
+        let bare = state.version.is_empty();
         let version = match (state.version.is_empty(), state.outdated()) {
             (true, _) => tr("未安装").to_string(),
             (false, true) => format!("{} → {}", state.version, state.latest),
@@ -353,10 +355,10 @@ impl ProgramsPage {
         let row = prefs::list_row(("program-row", index), cx)
             .children(caret)
             .child(
-                presets::icon(icon)
-                    .size(px(17.))
+                div()
                     .flex_none()
-                    .text_color(color),
+                    .when(bare, |el| el.opacity(0.5))
+                    .child(logo(icon, None, 17.).plain(bare)),
             )
             .child(lay::words(("program", index), label, version, look))
             .child(login)

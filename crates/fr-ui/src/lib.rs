@@ -1,15 +1,18 @@
 //! Kuai 界面的底层：组件和配色、设置、应用状态（主机、连接）、预设、键位表、打开文件和网址、本机副本，
 //! 以及全局的动作。上层的包（终端、Git、对话、定时任务、SSH、主程序）都建在它上面；改上层时不用重编它。
 
+pub mod ai_pick;
 pub mod app_state;
 pub mod appearance;
 pub mod autostart;
 pub mod browser;
+pub mod caps;
 pub mod clock;
 pub mod code_copy;
 pub mod copies;
 pub mod desktop;
 pub mod diagnose;
+pub mod dropper;
 pub mod elevate;
 pub mod enlarge;
 pub mod ext_tools;
@@ -30,6 +33,7 @@ pub mod lay;
 pub mod leave;
 pub mod link_open;
 pub mod linked_text;
+pub mod logo;
 mod look_sync;
 pub mod machines;
 pub mod mapping;
@@ -55,6 +59,7 @@ pub mod presets;
 pub mod proxy;
 pub mod quota_state;
 pub mod redirect_guard;
+pub mod repo_pick;
 pub mod roll;
 pub mod runner;
 mod secret_pick;
@@ -66,6 +71,7 @@ pub mod side_split;
 #[cfg(target_os = "linux")]
 pub mod signals;
 pub mod ssh_state;
+pub mod strip;
 pub mod sync;
 pub mod task_state;
 pub mod term_memory;

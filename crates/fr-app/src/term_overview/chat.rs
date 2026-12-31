@@ -2,6 +2,7 @@
 
 use super::*;
 use fr_core::program::Program;
+use fr_front::pick::AiNow;
 
 /// 当终端看着这么久的，连上对话也不自己换过去
 const STAY: Duration = Duration::from_secs(3);
@@ -262,7 +263,14 @@ impl TermOverview {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let view = cx.new(|cx| ChatView::new(conn, id.clone(), entry.clone(), false, window, cx));
+        let (app, host) = (self.app.clone(), self.host.clone());
+        let view = cx.new(|cx| {
+            let mut view = ChatView::new(conn, id.clone(), entry.clone(), false, window, cx);
+            view.hands_off(move |cx| {
+                crate::session_new::kept_talks(&app.read(cx).host_view(&host).form)
+            });
+            view
+        });
         let from = id.clone();
         let events = cx.subscribe_in(
             &view,
@@ -275,8 +283,9 @@ impl TermOverview {
                     at: *at,
                     dir: *dir,
                 }),
-                ChatEvent::HandOff { preset } => {
-                    this.hand_off(from.clone(), entry.clone(), preset.clone(), window, cx)
+                ChatEvent::HandOff { preset, picks } => {
+                    let to = (preset.clone(), picks.clone());
+                    this.hand_off(from.clone(), entry.clone(), to, window, cx)
                 }
                 ChatEvent::ShowTerminal => this.show_terminal(&from, window, cx),
                 ChatEvent::OpenNumber { number } => cx.emit(Go::Number {
@@ -302,12 +311,13 @@ impl TermOverview {
     }
 
     /// 转交（[`fr_chat::chat::handoff`]）：在 `entry` 里用预设 `preset` 开新的对话会话，带上 `from` 的
-    /// 对话（kuaid 结束 `from` 的程序）。开好了显示新会话。
+    /// 对话（kuaid 结束 `from` 的程序）。`picks` 是选好的模型、思考深度、速度，没选的照新建会话页给这个预设
+    /// 记下的。开好了显示新会话。
     pub(super) fn hand_off(
         &mut self,
         from: TermId,
         entry: RepoEntry,
-        preset: String,
+        (preset, picks): (String, Option<AiNow>),
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -326,14 +336,16 @@ impl TermOverview {
         let Some(agent) = preset.chat_program(&presets::machine_id(&from.machine, cx)) else {
             return;
         };
-        // 模型、思考深度、速度档照新建会话页给这个预设记下的
         let form = self.app.read(cx).host_view(&self.host).form;
-        let (model, effort) = form
-            .chat_models
-            .get(&preset.id)
-            .cloned()
-            .unwrap_or_default();
-        let tier = form.chat_tiers.get(&preset.id).cloned().unwrap_or_default();
+        let AiNow {
+            model,
+            effort,
+            tier,
+            ..
+        } = picks.unwrap_or_else(|| {
+            let mut kept = crate::session_new::kept_talks(&form).0;
+            kept.remove(&preset.id).unwrap_or_default()
+        });
         let mode = form.chat_modes.get(&preset.id).cloned().unwrap_or_default();
         log::info!(
             "Sessions: handing off {} to preset {}",
@@ -415,7 +427,7 @@ impl TermOverview {
         let pick: fr_chat::chat::handoff::Pick = Rc::new(move |preset, window, cx| {
             let (from, entry) = (from.clone(), entry.clone());
             view.update(cx, |this, cx| {
-                this.hand_off(from, entry, preset, window, cx)
+                this.hand_off(from, entry, (preset, None), window, cx)
             })
             .ok();
         });

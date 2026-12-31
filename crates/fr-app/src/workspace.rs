@@ -4227,26 +4227,14 @@ enum PaletteRun {
     Command(fr_core::offers::Offer),
 }
 
-/// 选仓库的框里选中了一个仓库；路径是空的是「不选仓库」（[`no_repo`]）。
+/// 选仓库的框里选中了一个仓库。
 pub(crate) struct Picked(pub RepoEntry);
-
-/// 选仓库的框最下面点了「其他目录…」：要在一个不是仓库的目录里开会话，由调用的地方去选目录。
-pub(crate) struct PickDir;
-
-impl EventEmitter<PickDir> for QuickOpen {}
-
-/// 新建会话的对话框里的「不选仓库」：会话开在主机上新建的临时目录里。
-pub(crate) fn no_repo() -> RepoEntry {
-    RepoEntry {
-        server: None,
-        path: String::new(),
-    }
-}
 
 /// 命令面板的按键上下文：Tab、Shift+Tab 在里面另有用处（见 `main.rs`）。
 pub(crate) const QUICK_OPEN_CONTEXT: &str = "QuickOpen";
 
-/// 选仓库的框：一个输入框加仓库列表，输入的字按名字和路径筛选。
+/// 选一个仓库放进工作区（仓库标签行「+」里的「此主机上的仓库…」）：一个输入框加仓库列表，输入的字按名字和
+/// 路径筛选。
 pub(crate) struct QuickOpen {
     app: Entity<AppState>,
     input: Entity<InputState>,
@@ -4257,9 +4245,8 @@ pub(crate) struct QuickOpen {
     host: String,
     /// 按工作区筛：空的是全部，`-` 是未加入工作区的，别的是工作区的 id。这台主机的窗口记着上次选的
     filter: String,
-    /// 选来放进这个工作区的（仓库标签行「+」里的「此主机上的仓库…」）：不列已经在里面的，不列「不选
-    /// 仓库」和「其他目录…」
-    adding: Option<WorkspaceKey>,
+    /// 放进哪个工作区：不列已经在里面的
+    into: WorkspaceKey,
     _subscription: Subscription,
 }
 
@@ -4299,10 +4286,17 @@ impl QuickOpen {
     pub(crate) fn new(
         app: Entity<AppState>,
         host: String,
+        into: WorkspaceKey,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
+        // 上次筛的正是它：里面的都不列，改回全部
         let filter = app.read(cx).host_view(&host).pick;
+        let filter = if filter == into.id {
+            String::new()
+        } else {
+            filter
+        };
         let input =
             cx.new(|cx| InputState::new(window, cx).placeholder(tr("按仓库名称或路径查找")));
         let subscription = cx.subscribe(&input, |this: &mut Self, _, event: &InputEvent, cx| {
@@ -4318,23 +4312,17 @@ impl QuickOpen {
             selected: None,
             host,
             filter,
-            adding: None,
+            into,
             _subscription: subscription,
         }
     }
 
-    /// 选来放进工作区 `key` 的（见 `adding`）。上次筛的正是它的话改回全部（里面的都不列）。
-    pub(crate) fn adding_to(mut self, key: WorkspaceKey) -> Self {
-        if self.filter == key.id {
-            self.filter.clear();
-        }
-        self.adding = Some(key);
-        self
-    }
-
     /// 这台主机上能选的仓库。
     fn candidates(&self, app: &AppState) -> Vec<RepoEntry> {
-        scope::candidates(app, &self.host)
+        let taken = app.members(&self.into);
+        (scope::candidates(app, &self.host).into_iter())
+            .filter(|entry| !taken.iter().any(|member| member.same_repo(entry)))
+            .collect()
     }
 
     /// 仓库在不在筛的那个工作区里（子仓库跟着它所在的仓库算）。
@@ -4376,38 +4364,27 @@ impl QuickOpen {
 
     /// 匹配输入内容的仓库：名字、路径、服务器名里有这几个字（不分大小写）。各台电脑列表里的仓库，
     /// 行尾写它在哪个工作区（不在的写「未加入工作区」）。
-    fn matches(&self, cx: &App) -> Vec<(RepoEntry, SharedString, Option<SharedString>)> {
+    fn matches(&self, cx: &App) -> Vec<(RepoEntry, SharedString, SharedString)> {
         let needle = self.input.read(cx).value().trim().to_lowercase();
         let app = self.app.read(cx);
-        let wanted = |(entry, title, _): &(RepoEntry, SharedString, Option<SharedString>)| {
+        let wanted = |(entry, title, _): &(RepoEntry, SharedString, SharedString)| {
             needle.is_empty()
                 || title.to_lowercase().contains(&needle)
                 || entry.path.to_lowercase().contains(&needle)
         };
         let filter = self.filter(app);
-        // 最前面一行「不选仓库」（筛了工作区也在；输入的字对不上时不列）
-        let bare: SharedString = tr("不选仓库").into();
-        let bare = (self.adding.is_none()
-            && (needle.is_empty() || bare.to_lowercase().contains(&needle)))
-        .then(|| (no_repo(), bare, Some(tr("临时目录").into())));
-        let taken = (self.adding.as_ref()).map_or_else(Vec::new, |key| app.members(key));
-        bare.into_iter()
-            .chain(
-                self.candidates(app)
-                    .into_iter()
-                    .filter(|entry| self.in_filter(app, entry, &filter))
-                    .filter(|entry| !taken.iter().any(|member| member.same_repo(entry)))
-                    .map(|entry| {
-                        let place = match app.workspace_of(&entry) {
-                            Some(key) => app.workspace_name(&key),
-                            None => tr("未加入工作区").into(),
-                        };
-                        // 列的都是这台主机的，名字后面不用再写主机
-                        let title = app.repo_name(&entry);
-                        (entry, title, Some(place))
-                    })
-                    .filter(wanted),
-            )
+        (self.candidates(app).into_iter())
+            .filter(|entry| self.in_filter(app, entry, &filter))
+            .map(|entry| {
+                let place = match app.workspace_of(&entry) {
+                    Some(key) => app.workspace_name(&key),
+                    None => tr("未加入工作区").into(),
+                };
+                // 列的都是这台主机的，名字后面不用再写主机
+                let title = app.repo_name(&entry);
+                (entry, title, place)
+            })
+            .filter(wanted)
             .collect()
     }
 
@@ -4459,11 +4436,7 @@ impl QuickOpen {
         if workspaces.is_empty() {
             return None;
         }
-        // 选来放进工作区的：已经在里面的不算，它自己那一项不列
-        let taken = (self.adding.as_ref()).map_or_else(Vec::new, |key| app.members(key));
-        let all: Vec<RepoEntry> = (self.candidates(app).into_iter())
-            .filter(|entry| !taken.iter().any(|member| member.same_repo(entry)))
-            .collect();
+        let all = self.candidates(app);
         let count = |filter: &str| {
             all.iter()
                 .filter(|entry| self.in_filter(app, entry, filter))
@@ -4472,7 +4445,8 @@ impl QuickOpen {
         let mut chips: Vec<(String, SharedString, usize)> =
             vec![(String::new(), tr("全部").into(), all.len())];
         for (key, name, _) in &workspaces {
-            if self.adding.as_ref() == Some(key) {
+            // 它自己那一项不列
+            if self.into == *key {
                 continue;
             }
             chips.push((key.id.clone(), name.clone().into(), count(&key.id)));
@@ -4522,10 +4496,6 @@ impl Render for QuickOpen {
             .enumerate()
             .map(|(ix, (entry, title, mark))| {
                 let path = entry.path.clone();
-                let glyph = match entry.path.is_empty() {
-                    true => IconName::MessageSquare,
-                    false => IconName::FolderGit2,
-                };
                 h_flex()
                     .id(ix)
                     .w_full()
@@ -4538,7 +4508,12 @@ impl Render for QuickOpen {
                     .when(ix == selected, |row| row.bg(look.selected))
                     .when(ix != selected, |row| row.hover(|s| s.bg(look.hover)))
                     .on_click(cx.listener(move |_, _, _, cx| cx.emit(Picked(entry.clone()))))
-                    .child(Icon::new(glyph).size(px(16.)).flex_none().text_color(muted))
+                    .child(
+                        Icon::new(IconName::FolderGit2)
+                            .size(px(16.))
+                            .flex_none()
+                            .text_color(muted),
+                    )
                     .child(
                         v_flex()
                             .flex_1()
@@ -4547,24 +4522,19 @@ impl Render for QuickOpen {
                                 ui::clipped(("quick-title", ix), title)
                                     .text_size(ui::text_px(13.5)),
                             )
-                            // 「不选仓库」那一行没有路径
-                            .when(!path.is_empty(), |cell| {
-                                cell.child(
-                                    ui::clipped(("quick-path", ix), path)
-                                        .text_size(ui::text_px(12.))
-                                        .text_color(muted),
-                                )
-                            }),
+                            .child(
+                                ui::clipped(("quick-path", ix), path)
+                                    .text_size(ui::text_px(12.))
+                                    .text_color(muted),
+                            ),
                     )
-                    .when_some(mark, |row, mark| {
-                        row.child(
-                            div()
-                                .flex_none()
-                                .text_size(ui::text_px(12.5))
-                                .text_color(muted)
-                                .child(mark),
-                        )
-                    })
+                    .child(
+                        div()
+                            .flex_none()
+                            .text_size(ui::text_px(12.5))
+                            .text_color(muted)
+                            .child(mark),
+                    )
                     .into_any_element()
             })
             .collect();
@@ -4593,20 +4563,6 @@ impl Render for QuickOpen {
                         )
                     }),
             )
-            // 不是仓库的目录也能开会话
-            .when(self.adding.is_none(), |picker| {
-                picker.child(
-                    h_flex().pt(px(8.)).child(
-                        Button::new("pick-other-dir")
-                            .ghost()
-                            .small()
-                            .icon(ui::icon(IconName::FolderOpen))
-                            .label(tr("其他目录…"))
-                            .tooltip(tr("在非仓库目录中新建会话"))
-                            .on_click(cx.listener(|_, _, _, cx| cx.emit(PickDir))),
-                    ),
-                )
-            })
     }
 }
 

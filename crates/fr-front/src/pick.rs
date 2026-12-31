@@ -333,6 +333,10 @@ pub fn settle(source: &AiSource, rule: &AiRule, now: &AiNow) -> AiNow {
         };
     }
     let mut now = now.clone();
+    // 程序自己报的「默认」（Claude Code）和头一行是同一个
+    if rule.usual && now.model == "default" {
+        now.model = String::new();
+    }
     let there = offer.models.iter().any(|model| model.id == now.model);
     // 列表还没读到的不动它：读到以后再说
     if !now.model.is_empty() && !there && !rule.custom && !offer.models.is_empty() {
@@ -933,6 +937,11 @@ mod tests {
         // 正开着的对话没有「默认」：是程序默认的那个
         let live = settle(&codex(), &AiRule::default(), &now("", "", ""));
         assert_eq!(live.model, "sol");
+        // 以前选过程序自己报的「默认」：就是头一行
+        let own = caps(vec![model("default", &["low"], false)]);
+        assert_eq!(settle(&own, &usual(), &now("default", "", "")).model, "");
+        let live = settle(&own, &AiRule::default(), &now("default", "", ""));
+        assert_eq!(live.model, "default");
         // 比最浅的还浅：用最浅的
         assert_eq!(nearest(&["medium".into(), "high".into()], "low"), "medium");
         assert_eq!(nearest(&["on".into()], "low"), "on");

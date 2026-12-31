@@ -861,11 +861,11 @@ impl ImportDialog {
                 let cards = many.iter().enumerate().map(|(pick, one)| {
                     let on = pick as u32 == group.pick;
                     let own = group.clone();
-                    let icon = fr_ui::presets::icon(&one.logo).size(px(14.)).flex_none();
+                    let icon = fr_ui::logo::logo(one.logo.clone(), None, 14.);
                     let head = h_flex()
                         .gap(px(7.))
                         .mb(px(5.))
-                        .child(icon.text_color(cx.theme().foreground))
+                        .child(icon)
                         .child(div().min_w_0().truncate().child(one.by.clone()));
                     let hover = cx.theme().list_hover;
                     v_flex()

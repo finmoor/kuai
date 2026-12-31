@@ -819,7 +819,7 @@ const RUNS: [&str; 19] = [
     "python", "python3", "docker", "podman", "go", "cargo", "java",
 ];
 
-/// 粘贴的网址、命令、`claude mcp add …`、各家的 JSON 配置认成几条。
+/// 粘贴的网址（前面可以写名称）、命令、`claude mcp add …`、各家的 JSON 配置认成几条。
 pub fn read(text: &str) -> Pasted {
     let text = text.trim();
     if text.starts_with(['{', '"']) {
@@ -837,6 +837,15 @@ pub fn read(text: &str) -> Pasted {
         && matches!(third.as_str(), "add" | "add-json")
     {
         return read_add(rest, third == "add-json");
+    }
+    if let [name, url] = &words[..]
+        && origin(url).is_some()
+        && !name.contains(['=', '/', '\\'])
+        && !RUNS.contains(&name.as_str())
+    {
+        let mut entry = url_entry(url);
+        entry.server.name = name.clone();
+        return Pasted::Servers(vec![entry]);
     }
     // 前面写的 `变量=值` 不看
     let set = |word: &&String| word.split_once('=').is_some_and(|(name, _)| is_name(name));

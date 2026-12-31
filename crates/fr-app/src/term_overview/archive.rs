@@ -267,17 +267,14 @@ impl TermOverview {
         })
     }
 
-    /// 程序的图标（和会话行的一样大，第五版 `.ag`）。
+    /// 程序的图标（和会话行的一样大，第五版 `.ag`），归档的去掉颜色。
     fn archive_icon(machine: &str, info: &Archived, cx: &App) -> Div {
         let slot = h_flex().flex_none().size(px(15.)).justify_center();
         let icon = (!info.program.is_empty())
             .then(|| presets::program_icon(machine, std::slice::from_ref(&info.program), cx))
             .flatten();
         match icon {
-            Some(icon) => {
-                let color = presets::color(&icon, None, cx);
-                slot.child(presets::icon(&icon).size(px(13.)).text_color(color))
-            }
+            Some(icon) => (slot.opacity(0.6)).child(logo(icon, None, 13.).plain(true)),
             None => slot.child(
                 Icon::new(IconName::Terminal)
                     .size(px(13.))
