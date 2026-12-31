@@ -142,6 +142,46 @@ impl Archive {
     }
 }
 
+/// 把压缩包 `source` 整个解到目录 `into`（已经建好的）：有链接的、解开超过 `most` 字节的不要。kuaid 装网站上的技能用。
+pub fn unpack(source: &Path, into: &Path, most: u64) -> Reply<()> {
+    let tree = index(source)?;
+    let mut left = most;
+    let mut dirs = vec![(tree::ROOT, into.to_path_buf())];
+    while let Some((id, at)) = dirs.pop() {
+        let Kind::Dir(children) = &tree.node(id).kind else {
+            continue;
+        };
+        for child in children.values() {
+            let node = tree.node(*child);
+            let to = at.join(&node.name);
+            match &node.kind {
+                Kind::Dir(_) => {
+                    std::fs::create_dir_all(&to).map_err(said)?;
+                    dirs.push((*child, to));
+                }
+                Kind::Link { .. } => {
+                    let why = format!("压缩包中包含链接：{}", node.name);
+                    let en = format!("The archive contains a link: {}", node.name);
+                    return Err(RpcError::new(RpcError::BROKEN, why).en(en));
+                }
+                Kind::File { size, body } => {
+                    let mut input = read(source, (*size, body), &|_, _| {})?.take(left + 1);
+                    let mut out = File::create(&to).map_err(said)?;
+                    let written = std::io::copy(&mut input, &mut out).map_err(said)?;
+                    left = (left.checked_sub(written)).ok_or_else(|| {
+                        RpcError::new(RpcError::BROKEN, "内容过大").en("The content is too large")
+                    })?;
+                    if written < *size {
+                        return Err(RpcError::new(RpcError::BROKEN, "内容不全")
+                            .en("The content is incomplete"));
+                    }
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
 impl Agent for Archive {
     fn initialize(&self, _: Initialize, host: Host) -> Initialized {
         let _ = self.host.set(host);

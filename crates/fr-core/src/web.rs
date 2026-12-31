@@ -247,6 +247,8 @@ pub fn method_allowed(method: &str) -> bool {
         crate::memory::method::BOOK,
         crate::memory::method::READ,
         crate::memory::method::SWITCH,
+        crate::memory::method::PEERS,
+        crate::memory::method::SHARE,
         crate::memory::method::SAVE,
         crate::memory::method::CHANGE,
         crate::memory::method::IMPORT,

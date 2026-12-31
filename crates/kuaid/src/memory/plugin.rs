@@ -63,8 +63,8 @@ impl Memory {
         }
         let ask: HostMemory = rpc::params(params)?;
         let one = (self.on(&ask.dir)).ok_or_else(|| {
-            RpcError::new(RpcError::MISSING, tr("此项目未开启记忆"))
-                .en("Project memory is turned off for this project")
+            RpcError::new(RpcError::MISSING, tr("此项目未使用记忆"))
+                .en("Project memory is not used in this project")
         })?;
         let whole = self.whole(&one);
         let missing = || {
@@ -128,6 +128,8 @@ impl Memory {
             },
             title: old.map(|old| old.title.clone()).unwrap_or_default(),
             text: ask.text.trim().to_string(),
+            host: self.around.projects.machine().to_string(),
+            only_here: old.is_some_and(|old| old.only_here),
         };
         if let Some(why) = note.wrong() {
             return Err(wrong(why.tell()));

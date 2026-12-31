@@ -106,8 +106,10 @@ pub const FORGE: &str = "frg";
 pub const MCP: &str = "mcp";
 /// 技能，编号是名称。
 pub const SKILL: &str = "skl";
-/// 项目记忆，编号是「项目键的摘要-名称」。
+/// 项目记忆，编号是「项目的编号-名称」。
 pub const MEMORY: &str = "mem";
+/// 用户选的哪些项目共用、分开（[`crate::project`]）：`to-<编号>` 并到哪个，`at-<哪台的哪个目录>` 是哪个编号。
+pub const PROJECT: &str = "prj";
 /// 界面设置，编号是 [`crate::look::Part::id`]。
 pub const LOOK: &str = "ui";
 
@@ -131,7 +133,7 @@ pub struct Kind {
 ///
 /// 各台的这张表要一样：加了种类、字段，改了分组，`sync.exchange` 的名字跟着换（加上版本号），两边不一样的不
 /// 互相同步，等另一台也更新。
-const KINDS: [Kind; 10] = [
+const KINDS: [Kind; 11] = [
     Kind {
         id: SOURCE,
         class: Class::Plugins,
@@ -192,6 +194,12 @@ const KINDS: [Kind; 10] = [
         // 换了内容要核对；开关各改各的
         groups: &[("run", &["url", "path", "branch", "commit", "tree"])],
     },
+    // 在记忆的前面：收记忆时已经知道哪几个是一起的
+    Kind {
+        id: PROJECT,
+        class: Class::Memory,
+        groups: &[("id", &["id"])],
+    },
     Kind {
         id: MEMORY,
         class: Class::Memory,
@@ -199,8 +207,7 @@ const KINDS: [Kind; 10] = [
         groups: &[(
             "note",
             &[
-                "project", "about", "kind", "text", "at", "by", "quote", "title", "archived",
-                "pinned",
+                "about", "kind", "text", "at", "by", "quote", "title", "host", "archived", "pinned",
             ],
         )],
     },

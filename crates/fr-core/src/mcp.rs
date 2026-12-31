@@ -352,8 +352,32 @@ pub enum SeatState {
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Project {
+    /// 项目的编号（[`crate::project`]）
     pub key: String,
     pub name: String,
+    /// 在这台主机上的主仓库；别处来的是空的
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub dir: String,
+    /// 和它共用着的别的编号：选了哪个都算选了它
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub also: Vec<String>,
+}
+
+impl Project {
+    pub fn is(&self, key: &str) -> bool {
+        self.key == key || self.also.iter().any(|one| one == key)
+    }
+}
+
+impl From<crate::project::Project> for Project {
+    fn from(one: crate::project::Project) -> Project {
+        Project {
+            also: one.all.into_iter().filter(|id| *id != one.id).collect(),
+            key: one.id,
+            name: one.name,
+            dir: one.dir,
+        }
+    }
 }
 
 /// 从各家的配置导入哪几条（[`Own`] 里的）。

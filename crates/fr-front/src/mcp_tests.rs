@@ -98,9 +98,11 @@ fn board(servers: Vec<Row>) -> Board {
         state: SeatState::Unsupported,
         ..seat("qwen", "Qwen Code")
     };
-    let project = |key: &str, name: &str| Project {
+    let project = |key: &str, name: &str, dir: &str| Project {
         key: key.into(),
         name: name.into(),
+        dir: dir.into(),
+        also: vec![format!("{key}-2")],
     };
     Board {
         servers,
@@ -113,8 +115,10 @@ fn board(servers: Vec<Row>) -> Board {
             qwen,
         ],
         projects: vec![
-            project("remote:git.test/me/web", "web"),
-            project("local:m1:/srv/notes", "notes"),
+            project("p-web", "web", "/srv/web"),
+            project("p-notes", "notes", "/srv/notes"),
+            // 别的主机上的
+            project("p-api", "api", ""),
         ],
     }
 }
@@ -244,7 +248,7 @@ fn 确认框里变量逐个列名_密钥不显示() {
     ];
     row.missing = vec!["X-Key".into()];
     row.server.off = ["pi".to_string()].into();
-    row.server.only = Some(vec!["remote:git.test/me/web".into()]);
+    row.server.only = Some(vec!["p-web".into()]);
     let ask = allow(&board(vec![row]), "x").unwrap();
     assert_eq!(ask.from, "由会话添加");
     assert_eq!(ask.lead, "将连接以下网址");
@@ -347,7 +351,7 @@ fn 单个服务那一页() {
 #[test]
 fn 使用范围() {
     let mut row = linear();
-    row.server.only = Some(vec!["remote:git.test/me/web".into()]);
+    row.server.only = Some(vec!["p-web-2".into()]);
     let shown = board(vec![row]);
     assert_eq!(page(&shown, &[]).rows[0].range, "仅 web");
     let all = range(&shown, None);
@@ -361,16 +365,16 @@ fn 使用范围() {
     assert_eq!(none.text, "请至少选择一个项目");
     assert_eq!(none.tail, "工作树沿用主仓库的设置");
     // 只剩一个去不掉；别的主机上的项目也列出来
-    let one = range(&shown, Some(&["remote:git.test/me/api".into()]));
+    let one = range(&shown, Some(&["p-api".into()]));
     let names: Vec<&str> = one.projects.iter().map(|one| one.name.as_str()).collect();
     assert_eq!(names, ["web", "notes", "api"]);
     assert!(one.projects[2].on && one.projects[2].last);
-    assert_eq!(one.projects[0].place, "git.test/me/web");
-    assert_eq!(one.projects[1].place, "/srv/notes");
-    let two = range(
-        &shown,
-        Some(&["remote:git.test/me/api".into(), "task:t1".into()]),
+    assert_eq!(
+        (&*one.projects[0].dir, &*one.projects[2].dir),
+        ("/srv/web", "")
     );
+    assert_eq!(none.projects.len(), 2, "没选过的，别处的不列");
+    let two = range(&shown, Some(&["p-api".into(), "gone".into()]));
     assert_eq!(two.text, "仅 2 个项目");
     assert!(two.projects.iter().all(|one| !one.last) && !two.many);
 }

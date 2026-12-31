@@ -135,8 +135,7 @@ impl Memory {
 
     /// 重新数一遍各个项目没整理的会话，数目变了告诉界面。
     pub fn count_talks(&self) {
-        let kept = self.kept.locked().get().clone();
-        for one in kept.projects.iter().filter(|one| one.on) {
+        for one in &self.live() {
             let known = self.tidying.counts.locked().get(&one.id).copied();
             if known.is_some_and(|(at, _)| at.elapsed() < COUNTED) {
                 continue;
@@ -153,17 +152,14 @@ impl Memory {
     /// 到点了没有。
     fn on_time(self: &Arc<Self>) {
         self.count_talks();
-        let kept = self.kept.locked().get().clone();
-        let setup = kept.setup;
+        let setup = self.kept.locked().get().setup.clone();
         if !setup.auto || self.tidying.run().is_some() || self.around.talks.busy() {
             return;
         }
         let due = |one: &&One| {
-            one.on
-                && now() >= one.tidied + u64::from(setup.every) * 3600
-                && self.tidying.waiting(&one.id) > 0
+            now() >= one.tidied + u64::from(setup.every) * 3600 && self.tidying.waiting(&one.id) > 0
         };
-        let Some(one) = kept.projects.iter().find(due).cloned() else {
+        let Some(one) = self.live().iter().find(due).cloned() else {
             return;
         };
         if setup.floor > 0 {
@@ -178,7 +174,7 @@ impl Memory {
             }
         }
         let ask = Tidy {
-            key: one.key.clone(),
+            key: one.id.clone(),
             scope: Scope::New,
             ..Tidy::default()
         };
@@ -200,7 +196,7 @@ impl Memory {
     pub(super) fn launch(self: &Arc<Self>, ask: Tidy, auto: bool, first: bool) -> Result<()> {
         let one = self.find(&ask.key, &ask.dir)?;
         if !one.on {
-            return Err(refuse(ErrorCode::Conflict, tr("此项目未开启记忆")));
+            return Err(refuse(ErrorCode::Conflict, tr("此项目未使用记忆")));
         }
         let stop = Arc::new(AtomicBool::new(false));
         {
@@ -209,7 +205,7 @@ impl Memory {
                 return Err(refuse(ErrorCode::Conflict, tr("正在整理")));
             }
             let run = Run {
-                key: one.key.clone(),
+                key: one.id.clone(),
                 ..Run::default()
             };
             *now = Some((run, stop.clone()));
@@ -396,7 +392,11 @@ impl Memory {
     fn apply(&self, one: &One, state: &mut super::State, step: &Step) -> Result<()> {
         match &step.new {
             Some(note) => {
-                self.write_note(one, note)?;
+                let mut note = note.clone();
+                if note.host.is_empty() {
+                    note.host = self.around.projects.machine().to_string();
+                }
+                self.write_note(one, &note)?;
                 state.archived.remove(&note.name);
                 state.clash.remove(&note.name);
             }
@@ -448,7 +448,7 @@ impl Memory {
                         (Some(old), Some(_)) => self.write_note(one, old)?,
                         (Some(_), None) => drop(whole.state.archived.remove(&step.name)),
                         (None, _) => {
-                            std::fs::remove_file(self.note_file(one, &step.name))?;
+                            self.drop_note(one, &step.name)?;
                             whole.state.pinned.remove(&step.name);
                         }
                     }

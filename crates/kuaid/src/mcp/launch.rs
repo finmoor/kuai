@@ -492,8 +492,7 @@ impl Hub {
 
     /// 清单里该给 `cwd` 里的 `program` 的几个。
     fn meant(&self, program: &str, cwd: &str) -> Vec<Ready> {
-        let project = self.projects.of(&self.around.machine, cwd);
-        let keys = project.map(|project| project.keys());
+        let keys = self.projects.of(cwd).map(|project| project.all);
         let mut all: Vec<Ready> = (self.all().into_iter())
             .filter(|one| one.asked.is_none())
             .filter(|one| one.server.applies(program, keys.as_deref()))

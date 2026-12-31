@@ -5,20 +5,20 @@
 
 use fr_core::agent::{EditOp, counts};
 use fr_core::i18n::{tr, trc};
-use fr_core::ledger::MEMORY;
 use fr_core::memory::{
-    Book, INDEX_MOST, Item, Kind, Note, Place, Save, Setup, Shelf, Step, StepKind, StepState,
-    Tidied,
+    Book, INDEX_MOST, Item, Kind, Note, Peer, Peers, Place, Range, Save, Setup, Share, Shelf, Step,
+    StepKind, StepState, Tidied,
 };
 use fr_core::oneshot::{Choice, Setting};
 use fr_core::program::Program;
 use fr_core::tf;
 use serde::{Deserialize, Serialize};
 
+use crate::board::SpaceView;
 use crate::chat::{FileView, file_diff};
 use crate::mcp::{self, McpAsk};
 use crate::message::{self, WriterProgram};
-use crate::pick::{self, AiNow, AiSeat};
+use crate::pick::{self, AiNow, AiSeat, PickItem};
 use crate::skills::hunks;
 use crate::sync::Clock;
 
@@ -71,8 +71,9 @@ pub struct MemProject {
     pub name: String,
     /// 这台主机上没有这个仓库的空着
     pub dir: String,
+    /// 正在使用；没有的给「使用」
     pub on: bool,
-    /// 名称下面一行：「36 条记忆 · 索引 62%」「未开启」「Claude Code 已有 12 条」
+    /// 名称下面一行：「36 条记忆 · 索引 62%」「已排除，内容保留」
     pub line: String,
     /// 「索引已满」；没满的空着，下面几句一样
     pub full: String,
@@ -90,16 +91,35 @@ pub struct MemProject {
     pub tidy: bool,
     /// 有内容能看
     pub open: bool,
-    /// 能开、能关
-    pub turn: bool,
-    /// 开以前先问怎么处理 Claude Code 已有的
-    pub ask: bool,
+}
+
+/// 名单里的一个，画成小牌。
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
+pub struct MemName {
+    pub key: String,
+    pub name: String,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
 #[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
 pub struct MemHome {
+    /// 总开关
+    pub on: bool,
+    /// 总开关下面一行：「已有内容保留」；空着不写
+    pub note: String,
+    /// 使用范围：所有项目，或者仅所选项目
+    pub all: bool,
+    /// 「所有项目，排除 2 个」「仅 3 个项目」
+    pub range: String,
+    /// 排除的，或者选着的；空着时写 `names_none`，按钮写 `names_add`
+    pub names: Vec<MemName>,
+    pub names_none: String,
+    pub names_add: String,
+    /// 有内容的几个
     pub rows: Vec<MemProject>,
+    /// 「另有 5 个项目暂无记忆」；没有的空着
+    pub idle: String,
     /// 项目多：给筛选框
     pub filter: bool,
     /// 正在整理某一个：别的先不能整理
@@ -122,9 +142,9 @@ pub struct MemPending {
     pub ask: McpAsk,
 }
 
-/// 哪个项目都没开的不提。
+/// 没开的不提。
 fn pending(shelf: &Shelf) -> Vec<MemPending> {
-    if !shelf.projects.iter().any(|place| place.on) {
+    if !shelf.on {
         return Vec::new();
     }
     (shelf.pending.iter())
@@ -140,7 +160,9 @@ fn pending(shelf: &Shelf) -> Vec<MemPending> {
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
 #[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
 pub struct MemSide {
-    /// 开着的项目
+    /// 开没开
+    pub on: bool,
+    /// 有几个项目在使用
     pub count: u32,
     /// 「2 个项目的索引已满」；空着的不画点
     pub need: String,
@@ -159,12 +181,12 @@ fn run_text(run: Option<&fr_core::memory::Run>, key: &str) -> String {
     }
 }
 
-fn project(place: &Place, run: Option<&fr_core::memory::Run>) -> MemProject {
+fn project(place: &Place, all: bool, run: Option<&fr_core::memory::Run>) -> MemProject {
     let run = run_text(run, &place.key);
     let calm = run.is_empty();
     let count = some(place.count, |n| tf!("{n} 条记忆", n));
-    let line = match (place.on, place.dir.is_empty()) {
-        (true, _) => joined([
+    let line = match place.on {
+        true => joined([
             match place.count {
                 0 => tr("暂无记忆").into(),
                 _ => count,
@@ -172,19 +194,14 @@ fn project(place: &Place, run: Option<&fr_core::memory::Run>) -> MemProject {
             some(place.count, |_| {
                 tf!("索引 {n}%", n = place.tokens * 100 / INDEX_MOST)
             }),
-            match place.alone {
-                true => tr("仅此主机").into(),
-                false => String::new(),
+            match (place.dir.is_empty(), place.alone) {
+                (true, _) => tr("此主机上没有此仓库").into(),
+                (_, true) => tr("仅此主机").into(),
+                _ => String::new(),
             },
         ]),
-        (false, true) => joined([tr("此主机上没有此仓库").into(), count]),
-        (false, false) => joined([
-            tr("未开启").into(),
-            match place.again || place.count > 0 {
-                true => count,
-                false => some(place.own, |n| tf!("Claude Code 已有 {n} 条", n)),
-            },
-        ]),
+        false if all => tr("已排除，内容保留").into(),
+        false => tr("未选择，内容保留").into(),
     };
     let when = |on: bool, text: String| match place.on && calm && on {
         true => text,
@@ -203,10 +220,44 @@ fn project(place: &Place, run: Option<&fr_core::memory::Run>) -> MemProject {
         news: place.on && calm && place.news > 0,
         tidy: place.on && calm && (place.count > 0 || place.talks > 0),
         open: place.on || place.count + place.archived > 0,
-        turn: !place.dir.is_empty(),
-        ask: asks(place),
         run,
     }
+}
+
+/// 名单说的是不是它：共用着的算一个。
+fn listed(list: &[String], place: &Place) -> bool {
+    (list.iter()).any(|id| *id == place.key || place.also.contains(id))
+}
+
+fn list_of(shelf: &Shelf) -> &[String] {
+    match shelf.range {
+        Range::All => &shelf.skip,
+        Range::Picked => &shelf.picked,
+    }
+}
+
+/// 使用范围的名单能选的：全部项目，右边写有几条。工作区照目录分（`spaces`：目录在哪几个工作区）。
+pub fn choices(shelf: &Shelf, spaces: impl Fn(&str) -> Vec<String>) -> Vec<PickItem> {
+    (shelf.projects.iter())
+        .map(|place| PickItem {
+            id: place.key.clone(),
+            name: place.name.clone(),
+            note: match place.count {
+                0 => some(place.own, |n| tf!("Claude Code 已有 {n} 条", n)),
+                n => tf!("{n} 条记忆", n),
+            },
+            groups: spaces(&place.dir),
+        })
+        .collect()
+}
+
+/// 名单里的，照 [`choices`] 的编号说。
+pub fn chosen(shelf: &Shelf) -> Vec<String> {
+    let list = list_of(shelf);
+    (shelf.projects.iter())
+        .filter(|place| listed(list, place))
+        .map(|place| place.key.clone())
+        .collect()
 }
 
 /// `query` 是筛选框里写的。
@@ -218,11 +269,45 @@ pub fn home(shelf: &Shelf, query: &str) -> MemHome {
             || place.name.to_lowercase().contains(&words)
             || place.dir.to_lowercase().contains(&words)
     };
+    let all = shelf.range == Range::All;
+    let filled = |place: &&Place| place.count + place.archived > 0;
+    let rows = || shelf.projects.iter().filter(filled);
+    let idle = (shelf.projects.iter())
+        .filter(|place| place.on && !filled(place))
+        .count();
+    let names: Vec<MemName> = (shelf.projects.iter())
+        .filter(|place| listed(list_of(shelf), place))
+        .map(|place| MemName {
+            key: place.key.clone(),
+            name: place.name.clone(),
+        })
+        .collect();
     MemHome {
-        rows: (shelf.projects.iter().filter(hit))
-            .map(|place| project(place, run))
+        on: shelf.on,
+        note: match !shelf.on && rows().next().is_some() {
+            true => tr("已有内容保留").into(),
+            false => String::new(),
+        },
+        all,
+        range: match (all, names.len()) {
+            (true, 0) => tr("所有项目").into(),
+            (true, n) => tf!("所有项目，排除 {n} 个", n),
+            (false, n) => tf!("仅 {n} 个项目", n),
+        },
+        names,
+        names_none: match all {
+            true => tr("没有排除的项目").into(),
+            false => tr("未选择项目").into(),
+        },
+        names_add: match all {
+            true => tr("排除项目…").into(),
+            false => tr("选择项目…").into(),
+        },
+        rows: (rows().filter(hit))
+            .map(|place| project(place, all, run))
             .collect(),
-        filter: shelf.projects.len() > MANY,
+        idle: some(idle, |n| tf!("另有 {n} 个项目暂无记忆", n)),
+        filter: rows().count() > MANY,
         busy: run.is_some(),
         pending: pending(shelf),
     }
@@ -231,6 +316,7 @@ pub fn home(shelf: &Shelf, query: &str) -> MemHome {
 pub fn side(shelf: &Shelf) -> MemSide {
     let on = || shelf.projects.iter().filter(|place| place.on);
     MemSide {
+        on: shelf.on,
         count: on().count() as u32,
         need: some(on().filter(|place| place.left > 0).count(), |n| {
             tf!("{n} 个项目的索引已满", n)
@@ -444,6 +530,12 @@ pub struct MemItem {
     pub warn: bool,
     pub pinned: bool,
     pub archived: bool,
+    /// 仅此主机：不同步
+    pub only_here: bool,
+    /// 别的主机上写的：它叫什么；这台的空着
+    pub host: String,
+    /// 同步的账上它叫什么（问「别的主机跟不跟着删」用）；不同步的空着
+    pub sync: String,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
@@ -490,6 +582,7 @@ fn item(item: &Item, searching: bool, clock: Clock) -> MemItem {
         _ if item.clash => tr("内容冲突"),
         _ if searching && item.archived => tr("已归档"),
         _ if item.out => tr("未放入索引"),
+        _ if item.only_here => tr("仅此主机"),
         _ => "",
     };
     MemItem {
@@ -501,6 +594,9 @@ fn item(item: &Item, searching: bool, clock: Clock) -> MemItem {
         warn: item.clash,
         pinned: item.pinned,
         archived: item.archived,
+        only_here: item.only_here,
+        host: item.host.clone(),
+        sync: item.sync.clone(),
     }
 }
 
@@ -534,7 +630,7 @@ fn index_text(place: &Place) -> String {
 
 pub fn book(book: &Book, clock: Clock) -> MemBook {
     let place = &book.place;
-    let project = project(place, book.run.as_ref());
+    let project = project(place, true, book.run.as_ref());
     MemBook {
         note: joined([tf!("{n} 条记忆", n = place.count), index_text(place)]),
         last: match place.tidied {
@@ -576,9 +672,10 @@ pub fn found(book: &Book, clock: Clock) -> Vec<MemItem> {
 
 /// 右侧栏「记忆」那一行的右边。
 pub fn seat(book: &Book) -> String {
-    match book.place.on {
-        true => book.place.count.to_string(),
-        false => tr("未开启").into(),
+    match (book.main, book.place.on) {
+        (_, true) => book.place.count.to_string(),
+        (false, _) => tr("未开启").into(),
+        (true, false) => tr("未在此项目中使用").into(),
     }
 }
 
@@ -676,12 +773,6 @@ pub struct MemAsk {
     pub action: String,
 }
 
-/// 同步的账上它叫什么（同 kuaid 的 `memory::sync`）：问「别的主机跟不跟着删」用。
-pub fn sync_key(project: &str, name: &str) -> String {
-    let sum = fr_core::mcp::digest_of(project);
-    format!("{MEMORY}:{}-{name}", &sum[..12])
-}
-
 /// 删除。`also` 是别的主机跟着删的那一句（[`fr_core::sync_view::also_gone`]），只在这台的是空的。
 pub fn removal(about: &str, also: &str) -> MemAsk {
     let body = tf!("将删除「{name}」，此操作无法撤销。", name = about);
@@ -711,62 +802,141 @@ fn way(code: &str, title: &str, note: impl Into<String>) -> MemWay {
     }
 }
 
+/// 开总开关的对话框。
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
 #[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
 pub struct MemOn {
     pub title: String,
     pub lead: String,
-    /// 头一个是默认的；编号交给 `memory.switch` 的 `take`。没有要选的空着，交 `none`
-    pub ways: Vec<MemWay>,
+    /// 使用范围：头一个是默认的。编号 `all`、`picked`，后一种接着选项目
+    pub ranges: Vec<MemWay>,
+    /// 「导入 Claude Code 已有的记忆：3 个项目，共 12 条」，默认勾着；没有的空着，不画
+    pub import: String,
+    /// 勾着、没勾时下面的一行
+    pub import_on: String,
+    pub import_off: String,
+    pub action: String,
 }
 
-/// 没开过、Claude Code 已经有了：问怎么处理。
-fn asks(place: &Place) -> bool {
-    !place.on && !place.again && place.own > 0
-}
-
-pub fn turning_on(place: &Place) -> MemOn {
-    let title = tf!("开启 {name} 的记忆", name = place.name);
-    if !asks(place) {
-        return MemOn {
-            title,
-            lead: tr("在此项目中由 Kuai 启动的各程序共用一份记忆。新会话生效。").into(),
-            ways: Vec::new(),
-        };
-    }
+pub fn turning_on(shelf: &Shelf) -> MemOn {
+    let found: Vec<&Place> = (shelf.projects.iter())
+        .filter(|place| place.own > 0 && place.count + place.archived == 0)
+        .collect();
+    let import = some(found.len(), |projects| {
+        tf!(
+            "导入 Claude Code 已有的记忆：{projects} 个项目，共 {n} 条",
+            projects,
+            n = found.iter().map(|place| place.own).sum::<usize>()
+        )
+    });
     MemOn {
-        title,
-        lead: tf!(
-            "Claude Code 已有 {n} 条，索引约 {now} token，上限 {most}。导入时复制，原文件保留。",
-            n = place.own,
-            now = num(place.own_tokens),
-            most = num(INDEX_MOST)
-        ),
-        ways: vec![
-            way(
-                "tidy",
-                tr("导入并整理"),
-                tr("消耗额度。缩短索引，归档已过期的内容"),
-            ),
-            way(
-                "copy",
-                tr("仅导入"),
-                tr("要求和偏好优先放入索引，放不下的归档"),
-            ),
-            way(
-                "none",
-                tr("不导入"),
-                tr("由 Kuai 启动的 Claude Code 将不再读取原有的记忆"),
-            ),
+        title: tr("使用记忆？").into(),
+        lead: tr("由 Kuai 启动的会话中，各程序在同一项目内共用要求、决定和原因。").into(),
+        ranges: vec![
+            way("all", tr("所有项目"), tr("包括以后添加的项目，可逐个排除")),
+            way("picked", tr("仅所选项目"), tr("下一步选择项目")),
         ],
+        import_on: match import.is_empty() {
+            true => String::new(),
+            false => tr("原文件保留。索引放不下的先归档，可稍后整理。").into(),
+        },
+        import_off: match import.is_empty() {
+            true => String::new(),
+            false => tr("Claude Code 将不再读取原有的记忆。").into(),
+        },
+        import,
+        action: tr("开启").into(),
     }
 }
 
-pub fn turning_off(place: &Place) -> MemAsk {
+pub fn turning_off() -> MemAsk {
     MemAsk {
-        title: tf!("关闭 {name} 的记忆？", name = place.name),
-        body: tr("各程序将不再读取和写入。已有内容保留，重新开启后继续使用。").into(),
+        title: tr("关闭记忆？").into(),
+        body: tr("所有项目中，各程序将不再读取和写入。已有内容保留，重新开启后继续使用。").into(),
         action: tr("关闭").into(),
+    }
+}
+
+// ---------- 和别的项目共用 ----------
+
+/// 「与其他项目共用…」：几台主机上的项目，按主机分组。
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
+pub struct MemPeers {
+    /// 「与 web 共用记忆」
+    pub title: String,
+    pub items: Vec<PickItem>,
+    /// 上面的一排：主机
+    pub groups: Vec<SpaceView>,
+    /// 现在共用着的
+    pub on: Vec<String>,
+}
+
+/// 一个项目的编号：机器标识、目录。
+fn peer_id(machine: &str, dir: &str) -> String {
+    format!("{machine}/{dir}")
+}
+
+pub fn peers(all: &Peers) -> MemPeers {
+    let items: Vec<PickItem> = (all.list.iter())
+        .map(|peer| PickItem {
+            id: peer_id(&peer.machine, &peer.dir),
+            name: peer.name.clone(),
+            note: joined([
+                peer.dir.clone(),
+                match peer.sure {
+                    true => tr("同一仓库").into(),
+                    false => String::new(),
+                },
+            ]),
+            groups: vec![peer.machine.clone()],
+        })
+        .collect();
+    let mut hosts: Vec<(String, String)> = Vec::new();
+    for peer in &all.list {
+        if !hosts.iter().any(|(machine, _)| *machine == peer.machine) {
+            hosts.push((peer.machine.clone(), peer.host.clone()));
+        }
+    }
+    MemPeers {
+        title: tf!("与 {name} 共用记忆", name = all.name),
+        groups: pick::groups(&hosts, &items),
+        on: (all.list.iter())
+            .filter(|peer| peer.on)
+            .map(|peer| peer_id(&peer.machine, &peer.dir))
+            .collect(),
+        items,
+    }
+}
+
+/// 选成 `on` 以后会怎样，写在下面。
+pub fn sharing(all: &Peers, on: &[String]) -> String {
+    let is = |peer: &&Peer| on.contains(&peer_id(&peer.machine, &peer.dir));
+    let more = (all.list.iter().filter(is)).filter(|peer| !peer.on).count();
+    let less = (all.list.iter())
+        .filter(|peer| peer.on && !is(peer))
+        .count();
+    if more + less == 0 {
+        return tr("不论名称和位置，所选项目与此项目共用一份记忆。").into();
+    }
+    let more = some(more, |n| {
+        tf!("与所选的 {n} 个项目合并，在各主机间同步。", n)
+    });
+    let less = some(less, |n| {
+        tf!("取消与 {n} 个项目共用，各自写入的记忆归各自的项目。", n)
+    });
+    fr_core::i18n::sentences([more.as_str(), less.as_str()])
+}
+
+/// 选好的，交给 `memory.share`。
+pub fn share(all: &Peers, on: &[String]) -> Share {
+    let list = (all.list.iter()).filter(|peer| on.contains(&peer_id(&peer.machine, &peer.dir)));
+    Share {
+        key: all.place.clone(),
+        with: list
+            .map(|peer| (peer.machine.clone(), peer.dir.clone()))
+            .collect(),
+        ..Share::default()
     }
 }
 
@@ -976,6 +1146,7 @@ mod tests {
             ..Seat::default()
         };
         let mut shelf = Shelf {
+            on: true,
             projects: vec![place()],
             pending: vec![seat],
             ..Shelf::default()
@@ -985,7 +1156,7 @@ mod tests {
         assert_eq!(one.title, "Antigravity 尚不能使用记忆");
         assert_eq!(one.note, "需要写入 ~/.gemini/config/mcp_config.json");
         assert_eq!(one.ask.title, "写入 Antigravity 的配置？");
-        shelf.projects[0].on = false;
+        shelf.on = false;
         assert!(home(&shelf, "").pending.is_empty());
     }
 
@@ -1002,7 +1173,8 @@ mod tests {
                     ..place()
                 },
                 Place {
-                    on: false,
+                    key: "api".into(),
+                    name: "api".into(),
                     count: 0,
                     archived: 0,
                     own: 12,
@@ -1010,17 +1182,19 @@ mod tests {
                 },
                 Place {
                     on: false,
+                    key: "old".into(),
+                    also: vec!["older".into()],
+                    name: "old".into(),
+                    ..place()
+                },
+                Place {
                     dir: String::new(),
                     key: "elsewhere".into(),
                     ..place()
                 },
-                Place {
-                    on: false,
-                    again: true,
-                    own: 12,
-                    ..place()
-                },
             ],
+            on: true,
+            skip: vec!["older".into()],
             ..Shelf::default()
         };
         let page = home(&shelf, "");
@@ -1030,24 +1204,47 @@ mod tests {
             (&*one.full, &*one.talks, &*one.asked),
             ("索引已满", "3 个会话未整理", "1 条待确认")
         );
-        assert!(one.news && one.tidy && one.open && one.turn && !one.ask);
+        assert!(one.on && one.news && one.tidy && one.open);
+        assert_eq!(page.idle, "另有 1 个项目暂无记忆");
         let two = &page.rows[1];
-        assert_eq!(two.line, "未开启 · Claude Code 已有 12 条");
-        assert!(two.ask && !two.open && !two.tidy && two.talks.is_empty());
+        assert_eq!((two.on, &*two.line), (false, "已排除，内容保留"));
+        assert!(two.open && !two.tidy && two.talks.is_empty());
         let three = &page.rows[2];
-        assert_eq!(three.line, "此主机上没有此仓库 · 36 条记忆");
-        assert!(three.open && !three.turn);
-        let four = &page.rows[3];
-        assert_eq!(four.line, "未开启 · 36 条记忆");
-        assert!(!four.ask, "以前开过的再开不问");
+        assert_eq!(three.line, "36 条记忆 · 索引 62% · 此主机上没有此仓库");
+        assert_eq!((page.on, &*page.note), (true, ""));
+        assert_eq!((page.all, &*page.range), (true, "所有项目，排除 1 个"));
+        assert_eq!((&*page.names[0].key, &*page.names[0].name), ("old", "old"));
+        assert_eq!(page.names_add, "排除项目…");
+        assert_eq!(chosen(&shelf), ["old"]);
+        let spaces = |dir: &str| vec![format!("in {dir}")];
+        let api = &choices(&shelf, spaces)[1];
+        assert_eq!((&*api.id, &*api.note), ("api", "Claude Code 已有 12 条"));
+        assert_eq!(api.groups, [format!("in {}", place().dir)]);
         assert!(!page.filter && !page.busy);
         assert_eq!(
             side(&shelf),
             MemSide {
-                count: 1,
+                on: true,
+                count: 3,
                 need: "1 个项目的索引已满".into()
             }
         );
+        // 只用选着的几个；总开关关着也看得到有什么
+        let picked = home(
+            &Shelf {
+                range: Range::Picked,
+                on: false,
+                ..shelf.clone()
+            },
+            "",
+        );
+        assert_eq!((picked.all, &*picked.range), (false, "仅 0 个项目"));
+        assert_eq!(
+            (&*picked.names_none, &*picked.names_add),
+            ("未选择项目", "选择项目…")
+        );
+        assert_eq!(picked.note, "已有内容保留");
+        assert_eq!(picked.rows[1].line, "未选择，内容保留");
 
         // 正在整理的只写整理到哪了
         shelf.run = Some(Run {
@@ -1159,7 +1356,11 @@ mod tests {
         assert_eq!(found(&whole, CLOCK)[3].mark, "已归档");
         assert_eq!(seat(&whole), "36");
         assert_eq!(seat(&Book::default()), "未开启");
-        assert!(sync_key("k", "a").ends_with("-a"));
+        let unused = Book {
+            main: true,
+            ..Book::default()
+        };
+        assert_eq!(seat(&unused), "未在此项目中使用");
     }
 
     #[test]
@@ -1170,21 +1371,29 @@ mod tests {
             own_tokens: 15_000,
             ..place()
         };
-        assert!(turning_on(&place).ways.is_empty(), "开着的不用问");
-        let on = turning_on(&Place {
-            on: false,
+        let empty = Place {
+            count: 0,
+            archived: 0,
             ..place.clone()
-        });
+        };
+        let shelf = |projects: Vec<Place>| Shelf {
+            projects,
+            ..Shelf::default()
+        };
+        let on = turning_on(&shelf(vec![place.clone(), empty.clone(), empty]));
         assert_eq!(
-            on.lead,
-            "Claude Code 已有 163 条，索引约 15,000 token，上限 3,000。导入时复制，原文件保留。"
+            on.import,
+            "导入 Claude Code 已有的记忆：2 个项目，共 326 条"
         );
+        assert!(on.import_on.starts_with("原文件保留。") && !on.import_off.is_empty());
         // 编号就是 `memory.switch` 认的
-        for way in &on.ways {
-            let take: Result<fr_core::memory::Take, _> =
-                serde_json::from_value(serde_json::json!(way.code));
-            assert!(take.is_ok(), "{}", way.code);
+        for way in &on.ranges {
+            let range: Result<Range, _> = serde_json::from_value(serde_json::json!(way.code));
+            assert!(range.is_ok(), "{}", way.code);
         }
+        let on = turning_on(&shelf(vec![place.clone()]));
+        assert_eq!((&*on.import, &*on.import_on), ("", ""), "有内容的不用导");
+        assert_eq!(turning_off().title, "关闭记忆？");
         let codes = |tidy: &MemTidy| {
             let codes: Vec<_> = tidy.scopes.iter().map(|one| one.code.clone()).collect();
             codes.join(" ")
@@ -1207,6 +1416,46 @@ mod tests {
         assert!(ready(&draft));
         let made = save("k", &draft);
         assert_eq!((&*made.about, made.kind), ("a", Kind::User));
+    }
+
+    #[test]
+    fn 与其他项目共用_按主机分_说清合并还是分开() {
+        let _zh = zh();
+        let peer = |machine: &str, name: &str, on: bool| Peer {
+            machine: machine.into(),
+            host: format!("host-{machine}"),
+            name: name.into(),
+            dir: format!("/src/{name}"),
+            on,
+            sure: on,
+            ..Peer::default()
+        };
+        let all = Peers {
+            place: "k".into(),
+            name: "web".into(),
+            list: vec![
+                peer("m2", "web", true),
+                peer("m2", "docs", false),
+                peer("m3", "site", false),
+            ],
+        };
+        let view = peers(&all);
+        assert_eq!((&*view.title, view.items.len()), ("与 web 共用记忆", 3));
+        assert_eq!(view.on, ["m2//src/web"]);
+        assert_eq!(view.items[0].note, "/src/web · 同一仓库");
+        assert_eq!(view.items[2].groups, ["m3"]);
+        assert!(view.groups.iter().any(|group| group.name == "host-m3"));
+        assert!(sharing(&all, &view.on).starts_with("不论名称和位置"));
+        let on = vec![view.items[2].id.clone()];
+        assert_eq!(
+            sharing(&all, &on),
+            "与所选的 1 个项目合并，在各主机间同步。取消与 1 个项目共用，各自写入的记忆归各自的项目。"
+        );
+        let made = share(&all, &on);
+        assert_eq!(
+            (&*made.key, &made.with[..]),
+            ("k", &[("m3".to_string(), "/src/site".to_string())][..])
+        );
     }
 
     #[test]

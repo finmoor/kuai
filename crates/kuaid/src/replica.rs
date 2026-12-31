@@ -562,6 +562,7 @@ fn touch_me(shared: &Shared) -> Result<()> {
         ssh: facts.ssh,
         addrs: facts.addrs,
         lets: let_in::lets(shared),
+        projects: told_projects(shared),
         ..Member::default()
     };
     let text = now.text(&me);
@@ -571,6 +572,16 @@ fn touch_me(shared: &Shared) -> Result<()> {
         Ok((changed, ()))
     })?;
     Ok(())
+}
+
+/// 关着记忆的同步时不说有哪些项目。
+fn told_projects(shared: &Shared) -> Vec<fr_core::project::Spot> {
+    let me = shared.workspaces.machine();
+    let on = shared.workspaces.get().replica.on(Class::Memory, me);
+    match crate::projects::here().filter(|_| on) {
+        Some(projects) => projects.told(),
+        None => Vec::new(),
+    }
 }
 
 /// 本机自己报的那份，现在的。

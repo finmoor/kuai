@@ -15,7 +15,6 @@ mod login;
 mod market;
 mod own;
 mod owned;
-mod project;
 pub mod run;
 mod sync;
 
@@ -37,11 +36,11 @@ use crate::keyring::{Kepts, Keyring};
 use crate::native::Native;
 use crate::native::carry::Offered;
 use crate::private::{self, Stored};
+use crate::projects::Projects;
 use crate::sync::LockExt as _;
 
 pub use launch::attach;
 pub use owned::ours;
-pub use project::Projects;
 
 const RING: Keyring = Keyring::new("kuai:mcp:");
 
@@ -58,6 +57,13 @@ struct Kept {
     checked: BTreeMap<String, (String, Checked)>,
     /// 在程序的后台服务里登记过的名字（[`launch`]）
     wired: BTreeSet<String>,
+}
+
+impl Kept {
+    fn ranges(&mut self) -> impl Iterator<Item = &mut Option<Vec<String>>> {
+        let servers = self.servers.iter_mut().map(|one| &mut one.server.only);
+        servers.chain(self.plugins.values_mut().map(|one| &mut one.only))
+    }
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -82,7 +88,6 @@ struct Choice {
 pub struct Around {
     /// 各家程序的配置在哪个主目录下
     pub home: String,
-    pub machine: String,
     pub presets: Box<dyn Fn() -> Vec<Preset> + Send + Sync>,
     /// 仓库清单里的目录
     pub repos: Box<dyn Fn() -> Vec<String> + Send + Sync>,
@@ -102,7 +107,7 @@ pub struct Hub {
     native: Native,
     around: Around,
     launches: launch::Launches,
-    projects: project::Projects,
+    projects: Arc<Projects>,
     logins: login::Logins,
 }
 
@@ -224,12 +229,27 @@ fn by_person() -> anyhow::Error {
 }
 
 impl Hub {
-    pub fn new(root: PathBuf, native: Native, around: Around) -> Arc<Hub> {
+    pub fn new(root: PathBuf, native: Native, around: Around, projects: Arc<Projects>) -> Arc<Hub> {
+        let mut kept: Stored<Kept> = Stored::open(root.join("mcp.json"));
+        let mut now = kept.get().clone();
+        // 3.6.0-preview.4 以前存的是地址、目录
+        let old: Vec<&mut String> = now
+            .ranges()
+            .flatten()
+            .flatten()
+            .filter(|key| key.contains(':'))
+            .collect();
+        if !old.is_empty() {
+            for key in old {
+                *key = api::digest_of(key)[..12].to_string();
+            }
+            kept.apply(|kept| *kept = now);
+        }
         Arc::new(Hub {
-            kept: Mutex::new(Stored::open(root.join("mcp.json"))),
+            kept: Mutex::new(kept),
             safe: Mutex::default(),
             launches: launch::Launches::load(&root),
-            projects: Default::default(),
+            projects,
             logins: Default::default(),
             root,
             native,
@@ -396,7 +416,19 @@ impl Hub {
             programs.push(seat);
             own.extend(own::listed(self, program.id));
         }
-        let servers = (self.all().into_iter())
+        let all = self.all();
+        let mut projects: Vec<api::Project> =
+            self.projects.known().into_iter().map(Into::into).collect();
+        // 范围里选着、这台上没有的，说得出名称
+        let view = self.projects.view();
+        for id in all.iter().flat_map(|one| one.server.only.iter().flatten()) {
+            if !projects.iter().any(|one| one.is(id))
+                && let Some(project) = view.find(id)
+            {
+                projects.push(project.into());
+            }
+        }
+        let servers = (all.into_iter())
             .map(|one| {
                 let digest = one.server.digest();
                 let checked = (kept.checked.get(&one.server.id))
@@ -424,10 +456,15 @@ impl Hub {
             servers,
             own,
             programs,
-            projects: self
-                .projects
-                .known(&self.around.machine, &(self.around.repos)()),
+            projects,
         }
+    }
+
+    /// 有没有哪个服务的范围选着项目 `id`。
+    pub fn uses(&self, id: &str) -> bool {
+        let mut kept = self.kept.locked().get().clone();
+        let mut picked = kept.ranges().flatten().flatten();
+        picked.any(|one| one == id)
     }
 
     // ---------- 改 ----------

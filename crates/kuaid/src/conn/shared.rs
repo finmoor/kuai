@@ -124,9 +124,11 @@ impl Shared {
             let machine = shared.workspaces.machine();
             (shared.native).load_plugins(crate::dirs::kuai_root(), machine);
             // 起程序以前：会话要带的 MCP 服务从这里来
-            crate::mcp::install(shared.mcp_hub());
+            let projects = Arc::new(shared.projects());
+            crate::mcp::install(shared.mcp_hub(projects.clone()));
             crate::skills::start(shared.skill_lib());
-            crate::memory::start(Arc::new(shared.memory()));
+            crate::memory::start(Arc::new(shared.memory(projects.clone())));
+            crate::projects::start(projects);
             start::resume(&shared);
             shared.native.start(&shared.terms);
             let weak = Arc::downgrade(&shared);
@@ -263,15 +265,59 @@ impl Shared {
         crate::skills::Lib::new(crate::dirs::kuai_root(), around)
     }
 
-    /// 项目记忆。
-    fn memory(self: &Arc<Self>) -> crate::memory::Memory {
+    /// 这台主机上的项目。
+    fn projects(self: &Arc<Self>) -> crate::projects::Projects {
         let weak = || Arc::downgrade(self);
-        let (repos, presets, changed) = (weak(), weak(), weak());
-        let around = crate::memory::Around {
-            machine: self.workspaces.machine().to_string(),
+        let (repos, others, changed) = (weak(), weak(), weak());
+        let machine = self.workspaces.machine().to_string();
+        let me = machine.clone();
+        let around = crate::projects::Around {
+            machine,
             repos: Box::new(move || {
                 let shared = repos.upgrade();
                 shared.map_or_else(Vec::new, |shared| shared.workspaces.get().repos.clone())
+            }),
+            others: Box::new(move || {
+                let Some(shared) = others.upgrade() else {
+                    return Vec::new();
+                };
+                let members = shared.workspaces.get().replica.members.clone();
+                (members.into_iter())
+                    .filter(|(machine, member)| *machine != me && !member.is_gone())
+                    .flat_map(|(machine, member)| {
+                        (member.projects.into_iter()).map(move |spot| (machine.clone(), spot))
+                    })
+                    .collect()
+            }),
+            // 还没起来的当用着：编号先不换
+            used: Box::new(|id| {
+                crate::memory::here().is_none_or(|memory| memory.uses(id))
+                    || crate::mcp::hub().is_none_or(|hub| hub.uses(id))
+            }),
+            moved: Box::new(|from, to, machine| {
+                if let Some(memory) = crate::memory::here() {
+                    memory.moved(from, to, machine);
+                }
+            }),
+            changed: Box::new(move || {
+                if let Some(shared) = changed.upgrade() {
+                    shared.replica.changed();
+                }
+            }),
+        };
+        crate::projects::Projects::load(&crate::dirs::kuai_root(), around)
+    }
+
+    /// 项目记忆。
+    fn memory(self: &Arc<Self>, projects: Arc<crate::projects::Projects>) -> crate::memory::Memory {
+        let weak = || Arc::downgrade(self);
+        let (presets, changed, called) = (weak(), weak(), weak());
+        let around = crate::memory::Around {
+            projects,
+            called: Box::new(move |machine| {
+                let store = called.upgrade()?.workspaces.get();
+                let member = store.replica.members.get(machine)?;
+                Some(member.name.clone())
             }),
             claude: Box::new(move || {
                 let shared = presets.upgrade();
@@ -294,7 +340,7 @@ impl Shared {
         crate::memory::Memory::load(&crate::dirs::kuai_root(), around)
     }
 
-    fn mcp_hub(self: &Arc<Self>) -> Arc<crate::mcp::Hub> {
+    fn mcp_hub(self: &Arc<Self>, projects: Arc<crate::projects::Projects>) -> Arc<crate::mcp::Hub> {
         fn with<T: Default>(shared: &std::sync::Weak<Shared>, ask: impl FnOnce(&Shared) -> T) -> T {
             (shared.upgrade()).map_or_else(T::default, |shared| ask(&shared))
         }
@@ -302,7 +348,6 @@ impl Shared {
         let (presets, repos, alive, changed) = (weak(), weak(), weak(), weak());
         let around = crate::mcp::Around {
             home: fr_core::dir::home(),
-            machine: self.workspaces.machine().to_string(),
             presets: Box::new(move || with(&presets, Shared::presets)),
             repos: Box::new(move || {
                 with(&repos, |shared| {
@@ -322,7 +367,12 @@ impl Shared {
                 })
             }),
         };
-        crate::mcp::Hub::new(crate::dirs::kuai_root(), self.native.clone(), around)
+        crate::mcp::Hub::new(
+            crate::dirs::kuai_root(),
+            self.native.clone(),
+            around,
+            projects,
+        )
     }
 
     pub fn presets(&self) -> Vec<fr_core::preset::Preset> {

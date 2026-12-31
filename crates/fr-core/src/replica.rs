@@ -201,6 +201,9 @@ pub struct Member {
     /// 它放行了哪几台凭钥匙登录（机器标识）
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub lets: Vec<String>,
+    /// 它上面的项目：别的主机据此认出哪些是同一个
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub projects: Vec<crate::project::Spot>,
     /// 它最后一次更新上面这些的时刻（Unix 毫秒）
     pub at: u64,
     /// 各类在它上面开没开（键同上，没有的是开着）
@@ -258,6 +261,7 @@ struct KeptMember {
     addrs: Vec<String>,
     sig: String,
     lets: Vec<String>,
+    projects: Vec<crate::project::Spot>,
     at: u64,
     switches: BTreeMap<String, Switch>,
     gone: Option<Stamp>,
@@ -285,6 +289,7 @@ impl From<KeptMember> for Member {
             addrs: kept.addrs,
             sig: kept.sig,
             lets: kept.lets,
+            projects: kept.projects,
             at: kept.at,
             switches,
             gone: kept.gone,

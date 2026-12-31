@@ -2,7 +2,7 @@
 //! 常驻进程（[`Memory::tool`]），这里只转话。哪个项目、谁写的由凭条决定，不听程序自己说的。
 
 use fr_core::memory::{
-    INSTRUCTIONS, Kind, Note, Told, Tool, WIRE, Wrong, briefing, method, name_of,
+    INSTRUCTIONS, Kind, Note, Told, Tool, WIRE, Wrong, briefing, method, name_of, without_far,
 };
 use fr_core::memory::{index_line, search, tools};
 use serde_json::{Value, json};
@@ -94,11 +94,11 @@ fn wrong(text: impl Into<String>) -> Told {
     }
 }
 
-fn shown(note: &Note) -> String {
-    format!("rev: {}\n\n{}", note.rev(), note.write())
-}
-
 impl Memory {
+    fn shown(&self, note: &Note) -> String {
+        format!("rev: {}\n\n{}", note.rev(), self.told_far(note).write())
+    }
+
     /// 会话里的 `by`（程序的编号）在 `cwd` 里用工具 `name`。
     pub fn tool(&self, by: &str, cwd: &str, name: &str, args: &Value) -> Told {
         let Some(one) = self.on(cwd) else {
@@ -126,7 +126,7 @@ impl Memory {
             "memory_read" => {
                 let name = word("name");
                 match whole.get(name.trim_end_matches(".md")) {
-                    Some(note) => told(shown(note)),
+                    Some(note) => told(self.shown(note)),
                     None => missing(&name),
                 }
             }
@@ -136,7 +136,7 @@ impl Memory {
                     None => missing(&name),
                     Some(note) if note.rev() != word("rev") => wrong(format!(
                         "The note has changed. It now reads:\n\n{}",
-                        shown(note)
+                        self.shown(note)
                     )),
                     Some(_) => match self.change(&one, std::slice::from_ref(&name), Act::Archive) {
                         Ok(_) => {
@@ -161,7 +161,10 @@ impl Memory {
                     at: now(),
                     title: old.map(|old| old.title.clone()).unwrap_or_default(),
                     quote,
-                    text: word("text"),
+                    text: without_far(&word("text")).to_string(),
+                    host: self.around.projects.machine().to_string(),
+                    only_here: (args["only_here"].as_bool())
+                        .unwrap_or(old.is_some_and(|old| old.only_here)),
                 };
                 // 改一条带着原话的：没再写原话的照旧
                 if let Some(old) = old
@@ -188,7 +191,7 @@ impl Memory {
                     Err(Denied::Stale(note)) => wrong(format!(
                         "A note with this name exists and has changed. Merge your text with it and save again \
                          with this rev, or choose another name.\n\n{}",
-                        shown(&note)
+                        self.shown(&note)
                     )),
                     Err(Denied::Full) => {
                         wrong("This project has too many notes. Archive some that no longer apply.")

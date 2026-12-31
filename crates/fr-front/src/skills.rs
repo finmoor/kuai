@@ -996,6 +996,7 @@ mod tests {
                 name: "x".into(),
                 source: "a/b".into(),
                 installs: 12,
+                ..Listed::default()
             }],
         };
         assert!(market(&shelf(), &listed)[0].has);

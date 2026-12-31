@@ -4,9 +4,13 @@ use serde_json::json;
 
 use super::*;
 
+/// 别的主机报的项目。
+type Others = Arc<Mutex<Vec<(String, Spot)>>>;
+
 struct Bench {
-    memory: Memory,
+    memory: Arc<Memory>,
     home: PathBuf,
+    others: Others,
 }
 
 impl Drop for Bench {
@@ -21,22 +25,134 @@ impl Bench {
     }
 
     fn with(talks: super::tidy::tests::Fake) -> Bench {
+        Bench::on("m1", talks)
+    }
+
+    /// 主机 `machine` 上的。
+    fn on(machine: &str, talks: super::tidy::tests::Fake) -> Bench {
         static NTH: AtomicUsize = AtomicUsize::new(0);
         let nth = NTH.fetch_add(1, Ordering::Relaxed);
         let home = std::env::temp_dir().join(format!("kuai-memory-{}-{nth}", std::process::id()));
         let _ = std::fs::remove_dir_all(&home);
         std::fs::create_dir_all(home.join("app/.git")).unwrap();
         let (repo, config) = (home.join("app"), home.join("claude"));
+        let others = Others::default();
+        let cell: Arc<OnceLock<std::sync::Weak<Memory>>> = Arc::default();
+        let memory = |cell: &Arc<OnceLock<std::sync::Weak<Memory>>>| cell.get()?.upgrade();
+        let around = crate::projects::Around {
+            machine: machine.into(),
+            repos: Box::new({
+                let home = home.clone();
+                move || {
+                    let more = std::fs::read_dir(home.join("more")).into_iter().flatten();
+                    (more.flatten().map(|dir| dir.path()))
+                        .chain([repo.clone()])
+                        .map(|dir| dir.to_string_lossy().into_owned())
+                        .collect()
+                }
+            }),
+            others: Box::new({
+                let others = others.clone();
+                move || others.locked().clone()
+            }),
+            used: Box::new({
+                let cell = cell.clone();
+                move |id| memory(&cell).is_some_and(|memory| memory.uses(id))
+            }),
+            moved: Box::new({
+                let cell = cell.clone();
+                move |from, to, machine| {
+                    if let Some(memory) = memory(&cell) {
+                        memory.moved(from, to, machine);
+                    }
+                }
+            }),
+            changed: Box::new(|| {}),
+        };
         let around = Around {
-            machine: "m1".into(),
-            repos: Box::new(move || vec![repo.to_string_lossy().into_owned()]),
-            claude: Box::new(move || vec![config.clone()]),
+            projects: Arc::new(Projects::load(&home.join(".kuai"), around)),
+            called: Box::new(|machine| Some(format!("host-{machine}"))),
+            claude: Box::new(move || vec![config.clone(), config.join("..").join("claude")]),
             changed: Box::new(|| {}),
             talks: Box::new(talks),
             pending: Box::new(Vec::new),
         };
-        let memory = Memory::load(&home.join(".kuai"), around);
-        Bench { memory, home }
+        let memory = Arc::new(Memory::load(&home.join(".kuai"), around));
+        let _ = cell.set(Arc::downgrade(&memory));
+        Bench {
+            memory,
+            home,
+            others,
+        }
+    }
+
+    /// `app` 的远端。
+    fn remote(&self, url: &str) {
+        let config = format!("[remote \"origin\"]\n\turl = {url}\n");
+        let path = self.home.join("app/.git/config");
+        std::fs::write(&path, config).unwrap();
+        // 改动的时间要和上次的不一样
+        static LATER: AtomicUsize = AtomicUsize::new(1);
+        let later = Duration::from_secs(LATER.fetch_add(1, Ordering::Relaxed) as u64);
+        let file = std::fs::File::options().write(true).open(&path).unwrap();
+        file.set_modified(std::time::SystemTime::now() + later)
+            .unwrap();
+    }
+
+    /// 听说另一台上有哪些项目。
+    fn hears(&self, from: &Bench) {
+        let projects = &from.memory.around.projects;
+        let machine = projects.machine().to_string();
+        let mut others = self.others.locked();
+        others.retain(|(one, _)| *one != machine);
+        others.extend(
+            projects
+                .told()
+                .into_iter()
+                .map(|spot| (machine.clone(), spot)),
+        );
+    }
+
+    fn save(&self, name: &str, text: &str) {
+        let rev = self.item(name).map(|item| item.rev).unwrap_or_default();
+        let args = json!({
+            "name": name, "description": format!("About {name}"), "type": "project", "text": text, "rev": rev
+        });
+        let told = self.tool("memory_save", args);
+        assert!(!told.error, "{}", told.text);
+    }
+
+    /// 账上的几条都收下，按那台报的删掉没有的。
+    fn takes(&self, from: &Bench) {
+        use crate::replica::homes::Swap;
+        use fr_core::ledger::{Fields, Step};
+        let read = |bench: &Bench| -> BTreeMap<String, Fields> {
+            let home = bench.memory.read_sync().unwrap();
+            (home.items.into_iter())
+                .map(|item| (item.key, item.fields))
+                .collect()
+        };
+        let (mine, theirs) = (read(self), read(from));
+        let keys: BTreeSet<&String> = mine.keys().chain(theirs.keys()).collect();
+        for key in keys {
+            let step = Step {
+                key: key.clone(),
+                from: mine.get(key).cloned(),
+                to: theirs.get(key).cloned(),
+                into: None,
+            };
+            if step.from == step.to {
+                continue;
+            }
+            let swap = Swap {
+                step: &step,
+                secrets: &BTreeMap::new(),
+                fresh: false,
+                folded: &|_| None,
+                foreign: true,
+            };
+            assert!(self.memory.put_sync(&swap).is_ok(), "{key}");
+        }
     }
 
     fn app(&self) -> String {
@@ -48,12 +164,13 @@ impl Bench {
     }
 
     fn open(&self, take: &str) -> Place {
-        let ask = json!({ "dir": self.app(), "on": true, "take": take });
-        let shelf = self.ask(method::SWITCH, ask).unwrap();
-        serde_json::from_value::<Shelf>(shelf)
-            .unwrap()
-            .projects
-            .remove(0)
+        self.ask(method::SWITCH, json!({ "on": true, "take": take }))
+            .unwrap();
+        self.shelf().projects.pop().unwrap()
+    }
+
+    fn shelf(&self) -> Shelf {
+        serde_json::from_value(self.ask(method::LIST, json!({})).unwrap()).unwrap()
     }
 
     fn book(&self) -> Book {
@@ -168,8 +285,7 @@ fn 开着才有_别家用工具读写_带着版本改() {
     );
 
     // 关了：工具不能用，内容还在，再开接着用
-    let off = json!({ "dir": bench.app(), "on": false });
-    bench.ask(method::SWITCH, off).unwrap();
+    bench.ask(method::SWITCH, json!({ "on": false })).unwrap();
     assert!(bench.tool("memory_index", json!({})).error && !bench.memory.any());
     assert_eq!(bench.open("none").count, 1);
 }
@@ -200,7 +316,7 @@ fn 界面上改_会话里的_ai_不能开关和删() {
     let item = bench.item(&note.name).unwrap();
     assert!(item.archived && !item.pinned);
     assert!(change("remove", Some("claude")).is_err());
-    let off = json!({ "key": key, "on": false });
+    let off = json!({ "on": false });
     assert!(
         bench
             .memory
@@ -260,12 +376,10 @@ fn 导入_原件不动_以后新增的再补() {
     assert!(bench.item("a").unwrap().about == "mine" && bench.item("a-2").unwrap().clash);
 
     // 关了再开：关着的时候新写的还看得出来
-    bench
-        .ask(method::SWITCH, json!({ "dir": bench.app(), "on": false }))
-        .unwrap();
+    bench.ask(method::SWITCH, json!({ "on": false })).unwrap();
     std::fs::write(own.join("d.md"), file("About d", "project", "Text d")).unwrap();
     let place = bench.open("none");
-    assert_eq!((place.again, place.fresh), (true, 2));
+    assert_eq!((place.on, place.fresh), (true, 2));
 }
 
 #[test]
@@ -470,26 +584,24 @@ fn 整理的撤销和采用_又改过的不动() {
 }
 
 #[test]
-fn 同步_没开的也收也报_只在本机的不报() {
+fn 同步_没在用的也收也报_只在本机的不报() {
     use crate::replica::homes::{Held, Swap};
     use fr_core::ledger::{Fields, Step};
-    let remote = |bench: &Bench| {
-        let config = "[remote \"origin\"]\n\turl = https://x.com/a/b.git\n";
-        std::fs::write(bench.home.join("app/.git/config"), config).unwrap();
-    };
-    let (here, there) = (Bench::new(), Bench::new());
-    here.open("none");
-    let args = json!({ "name": "one", "description": "One", "type": "project", "text": "First" });
-    here.tool("memory_save", args);
+    let (here, there) = (Bench::new(), Bench::on("m2", Default::default()));
+    let id = here.open("none").key;
+    here.save("one", "First");
     assert!(
         here.memory.read_sync().unwrap().items.is_empty(),
         "没有远端的不同步"
     );
-    // 后来加了远端：接着用原来的
-    remote(&here);
-    assert_eq!(here.book().items.len(), 1);
+    // 后来加了远端：编号不变，开始同步
+    here.remote("https://x.com/a/b.git");
+    assert_eq!(
+        (here.book().items.len(), here.book().place.key),
+        (1, id.clone())
+    );
     let items = here.memory.read_sync().unwrap().items;
-    assert_eq!(items.len(), 1);
+    assert_eq!(items[0].key, format!("mem:{id}-one"));
 
     let put = |from: Option<Fields>, to: Option<Fields>| {
         let step = Step {
@@ -514,8 +626,9 @@ fn 同步_没开的也收也报_只在本机的不报() {
     );
     assert_eq!(there.memory.read_sync().unwrap().items[0].fields, first);
     assert!(matches!(put(None, Some(first.clone())), Err(Held::Moved)));
-    // 那台开了：同步来的就在里面，也给了 Claude Code
-    remote(&there);
+    // 那台也有这个仓库：编号不一样，照地址认得出，同步来的就在里面，也给了 Claude Code
+    there.remote("git@x.com:a/b.git");
+    there.hears(&here);
     assert_eq!(there.open("none").count, 1);
     let dir = there.theirs();
     assert!(dir.join("one.md").exists());
@@ -529,6 +642,304 @@ fn 同步_没开的也收也报_只在本机的不报() {
             .unwrap()
             .contains("Second")
     );
-    assert_eq!(put(Some(second), None).ok().unwrap(), None);
+    // 在那台上改，改的是原来的那条，不另写一条
+    there.save("one", "Third");
+    let back = there.memory.read_sync().unwrap().items;
+    assert_eq!((back.len(), &back[0].key), (1, &items[0].key));
+    let third = back[0].fields.clone();
+    assert_eq!(put(Some(third), None).ok().unwrap(), None);
     assert!(there.item("one").is_none() && !dir.join("one.md").exists());
+}
+
+#[test]
+fn 换了远端_别的主机上的不会当成删了() {
+    let (here, there) = (Bench::new(), Bench::on("m2", Default::default()));
+    for bench in [&here, &there] {
+        bench.remote("https://old.test/me/web");
+        bench.open("none");
+    }
+    here.save("one", "First");
+    there.takes(&here);
+    assert_eq!(there.item("one").unwrap().host, "host-m1");
+    here.remote("https://new.test/me/web");
+    assert!(here.item("one").is_some());
+    here.save("two", "Second");
+    there.takes(&here);
+    assert!(there.item("one").is_some() && there.item("two").is_some());
+    // 那台也换了，还是同一个
+    there.remote("https://new.test/me/web");
+    there.save("three", "Third");
+    here.takes(&there);
+    assert_eq!(here.book().items.len(), 3);
+}
+
+#[test]
+fn 几套配置指着同一个目录_只算一份() {
+    let bench = Bench::new();
+    let own = bench.own();
+    std::fs::write(own.join("MEMORY.md"), "- [a](a.md)\n").unwrap();
+    std::fs::write(own.join("a.md"), file("About a", "project", "Text a")).unwrap();
+    let place = bench.shelf().projects.remove(0);
+    assert_eq!((place.own, place.own_tokens), (1, tokens("- [a](a.md)\n")));
+}
+
+#[test]
+fn 使用范围_排除的和选着的各存各的() {
+    let bench = Bench::new();
+    let other = bench.home.join("more/api/.git");
+    std::fs::create_dir_all(&other).unwrap();
+    let api = bench.home.join("more/api").to_string_lossy().into_owned();
+    bench.open("none");
+    bench.save("one", "First");
+    assert!(bench.memory.carries(&api) && bench.memory.carries(&bench.app()));
+    let set = |ask: Value| -> Shelf {
+        serde_json::from_value(bench.ask(method::SWITCH, ask).unwrap()).unwrap()
+    };
+    let shelf = set(json!({ "dir": api, "used": false }));
+    assert_eq!((shelf.skip.len(), shelf.picked.len()), (1, 0));
+    assert!(!bench.memory.carries(&api) && bench.memory.carries(&bench.app()));
+    // 头一次选「仅所选项目」：带上有内容的
+    let shelf = set(json!({ "range": "picked" }));
+    assert_eq!(shelf.picked, [bench.book().place.key]);
+    assert!(!bench.memory.carries(&api) && bench.memory.carries(&bench.app()));
+    let shelf = set(json!({ "dir": api, "used": true }));
+    assert_eq!(shelf.picked.len(), 2);
+    set(json!({ "list": [] }));
+    assert!(!bench.memory.carries(&bench.app()) && bench.memory.any());
+    assert_eq!(bench.book().items.len(), 1, "内容还在");
+    // 换回来，排除的还是原来那个
+    let shelf = set(json!({ "range": "all" }));
+    assert_eq!(shelf.skip.len(), 1);
+    assert!(!bench.memory.carries(&api) && bench.memory.carries(&bench.app()));
+    // 开关里的 AI 动不了
+    let ask = json!({ "range": "all" });
+    assert!(
+        bench
+            .memory
+            .request(method::SWITCH, ask, Some("codex"))
+            .is_err()
+    );
+}
+
+#[test]
+fn 后来用上的项目_照开总开关时选的导入() {
+    let bench = Bench::new();
+    bench.open("copy");
+    let own = bench.own();
+    std::fs::write(own.join("a.md"), file("About a", "project", "Text a")).unwrap();
+    // 头一次开会话
+    assert!(!bench.tool("memory_index", json!({})).error);
+    assert_eq!(bench.item("a").unwrap().by, "claude");
+}
+
+#[test]
+fn 和别的项目共用_合起来看_分开以后各归各的() {
+    let (here, there) = (Bench::new(), Bench::on("m2", Default::default()));
+    for bench in [&here, &there] {
+        bench.open("none");
+        bench.save("same", "Same text");
+        bench.save(
+            "goals",
+            &format!("Goals of {}", bench.memory.around.projects.machine()),
+        );
+    }
+    there.save("extra", "Extra");
+    here.hears(&there);
+    there.hears(&here);
+    let peers = |bench: &Bench| -> Peers {
+        serde_json::from_value(
+            bench
+                .ask(method::PEERS, json!({ "dir": bench.app() }))
+                .unwrap(),
+        )
+        .unwrap()
+    };
+    let one = peers(&here).list.remove(0);
+    assert!(!one.on && one.near && !one.here && one.host == "host-m2");
+    let share = |with: Value| {
+        here.ask(method::SHARE, json!({ "dir": here.app(), "with": with }))
+            .unwrap();
+    };
+    share(json!([["m2", one.dir]]));
+    assert!(peers(&here).list[0].on && !peers(&here).list[0].sure);
+    // 那台的内容要同步过来才有；没有远端的，共用了才同步
+    let sent = |bench: &Bench| bench.memory.read_sync().unwrap().items.len();
+    assert_eq!(sent(&here), 2);
+    for row in here.memory.around.projects.read_sync().unwrap() {
+        let to = row.fields["id"].as_str().unwrap().to_string();
+        let from = row.key.trim_start_matches("prj:to-").to_string();
+        there.memory.around.projects.join(&to, &from).unwrap();
+    }
+    assert_eq!(sent(&there), 3);
+    let theirs = there.book().place.key;
+    let items = there.memory.read_sync().unwrap().items;
+    for item in items.into_iter().filter(|item| item.key.contains(&theirs)) {
+        let step = fr_core::ledger::Step {
+            key: item.key.clone(),
+            from: None,
+            to: Some(item.fields),
+            into: None,
+        };
+        let swap = crate::replica::homes::Swap {
+            step: &step,
+            secrets: &BTreeMap::new(),
+            fresh: false,
+            folded: &|_| None,
+            foreign: true,
+        };
+        assert!(here.memory.put_sync(&swap).is_ok());
+    }
+    // 内容一样的算一条，同名不一样的分得清
+    let names: BTreeSet<String> = here
+        .book()
+        .items
+        .into_iter()
+        .map(|item| item.name)
+        .collect();
+    let twin = format!("goals-{}", &theirs[..4]);
+    let want = ["same", "goals", "extra", &twin].map(String::from);
+    assert_eq!(names, BTreeSet::from(want));
+    let read = here.tool("memory_read", json!({ "name": twin })).text;
+    assert!(read.contains("Goals of m2"));
+    // 改哪条写回哪条，新的写在自己的下面
+    here.save(&twin, "Changed");
+    assert_eq!(
+        here.memory.raw(&theirs).get("goals").unwrap().text,
+        "Changed"
+    );
+    here.save("same", "Same, changed");
+    assert_eq!(
+        here.memory.raw(&theirs).get("same").unwrap().text,
+        "Same, changed"
+    );
+    let state = json!({ "key": here.book().place.key, "names": ["extra"], "act": "pin" });
+    here.ask(method::CHANGE, state).unwrap();
+    assert!(here.memory.raw(&theirs).state.pinned.contains("extra"));
+    assert!(here.theirs().join("extra.md").exists());
+
+    share(json!([]));
+    let names: BTreeSet<String> = here
+        .book()
+        .items
+        .into_iter()
+        .map(|item| item.name)
+        .collect();
+    assert_eq!(names, BTreeSet::from(["same", "goals"].map(String::from)));
+    assert!(!here.theirs().join("extra.md").exists());
+    assert_eq!(here.memory.raw(&theirs).notes.len(), 3, "那边的还在");
+}
+
+#[test]
+fn 自动共用的分开_各台写的跟着各台() {
+    let (here, there) = (Bench::new(), Bench::on("m2", Default::default()));
+    for bench in [&here, &there] {
+        bench.remote("https://x.test/me/web");
+        bench.open("none");
+    }
+    here.save("mine", "Mine");
+    there.takes(&here);
+    there.save("theirs", "Theirs");
+    here.takes(&there);
+    here.hears(&there);
+    assert_eq!(here.book().items.len(), 2);
+    here.ask(method::SHARE, json!({ "dir": here.app(), "with": [] }))
+        .unwrap();
+    let names = |bench: &Bench| -> Vec<String> {
+        bench
+            .book()
+            .items
+            .into_iter()
+            .map(|item| item.name)
+            .collect()
+    };
+    assert_eq!(names(&here), ["mine"]);
+    // 那台听说以后自己的也搬过去，还在用
+    let row = here.memory.around.projects.read_sync().unwrap().remove(0);
+    let step = fr_core::ledger::Step {
+        key: row.key,
+        from: None,
+        to: Some(row.fields),
+        into: None,
+    };
+    let swap = crate::replica::homes::Swap {
+        step: &step,
+        secrets: &BTreeMap::new(),
+        fresh: false,
+        folded: &|_| None,
+        foreign: true,
+    };
+    assert!(there.memory.around.projects.put_sync(&swap).is_ok());
+    assert_eq!(names(&there), ["theirs"]);
+    assert!(there.memory.carries(&there.app()));
+}
+
+#[test]
+fn 仅此主机的不同步_别的主机写的说一声() {
+    let (here, there) = (Bench::new(), Bench::on("m2", Default::default()));
+    for bench in [&here, &there] {
+        bench.remote("https://x.test/me/web");
+        bench.open("none");
+    }
+    here.save("log", "Logs are in /var/log/app");
+    here.save("tool", "Use pnpm");
+    there.takes(&here);
+    let read = |name: &str| there.tool("memory_read", json!({ "name": name })).text;
+    assert!(read("log").contains("host-m1") && !read("tool").contains("host-m1"));
+    // Claude Code 那份里也有，它改了收回来不带那一句
+    let path = there.theirs().join("log.md");
+    let text = std::fs::read_to_string(&path).unwrap();
+    assert!(text.contains("> [Kuai]"));
+    std::fs::write(&path, text.replace("app", "web")).unwrap();
+    there.align();
+    let id = there.book().place.key;
+    let note = there.memory.raw(&id).get("log").cloned().unwrap();
+    assert_eq!(
+        (&*note.text, &*note.host),
+        ("Logs are in /var/log/web", "m2")
+    );
+
+    let change = |act: &str| {
+        let ask = json!({ "key": here.book().place.key, "names": ["tool"], "act": act });
+        here.ask(method::CHANGE, ask).unwrap();
+    };
+    change("here");
+    let item = here.item("tool").unwrap();
+    assert!(item.only_here && item.sync.is_empty());
+    assert_eq!(here.memory.read_sync().unwrap().items.len(), 1);
+    change("everywhere");
+    assert_eq!(here.memory.read_sync().unwrap().items.len(), 2);
+    // AI 存的时候就能说
+    let args = json!({
+        "name": "port", "description": "Port", "type": "project", "text": "3000", "only_here": true
+    });
+    here.tool("memory_save", args);
+    assert!(here.item("port").unwrap().only_here);
+}
+
+#[test]
+fn 预览版_4_存的换过来() {
+    let home = std::env::temp_dir().join(format!("kuai-memory-old-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&home);
+    let digest = |key: &str| fr_core::mcp::digest_of(key)[..12].to_string();
+    let (web, old) = (digest("remote:x.test/me/web"), digest("local:m1:/srv/web"));
+    std::fs::create_dir_all(home.join("memory").join(&old).join("notes")).unwrap();
+    let note = home.join("memory").join(&old).join("notes/a.md");
+    std::fs::write(note, file("A", "project", "Text")).unwrap();
+    let kept = json!({ "projects": [
+        { "id": old, "key": "remote:x.test/me/web", "was": ["local:m1:/srv/web"], "name": "web",
+          "dir": "/srv/web", "on": true, "opened": true },
+        { "id": digest("remote:x.test/me/api"), "key": "remote:x.test/me/api", "name": "api", "on": false },
+    ] });
+    let mut kept: Kept = serde_json::from_value(kept).unwrap();
+    let spots = from_old(&mut kept, &home.join("memory"));
+    assert!(kept.on && kept.range == Range::Picked);
+    assert_eq!(kept.picked, Some(BTreeSet::from([web.clone()])));
+    assert!(home.join("memory").join(&web).join("notes/a.md").exists());
+    assert_eq!(
+        (&*spots[0].id, &*spots[0].at, spots.len()),
+        (&*web, "x.test/me/web", 1)
+    );
+    let text = serde_json::to_string(&kept).unwrap();
+    assert!(!text.contains("remote:") && !text.contains("\"key\""));
+    let _ = std::fs::remove_dir_all(&home);
 }

@@ -366,21 +366,26 @@ kuai mcp remove <id>
 
 ## Project Memory
 
-One set per project, shared by all AI programs. It is off until the user turns it on. Sessions then have it directly: Claude Code through its own memory directory, other programs through the `kuai_memory` tools. The commands below view and manage it from outside a session, for the project of the current directory, or of `--dir <dir>`.
+One set per project, shared by all AI programs. It is off until the user turns it on, once per host, and then covers every project by default. Sessions then have it directly: Claude Code through its own memory directory, other programs through the `kuai_memory` tools. The commands below view and manage it from outside a session, for the project of the current directory, or of `--dir <dir>`.
 
 ```sh
 kuai memory list --json                       # Memories of this project; projects lists every project
 kuai memory search <keyword>                  # Archived ones included
 kuai memory read <name>                       # Prints the revision and the text
-kuai memory save [<name>] --about <text> [--type feedback|user|project|reference] [--rev <rev>] < text
+kuai memory save [<name>] --about <text> [--type feedback|user|project|reference] [--rev <rev>] [--only-here] < text
 kuai memory archive|restore <name>…
-kuai memory on [--import tidy|copy|none] | off   # Only when the user asks
+kuai memory peers                             # Projects on every host, and which ones share with this one
+kuai memory on [--import copy|none] | off     # Switch for this host. Only when the user asks, as are the next three
+kuai memory range all|picked                  # Every project, or only the picked ones
+kuai memory use | skip                        # Use it in this project, or not
+kuai memory share <n>…                        # Share with these from peers, and with no others; share --none for no one
 kuai memory tidy [--own | --session <session>]   # Tidy with AI; spends the user's quota, so only when the user asks
 kuai memory result | undo [<n>…]              # What the last tidying changed, and undoing it
 kuai memory remove <name>…                    # Only when the user asks
 ```
 
 - Record only what later sessions need and cannot see in the code or git history: what the user asked for (with their words), decisions and reasons, causes that took effort to find. No secrets or personal data.
+- Add `--only-here` when it holds only on this host: absolute paths, local tools and addresses.
 - Changing a memory needs `--rev`. If it has changed since, read it again, merge and save.
 
 ## Direct API Calls

@@ -366,21 +366,26 @@ kuai mcp remove <编号>
 
 ## 项目记忆
 
-一个项目一份，各 AI 程序共用；默认关闭，由用户开启。开启后，会话里直接有记忆：Claude Code 用自己的记忆目录，其他程序用 `kuai_memory` 的工具。以下命令用于在会话外查看和管理，默认指当前目录的项目，用 `--dir <目录>` 换。
+一个项目一份，各 AI 程序共用；默认关闭，由用户在每台主机上开启一次，默认用于所有项目。开启后，会话里直接有记忆：Claude Code 用自己的记忆目录，其他程序用 `kuai_memory` 的工具。以下命令用于在会话外查看和管理，默认指当前目录的项目，用 `--dir <目录>` 换。
 
 ```sh
 kuai memory list --json                       # 此项目的记忆；projects 列出全部项目
 kuai memory search <关键词>                   # 包括已归档的
 kuai memory read <名称>                       # 输出版本和内容
-kuai memory save [<名称>] --about <说明> [--type feedback|user|project|reference] [--rev <版本>] < 内容
+kuai memory save [<名称>] --about <说明> [--type feedback|user|project|reference] [--rev <版本>] [--only-here] < 内容
 kuai memory archive|restore <名称>…
-kuai memory on [--import tidy|copy|none] | off   # 用户要求才执行
+kuai memory peers                             # 各主机上的项目，哪些与此项目共用
+kuai memory on [--import copy|none] | off     # 此主机的总开关。用户要求才执行，以下三行也是
+kuai memory range all|picked                  # 所有项目，或仅所选项目
+kuai memory use | skip                        # 在此项目中使用、不使用
+kuai memory share <序号>…                     # 与 peers 列出的几个共用，其余的取消；都不共用写 share --none
 kuai memory tidy [--own | --session <会话>]   # 用 AI 整理，消耗用户的额度，用户要求才执行
 kuai memory result | undo [<序号>…]           # 上次整理的改动，撤销
 kuai memory remove <名称>…                    # 用户要求才执行
 ```
 
 - 只记以后用得着、代码和 git 记录里看不出来的：用户的要求（附原话）、决定和原因、查明的缘由。不记密钥和个人信息。
+- 只在此主机上成立的（绝对路径、本机的工具和地址）加 `--only-here`。
 - 修改已有的要带 `--rev`；提示内容已变化时重新读取、合并后再存。
 
 ## 直接调用接口

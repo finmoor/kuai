@@ -9,7 +9,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
 
 use anyhow::Result;
-use fr_core::memory::{INDEX, Note, Wrong, is_name, secret_line};
+use fr_core::memory::{INDEX, Note, Wrong, is_name, secret_line, without_far};
 use serde::{Deserialize, Serialize};
 
 use super::{Memory, One, QUIET, files, mended, now, short, write};
@@ -47,8 +47,7 @@ impl Memory {
 
     /// 看一遍各个项目：它写过东西的收进来。
     pub(super) fn watch(&self) {
-        let kept = self.kept.locked().get().clone();
-        for one in kept.projects.iter().filter(|one| one.on) {
+        for one in &self.live() {
             match self.align(one, false) {
                 Ok(true) => self.changed(),
                 Ok(false) => {}
@@ -114,7 +113,7 @@ impl Memory {
                         next.notes.insert(stem, (sum, rev.clone()));
                     }
                     Some(note) => {
-                        let text = note.write();
+                        let text = self.told_far(note).write();
                         write(&file, &text)?;
                         next.notes.insert(stem, (hash(&text), note.rev()));
                     }
@@ -130,7 +129,10 @@ impl Memory {
                 }
                 continue;
             }
-            let mut note = mended(Note::read(&stem, &text), at);
+            let mut read = Note::read(&stem, &text);
+            read.text = without_far(&read.text).to_string();
+            let mut note = mended(read, at);
+            note.host = self.around.projects.machine().to_string();
             if note.by != "claude" {
                 note.by = "claude".into();
                 note.at = at;
@@ -159,7 +161,7 @@ impl Memory {
                 seen.insert(name.clone());
                 next.notes.insert(name, (hash(&text), spare.rev()));
                 whole.notes.push(spare);
-                let text = mine.write();
+                let text = self.told_far(&mine).write();
                 write(&file, &text)?;
                 next.notes
                     .insert(mine.name.clone(), (hash(&text), mine.rev()));
@@ -196,6 +198,7 @@ impl Memory {
         }
         for line in self.lines_of(&index, &base.index) {
             let mut note = mended(Note::read("", &line), now());
+            note.host = self.around.projects.machine().to_string();
             note.name = whole.free(&note.name);
             note.about = short(&line, fr_core::memory::ABOUT_MOST);
             if is_name(&note.name) && note.wrong().is_none() {
@@ -207,7 +210,7 @@ impl Memory {
         // 正本里有、它那里没有的
         for note in whole.live() {
             if !next.notes.contains_key(&note.name) && !seen.contains(&note.name) {
-                let text = note.write();
+                let text = self.told_far(&note).write();
                 write(&dir.join(format!("{}.md", note.name)), &text)?;
                 next.notes
                     .insert(note.name.clone(), (hash(&text), note.rev()));

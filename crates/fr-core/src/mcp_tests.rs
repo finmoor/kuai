@@ -163,17 +163,14 @@ fn 文档里让人换掉的算没填() {
 #[test]
 fn 带给谁() {
     let mut one = server("a", url("https://a.test"));
-    let project = [
-        "remote:github.com/o/r".to_string(),
-        "remote:old.test/o/r".to_string(),
-    ];
+    let project = ["new".to_string(), "old".to_string()];
     assert!(one.applies("codex", None) && one.applies("codex", Some(&project)));
     one.off.insert("codex".into());
     assert!(!one.applies("codex", None) && one.applies("claude", None));
-    one.only = Some(vec!["remote:old.test/o/r".into()]);
-    assert!(one.applies("claude", Some(&project)), "以前的键也算");
+    one.only = Some(vec!["old".into()]);
+    assert!(one.applies("claude", Some(&project)), "共用着的也算");
     assert!(!one.applies("claude", None), "不在项目里的会话不算");
-    assert!(!one.applies("claude", Some(&["local:x".to_string()])));
+    assert!(!one.applies("claude", Some(&["x".to_string()])));
 }
 
 #[test]

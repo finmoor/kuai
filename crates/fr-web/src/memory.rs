@@ -1,6 +1,8 @@
 //! 「管理此主机 › 记忆」、右侧栏点开的同一份给界面的（规则、写的字都在 [`fr_front::memory`]）。`shelf` 是 `memory.list` 回的，
 //! `book` 是 `memory.book` 回的，`place` 是它们里面的一个项目（JSON）；`now` 是现在（毫秒），`offset` 是时区比 UTC 快几分钟。
 
+use std::collections::HashMap;
+
 use fr_front::memory::{self as front, MemDraft, MemSet};
 use fr_front::sync::Clock;
 use serde::de::DeserializeOwned;
@@ -92,28 +94,54 @@ pub fn mem_save(key: &str, draft: &str) -> Result<String, JsError> {
     Ok(json(&front::save(key, &draft)))
 }
 
-/// 问「别的主机跟不跟着删」用的键。
-#[wasm_bindgen]
-pub fn mem_sync_key(project: &str, name: &str) -> String {
-    front::sync_key(project, name)
-}
-
 /// 删除的确认框（[`front::MemAsk`]），`also` 是别的主机跟着删的那一句。
 #[wasm_bindgen]
 pub fn mem_removal(about: &str, also: &str) -> String {
     json(&front::removal(about, also))
 }
 
-/// 开启的对话框（[`front::MemOn`]）。
+/// 开总开关的对话框（[`front::MemOn`]）。
 #[wasm_bindgen]
-pub fn mem_turning_on(place: &str) -> Result<String, JsError> {
-    Ok(json(&front::turning_on(&read(place)?)))
+pub fn mem_turning_on(shelf: &str) -> Result<String, JsError> {
+    Ok(json(&front::turning_on(&read(shelf)?)))
 }
 
-/// 关闭的确认框（[`front::MemAsk`]）。
+/// 关总开关的确认框（[`front::MemAsk`]）。
 #[wasm_bindgen]
-pub fn mem_turning_off(place: &str) -> Result<String, JsError> {
-    Ok(json(&front::turning_off(&read(place)?)))
+pub fn mem_turning_off() -> String {
+    json(&front::turning_off())
+}
+
+/// 使用范围的名单能选的（`PickItem` 的数组）。`spaces`：目录 → 在哪几个工作区。
+#[wasm_bindgen]
+pub fn mem_choices(shelf: &str, spaces: &str) -> Result<String, JsError> {
+    let spaces: HashMap<String, Vec<String>> = read(spaces)?;
+    let of = |dir: &str| spaces.get(dir).cloned().unwrap_or_default();
+    Ok(json(&front::choices(&read(shelf)?, of)))
+}
+
+/// 名单里现在有的几个（编号的数组）。
+#[wasm_bindgen]
+pub fn mem_chosen(shelf: &str) -> Result<String, JsError> {
+    Ok(json(&front::chosen(&read(shelf)?)))
+}
+
+/// 「与其他项目共用…」（[`front::MemPeers`]）；`peers` 是 `memory.peers` 回的。
+#[wasm_bindgen]
+pub fn mem_peers(peers: &str) -> Result<String, JsError> {
+    Ok(json(&front::peers(&read(peers)?)))
+}
+
+/// 选成 `on` 以后会怎样，一句话。
+#[wasm_bindgen]
+pub fn mem_sharing(peers: &str, on: Vec<String>) -> Result<String, JsError> {
+    Ok(front::sharing(&read(peers)?, &on))
+}
+
+/// 交给 `memory.share` 的。
+#[wasm_bindgen]
+pub fn mem_share(peers: &str, on: Vec<String>) -> Result<String, JsError> {
+    Ok(json(&front::share(&read(peers)?, &on)))
 }
 
 /// 整理的对话框（[`front::MemTidy`]）；`session` 是从哪个会话点开的（标题）。

@@ -747,9 +747,23 @@ pub struct Market {
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Listed {
     pub name: String,
-    /// `主人/仓库`
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub about: String,
+    /// 从哪装：`主人/仓库`，来源的地址
     pub source: String,
+    /// 在仓库、文件夹的哪个目录；不知道的空着
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub path: String,
+    /// 装过多少次；不知道的是 0
+    #[serde(default, skip_serializing_if = "is_zero")]
     pub installs: u64,
+    /// 网站上的：取哪个文件
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub artifact: Option<crate::source::Artifact>,
+}
+
+fn is_zero(count: &u64) -> bool {
+    *count == 0
 }
 
 pub fn listed(body: &[u8]) -> Option<Vec<Listed>> {
@@ -764,6 +778,7 @@ pub fn listed(body: &[u8]) -> Option<Vec<Listed>> {
             name,
             source: text("source"),
             installs: one["installs"].as_u64().unwrap_or(0),
+            ..Listed::default()
         };
         // 不是 GitHub 仓库的装不了
         let known = matches!(source(&made.source), Some(Source::Git { .. }));
@@ -978,7 +993,8 @@ mod tests {
             [Listed {
                 name: "pdf".into(),
                 source: "a/b".into(),
-                installs: 12
+                installs: 12,
+                ..Listed::default()
             }]
         );
         assert!(listed(b"[]").is_none());

@@ -79,6 +79,7 @@ mod pipe;
 mod place;
 mod private;
 mod programs;
+mod projects;
 mod proxy;
 mod quota;
 mod relay;

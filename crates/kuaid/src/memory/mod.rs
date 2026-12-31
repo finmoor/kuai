@@ -1,7 +1,9 @@
 //! 项目记忆（[`fr_core::memory`]，`memory.*`）：一个项目一份，由 Kuai 启动的各家 AI 程序共用。
 //!
-//! - 一条一个文件，在 `~/.kuai/memory/<编号>/notes/`；归档没有、置顶没有在 `state.json`；开没开、导入过什么在
-//!   `~/.kuai/memory.json`（[`Kept`]）。**只有这里写正本**，一次只改一处（[`Memory::work`]）。
+//! - 一条一个文件，在 `~/.kuai/memory/<编号>/notes/`；归档没有、置顶没有在 `state.json`；总开关、使用范围、导入过
+//!   什么在 `~/.kuai/memory.json`（[`Kept`]）。**只有这里写正本**，一次只改一处（[`Memory::work`]）。
+//! - 编号见 [`crate::projects`]。和别的项目共用着的合起来看（[`Memory::seats`]），各条还在各自的编号下：改哪条写回
+//!   哪条，新的写在自己的编号下。所以共用能随时取消。
 //! - Claude Code 用它自己的文件工具写，拦不住：给它单独一份，对齐见 [`claude`]。别家经 `kuai mcp run`
 //!   （[`serve`]）用五个工具，凭条决定是哪个项目、谁写的。
 //! - 会话里的 AI 能新增、修改、归档；开关、删除只能人来。
@@ -23,14 +25,14 @@ use std::time::{Duration, UNIX_EPOCH};
 use anyhow::Result;
 use fr_core::i18n::{self, tr};
 use fr_core::memory::{self as api, *};
-use fr_core::project::{self, Project};
+use fr_core::project::{self, Project, Spot};
 use fr_core::protocol::{ApiError, ErrorCode};
 use fr_core::tf;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-use crate::mcp::Projects;
 use crate::private::{self, Stored};
+use crate::projects::Projects;
 use crate::sync::LockExt as _;
 
 /// 隔多久看一次 Claude Code 那份
@@ -38,28 +40,56 @@ const TICK: Duration = Duration::from_secs(5);
 /// 写了以后静了这么久才收
 const QUIET: Duration = Duration::from_secs(5);
 
+/// 隔多久看一次有没有新用上的项目要导入
+const ADMIT: u64 = 60;
+
 /// 存盘的。
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(default)]
 struct Kept {
+    /// 总开关
+    on: bool,
+    range: Range,
+    /// 排除的、选着的，分开存：来回切换都还在。没选过「仅所选项目」的是 None
+    skip: BTreeSet<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    picked: Option<BTreeSet<String>>,
+    /// 用上一个项目时导入 Claude Code 已有的
+    takes: bool,
     projects: Vec<One>,
     setup: Setup,
 }
 
+impl Kept {
+    /// 编号是 `all` 的项目在不在使用范围里。
+    fn covers(&self, all: &[String]) -> bool {
+        let has = |list: &BTreeSet<String>| all.iter().any(|id| list.contains(id));
+        match self.range {
+            Range::All => !has(&self.skip),
+            Range::Picked => self.picked.as_ref().is_some_and(has),
+        }
+    }
+}
+
+/// 一个项目，这台主机上的。不存的几样照 [`crate::projects`] 填。
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 struct One {
-    /// 目录名
+    /// 项目的编号，也是目录名
     id: String,
-    key: String,
-    /// 以前的键：没有远端时开的
-    #[serde(skip_serializing_if = "Vec::is_empty")]
-    was: Vec<String>,
     name: String,
     /// 在这台主机上的主仓库；别处同步来的空着
     dir: String,
+    /// 共用着的全部编号，自己的在最前
+    #[serde(skip)]
+    all: Vec<String>,
+    /// 总开关开着，又在使用范围里
+    #[serde(skip)]
     on: bool,
-    /// 开过
+    /// 只在这台主机上
+    #[serde(skip)]
+    own: bool,
+    /// 用上过：导入过，或者选了不导
     opened: bool,
     /// Claude Code 自己目录里的文件，导入过的、选了不导的
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
@@ -72,6 +102,11 @@ struct One {
     news: usize,
     #[serde(skip_serializing_if = "String::is_empty")]
     trouble: String,
+    /// 3.6.0-preview.4 存的：地址或目录，按项目一个个开的
+    #[serde(skip_serializing)]
+    key: String,
+    #[serde(rename = "on", skip_serializing)]
+    was_on: bool,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
@@ -96,9 +131,9 @@ struct State {
 
 /// 要问别处的。
 pub struct Around {
-    pub machine: String,
-    /// 仓库清单里的目录
-    pub repos: Box<dyn Fn() -> Vec<String> + Send + Sync>,
+    pub projects: Arc<Projects>,
+    /// 别的主机叫什么（机器标识 → 名称）
+    pub called: Box<dyn Fn(&str) -> Option<String> + Send + Sync>,
     /// Claude Code 的各套配置目录
     pub claude: Box<dyn Fn() -> Vec<PathBuf> + Send + Sync>,
     /// 变了：同步给别的主机、各家的配置文件跟着改
@@ -113,8 +148,9 @@ pub struct Memory {
     kept: Mutex<Stored<Kept>>,
     /// 改正本时拿着
     work: Mutex<()>,
-    projects: Projects,
     around: Around,
+    /// 上次看有没有要导入的
+    admitted: AtomicU64,
     tidying: tidy::Tidying,
     /// 变过几次
     version: AtomicU64,
@@ -138,6 +174,9 @@ pub fn start(memory: Arc<Memory>) {
                 return;
             };
             memory.watch();
+            if now() >= memory.admitted.load(Ordering::Relaxed) + ADMIT {
+                memory.admit_all();
+            }
         }
     });
 }
@@ -256,7 +295,15 @@ fn mended(mut note: Note, at: u64) -> Note {
     note
 }
 
-/// 一个项目现在的样子。
+/// 一条在哪：哪个编号下的哪个文件，合起来看时叫什么。
+struct Seat {
+    id: String,
+    /// 文件名
+    file: String,
+    name: String,
+}
+
+/// 一个项目现在的样子：共用着的几个合起来。
 struct Whole {
     notes: Vec<Note>,
     state: State,
@@ -299,12 +346,19 @@ impl Whole {
 impl Memory {
     /// `root`：kuaid 的主目录。
     pub fn load(root: &Path, around: Around) -> Memory {
+        let mut kept: Stored<Kept> = Stored::open(root.join("memory.json"));
+        let root = root.join("memory");
+        if kept.get().projects.iter().any(|one| !one.key.is_empty()) {
+            let mut now = kept.get().clone();
+            around.projects.seed(from_old(&mut now, &root));
+            kept.apply(|kept| *kept = now);
+        }
         Memory {
-            root: root.join("memory"),
-            kept: Mutex::new(Stored::open(root.join("memory.json"))),
+            root,
+            kept: Mutex::new(kept),
             work: Mutex::default(),
-            projects: Projects::default(),
             around,
+            admitted: AtomicU64::default(),
             tidying: tidy::Tidying::default(),
             version: AtomicU64::default(),
         }
@@ -314,12 +368,9 @@ impl Memory {
         self.root.join(&one.id)
     }
 
-    fn note_file(&self, one: &One, name: &str) -> PathBuf {
-        self.dir(one).join("notes").join(format!("{name}.md"))
-    }
-
-    fn whole(&self, one: &One) -> Whole {
-        let notes = (files(&self.dir(one).join("notes")).into_iter())
+    /// 编号 `id` 下的各条。
+    fn raw(&self, id: &str) -> Whole {
+        let notes = (files(&self.root.join(id).join("notes")).into_iter())
             .map(|(stem, text, at)| {
                 let mut note = Note::read(&stem, &text);
                 if note.at == 0 {
@@ -331,72 +382,197 @@ impl Memory {
             .collect();
         Whole {
             notes,
-            state: private::load(&self.dir(one).join("state.json")),
+            state: private::load(&self.root.join(id).join("state.json")),
         }
     }
 
+    /// 各条在哪。几个编号下有同名的：内容一样的算一条，不一样的后面加上编号的头几个字。
+    fn seats(&self, one: &One) -> (Whole, Vec<Seat>) {
+        let mut all = Whole {
+            notes: Vec::new(),
+            state: State::default(),
+        };
+        let mut seats = Vec::new();
+        for id in one
+            .all
+            .iter()
+            .chain((one.all.is_empty()).then_some(&one.id))
+        {
+            let raw = self.raw(id);
+            for mut note in raw.notes {
+                let file = note.name.clone();
+                let twin = all.get(&file).map(|old| old.rev() == note.rev());
+                if twin == Some(false) {
+                    note.name = format!("{}-{}", &file[..file.len().min(59)], &id[..4]);
+                }
+                for (from, to) in [
+                    (&raw.state.archived, &mut all.state.archived),
+                    (&raw.state.pinned, &mut all.state.pinned),
+                    (&raw.state.clash, &mut all.state.clash),
+                ] {
+                    if from.contains(&file) {
+                        to.insert(note.name.clone());
+                    }
+                }
+                seats.push(Seat {
+                    id: id.clone(),
+                    file,
+                    name: note.name.clone(),
+                });
+                if twin != Some(true) {
+                    all.notes.push(note);
+                }
+            }
+        }
+        (all, seats)
+    }
+
+    fn whole(&self, one: &One) -> Whole {
+        self.seats(one).0
+    }
+
+    /// `name` 存在哪几个文件里；还没有的在自己的编号下。
+    fn places(&self, one: &One, name: &str) -> Vec<(PathBuf, String)> {
+        let file = |id: &str, file: &str| {
+            let path = self.root.join(id).join("notes").join(format!("{file}.md"));
+            (path, file.to_string())
+        };
+        if one.all.len() < 2 {
+            return vec![file(&one.id, name)];
+        }
+        let found: Vec<_> = (self.seats(one).1.iter())
+            .filter(|seat| seat.name == name)
+            .map(|seat| file(&seat.id, &seat.file))
+            .collect();
+        match found.is_empty() {
+            true => vec![file(&one.id, name)],
+            false => found,
+        }
+    }
+
+    fn drop_note(&self, one: &One, name: &str) -> Result<()> {
+        for (path, _) in self.places(one, name) {
+            if path.exists() {
+                std::fs::remove_file(path)?;
+            }
+        }
+        Ok(())
+    }
+
+    /// 各条的状态写回各自的编号下。
     fn keep_state(&self, one: &One, state: &State) -> Result<()> {
-        private::save(&self.dir(one).join("state.json"), Some(state))
+        let seats = self.seats(one).1;
+        let ids: BTreeSet<&String> = (seats.iter().map(|seat| &seat.id))
+            .chain([&one.id])
+            .collect();
+        for id in ids {
+            let part = |set: &BTreeSet<String>| -> BTreeSet<String> {
+                (seats.iter())
+                    .filter(|seat| seat.id == **id && set.contains(&seat.name))
+                    .map(|seat| seat.file.clone())
+                    .collect()
+            };
+            let made = State {
+                archived: part(&state.archived),
+                pinned: part(&state.pinned),
+                clash: part(&state.clash),
+            };
+            let path = self.root.join(id).join("state.json");
+            if private::load::<State>(&path) != made {
+                private::save(&path, Some(&made))?;
+            }
+        }
+        Ok(())
     }
 
     // ---------- 哪个项目 ----------
 
-    fn project(&self, dir: &str) -> Option<Project> {
-        self.projects.of(&self.around.machine, dir)
-    }
-
-    /// 记着的那个：换过远端的，以前的键也算。
-    fn kept_one(&self, project: &Project) -> Option<One> {
-        let kept = self.kept.locked().get().clone();
-        let keys = project.keys();
-        let found = kept.projects.iter().find(|one| keys.contains(&one.key));
-        let mut one = found?.clone();
-        // 开的时候还没有远端
-        if one.key != project.key {
-            one.was
-                .push(std::mem::replace(&mut one.key, project.key.clone()));
-            one.name = project.name.clone();
-            let moved = one.clone();
-            self.kept.locked().apply(|kept| {
-                if let Some(old) = kept.projects.iter_mut().find(|old| old.id == moved.id) {
-                    *old = moved;
-                }
-            });
+    /// 记着的，加上现在是不是在用、和谁共用。
+    fn one_of(kept: &Kept, project: Project) -> One {
+        let found = kept.projects.iter().find(|one| one.id == project.id);
+        One {
+            on: kept.on && kept.covers(&project.all),
+            all: project.all,
+            id: project.id,
+            name: project.name,
+            dir: project.dir,
+            own: project.own,
+            ..found.cloned().unwrap_or_default()
         }
-        Some(one)
     }
 
-    /// 键、目录说的是哪一个；没开过的是一个新的（还没存）。
+    /// 编号、目录说的是哪一个。
     fn find(&self, key: &str, dir: &str) -> Result<One> {
-        if !dir.is_empty() {
-            let project = (self.project(dir))
-                .ok_or_else(|| refuse(ErrorCode::NotFound, tr("此目录不在仓库中")))?;
-            let main = self.main_of(dir);
-            return Ok(match self.kept_one(&project) {
-                Some(one) if one.dir == main => one,
-                Some(one) => One { dir: main, ..one },
-                None => fresh_one(&project, main),
-            });
-        }
         let kept = self.kept.locked().get().clone();
-        let known = |one: &&One| one.key == key || one.was.iter().any(|was| was == key);
-        if let Some(one) = kept.projects.iter().find(known) {
-            return Ok(one.clone());
+        let projects = &self.around.projects;
+        if !dir.is_empty() {
+            let project = (projects.of(dir))
+                .ok_or_else(|| refuse(ErrorCode::NotFound, tr("此目录不在仓库中")))?;
+            return Ok(Memory::one_of(&kept, project));
         }
-        ((self.around.repos)().iter())
-            .find_map(|dir| {
-                let project = self.project(dir).filter(|project| project.is(key))?;
-                Some(fresh_one(&project, self.main_of(dir)))
+        (projects.view().find(key))
+            .or_else(|| {
+                let one = kept.projects.iter().find(|one| one.id == key)?;
+                Some(Project {
+                    id: one.id.clone(),
+                    all: vec![one.id.clone()],
+                    name: one.name.clone(),
+                    ..Project::default()
+                })
             })
+            .map(|project| Memory::one_of(&kept, project))
             .ok_or_else(|| refuse(ErrorCode::NotFound, tr("没有这个项目")))
     }
 
-    /// 几个工作树用同一份：主仓库的目录。
-    fn main_of(&self, dir: &str) -> String {
-        let root = (Path::new(dir).ancestors()).find(|dir| dir.join(".git").exists());
-        let root = root.unwrap_or(Path::new(dir));
-        let main = crate::about::main_repo(root).unwrap_or_else(|| root.to_path_buf());
-        crate::dirs::shown(&main.to_string_lossy())
+    /// 仓库清单里的，加上有内容的；一起共用的只出现一次。
+    fn ones(&self) -> Vec<One> {
+        let known = self.around.projects.known();
+        let kept = self.kept.locked().get().clone();
+        let view = self.around.projects.view();
+        let mut made = known;
+        for old in &kept.projects {
+            if made.iter().any(|one| one.is(&old.id)) {
+                continue;
+            }
+            made.push(view.find(&old.id).unwrap_or_else(|| Project {
+                id: old.id.clone(),
+                all: vec![old.id.clone()],
+                name: old.name.clone(),
+                ..Project::default()
+            }));
+        }
+        (made.into_iter())
+            .map(|project| Memory::one_of(&kept, project))
+            .collect()
+    }
+
+    /// 正在用着、用上过的。
+    fn live(&self) -> Vec<One> {
+        let kept = self.kept.locked().get().clone();
+        if !kept.on {
+            return Vec::new();
+        }
+        let view = self.around.projects.view();
+        let mut made: Vec<One> = Vec::new();
+        for old in kept.projects.iter().filter(|one| one.opened) {
+            if let Some(project) = view.find(&old.id)
+                && !project.dir.is_empty()
+                && !made.iter().any(|one| one.id == project.id)
+            {
+                made.push(Memory::one_of(&kept, project));
+            }
+        }
+        made.retain(|one| one.on);
+        made
+    }
+
+    /// 编号 `id` 下有内容、名单里有它：不能换编号。
+    pub fn uses(&self, id: &str) -> bool {
+        let kept = self.kept.locked().get().clone();
+        let listed = kept.skip.contains(id) || kept.picked.is_some_and(|list| list.contains(id));
+        listed
+            || (std::fs::read_dir(self.root.join(id).join("notes")))
+                .is_ok_and(|mut dir| dir.next().is_some())
     }
 
     fn keep(&self, one: &One) -> Result<()> {
@@ -408,43 +584,121 @@ impl Memory {
         })
     }
 
-    /// `cwd` 所在的项目，开着的。
+    /// `cwd` 所在的项目，正在用的。头一次用上的先导入。
     fn on(&self, cwd: &str) -> Option<One> {
-        let project = self.project(cwd)?;
-        self.kept_one(&project).filter(|one| one.on)
+        let mut one = self.find("", cwd).ok().filter(|one| one.on)?;
+        if !one.opened
+            && let Err(err) = self.admit(&mut one)
+        {
+            crate::daemon::log(&format!("Memory for {}: {err:#}", one.name));
+        }
+        Some(one)
     }
 
     /// 在 `cwd` 里开的会话带不带记忆。
     pub fn carries(&self, cwd: &str) -> bool {
-        self.on(cwd).is_some()
+        self.find("", cwd).is_ok_and(|one| one.on)
     }
 
-    /// 有没有哪个项目开着。
+    /// 开没开。
     pub fn any(&self) -> bool {
-        self.kept.locked().get().projects.iter().any(|one| one.on)
+        self.kept.locked().get().on
+    }
+
+    /// 头一次用上：照开总开关时选的，导入 Claude Code 已有的，或者记下不导。
+    fn admit(&self, one: &mut One) -> Result<()> {
+        let take = match self.kept.locked().get().takes {
+            true => Take::Copy,
+            false => Take::None,
+        };
+        one.opened = true;
+        self.import(one, take)?;
+        Ok(())
+    }
+
+    /// 各个用得上的项目，还没导入的。
+    fn admit_all(&self) {
+        self.admitted.store(now(), Ordering::Relaxed);
+        if !self.any() {
+            return;
+        }
+        let configs = (self.around.claude)();
+        let fresh = (self.ones().into_iter())
+            .filter(|one| one.on && !one.opened && !self.own_dirs(one, &configs).is_empty());
+        for mut one in fresh {
+            match self.admit(&mut one) {
+                Ok(()) => self.touched(&one),
+                Err(err) => crate::daemon::log(&format!("Memory for {}: {err:#}", one.name)),
+            }
+        }
+    }
+
+    /// 用户把主机 `machine` 上的从项目 `from` 分了出去，编号是 `to`：它写的跟着过去。
+    pub fn moved(&self, from: &str, to: &str, machine: &str) {
+        let done = || -> Result<()> {
+            let _work = self.work.locked();
+            let (old, mut state) = (self.raw(from), self.raw(to).state);
+            let mut left = old.state.clone();
+            let dir = |id: &str| self.root.join(id).join("notes");
+            for note in old.notes.iter().filter(|note| note.host == machine) {
+                let file = format!("{}.md", note.name);
+                write(&dir(to).join(&file), &note.write())?;
+                std::fs::remove_file(dir(from).join(&file))?;
+                for (from, to) in [
+                    (&mut left.archived, &mut state.archived),
+                    (&mut left.pinned, &mut state.pinned),
+                    (&mut left.clash, &mut state.clash),
+                ] {
+                    to.extend(from.take(&note.name));
+                }
+            }
+            private::save(&self.root.join(from).join("state.json"), Some(&left))?;
+            private::save(&self.root.join(to).join("state.json"), Some(&state))?;
+            // 在不在用、导入过什么，照原来的
+            self.kept.locked().change(|kept| {
+                for list in [Some(&mut kept.skip), kept.picked.as_mut()]
+                    .into_iter()
+                    .flatten()
+                {
+                    if list.contains(from) {
+                        list.insert(to.to_string());
+                    }
+                }
+                let old = kept.projects.iter().find(|one| one.id == from).cloned();
+                if !kept.projects.iter().any(|one| one.id == to) {
+                    let mut new = One {
+                        id: to.to_string(),
+                        ..One::default()
+                    };
+                    if machine == self.around.projects.machine() {
+                        new = One {
+                            id: to.to_string(),
+                            ..old.unwrap_or_default()
+                        };
+                    }
+                    kept.projects.push(new);
+                }
+            })
+        };
+        if let Err(err) = done() {
+            crate::daemon::log(&format!("Cannot split memory: {err:#}"));
+        }
+        self.changed();
     }
 
     // ---------- 读 ----------
 
     pub fn shelf(&self) -> Shelf {
-        let kept = self.kept.locked().get().clone();
-        let mut projects: Vec<Place> = Vec::new();
         let configs = (self.around.claude)();
-        for dir in (self.around.repos)() {
-            let Ok(one) = self.find("", &dir) else {
-                continue;
-            };
-            if !projects.iter().any(|place| place.key == one.key) {
-                projects.push(self.place(&one, &configs));
-            }
-        }
-        for one in &kept.projects {
-            if !projects.iter().any(|place| place.key == one.key) {
-                projects.push(self.place(one, &configs));
-            }
-        }
+        let ones = self.ones();
+        let kept = self.kept.locked().get().clone();
         Shelf {
-            projects,
+            on: kept.on,
+            range: kept.range,
+            skip: kept.skip.into_iter().collect(),
+            picked: kept.picked.unwrap_or_default().into_iter().collect(),
+            takes: kept.takes,
+            projects: ones.iter().map(|one| self.place(one, &configs)).collect(),
             setup: kept.setup,
             run: self.tidying.run(),
             pending: (self.around.pending)(),
@@ -464,18 +718,24 @@ impl Memory {
             .map(|text| tokens(&text))
             .sum();
         Place {
-            key: one.key.clone(),
+            key: one.id.clone(),
+            also: one
+                .all
+                .iter()
+                .filter(|id| **id != one.id)
+                .cloned()
+                .collect(),
             name: one.name.clone(),
             dir: one.dir.clone(),
             on: one.on,
-            again: one.opened,
+            used: self.kept.locked().get().covers(&one.all),
             count: whole.live().len(),
             archived: whole.notes.len() - whole.live().len(),
             tokens: tokens(&text),
             left,
             own: own.len(),
             own_tokens: own_index,
-            fresh: match one.on {
+            fresh: match one.opened {
                 true => own.iter().filter(fresh).count(),
                 false => 0,
             },
@@ -486,12 +746,37 @@ impl Memory {
                 .filter(|step| step.state == StepState::Asked)
                 .count(),
             trouble: one.trouble.clone(),
-            alone: project::is_own(&one.key),
+            alone: one.own,
+        }
+    }
+
+    /// 别的主机上写的：它叫什么。这台的、不知道的是空的。
+    fn far(&self, note: &Note) -> String {
+        match note.host.is_empty() || note.host == self.around.projects.machine() {
+            true => String::new(),
+            false => (self.around.called)(&note.host).unwrap_or_else(|| tr("其他主机").into()),
+        }
+    }
+
+    /// 给 AI 看的：别的主机上写的、里面有路径的，说一声。
+    fn told_far(&self, note: &Note) -> Note {
+        match self.far(note) {
+            far if far.is_empty() => note.clone(),
+            far => from_far(note, &far, i18n::lang()),
         }
     }
 
     fn book(&self, one: &One, query: &str) -> Book {
-        let whole = self.whole(one);
+        let (whole, seats) = self.seats(one);
+        let sync = |note: &Note| match note.only_here || one.own {
+            true => String::new(),
+            false => (seats.iter().find(|seat| seat.name == note.name))
+                .map(|seat| {
+                    let id = format!("{}-{}", seat.id, seat.file);
+                    fr_core::ledger::key(fr_core::ledger::MEMORY, &id)
+                })
+                .unwrap_or_default(),
+        };
         let (_, picked, _) = whole.index();
         let mut notes: Vec<Note> = match query.trim().is_empty() {
             true => whole.notes.clone(),
@@ -512,6 +797,7 @@ impl Memory {
             });
         }
         Book {
+            main: self.any(),
             place: self.place(one, &(self.around.claude)()),
             files: crate::dirs::shown(&self.dir(one).join("notes").to_string_lossy()),
             items: (notes.into_iter())
@@ -523,6 +809,9 @@ impl Memory {
                         archived,
                         out: !archived && !picked.contains(&note.name),
                         clash: whole.state.clash.contains(&note.name),
+                        host: self.far(&note),
+                        only_here: note.only_here,
+                        sync: sync(&note),
                         name: note.name,
                         about: note.about,
                         kind: note.kind,
@@ -564,10 +853,17 @@ impl Memory {
     }
 
     fn write_note(&self, one: &One, note: &Note) -> Result<()> {
-        write(&self.note_file(one, &note.name), &note.write())
+        for (path, name) in self.places(one, &note.name) {
+            let note = Note {
+                name,
+                ..note.clone()
+            };
+            write(&path, &note.write())?;
+        }
+        Ok(())
     }
 
-    /// 归档、放回、置顶、删除。没有的跳过。
+    /// 归档、放回、置顶、仅此主机、删除。没有的跳过。
     fn change(&self, one: &One, names: &[String], act: Act) -> Result<usize> {
         let _work = self.work.locked();
         let whole = self.whole(one);
@@ -583,8 +879,17 @@ impl Memory {
                 Act::Restore => drop(state.archived.remove(name)),
                 Act::Pin => drop(state.pinned.insert(name.clone())),
                 Act::Unpin => drop(state.pinned.remove(name)),
+                Act::Here | Act::Everywhere => {
+                    let old = whole.get(name).cloned().unwrap_or_default();
+                    let note = Note {
+                        only_here: act == Act::Here,
+                        host: self.around.projects.machine().to_string(),
+                        ..old
+                    };
+                    self.write_note(one, &note)?;
+                }
                 Act::Remove => {
-                    std::fs::remove_file(self.note_file(one, name))?;
+                    self.drop_note(one, name)?;
                     state.pinned.remove(name);
                     state.archived.remove(name);
                     state.clash.remove(name);
@@ -612,32 +917,116 @@ impl Memory {
         self.changed();
     }
 
-    /// 开、关。
+    /// 总开关、使用范围。
     fn switch(&self, ask: &Switch) -> Result<()> {
-        let mut one = self.find(&ask.key, &ask.dir)?;
-        if one.on == ask.on {
-            return Ok(());
-        }
-        let again = one.opened;
-        (one.on, one.opened) = (ask.on, one.opened || ask.on);
-        self.keep(&one)?;
-        // 关着的时候 Claude Code 又写了的，留给人自己导入
-        if ask.on && !(again && ask.take == Take::None) {
-            self.import(&mut one, ask.take)?;
-        }
-        self.touched(&one);
-        // 导入了再整理；正整理着别的项目的，写在这个项目上，不算没开成
-        if ask.on
-            && ask.take == Take::Tidy
-            && let Some(here) = here()
-        {
-            let ask = Tidy {
-                key: one.key.clone(),
-                ..Tidy::default()
-            };
-            if here.launch(ask, false, true).is_err() {
-                self.trouble(&one, tr("已导入，未整理"));
+        let one = match ask.used {
+            Some(_) => Some(self.find(&ask.key, &ask.dir)?),
+            None => None,
+        };
+        // 头一次选「仅所选项目」：带上已有内容的
+        let first = ask.range == Some(Range::Picked)
+            && ask.list.is_none()
+            && self.kept.locked().get().picked.is_none();
+        let filled: Option<BTreeSet<String>> = first.then(|| {
+            (self.ones().into_iter())
+                .filter(|one| !self.whole(one).notes.is_empty())
+                .map(|one| one.id)
+                .collect()
+        });
+        let was = self.kept.locked().get().on;
+        self.kept.locked().change(|kept| {
+            if let Some(on) = ask.on {
+                kept.on = on;
+                if on && !was {
+                    kept.takes = ask.take != Take::None;
+                }
             }
+            if let Some(range) = ask.range {
+                kept.range = range;
+            }
+            if let Some(filled) = filled {
+                kept.picked = Some(filled);
+            }
+            let list = match kept.range {
+                Range::All => &mut kept.skip,
+                Range::Picked => kept.picked.get_or_insert_default(),
+            };
+            if let Some(now) = &ask.list {
+                *list = now.iter().cloned().collect();
+            }
+            if let (Some(used), Some(one)) = (ask.used, &one) {
+                // 两份名单说的是反的
+                match used == (kept.range == Range::Picked) {
+                    true => drop(list.insert(one.id.clone())),
+                    false => list.retain(|id| !one.all.contains(id)),
+                }
+            }
+        })?;
+        self.admit_all();
+        self.changed();
+        Ok(())
+    }
+
+    /// 各台主机上的项目，哪些和 `one` 共用着。像是同一个的在前。
+    fn peers(&self, one: &One) -> Peers {
+        let view = self.around.projects.view();
+        let me = self.around.projects.machine();
+        let mine = (view.spots.iter())
+            .find(|(machine, spot)| machine == me && spot.id == one.id)
+            .map(|(_, spot)| spot.clone())
+            .unwrap_or_default();
+        let last = |text: &str| project::name_of(text).to_lowercase();
+        let mut list: Vec<Peer> = (view.spots.iter())
+            .filter(|(machine, spot)| machine != me || spot.id != one.id)
+            .map(|(machine, spot)| {
+                let on = view.same(&one.id, &spot.id);
+                let roots = !mine.root.is_empty() && mine.root == spot.root;
+                Peer {
+                    here: machine == me,
+                    host: (self.around.called)(machine).unwrap_or_default(),
+                    machine: machine.clone(),
+                    name: spot.name().to_string(),
+                    dir: spot.dir.clone(),
+                    on,
+                    sure: on && view.sure(&one.id, &spot.id),
+                    near: roots
+                        || last(&spot.dir) == one.name.to_lowercase()
+                        || (!spot.at.is_empty() && last(&spot.at) == last(&mine.at)),
+                }
+            })
+            .collect();
+        list.sort_by_key(|peer| (!peer.on, !peer.near, !peer.here, peer.host.clone()));
+        Peers {
+            place: one.id.clone(),
+            name: one.name.clone(),
+            list,
+        }
+    }
+
+    /// 换成只和 `with` 里的几个共用。
+    fn share(&self, one: &One, with: &[(String, String)]) -> Result<()> {
+        let projects = &self.around.projects;
+        let is = |peer: &Peer| {
+            let mut all = with.iter();
+            all.any(|(machine, dir)| *machine == peer.machine && *dir == peer.dir)
+        };
+        for peer in self.peers(one).list {
+            match (peer.on, is(&peer)) {
+                (true, false) => projects.part(&peer.machine, &peer.dir)?,
+                (false, true) => {
+                    let view = projects.view();
+                    let other = (view.spots.iter())
+                        .find(|(machine, spot)| *machine == peer.machine && spot.dir == peer.dir);
+                    if let Some((_, spot)) = other {
+                        projects.join(&one.id, &spot.id)?;
+                    }
+                }
+                _ => {}
+            }
+        }
+        // Claude Code 那份跟着变
+        if let Ok(one) = self.find(&one.id, "") {
+            self.touched(&one);
         }
         Ok(())
     }
@@ -648,9 +1037,12 @@ impl Memory {
             return Vec::new();
         }
         let name = fr_core::claude_code::project_dir(&one.dir);
+        // 几套配置的 `projects` 可能是同一个目录（链接）：算一份
+        let mut seen = BTreeSet::new();
         (configs.iter())
             .map(|config| config.join("projects").join(&name).join("memory"))
             .filter(|dir| dir.is_dir())
+            .filter(|dir| seen.insert(dir.canonicalize().unwrap_or_else(|_| dir.clone())))
             .collect()
     }
 
@@ -684,6 +1076,7 @@ impl Memory {
             }
             let stem = path.file_stem().unwrap_or_default().to_string_lossy();
             let mut note = mended(Note::read(&stem, &text), at);
+            note.host = self.around.projects.machine().to_string();
             if note.wrong().is_some_and(|wrong| wrong != Wrong::Quote) {
                 continue;
             }
@@ -749,6 +1142,18 @@ impl Memory {
                 person()?;
                 self.switch(&read(params)?)?;
             }
+            m::PEERS => {
+                let ask: Ask = read(params)?;
+                let one = self.find(&ask.key, &ask.dir)?;
+                return Ok(serde_json::to_value(self.peers(&one))?);
+            }
+            m::SHARE => {
+                person()?;
+                let ask: Share = read(params)?;
+                let one = self.find(&ask.key, &ask.dir)?;
+                self.share(&one, &ask.with)?;
+                return Ok(serde_json::to_value(self.peers(&one))?);
+            }
             m::CHANGE => {
                 let ask: Change = read(params)?;
                 if ask.act == Act::Remove {
@@ -764,7 +1169,8 @@ impl Memory {
                 person()?;
                 let ask: Ask = read(params)?;
                 let mut one = self.find(&ask.key, &ask.dir)?;
-                self.import(&mut one, Take::Tidy)?;
+                one.opened = true;
+                self.import(&mut one, Take::All)?;
                 self.touched(&one);
             }
             m::SETUP => {
@@ -798,9 +1204,12 @@ impl Memory {
 
     /// 人写的，或者会话里的 AI 用命令行写的。
     fn save(&self, ask: Save, by: &str) -> Result<Note> {
-        let one = self.find(&ask.key, &ask.dir)?;
+        let mut one = self.find(&ask.key, &ask.dir)?;
         if !one.on {
-            return Err(refuse(ErrorCode::Conflict, tr("此项目未开启记忆")));
+            return Err(refuse(ErrorCode::Conflict, tr("此项目未使用记忆")));
+        }
+        if !one.opened {
+            self.admit(&mut one)?;
         }
         let old = self.whole(&one);
         let old = old.get(&ask.name);
@@ -813,6 +1222,8 @@ impl Memory {
             quote: old.map(|old| old.quote.clone()).unwrap_or_default(),
             title: old.map(|old| old.title.clone()).unwrap_or_default(),
             text: ask.text,
+            host: self.around.projects.machine().to_string(),
+            only_here: (ask.only_here).unwrap_or(old.is_some_and(|old| old.only_here)),
         };
         if note.name.is_empty() {
             let made = name_of(&note.about);
@@ -864,14 +1275,37 @@ impl Denied {
     }
 }
 
-fn fresh_one(project: &Project, dir: String) -> One {
-    One {
-        id: fr_core::mcp::digest_of(&project.key)[..12].to_string(),
-        key: project.key.clone(),
-        name: project.name.clone(),
-        dir,
-        ..One::default()
+/// 3.6.0-preview.4 存的换过来：逐个开过的变成「仅所选项目」；目录名换成现在的编号。回各个项目的目录，编号接着用。
+fn from_old(kept: &mut Kept, root: &Path) -> Vec<Spot> {
+    let mut spots = Vec::new();
+    let mut picked = BTreeSet::new();
+    for one in &mut kept.projects {
+        let key = std::mem::take(&mut one.key);
+        if key.is_empty() {
+            continue;
+        }
+        let id = fr_core::mcp::digest_of(&key)[..12].to_string();
+        // 开的时候还没有远端的，目录名是照目录算的
+        if one.id != id && std::fs::rename(root.join(&one.id), root.join(&id)).is_ok() {
+            one.id = id;
+        }
+        if std::mem::take(&mut one.was_on) {
+            picked.insert(one.id.clone());
+        }
+        if !one.dir.is_empty() {
+            spots.push(Spot {
+                id: one.id.clone(),
+                dir: one.dir.clone(),
+                at: key.strip_prefix("remote:").unwrap_or_default().to_string(),
+                ..Spot::default()
+            });
+        }
     }
+    kept.on |= !picked.is_empty();
+    if kept.picked.is_none() && !picked.is_empty() {
+        (kept.range, kept.picked) = (Range::Picked, Some(picked));
+    }
+    spots
 }
 
 #[cfg(test)]

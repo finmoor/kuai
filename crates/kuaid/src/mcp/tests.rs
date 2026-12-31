@@ -27,16 +27,27 @@ impl Bench {
         )
         .unwrap();
         let repo = home.join("app").to_string_lossy().into_owned();
+        let projects = crate::projects::Around {
+            machine: "m1".into(),
+            repos: Box::new(move || vec![repo.clone()]),
+            others: Box::new(Vec::new),
+            used: Box::new(|_| false),
+            moved: Box::new(|_, _, _| {}),
+            changed: Box::new(|| {}),
+        };
+        let projects = Arc::new(crate::projects::Projects::load(
+            &home.join(".kuai"),
+            projects,
+        ));
         let around = Around {
             home: home.to_string_lossy().into_owned(),
-            machine: "m1".into(),
             presets: Box::new(Vec::new),
-            repos: Box::new(move || vec![repo.clone()]),
+            repos: Box::new(Vec::new),
             alive: Box::new(|term| term != "t9"),
             changed: Box::new(|| {}),
             memory: Box::new(|_| false),
         };
-        let hub = Hub::new(home.join(".kuai"), Native::default(), around);
+        let hub = Hub::new(home.join(".kuai"), Native::default(), around, projects);
         Bench { hub, home }
     }
 
@@ -324,7 +335,7 @@ fn 不开会话的子命令不带_自己用了这个参数的说一声() {
 fn 范围照项目算_自己配了同名的用它自己的() {
     let bench = Bench::new();
     let mut one = url("a");
-    one.only = Some(vec!["remote:example.com/me/app".into()]);
+    one.only = Some(vec![fr_core::project::remote_id("example.com/me/app")]);
     bench.put(one, &[]).unwrap();
     assert!(bench.carry("claude").is_some());
     let home = bench.home.to_string_lossy().into_owned();
@@ -470,11 +481,19 @@ fn 同步_一条一行_只在本机的范围不往外说_密钥认着地方() {
     let mut server = url("docs");
     server.vars = vec![token()];
     server.off.insert("pi".into());
-    let remote = "remote:example.com/me/app".to_string();
-    server.only = Some(vec![remote.clone(), "local:m1:/w".into()]);
+    let remote = fr_core::project::remote_id("example.com/me/app");
+    // 没有远端的一个：只在这台主机上
+    std::fs::create_dir_all(one.home.join("w/.git")).unwrap();
+    let own = one
+        .hub
+        .projects
+        .of(&one.home.join("w").to_string_lossy())
+        .unwrap()
+        .id;
+    server.only = Some(vec![remote.clone(), own.clone()]);
     one.put(server, &[("Authorization", "k1")]).unwrap();
     let mut local = url("local");
-    local.only = Some(vec!["local:m1:/w".into()]);
+    local.only = Some(vec![own]);
     one.put(local, &[]).unwrap();
     let asked = Save {
         server: url("asked"),

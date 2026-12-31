@@ -2467,6 +2467,8 @@ pub enum MemoryCmd {
         text: Option<String>,
         #[arg(long, value_name = trc("参数名", "版本"), help = tr("修改时填写 read 输出的版本"))]
         rev: Option<String>,
+        #[arg(long, help = tr("仅此主机，不同步到其他主机"))]
+        only_here: bool,
     },
     #[command(about = tr("归档记忆"))]
     Archive {
@@ -2483,13 +2485,28 @@ pub enum MemoryCmd {
         #[arg(required = true, value_name = trc("参数名", "名称"))]
         names: Vec<String>,
     },
-    #[command(about = tr("开启此项目的记忆"))]
+    #[command(about = tr("在此主机上开启记忆"))]
     On {
-        #[arg(long, value_enum, default_value_t = TakeArg::None, help = tr("如何处理 Claude Code 已有的记忆"))]
+        #[arg(long, value_enum, default_value_t = TakeArg::Copy, help = tr("如何处理 Claude Code 已有的记忆"))]
         import: TakeArg,
     },
-    #[command(about = tr("关闭此项目的记忆，内容保留"))]
+    #[command(about = tr("在此主机上关闭记忆，内容保留"))]
     Off,
+    #[command(about = tr("设置在哪些项目中使用记忆"))]
+    Range { range: RangeArg },
+    #[command(about = tr("在此项目中使用记忆"))]
+    Use,
+    #[command(about = tr("不在此项目中使用记忆，内容保留"))]
+    Skip,
+    #[command(about = tr("列出各主机上的项目，以及哪些与此项目共用记忆"))]
+    Peers,
+    #[command(about = tr("与 peers 列出的几个项目共用记忆，其余的取消共用"))]
+    Share {
+        #[arg(required_unless_present = "none", value_name = trc("参数名", "序号"))]
+        peers: Vec<usize>,
+        #[arg(long, conflicts_with = "peers", help = tr("不与任何项目共用"))]
+        none: bool,
+    },
     #[command(about = tr("导入 Claude Code 新增的记忆"))]
     Import,
     #[command(about = tr("用 AI 整理记忆"))]
@@ -2510,9 +2527,15 @@ pub enum MemoryCmd {
 
 #[derive(Clone, Copy, PartialEq, Eq, ValueEnum)]
 pub enum TakeArg {
-    /// 全部导入，再用 AI 整理
-    Tidy,
     /// 放得进索引的使用，其余归档
     Copy,
     None,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, ValueEnum)]
+pub enum RangeArg {
+    /// 所有项目，包括以后添加的
+    All,
+    /// 仅所选项目
+    Picked,
 }

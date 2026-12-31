@@ -11,14 +11,15 @@ use serde_json::Value;
 use crate::i18n::tr;
 use crate::mcp::{self, Entry, Kind, Server, Var};
 
-const BASE: &str = "https://registry.modelcontextprotocol.io/v0.1/servers";
 /// 问一次最多要多少
 pub const MOST: usize = 30;
 
 /// 搜 `query` 要问的几个网址，先列的在前。目录只在全名里找字、按字母排：搜 `github` 时，一大片 `io.github.…` 把官方的
 /// 挤到后面。所以先找发布者是它的（`….github/`），再找名称以它开头的，最后才是带着它的。名称里没有空格：几个词的
 /// 用 `-` 连着、直接连着各找一次。
-pub fn searches(query: &str) -> Vec<String> {
+///
+/// `base` 是目录的地址；`query` 空着是从头列，`next` 是上一页给的。
+pub fn searches(base: &str, query: &str, next: &str) -> Vec<String> {
     let words: Vec<&str> = query.split_whitespace().collect();
     let asks = match words[..] {
         [] => Vec::new(),
@@ -26,11 +27,19 @@ pub fn searches(query: &str) -> Vec<String> {
         [one] => vec![format!(".{one}/"), format!("/{one}"), one.to_string()],
         _ => vec![words.join("-"), words.concat()],
     };
-    let url = |ask: String| {
-        let ask = crate::oauth::encode(&ask);
-        format!("{BASE}?limit={MOST}&version=latest&search={ask}")
-    };
-    asks.into_iter().map(url).collect()
+    let base = base.trim_end_matches('/');
+    let base = base.strip_suffix("/v0.1/servers").unwrap_or(base);
+    let url = |more: String| format!("{base}/v0.1/servers?limit={MOST}&version=latest{more}");
+    if asks.is_empty() {
+        let next = match next {
+            "" => String::new(),
+            next => format!("&cursor={}", crate::oauth::encode(next)),
+        };
+        return vec![url(next)];
+    }
+    (asks.into_iter())
+        .map(|ask| url(format!("&search={}", crate::oauth::encode(&ask))))
+        .collect()
 }
 
 /// 几次问到的合在一起，重复的（同一个、连法也一样）只留头一个。
@@ -84,6 +93,18 @@ pub fn read(body: &[u8]) -> Option<Vec<Listed>> {
             .flat_map(|one| listed(&one["server"]))
             .collect(),
     )
+}
+
+/// 仓库里的 `server.json`：一个服务，格式和目录里的一样。不是 JSON 的是 None。
+pub fn read_one(text: &str) -> Option<Vec<Listed>> {
+    let server: Value = serde_json::from_str(text.trim_start_matches('\u{feff}')).ok()?;
+    Some(listed(&server))
+}
+
+/// 目录回的一页后面还有没有：接着要带的。
+pub fn next(body: &[u8]) -> String {
+    let all: Value = serde_json::from_slice(body).unwrap_or_default();
+    text(&all["metadata"], "nextCursor").to_string()
 }
 
 fn text<'a>(value: &'a Value, name: &str) -> &'a str {
@@ -560,16 +581,23 @@ mod tests {
 
     #[test]
     fn 先找发布者是它的_几个词的连起来找() {
+        let base = "https://mcp.x.test";
+        let start = format!("{base}/v0.1/servers?limit=30&version=latest");
         let asks = |query: &str| -> Vec<String> {
-            let start = format!("{BASE}?limit=30&version=latest&search=");
-            (searches(query).iter())
+            let start = format!("{start}&search=");
+            (searches(base, query, "").iter())
                 .map(|url| url.strip_prefix(&start).unwrap().to_string())
                 .collect()
         };
         assert_eq!(asks(" github "), [".github%2F", "%2Fgithub", "github"]);
         assert_eq!(asks("file system"), ["file-system", "filesystem"]);
         assert_eq!(asks("io.x/a&b"), ["io.x%2Fa%26b"]);
-        assert!(asks(" ").is_empty());
+        // 没搜的一页一页列；地址写到底的也认
+        let full = format!("{base}/v0.1/servers/");
+        assert_eq!(searches(&full, " ", ""), [start.clone()]);
+        assert_eq!(searches(base, "", "a b"), [format!("{start}&cursor=a%20b")]);
+        assert_eq!(next(br#"{"metadata":{"nextCursor":"c1"}}"#), "c1");
+        assert_eq!(next(b"{}"), "");
         let one = |id: &str| Listed {
             id: id.into(),
             ..Listed::default()

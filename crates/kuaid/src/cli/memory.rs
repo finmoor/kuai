@@ -6,14 +6,14 @@ use std::time::Duration;
 use anyhow::Result;
 use fr_core::i18n::tr;
 use fr_core::memory::{
-    Act, Ask, Book, Change, Item, Kind, Note, Pick, Save, Scope, Shelf, StepKind, StepState,
-    Switch, Take, Tidied, Tidy, Undo, method as m,
+    Act, Ask, Book, Change, Item, Kind, Note, Peers, Pick, Range, Save, Scope, Share, Shelf,
+    StepKind, StepState, Switch, Take, Tidied, Tidy, Undo, method as m,
 };
 use fr_core::protocol::CAP_MEMORY;
 use fr_core::tf;
 use serde_json::json;
 
-use super::args::{MemoryArgs, MemoryCmd, TakeArg};
+use super::args::{MemoryArgs, MemoryCmd, RangeArg, TakeArg};
 use super::client::Client;
 use super::out::{self, Ctx, Table};
 use super::path::absolute;
@@ -50,6 +50,7 @@ pub fn memory(ctx: &Ctx, args: MemoryArgs) -> Result<()> {
             kind,
             text,
             rev,
+            only_here,
         } => {
             let ask = Save {
                 dir,
@@ -61,6 +62,7 @@ pub fn memory(ctx: &Ctx, args: MemoryArgs) -> Result<()> {
                     Some(text) => text,
                     None => out::stdin_text()?,
                 },
+                only_here: only_here.then_some(true),
                 ..Save::default()
             };
             let note: Note = client.call_as(m::SAVE, json!(ask))?;
@@ -85,10 +87,8 @@ pub fn memory(ctx: &Ctx, args: MemoryArgs) -> Result<()> {
         }
         MemoryCmd::On { import } => {
             let ask = Switch {
-                dir,
-                on: true,
+                on: Some(true),
                 take: match import {
-                    TakeArg::Tidy => Take::Tidy,
                     TakeArg::Copy => Take::Copy,
                     TakeArg::None => Take::None,
                 },
@@ -109,11 +109,52 @@ pub fn memory(ctx: &Ctx, args: MemoryArgs) -> Result<()> {
         }
         MemoryCmd::Off => {
             let ask = Switch {
-                dir,
+                on: Some(false),
                 ..Switch::default()
             };
             let shelf: Shelf = client.call_as(m::SWITCH, json!(ask))?;
             done(ctx, &shelf, tr("已关闭，内容保留"))
+        }
+        MemoryCmd::Range { range } => {
+            let ask = Switch {
+                range: Some(match range {
+                    RangeArg::All => Range::All,
+                    RangeArg::Picked => Range::Picked,
+                }),
+                ..Switch::default()
+            };
+            let shelf: Shelf = client.call_as(m::SWITCH, json!(ask))?;
+            done(ctx, &shelf, tr("已保存，新会话生效"))
+        }
+        MemoryCmd::Use | MemoryCmd::Skip => {
+            let used = matches!(args.cmd, MemoryCmd::Use);
+            let ask = Switch {
+                dir,
+                used: Some(used),
+                ..Switch::default()
+            };
+            let shelf: Shelf = client.call_as(m::SWITCH, json!(ask))?;
+            if used && !shelf.on {
+                errln!("{}", tr("此主机未开启记忆，请运行 kuai memory on"));
+            }
+            done(ctx, &shelf, tr("已保存，新会话生效"))
+        }
+        MemoryCmd::Peers => peers(ctx, &client.call_as(m::PEERS, json!(ask))?),
+        MemoryCmd::Share { peers: picked, .. } => {
+            let now: Peers = client.call_as(m::PEERS, json!(ask))?;
+            let mut with = Vec::new();
+            for nth in picked {
+                let Some(peer) = nth.checked_sub(1).and_then(|at| now.list.get(at)) else {
+                    anyhow::bail!("{}", tf!("没有第 {n} 个项目", n = nth));
+                };
+                with.push((peer.machine.clone(), peer.dir.clone()));
+            }
+            let ask = Share {
+                dir,
+                with,
+                ..Share::default()
+            };
+            peers(ctx, &client.call_as(m::SHARE, json!(ask))?)
         }
         MemoryCmd::Import => {
             let shelf: Shelf = client.call_as(m::IMPORT, json!(ask))?;
@@ -205,16 +246,43 @@ fn projects(ctx: &Ctx, shelf: &Shelf) -> Result<()> {
     }
     let mut table = Table::new(&[tr("名称"), tr("状态"), tr("记忆"), tr("目录")]).cap(3, 60);
     for one in &shelf.projects {
-        let state = match (one.on, one.left) {
-            (false, _) => tr("未开启"),
-            (true, 0) => tr("已开启"),
-            (true, _) => tr("索引已满"),
+        let state = match (one.on, one.used, one.left) {
+            (false, true, _) => tr("未开启"),
+            (false, false, _) => tr("未使用"),
+            (true, _, 0) => tr("使用中"),
+            (true, ..) => tr("索引已满"),
         };
         table.row(vec![
             one.name.clone(),
             state.into(),
             one.count.to_string(),
             one.dir.clone(),
+        ]);
+    }
+    table.print()
+}
+
+fn peers(ctx: &Ctx, all: &Peers) -> Result<()> {
+    if ctx.json {
+        return out::json(all);
+    }
+    if all.list.is_empty() {
+        errln!("{}", tr("没有其他项目"));
+        return Ok(());
+    }
+    let head = ["#", tr("主机"), tr("名称"), tr("状态"), tr("目录")];
+    let mut table = Table::new(&head).cap(4, 60);
+    for (nth, peer) in all.list.iter().enumerate() {
+        table.row(vec![
+            (nth + 1).to_string(),
+            peer.host.clone(),
+            peer.name.clone(),
+            match (peer.on, peer.sure) {
+                (false, _) => String::new(),
+                (true, true) => tr("共用中，同一仓库").into(),
+                (true, false) => tr("共用中").into(),
+            },
+            peer.dir.clone(),
         ]);
     }
     table.print()
@@ -227,6 +295,7 @@ fn state(item: &Item) -> &'static str {
         _ if item.clash => tr("内容冲突"),
         _ if item.pinned => tr("已置顶"),
         _ if item.out => tr("未放入索引"),
+        _ if item.only_here => tr("仅此主机"),
         _ => "",
     }
 }
@@ -238,8 +307,10 @@ fn list(ctx: &Ctx, book: &Book) -> Result<()> {
     if ctx.quiet {
         return out::ids(book.items.iter().map(|item| item.name.as_str()));
     }
-    if !book.place.on {
-        errln!("{}", tr("此项目未开启记忆"));
+    if !book.main {
+        errln!("{}", tr("此主机未开启记忆，请运行 kuai memory on"));
+    } else if !book.place.on {
+        errln!("{}", tr("此项目未使用记忆，请运行 kuai memory use"));
     }
     if book.items.is_empty() {
         return Ok(());

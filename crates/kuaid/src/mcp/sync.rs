@@ -5,7 +5,6 @@
 
 use fr_core::ledger::{self, Fields, Item, Ledger, Secret};
 use fr_core::mcp::{Kind, Server, Var};
-use fr_core::project;
 use fr_core::protocol::ErrorCode;
 use serde_json::json;
 
@@ -23,13 +22,16 @@ enum Seen {
     Lost,
 }
 
+/// 哪些项目只在这台主机上。
+type Own<'a> = dyn Fn(&str) -> bool + 'a;
+
 /// 能同步出去的范围；都只在这台主机上的是 None。
-fn shared_range(only: &[String]) -> Option<Vec<&String>> {
-    let shared: Vec<&String> = only.iter().filter(|key| !project::is_own(key)).collect();
+fn shared_range<'a>(only: &'a [String], own: &Own) -> Option<Vec<&'a String>> {
+    let shared: Vec<&String> = only.iter().filter(|id| !own(id)).collect();
     (!shared.is_empty()).then_some(shared)
 }
 
-fn fields_of(server: &Server) -> Fields {
+fn fields_of(server: &Server, own: &Own) -> Fields {
     let mut fields = Fields::from([
         ("name".to_string(), json!(server.name)),
         ("run".to_string(), json!(server.kind)),
@@ -44,20 +46,20 @@ fn fields_of(server: &Server) -> Fields {
         fields.insert("off".into(), json!(server.off));
     }
     if let Some(only) = &server.only {
-        fields.insert("only".into(), json!(shared_range(only)));
+        fields.insert("only".into(), json!(shared_range(only, own)));
     }
     fields
 }
 
 /// 账上的 → 一条；`now` 是这台现在的，只在这台上的范围照留。
-fn server_of(id: &str, fields: &Fields, now: Option<&Server>) -> Option<Server> {
+fn server_of(id: &str, fields: &Fields, now: Option<&Server>, own: &Own) -> Option<Server> {
     fn read<T: serde::de::DeserializeOwned>(fields: &Fields, name: &str) -> Option<T> {
         serde_json::from_value(fields.get(name)?.clone()).ok()
     }
     let only = fields.get("only").map(|_| {
         let mut only: Vec<String> = read(fields, "only").unwrap_or_default();
-        let own = now.and_then(|now| now.only.as_ref()).into_iter().flatten();
-        only.extend(own.filter(|key| project::is_own(key)).cloned());
+        let here = now.and_then(|now| now.only.as_ref()).into_iter().flatten();
+        only.extend(here.filter(|id| own(id)).cloned());
         only
     });
     let kind: Kind = read(fields, "run")?;
@@ -94,7 +96,7 @@ impl Hub {
 
     /// 一条现在是什么样：字段、密钥、有没有丢了的。`used` 是账上记着在用的。
     fn whole(&self, all: &Kepts, server: &Server, used: Option<&Fields>) -> (Fields, Home, bool) {
-        let mut fields = fields_of(server);
+        let mut fields = fields_of(server, &|id| self.projects.is_own(id));
         let mut home = Home::default();
         let mut lost = false;
         for var in server.secrets() {
@@ -141,7 +143,9 @@ impl Hub {
             if lost && others {
                 home.aside.lost.insert(key.clone());
             }
-            if (server.only.as_ref()).is_some_and(|only| shared_range(only).is_none()) {
+            if (server.only.as_ref())
+                .is_some_and(|only| shared_range(only, &|id| self.projects.is_own(id)).is_none())
+            {
                 home.aside.apart.insert(key.clone());
             }
             home.items.push(Item {
@@ -186,10 +190,11 @@ impl Hub {
                 }
             }
             Some(to) => {
-                let server = server_of(id, to, old.as_ref()).ok_or_else(|| {
-                    let bad = fr_core::i18n::tr("内容无法识别");
-                    Held::from(refuse(ErrorCode::Failed, bad))
-                })?;
+                let server = server_of(id, to, old.as_ref(), &|id| self.projects.is_own(id))
+                    .ok_or_else(|| {
+                        let bad = fr_core::i18n::tr("内容无法识别");
+                        Held::from(refuse(ErrorCode::Failed, bad))
+                    })?;
                 for (var, secret) in homes::secrets(to, swap.secrets) {
                     // 给别的地方用的不收
                     if secret.binding == server.target() {

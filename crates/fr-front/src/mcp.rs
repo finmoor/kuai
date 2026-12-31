@@ -14,7 +14,6 @@ use fr_core::mcp_common::{self, Auth, Common};
 use fr_core::mcp_market::{self, Listed};
 use fr_core::oauth::{self, PORT};
 use fr_core::program::Program;
-use fr_core::project;
 use fr_core::tf;
 use serde::{Deserialize, Serialize};
 
@@ -609,20 +608,18 @@ pub struct McpRange {
 pub struct McpProject {
     pub key: String,
     pub name: String,
-    /// 远端的地址、目录：几个同名的分得清
-    pub place: String,
+    /// 在这台主机上的目录：几个同名的分得清，按工作区分组也照它；别的主机上的是空的
+    pub dir: String,
     pub on: bool,
     /// 只剩这一个选着，去不掉：至少要有一个
     pub last: bool,
 }
 
 fn project_name(board: &Board, key: &str) -> String {
-    let named = board.projects.iter().find(|one| one.key == key);
-    (named
-        .map(|one| one.name.as_str())
-        .filter(|name| !name.is_empty()))
-    .unwrap_or_else(|| project::name_of(key))
-    .to_string()
+    let named = board.projects.iter().find(|one| one.is(key));
+    (named.map(|one| one.name.clone()))
+        .filter(|name| !name.is_empty())
+        .unwrap_or_else(|| tr("未知项目").into())
 }
 
 fn range_text(board: &Board, only: Option<&[String]>) -> String {
@@ -637,27 +634,29 @@ fn range_text(board: &Board, only: Option<&[String]>) -> String {
 /// 使用范围选成 `only` 的样子（还没存的也交进来）。存着、这台主机上没有的项目也列出来。
 pub fn range(board: &Board, only: Option<&[String]>) -> McpRange {
     let picked = only.unwrap_or_default();
-    let known = board.projects.iter().map(|one| one.key.as_str());
-    let away = (picked.iter().map(String::as_str))
-        .filter(|key| board.projects.iter().all(|one| one.key != *key));
-    let projects = known.chain(away).map(|key| {
-        let on = picked.iter().any(|one| one == key);
-        // 键的第一段是哪一种：`remote:`、`local:<机器标识>:`、`task:`
-        let place = match key.split_once(':') {
-            Some(("local", rest)) => rest.split_once(':').map_or("", |(_, dir)| dir),
-            Some(("remote", rest)) => rest,
-            Some(("task", _)) => tr("定时任务"),
-            _ => "",
-        };
+    let row = |one: &fr_core::mcp::Project| {
+        // 存着的可能是共用的另一个编号：照存着的交回去
+        let kept = picked.iter().find(|key| one.is(key));
         McpProject {
-            key: key.to_string(),
-            name: project_name(board, key),
-            place: place.to_string(),
-            on,
-            last: on && picked.len() == 1,
+            key: kept.unwrap_or(&one.key).clone(),
+            name: project_name(board, &one.key),
+            dir: one.dir.clone(),
+            on: kept.is_some(),
+            last: kept.is_some() && picked.len() == 1,
         }
-    });
-    let projects: Vec<McpProject> = projects.collect();
+    };
+    let away = (picked.iter())
+        .filter(|key| board.projects.iter().all(|one| !one.is(key)))
+        .map(|key| McpProject {
+            key: key.clone(),
+            name: project_name(board, key),
+            dir: String::new(),
+            on: true,
+            last: picked.len() == 1,
+        });
+    let here = (board.projects.iter())
+        .filter(|one| !one.dir.is_empty() || picked.iter().any(|key| one.is(key)));
+    let projects: Vec<McpProject> = here.map(row).chain(away).collect();
     McpRange {
         text: range_text(board, only),
         some: only.is_some(),

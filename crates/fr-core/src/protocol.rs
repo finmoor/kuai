@@ -583,7 +583,7 @@ pub mod method {
     pub const SSH_OPEN: &str = "ssh.open";
     pub const SSH_LOAD: &str = "ssh.load";
     /// 两台主机的 kuaid 互相交换（[`crate::sync::Exchange`]）。同步的种类、字段变了就换末尾的号
-    pub const SYNC_EXCHANGE: &str = "sync.exchange.6";
+    pub const SYNC_EXCHANGE: &str = "sync.exchange.7";
     /// 登录进来的主机说自己是谁、以后凭哪把钥匙登录（[`crate::pass::Enter`]）
     pub const HOST_ENTER: &str = "host.enter";
     /// 允许、不允许一台主机登录其他主机，或者从名单里移除它（[`crate::pass::PassAsk`]）

@@ -30,7 +30,7 @@ pub fn search(query: &str) -> Result<Vec<Listed>, String> {
     if let Some(list) = known(&FOUND.locked()) {
         return Ok(list);
     }
-    let urls = mcp_market::searches(&query);
+    let urls = mcp_market::searches(fr_core::source::REGISTRY, &query, "");
     let found: Result<Vec<_>, String> = std::thread::scope(|scope| {
         let asked: Vec<_> = (urls.iter())
             .map(|url| scope.spawn(move || fetch(url)))

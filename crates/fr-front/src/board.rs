@@ -300,7 +300,7 @@ pub struct RepoView {
 }
 
 /// 新建会话选仓库时的一组：全部、一个工作区、未加入工作区。
-#[derive(Debug, Clone, PartialEq, serde::Serialize)]
+#[derive(Debug, Clone, PartialEq, serde::Serialize, Eq)]
 #[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
 pub struct SpaceView {
     /// 空的是全部，`-` 是未加入工作区，别的是工作区的 id

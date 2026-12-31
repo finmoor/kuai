@@ -3,6 +3,8 @@
 //! 同「MCP」（[`crate::mcp`]）：界面拿着主机回的（[`Shelf`]、[`Book`] 的 JSON），看的几样是照它算的函数，不联网；读一条、
 //! 改动的几样是 [`Core`] 的方法。`place` 是 [`Place`] 的 JSON，`offset` 是手机所在时区比 UTC 快几分钟。
 
+use std::collections::HashMap;
+
 use anyhow::anyhow;
 use fr_core::agent::{CapsAsk, CapsReply};
 use fr_core::memory::{Ask, Book, Note, Place, Shelf, Tidied, method};
@@ -11,10 +13,11 @@ use fr_core::program::Program;
 use fr_core::protocol::{ApiError, CAP_MEMORY, ErrorCode};
 use fr_core::store::now_ms;
 use fr_front::memory::{
-    self as front, MemAsk, MemBook, MemDraft, MemHome, MemItem, MemKind, MemNote, MemOn, MemSet,
-    MemSetup, MemSide, MemTidied, MemTidy,
+    self as front, MemAsk, MemBook, MemDraft, MemHome, MemItem, MemKind, MemNote, MemOn, MemPeers,
+    MemSet, MemSetup, MemSide, MemTidied, MemTidy,
 };
 use fr_front::message::{self, WriterModel};
+use fr_front::pick::PickItem;
 use fr_front::sync::Clock;
 use serde::Serialize;
 use serde::de::DeserializeOwned;
@@ -109,16 +112,42 @@ pub fn mem_ready(draft: MemDraft) -> bool {
     front::ready(&draft)
 }
 
-/// 开启的弹层；不用问的 `ways` 空着。
+/// 开总开关的弹层。
 #[uniffi::export]
-pub fn mem_turning_on(place: String) -> MemOn {
-    front::turning_on(&read(&place))
+pub fn mem_turning_on(shelf: String) -> MemOn {
+    front::turning_on(&read(&shelf))
 }
 
-/// 关闭的确认。
+/// 关总开关的确认。
 #[uniffi::export]
-pub fn mem_turning_off(place: String) -> MemAsk {
-    front::turning_off(&read(&place))
+pub fn mem_turning_off() -> MemAsk {
+    front::turning_off()
+}
+
+/// 使用范围的名单能选的；`spaces`：目录在哪几个工作区。
+#[uniffi::export]
+pub fn mem_choices(shelf: String, spaces: HashMap<String, Vec<String>>) -> Vec<PickItem> {
+    front::choices(&read(&shelf), |dir| {
+        spaces.get(dir).cloned().unwrap_or_default()
+    })
+}
+
+/// 名单里现在有的几个。
+#[uniffi::export]
+pub fn mem_chosen(shelf: String) -> Vec<String> {
+    front::chosen(&read(&shelf))
+}
+
+/// 「与其他项目共用…」；`peers` 是 [`Core::memory_peers`] 回的。
+#[uniffi::export]
+pub fn mem_peers(peers: String) -> MemPeers {
+    front::peers(&read(&peers))
+}
+
+/// 选成 `on` 以后会怎样。
+#[uniffi::export]
+pub fn mem_sharing(peers: String, on: Vec<String>) -> String {
+    front::sharing(&read(&peers), &on)
 }
 
 /// 整理的弹层；`session` 是从哪个会话点开的（标题），不是的是 None。
@@ -188,17 +217,52 @@ impl Core {
         Ok(front::note(&note, clock(offset)))
     }
 
-    /// 开、关 `place`；`take` 是 [`fr_front::memory::MemWay::code`]，关着的不看。
+    /// 总开关。开的时候：`range` 是 [`fr_front::memory::MemOn::ranges`] 里的编号，`import` 是导不导 Claude Code 已有的。
     pub fn memory_switch(
         &self,
         host: String,
-        place: String,
         on: bool,
-        take: String,
+        range: String,
+        import: bool,
     ) -> Result<String, CoreError> {
-        let place: Place = read(&place);
-        let ask = json!({ "key": place.key, "dir": place.dir, "on": on, "take": take });
+        let ask = match on {
+            true => json!({
+                "on": true, "range": range, "take": if import { "copy" } else { "none" },
+            }),
+            false => json!({ "on": false }),
+        };
         self.memory(&host, method::SWITCH, ask)
+    }
+
+    /// 使用范围：`all`、`picked`。
+    pub fn memory_range(&self, host: String, range: String) -> Result<String, CoreError> {
+        self.memory(&host, method::SWITCH, json!({ "range": range }))
+    }
+
+    /// 换掉整份名单（排除的，或者选着的）。
+    pub fn memory_names(&self, host: String, names: Vec<String>) -> Result<String, CoreError> {
+        self.memory(&host, method::SWITCH, json!({ "list": names }))
+    }
+
+    /// 一个项目用不用记忆。
+    pub fn memory_use(&self, host: String, key: String, on: bool) -> Result<String, CoreError> {
+        self.memory(&host, method::SWITCH, json!({ "key": key, "used": on }))
+    }
+
+    /// 各台主机上的项目，给 [`mem_peers`]。
+    pub fn memory_peers(&self, host: String, key: String) -> Result<String, CoreError> {
+        self.memory(&host, method::PEERS, json!({ "key": key }))
+    }
+
+    /// 换成和 `on` 里的几个共用（[`MemPeers::items`] 的编号）。
+    pub fn memory_share(
+        &self,
+        host: String,
+        peers: String,
+        on: Vec<String>,
+    ) -> Result<String, CoreError> {
+        let ask = front::share(&read(&peers), &on);
+        self.memory(&host, method::SHARE, json!(ask))
     }
 
     /// 自动整理的一项，换程序、模型。
@@ -233,7 +297,7 @@ impl Core {
         }
     }
 
-    /// `act`：`pin`、`unpin`、`archive`、`restore`、`remove`。
+    /// `act`：`pin`、`unpin`、`archive`、`restore`、`here`、`everywhere`、`remove`。
     pub fn memory_change(
         &self,
         host: String,
@@ -245,18 +309,11 @@ impl Core {
         self.memory(&host, method::CHANGE, ask)
     }
 
-    /// 删除的确认，别的主机跟着删的也写上。
-    pub fn memory_removal(
-        &self,
-        host: String,
-        place: String,
-        name: String,
-        about: String,
-    ) -> MemAsk {
-        let place: Place = read(&place);
-        let also = match place.alone {
+    /// 删除的确认，别的主机跟着删的也写上。`sync` 是 [`MemItem::sync`]。
+    pub fn memory_removal(&self, host: String, about: String, sync: String) -> MemAsk {
+        let also = match sync.is_empty() {
             true => String::new(),
-            false => self.sync_also_gone(host, front::sync_key(&place.key, &name)),
+            false => self.sync_also_gone(host, sync),
         };
         front::removal(&about, &also)
     }
@@ -350,7 +407,7 @@ mod tests {
 
     #[test]
     fn 几个函数接得住主机给的() {
-        let shelf = json!({ "projects": [
+        let shelf = json!({ "on": true, "skip": ["own"], "projects": [
             { "key": "k", "name": "web", "dir": "/src/web", "on": true, "count": 2, "left": 1 },
             { "key": "own", "name": "api", "dir": "/src/api", "own": 3 },
         ] })
@@ -359,7 +416,20 @@ mod tests {
         assert_eq!(mem_side(shelf.clone()).count, 1);
         assert!(mem_place(shelf.clone(), "gone".into()).is_none());
         let place = mem_place(shelf.clone(), "own".into()).expect("有这个项目");
-        assert_eq!(mem_turning_on(place.clone()).ways.len(), 3);
+        assert!(mem_turning_on(shelf.clone()).import.contains("3 条"));
+        let spaces = HashMap::from([("/src/web".to_string(), vec!["w1".to_string()])]);
+        assert_eq!(mem_choices(shelf.clone(), spaces)[0].groups, ["w1"]);
+        assert_eq!(mem_chosen(shelf.clone()), ["own"]);
+        let peers = json!({ "place": "k", "name": "web", "list": [
+            { "machine": "m2", "host": "dev", "name": "web", "dir": "/w", "on": true, "sure": true },
+        ] })
+        .to_string();
+        let view = mem_peers(peers.clone());
+        assert_eq!(
+            (&*view.on[0], &*view.items[0].note),
+            ("m2//w", "/w · 同一仓库")
+        );
+        assert!(mem_sharing(peers, Vec::new()).starts_with("取消与 1 个项目共用"));
         assert_eq!(mem_tidying(place, Some("修登录".into()), 0).scopes.len(), 2);
         // 程序还没读到的，选程序那一处空着
         assert!(mem_setup(shelf, String::new()).programs.is_empty());
