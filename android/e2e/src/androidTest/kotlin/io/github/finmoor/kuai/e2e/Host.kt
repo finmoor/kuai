@@ -87,6 +87,10 @@ object Host {
         call("push", JSONObject().put("name", name).put("text", text))
     }
 
+    fun unpush(name: String) {
+        call("unpush", JSONObject().put("name", name))
+    }
+
     /** 应用在后台被系统结束。 */
     fun stopApp() {
         call("stop_app")

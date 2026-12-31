@@ -83,6 +83,14 @@ pub struct HostView {
     pub os: OsView,
 }
 
+/// 一台主机上的会话（[`Core::session_ids`]）。
+#[derive(Debug, Clone, PartialEq, uniffi::Record)]
+pub struct HostSessions {
+    /// 主机的标识：手机换了一台电脑登录，会话的编号会和以前那台的一样
+    pub machine: String,
+    pub ids: Vec<String>,
+}
+
 #[derive(Debug, Clone, PartialEq, uniffi::Enum)]
 pub enum HostStatus {
     Connecting,
@@ -569,6 +577,18 @@ impl Core {
     /// 各台待查看的会话（新停下的在前）：前台服务起来时先拿一份，之后看 [`Listener::waiting_changed`]。
     pub fn waiting(&self) -> Vec<WaitingRow> {
         self.inner.waiting_rows()
+    }
+
+    /// 主机 `host` 上现在有哪些会话；没收到过列表的是 None，不能当成都结束了。
+    pub fn session_ids(&self, host: String) -> Option<HostSessions> {
+        self.inner
+            .read_board(&host, |board| {
+                board.arrived().then(|| HostSessions {
+                    machine: board.machine().to_string(),
+                    ids: board.ids(),
+                })
+            })
+            .flatten()
     }
 
     /// 在通知上回答确认（[`WaitingRow::ask`] 里的选项）。要等主机回话，最多 `wait` 毫秒，在 IO 线程上调。

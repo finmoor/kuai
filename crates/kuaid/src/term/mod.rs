@@ -1602,6 +1602,14 @@ impl Session {
         });
     }
 
+    /// 连着的对话开始等人回答新的一件事：又停了一次。没赶上看它干活就问的、答完一件马上又问的，不记的话各端把
+    /// 上一次停下的时刻当成这件事的。还没记过停下的（刚认出来、刚升级完）照屏幕上的，不动。
+    pub fn asks(&self) {
+        if let Some(Turn::Stopped(at)) = &mut self.state.locked().turn {
+            *at = Moment::now();
+        }
+    }
+
     /// 连着的对话闲着，没赶上看它干活（刚认出来、刚升级完）：最近一次干活照现在记着的定住。`asked`：
     /// 在这个终端里问过它，没记着的就是刚才。
     pub fn rested(&self, asked: bool) {

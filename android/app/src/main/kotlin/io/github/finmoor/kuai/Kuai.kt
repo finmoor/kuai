@@ -33,6 +33,7 @@ import kotlin.concurrent.thread
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import io.github.finmoor.kuai.ui.DeskNote
+import io.github.finmoor.kuai.ui.Drafts
 import io.github.finmoor.kuai.ui.Follow
 import io.github.finmoor.kuai.ui.Picked
 import io.github.finmoor.kuai.ui.TalkBook
@@ -279,6 +280,10 @@ class Kuai : Application() {
     lateinit var notifier: Notifier
         private set
 
+    /** 各对话输入框里没发出去的 */
+    internal lateinit var drafts: Drafts
+        private set
+
     /** 默认网络换了（Wi-Fi 和移动数据之间）：让核心重新选线路。注册时立刻来的那一次不算。在后台也要收到。 */
     private val network = object : ConnectivityManager.NetworkCallback() {
         private var last: Network? = null
@@ -307,6 +312,7 @@ class Kuai : Application() {
         lockAfter.value = ui.getInt("lock_after", LOCK_AFTER).takeIf { it in LOCK_AFTER_CHOICES } ?: LOCK_AFTER
         locked.value = lockOn.value
         notifier = Notifier(this)
+        drafts = Drafts(this)
         getSystemService(ConnectivityManager::class.java).registerDefaultNetworkCallback(network)
         ContextCompat.registerReceiver(
             this,
@@ -349,6 +355,7 @@ class Kuai : Application() {
 
     fun setForeground(on: Boolean) {
         front.value = on
+        if (!on) drafts.flush()
         core?.setForeground(on)
     }
 

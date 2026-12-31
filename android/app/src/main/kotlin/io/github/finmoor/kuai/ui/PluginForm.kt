@@ -91,6 +91,7 @@ internal fun PluginForm(
     typed: Map<String, String>,
     errors: Map<String, String> = emptyMap(),
     side: FormSide? = null,
+    latin: Boolean = side?.latin == true,
     onChange: (Map<String, String>) -> Unit,
 ) {
     var picking by remember { mutableStateOf<FormCell?>(null) }
@@ -127,7 +128,7 @@ internal fun PluginForm(
                     }
                 }
                 val name = names[cell.id]?.takeIf { it.value == value && it.text != value }?.text
-                Field(cell, value, listOfNotNull(name, cell.hint.ifEmpty { null }).joinToString("\n"), error, side.latin, { put(cell, it) }) {
+                Field(cell, value, listOfNotNull(name, cell.hint.ifEmpty { null }).joinToString("\n"), error, latin, { put(cell, it) }) {
                     FieldButton(R.drawable.ic_chevron_down, stringResource(R.string.pick)) { asking = cell }
                 }
             }
@@ -135,7 +136,7 @@ internal fun PluginForm(
                 PickBox(cell.options.firstOrNull { it.value == value }?.label ?: cell.placeholder) { picking = cell }
             }
             cell.multiline -> FieldBox(cell, error) { Lines(value, cell.placeholder) { put(cell, it) } }
-            else -> Field(cell, value, cell.hint, error, side?.latin == true, { put(cell, it) })
+            else -> Field(cell, value, cell.hint, error, latin, { put(cell, it) })
         }
     }
     val more = cells.filter { it.advanced }
@@ -314,6 +315,8 @@ private fun Lines(value: String, hint: String, onChange: (String) -> Unit) {
         minLines = 4,
         textStyle = TextStyle(color = p.fg, fontSize = 16.sp, lineHeight = 24.sp),
         cursorBrush = SolidColor(p.fg),
+        // 常是一行一个的网址
+        keyboardOptions = KeyboardOptions(autoCorrectEnabled = false),
         modifier = Modifier.fillMaxWidth(),
         decorationBox = { inner ->
             Box(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 13.dp)) {
@@ -418,7 +421,7 @@ private fun SecretField(
             Input(
                 if (cleared) "" else value,
                 if (cleared || dropped) "" else cell.placeholder,
-                if (shown) KeyboardType.Text else KeyboardType.Password,
+                KeyboardType.Password,
                 secret = !shown,
                 trailing = {
                     FieldButton(

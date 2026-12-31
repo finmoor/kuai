@@ -167,6 +167,7 @@
     <string name="file_moved">Déplacé</string>
     <string name="attach_any">Joindre des images ou des fichiers</string>
     <string name="attach_unreadable">Impossible de lire %s</string>
+    <string name="attach_again">À sélectionner de nouveau</string>
     <string name="deny_and_send">Refuser et envoyer</string>
     <string name="close">Fermer</string>
     <string name="kind_chat">Conversation</string>

@@ -359,7 +359,7 @@ private fun SourceSheet(core: Core, host: String, source: String, opened: Source
     var key by remember { mutableStateOf(form.key) }
     var busy by remember { mutableStateOf(false) }
     var error by remember { mutableStateOf<String?>(null) }
-    val side = remember { FormSide(core, host, fieldsOf("hosts", source, source), refs = true) }
+    val side = remember { FormSide(core, host, fieldsOf("hosts", source, source), refs = true, latin = true) }
     Sheet(onDismiss, form.title) {
         Column(Modifier.weight(1f, fill = false).verticalScroll(rememberScrollState()).padding(horizontal = EDGE)) {
             PluginForm(form.cells, typed, side = side) {

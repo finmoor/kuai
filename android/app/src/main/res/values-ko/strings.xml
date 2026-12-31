@@ -163,6 +163,7 @@
     <string name="file_moved">이동됨</string>
     <string name="attach_any">이미지 또는 파일 첨부</string>
     <string name="attach_unreadable">%s 파일을 읽을 수 없습니다</string>
+    <string name="attach_again">다시 선택해야 합니다</string>
     <string name="deny_and_send">거부하고 보내기</string>
     <string name="close">닫기</string>
     <string name="kind_chat">채팅</string>

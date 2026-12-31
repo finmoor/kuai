@@ -277,13 +277,19 @@ private fun named(name: String, mime: String?, converted: Boolean): String {
 /** 输入框里选好、还没发的一个。 */
 internal sealed interface Picked {
     /** 图片：发出去的字节、预览 */
-    class Image(val input: ImageInput, val thumb: ImageBitmap) : Picked
+    class Image(val input: ImageInput, val thumb: ImageBitmap) : Picked {
+        /** 草稿里存成了哪个文件（只有 [Drafts] 动），没存的是空的 */
+        var file = ""
+    }
 
     /** 别的文件：发的时候才打开，先传到主机。[size]：多大，不知道是 null */
     class Doc(val uri: Uri, val name: String, val size: Long?) : Picked
+
+    /** 草稿里存着、读不回来的：要重新选，或者去掉。[uri]：是文件的，下次再试 */
+    class Lost(val name: String, val uri: Uri?) : Picked
 }
 
-/** 各输入框里选好、没发出去的（会话的、新建会话的 → 选的）：离开了再回来还在，只在内存里。只在主线程上动。 */
+/** 新建会话页上选好、没发出去的（对话的见 [Drafts]）：离开了再回来还在，只在内存里。只在主线程上动。 */
 private val pendingPicked = HashMap<String, SnapshotStateList<Picked>>()
 
 internal fun pickedOf(key: String): SnapshotStateList<Picked> = pendingPicked.getOrPut(key) { mutableStateListOf() }
@@ -319,15 +325,23 @@ internal fun pick(context: Context, uri: Uri, image: Boolean): Picked? {
 /** 读一张选好的图，做个预览；读不了的是 null。 */
 private fun thumbed(context: Context, uri: Uri, name: String): Picked.Image? = runCatching {
     val image = readImage(context, uri) ?: return null
-    val bytes = image.bytes
+    val thumb = thumbOf(image.bytes) ?: return null
+    Picked.Image(ImageInput(image.mime, image.bytes, named(name, image.mime, converted = image.mime == "image/jpeg")), thumb)
+}.getOrNull()
+
+/** 一张图（[readImage] 转过的）的预览；读不了的是 null。 */
+internal fun thumbOf(bytes: ByteArray): ImageBitmap? = runCatching {
     // 转过的那张已经缩小过，照它现在的大小算预览缩几倍
     val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
     BitmapFactory.decodeByteArray(bytes, 0, bytes.size, bounds)
     var sample = 1
     while (maxOf(bounds.outWidth, bounds.outHeight) / sample > 256) sample *= 2
-    val thumb = BitmapFactory.decodeByteArray(bytes, 0, bytes.size, BitmapFactory.Options().apply { inSampleSize = sample }) ?: return null
-    Picked.Image(ImageInput(image.mime, bytes, named(name, image.mime, converted = image.mime == "image/jpeg")), thumb.asImageBitmap())
+    BitmapFactory.decodeByteArray(bytes, 0, bytes.size, BitmapFactory.Options().apply { inSampleSize = sample })?.asImageBitmap()
 }.getOrNull()
+
+/** 以前选的文件还在、还读得了。先只问名字：云端的文件一打开就要下载。 */
+internal fun readable(context: Context, uri: Uri): Boolean =
+    displayName(context, uri) != null || runCatching { context.contentResolver.openFileDescriptor(uri, "r")?.close() }.getOrNull() != null
 
 private fun sizeOf(context: Context, uri: Uri): Long? = runCatching {
     context.contentResolver.query(uri, arrayOf(OpenableColumns.SIZE), null, null, null)?.use { cursor ->
@@ -430,7 +444,8 @@ internal fun Attached(picked: MutableList<Picked>, fixed: Boolean = false) {
                         contentScale = ContentScale.Crop,
                         modifier = Modifier.size(56.dp).clip(RoundedCornerShape(12.dp)),
                     )
-                    is Picked.Doc -> DocChip(one)
+                    is Picked.Doc -> DocChip(fileIcon(one.name), one.name, one.size?.let { sizeText(it.toULong()) })
+                    is Picked.Lost -> DocChip(R.drawable.ic_triangle_alert, one.name, stringResource(R.string.attach_again), bad = true)
                 }
                 if (!fixed) Box(
                     Modifier
@@ -449,17 +464,17 @@ internal fun Attached(picked: MutableList<Picked>, fixed: Boolean = false) {
 }
 
 @Composable
-private fun DocChip(doc: Picked.Doc) {
+private fun DocChip(icon: Int, name: String, sub: String?, bad: Boolean = false) {
     val p = kuai
     Row(
         Modifier.heightIn(min = 56.dp).widthIn(max = 220.dp).background(p.hov, RoundedCornerShape(12.dp)).padding(start = 12.dp, end = 18.dp, top = 6.dp, bottom = 6.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(10.dp),
     ) {
-        Ico(fileIcon(doc.name), p.icof, size = 20.dp)
+        Ico(icon, if (bad) p.bad else p.icof, size = 20.dp)
         Column(Modifier.weight(1f, fill = false)) {
-            Text(doc.name, color = p.fg, fontSize = 14.5.sp, lineHeight = 20.sp, maxLines = 1, overflow = TextOverflow.MiddleEllipsis)
-            if (doc.size != null) Text(sizeText(doc.size.toULong()), color = p.mute, fontSize = 12.5.sp, lineHeight = 17.sp, maxLines = 1)
+            Text(name, color = p.fg, fontSize = 14.5.sp, lineHeight = 20.sp, maxLines = 1, overflow = TextOverflow.MiddleEllipsis)
+            if (sub != null) Text(sub, color = if (bad) p.bad else p.mute, fontSize = 12.5.sp, lineHeight = 17.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
         }
     }
 }

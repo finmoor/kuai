@@ -129,6 +129,10 @@ class Notifier(private val app: Kuai) {
     /** 正看着时来的、要人处理的，没发通知：切出去时还在等就补发 */
     private val held = mutableSetOf<String>()
 
+    /** 还在等的各是什么时候开始等的（毫秒）：再发一次时时间不跟着动。主机给的照「多久以前」倒推，每次差一点，边干边问的
+     * 还一直是现在 */
+    private val times = HashMap<String, Long>()
+
     /** 发着的待查看通知：标签 → 印记 */
     private val posted = mutableMapOf<String, String>()
 
@@ -225,6 +229,8 @@ class Notifier(private val app: Kuai) {
         val marks = rows.mapTo(mutableSetOf(), ::stampOf)
         val open = { row: WaitingRow -> front && shown == (row.host to row.session) }
         held.retainAll(marks)
+        times.keys.retainAll(marks)
+        rows.forEach { row -> times.getOrPut(stampOf(row)) { row.since.toLong() * 1000 } }
         var changed = false
         for (row in rows) {
             val stamp = stampOf(row)
@@ -317,7 +323,7 @@ class Notifier(private val app: Kuai) {
             .setContentText(text)
             .setStyle(NotificationCompat.BigTextStyle().bigText(big))
             .setSubText(row.hostName)
-            .setWhen(row.since.toLong() * 1000)
+            .setWhen(times[stampOf(row)] ?: (row.since.toLong() * 1000))
             .setShowWhen(true)
             // 要人处理的每次都响；本轮结束这些在通知栏里还有这个会话的就不再响（脚本、别的 AI 连着发时一轮一响）
             .setOnlyAlertOnce(note != null || !need)

@@ -2166,6 +2166,12 @@ impl Talk {
                         ask: core.ask_id.clone(),
                         ..own
                     });
+                // 拿着 `core` 说：会话列表里先有这件事、后有时刻的话，时刻不再推
+                if !self.opened_by_hand(core, &core.ask_id)
+                    && let Some(session) = self.session.upgrade()
+                {
+                    session.asks();
+                }
                 let mut ask = card(&core.ask_id, view, &core.state.items);
                 ask.screen = core.glimpse.clone().filter(|_| vague(view));
                 events.push(Event::Ask(Box::new(ask)));

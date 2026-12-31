@@ -26,6 +26,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -138,7 +139,7 @@ internal fun McpAddPage(
         }),
     ) { pad ->
         Rolling(pad) {
-            SearchField(typed, stringResource(R.string.mcp_add_hint)) {
+            SearchField(typed, stringResource(R.string.mcp_add_hint), type = KeyboardType.Text) {
                 onTyped(it)
                 error = null
             }

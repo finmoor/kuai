@@ -24,6 +24,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import io.github.finmoor.kuai.R
@@ -118,7 +119,7 @@ internal fun SkillAddPage(desk: SkillDesk, adding: SkillAdding, live: Boolean, o
         }),
     ) { pad ->
         Rolling(pad) {
-            SearchField(adding.typed, stringResource(R.string.skill_add_hint), onDone = { if (typed.source.isNotEmpty()) fetch(typed.source) }, onChange = adding::type)
+            SearchField(adding.typed, stringResource(R.string.skill_add_hint), type = KeyboardType.Text, onDone = { if (typed.source.isNotEmpty()) fetch(typed.source) }, onChange = adding::type)
             ErrorLine(adding.error)
             /** 一行：点了取来看 */
             @Composable

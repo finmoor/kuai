@@ -290,6 +290,7 @@ private fun ColumnScope.SshPart(core: Core, onAdded: (String) -> Unit) {
                     cell("password", stringResource(R.string.password), stringResource(R.string.password_hint), "secret"),
                 ),
                 typed,
+                latin = true,
             ) {
                 typed = it
                 error = null
