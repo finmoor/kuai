@@ -3305,6 +3305,54 @@ fn 人自己打开的菜单_对话里能选_列表里不当成等人() {
     }
 }
 
+/// 会话列表里最近一次停下的时刻，各端当成这件要确认的事出现的时刻（通知上写多久以前）。
+#[test]
+fn 等人确认的时刻是问的那一下_闲着直接问_接着又问都算_重画不算() {
+    let stage = Stage::new("asked-at");
+    stage.register(FIRST);
+    let idle = ["● 好了", "", RULE, "❯ ", RULE, "  ⏵⏵ auto mode on"];
+    let asks = |command: &str| {
+        let command = format!("   {command}");
+        stage.draw(&[
+            RULE,
+            " Bash command",
+            "",
+            &command,
+            "",
+            " Do you want to proceed?",
+            " ❯ 1. Yes",
+            "   2. No",
+            "",
+            " Esc to cancel · Tab to amend",
+        ]);
+        assert_eq!(stage.step().info.status, Status::Waiting);
+        // 时刻只到毫秒：错开，免得前后两个一样
+        std::thread::sleep(Duration::from_millis(5));
+        stage.session.last_work()
+    };
+    stage.draw(&idle);
+    stage.step();
+    // 刚认出来就在问（升级换程序后）：不知道是什么时候问的，不当成现在
+    assert_eq!(asks("cargo check"), None);
+    stage.draw(&[
+        "✻ Running… (3s · ↓ 120 tokens)",
+        RULE,
+        "❯ ",
+        RULE,
+        "  ⏵⏵ auto mode on · esc to interrupt",
+    ]);
+    assert_eq!(stage.step().info.status, Status::Running);
+    let first = asks("cargo test");
+    assert!(first.is_some());
+    assert_eq!(asks("cargo test"), first, "重画还是那一件");
+    let second = asks("cargo build");
+    assert!(second > first, "答完马上又问");
+    stage.draw(&idle);
+    assert_eq!(stage.step().info.status, Status::Idle);
+    assert_eq!(stage.session.last_work(), second);
+    assert!(asks("cargo doc") > second, "闲着直接问");
+}
+
 /// 输入框还在，按键归上面的选单：发话拦下，答完了才发得出去。
 #[test]
 fn 选单画在输入框上方_对话里能答_答完再发话() {
