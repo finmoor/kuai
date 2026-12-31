@@ -101,6 +101,7 @@ fn board(servers: Vec<Row>) -> Board {
     let project = |key: &str, name: &str| Project {
         key: key.into(),
         name: name.into(),
+        dir: format!("D:/work/{name}"),
     };
     Board {
         servers,
@@ -367,6 +368,9 @@ fn 使用范围() {
     assert!(one.projects[2].on && one.projects[2].last);
     assert_eq!(one.projects[0].place, "git.test/me/web");
     assert_eq!(one.projects[1].place, "/srv/notes");
+    // 在这台上的有目录，照它分工作区
+    let dirs: Vec<&str> = one.projects.iter().map(|one| one.dir.as_str()).collect();
+    assert_eq!(dirs, ["D:/work/web", "D:/work/notes", ""]);
     let two = range(
         &shown,
         Some(&["remote:git.test/me/api".into(), "task:t1".into()]),

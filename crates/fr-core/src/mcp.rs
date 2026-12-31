@@ -354,6 +354,9 @@ pub enum SeatState {
 pub struct Project {
     pub key: String,
     pub name: String,
+    /// 这台主机上的主仓库在哪；别处来的是空的
+    #[serde(default)]
+    pub dir: String,
 }
 
 /// 从各家的配置导入哪几条（[`Own`] 里的）。

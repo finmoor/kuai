@@ -14,13 +14,21 @@ use crate::sync::LockExt as _;
 #[derive(Default)]
 pub struct Projects(Mutex<HashMap<PathBuf, (Option<SystemTime>, Project)>>);
 
+/// `dir` 所在的主仓库：几个工作树是同一个项目。不在仓库里的是 None。
+fn main_of(dir: &str) -> Option<PathBuf> {
+    let dir = Path::new(dir);
+    let root = dir.ancestors().find(|dir| dir.join(".git").exists())?;
+    Some(crate::about::main_repo(root).unwrap_or_else(|| root.to_path_buf()))
+}
+
+fn shown(main: &Path) -> String {
+    crate::dirs::shown(&main.to_string_lossy())
+}
+
 impl Projects {
     /// `dir` 所在的项目；不在仓库里的是 None。
     pub fn of(&self, machine: &str, dir: &str) -> Option<Project> {
-        let dir = Path::new(dir);
-        let root = dir.ancestors().find(|dir| dir.join(".git").exists())?;
-        // 几个工作树是同一个项目
-        let main = crate::about::main_repo(root).unwrap_or_else(|| root.to_path_buf());
+        let main = main_of(dir)?;
         let config = main.join(".git").join("config");
         let at = config.metadata().and_then(|meta| meta.modified()).ok();
         if let Some((of, project)) = self.0.locked().get(&main)
@@ -29,7 +37,7 @@ impl Projects {
             return Some(project.clone());
         }
         let text = std::fs::read_to_string(&config).unwrap_or_default();
-        let here = crate::dirs::shown(&main.to_string_lossy());
+        let here = shown(&main);
         let local = project::local_key(machine, &here);
         let remote = project::pick(&remotes(&text)).and_then(project::remote_key);
         let project = match remote {
@@ -56,7 +64,8 @@ impl Projects {
             if let Some(Project { key, name, .. }) = self.of(machine, dir)
                 && !made.iter().any(|one| one.key == key)
             {
-                made.push(mcp::Project { key, name });
+                let dir = main_of(dir).map_or(String::new(), |main| shown(&main));
+                made.push(mcp::Project { key, name, dir });
             }
         }
         made
@@ -103,7 +112,9 @@ mod tests {
         assert!(found.was[0].starts_with("local:m1:"));
         assert_eq!(of(&tree.join("src")), Some(found.clone()));
         let dirs = [&main, &tree].map(|dir| dir.to_string_lossy().into_owned());
-        assert_eq!(projects.known("m1", &dirs).len(), 1);
+        let known = projects.known("m1", &[&dirs[1], &dirs[0]].map(String::clone));
+        assert_eq!(known.len(), 1);
+        assert_eq!(known[0].dir, shown(&main), "工作树写的是主仓库");
         // 没有远端的
         std::fs::remove_file(main.join(".git/config")).unwrap();
         assert!(of(&main).unwrap().key.starts_with("local:m1:"));
