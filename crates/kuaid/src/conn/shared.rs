@@ -346,16 +346,10 @@ impl Shared {
             (shared.upgrade()).map_or_else(T::default, |shared| ask(&shared))
         }
         let weak = || Arc::downgrade(self);
-        let (presets, repos, alive, changed) = (weak(), weak(), weak(), weak());
+        let (presets, alive, changed) = (weak(), weak(), weak());
         let around = crate::mcp::Around {
             home: fr_core::dir::home(),
             presets: Box::new(move || with(&presets, Shared::presets)),
-            repos: Box::new(move || {
-                with(&repos, |shared| {
-                    let store = shared.workspaces.get();
-                    store.repos.clone()
-                })
-            }),
             // 正在关机的都当还在
             alive: Box::new(move |term| {
                 (alive.upgrade()).is_none_or(|shared| shared.terms.find(term).is_some())

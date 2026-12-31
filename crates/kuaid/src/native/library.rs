@@ -559,10 +559,6 @@ impl Shelf {
         Ok(staged)
     }
 
-    pub fn commit(&self) -> &str {
-        &self.note.commit
-    }
-
     /// 上次取的；没取完整的、不是从 `url` 取的是 None。
     fn open(dir: PathBuf, url: &str, login: &Login) -> Option<Shelf> {
         let text = std::fs::read(dir.join(NOTE)).ok()?;
@@ -820,10 +816,6 @@ impl Source {
 
     pub fn url(&self) -> &str {
         &self.url
-    }
-
-    pub fn kind(&self) -> Kind {
-        self.kind
     }
 
     /// 里面可能有插件的。

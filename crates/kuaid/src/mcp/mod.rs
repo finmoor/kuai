@@ -104,8 +104,6 @@ pub struct Around {
     /// 各家程序的配置在哪个主目录下
     pub home: String,
     pub presets: Box<dyn Fn() -> Vec<Preset> + Send + Sync>,
-    /// 仓库清单里的目录
-    pub repos: Box<dyn Fn() -> Vec<String> + Send + Sync>,
     /// 这个终端还在不在
     pub alive: Box<dyn Fn(&str) -> bool + Send + Sync>,
     /// 清单变了：同步给别的主机

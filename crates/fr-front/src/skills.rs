@@ -152,6 +152,8 @@ pub struct SkillPage {
     /// 同一个来源加了两个以上的
     pub groups: Vec<SkillGroup>,
     pub own: Vec<SkillOwn>,
+    /// 其中一共几个技能：链接到同一个文件夹的几个画成一行
+    pub own_count: u32,
     /// 各家开会话时列技能占多少：「Claude Code 约 1200 token · Codex 约 900 token」；没有程序的空着
     pub cost: String,
     /// 有新版的几个
@@ -343,7 +345,7 @@ fn group(shelf: &Shelf, source: &str, list: &[&Row]) -> SkillGroup {
     SkillGroup {
         id: source.into(),
         title: match folder {
-            true => source.rsplit(['/', '\\']).next().unwrap_or(source).into(),
+            true => fr_core::library::folder(source),
             false => source.trim_start_matches("https://github.com/").into(),
         },
         at: match folder {
@@ -394,7 +396,7 @@ fn own_row(shelf: &Shelf, dir: &str, list: &[&Own]) -> SkillOwn {
         .map(|program| program.name.clone())
         .collect();
     let name = match many {
-        true => dir.rsplit(['/', '\\']).next().unwrap_or(dir).to_string(),
+        true => fr_core::library::folder(dir),
         false => one.name.clone(),
     };
     SkillOwn {
@@ -471,12 +473,13 @@ pub fn page(shelf: &Shelf) -> SkillPage {
         let theirs = (shelf.own.iter())
             .filter(|own| own.programs.contains(&one.id))
             .map(|own| fr_core::skills::tokens(&own.name, &own.about));
-        let all: usize = ours.chain(theirs).sum();
-        tf!("{name} 约 {n} token", name = one.name, n = all)
+        ours.chain(theirs).sum::<usize>()
     };
     let cost: Vec<String> = (shelf.programs.iter())
         .filter(|one| one.there)
-        .map(cost)
+        .map(|one| (one, cost(one)))
+        .filter(|(_, all)| *all > 0)
+        .map(|(one, all)| tf!("{name} 约 {n} token", name = one.name, n = all))
         .collect();
     SkillPage {
         newer: (rows.iter().chain(groups.iter().flat_map(|one| &one.rows)))
@@ -485,6 +488,7 @@ pub fn page(shelf: &Shelf) -> SkillPage {
         rows,
         groups,
         own: owns(shelf),
+        own_count: shelf.own.len() as u32,
         cost: cost.join(" · "),
     }
 }
@@ -704,8 +708,8 @@ pub fn adopting(shelf: &Shelf, paths: &[String]) -> Option<SkillAdopt> {
         .collect();
     let programs = programs.join(tr("、"));
     let name = match many {
-        true => folder.rsplit(['/', '\\']).next().unwrap_or(folder),
-        false => one.name.as_str(),
+        true => fr_core::library::folder(folder),
+        false => one.name.clone(),
     };
     Some(SkillAdopt {
         title: tf!("由 Kuai 管理 {name}？", name),
@@ -1388,7 +1392,7 @@ mod tests {
             own("d", "", false),
         ];
         let rows = page(&shelf).own;
-        assert_eq!(rows.len(), 3);
+        assert_eq!((rows.len(), page(&shelf).own_count), (3, 4));
         assert_eq!((&*rows[0].name, rows[0].count), ("kit", 2));
         assert_eq!(rows[0].at, "链接到 /w/kit");
         assert!(rows[0].seats[0].on && !rows[0].seats[1].on);
@@ -1466,7 +1470,11 @@ mod tests {
         assert_eq!(page_of.rows[0].from, "a/b");
         assert_eq!(page_of.own[0].by, "Claude Code、OpenCode 可用");
         assert!(page_of.cost.starts_with("Claude Code 约 "));
-        assert_eq!(page_of.cost.matches(" token").count(), 3, "没装的不算");
+        assert_eq!(
+            page_of.cost.matches(" token").count(),
+            2,
+            "没装的、没有技能的不算"
+        );
         assert!(side(&shelf).need.is_empty());
 
         shelf.skills[1].skill.asked = Some(fr_core::mcp::Asked {

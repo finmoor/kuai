@@ -272,7 +272,7 @@ private fun SkillList(
                 one.rows.forEach { row -> SkillLine(row, row.name in desk.updating, live, { act(row) }, inside = true) { onOpen("s/${row.name}") } }
             }
             if (page.own.isNotEmpty()) {
-                SectionLabel(stringResource(R.string.skill_own), note = page.own.size.toString())
+                SectionLabel(stringResource(R.string.skill_own), note = page.ownCount.toString())
                 page.own.forEach { one -> OwnLine(one, live, { desk.drop(one) }) { own = one } }
                 Lead(stringResource(R.string.mcp_own_note))
             }

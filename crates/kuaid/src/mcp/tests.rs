@@ -42,7 +42,6 @@ impl Bench {
         let around = Around {
             home: home.to_string_lossy().into_owned(),
             presets: Box::new(Vec::new),
-            repos: Box::new(Vec::new),
             alive: Box::new(|term| term != "t9"),
             changed: Box::new(|| {}),
             memory: Box::new(|_| false),

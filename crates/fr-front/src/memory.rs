@@ -199,6 +199,11 @@ fn project(place: &Place, all: bool, run: Option<&fr_core::memory::Run>) -> MemP
                 (_, true) => tr("仅此主机").into(),
                 _ => String::new(),
             },
+            match place.with.as_slice() {
+                [] => String::new(),
+                [one] => tf!("与 {name} 共用", name = one),
+                list => tf!("与 {n} 个项目共用", n = list.len()),
+            },
         ]),
         false if all => tr("已排除，内容保留").into(),
         false => tr("未选择，内容保留").into(),
@@ -1200,6 +1205,12 @@ mod tests {
         let page = home(&shelf, "");
         let one = &page.rows[0];
         assert_eq!(one.line, "36 条记忆 · 索引 62% · 仅此主机");
+        let with = |list: &[&str]| {
+            let with = list.iter().map(|name| name.to_string()).collect();
+            project(&Place { with, ..place() }, true, None).line
+        };
+        assert!(with(&["docs"]).ends_with(" · 与 docs 共用"));
+        assert!(with(&["docs", "NAS 上的 web"]).ends_with(" · 与 2 个项目共用"));
         assert_eq!(
             (&*one.full, &*one.talks, &*one.asked),
             ("索引已满", "3 个会话未整理", "1 条待确认")

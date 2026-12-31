@@ -32,7 +32,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use crate::private::{self, Stored};
-use crate::projects::Projects;
+use crate::projects::{Projects, View};
 use crate::sync::LockExt as _;
 
 /// 隔多久看一次 Claude Code 那份
@@ -692,20 +692,23 @@ impl Memory {
         let configs = (self.around.claude)();
         let ones = self.ones();
         let kept = self.kept.locked().get().clone();
+        let view = self.around.projects.view();
         Shelf {
             on: kept.on,
             range: kept.range,
             skip: kept.skip.into_iter().collect(),
             picked: kept.picked.unwrap_or_default().into_iter().collect(),
             takes: kept.takes,
-            projects: ones.iter().map(|one| self.place(one, &configs)).collect(),
+            projects: (ones.iter())
+                .map(|one| self.place(one, &configs, &view))
+                .collect(),
             setup: kept.setup,
             run: self.tidying.run(),
             pending: (self.around.pending)(),
         }
     }
 
-    fn place(&self, one: &One, configs: &[PathBuf]) -> Place {
+    fn place(&self, one: &One, configs: &[PathBuf], view: &View) -> Place {
         let whole = self.whole(one);
         let (text, _, left) = whole.index();
         let own = self.own(one, configs);
@@ -724,6 +727,14 @@ impl Memory {
                 .iter()
                 .filter(|id| **id != one.id)
                 .cloned()
+                .collect(),
+            with: (view.mates(&one.id).into_iter())
+                .map(|(machine, name)| {
+                    match machine.and_then(|machine| (self.around.called)(machine)) {
+                        Some(host) => tf!("{host} 上的 {name}", host, name),
+                        None => name.to_string(),
+                    }
+                })
                 .collect(),
             name: one.name.clone(),
             dir: one.dir.clone(),
@@ -798,7 +809,7 @@ impl Memory {
         }
         Book {
             main: self.any(),
-            place: self.place(one, &(self.around.claude)()),
+            place: self.place(one, &(self.around.claude)(), &self.around.projects.view()),
             files: crate::dirs::shown(&self.dir(one).join("notes").to_string_lossy()),
             items: (notes.into_iter())
                 .map(|note| {

@@ -94,6 +94,19 @@ pub fn label(url: &str, official: bool) -> String {
     }
 }
 
+/// 文件夹的名称：最后一段；叫 `skills` 的看不出是谁的，带上一段。
+pub fn folder(path: &str) -> String {
+    let parts: Vec<&str> = path
+        .split(['/', '\\'])
+        .filter(|one| !one.is_empty())
+        .collect();
+    match parts.as_slice() {
+        [.., parent, name @ "skills"] if !parent.ends_with(':') => format!("{parent}/{name}"),
+        [.., name] => (*name).to_string(),
+        [] => path.to_string(),
+    }
+}
+
 /// 本机目录：长的只留最后两段。
 fn tail(path: &str) -> String {
     let parts: Vec<&str> = path
@@ -677,6 +690,14 @@ mod tests {
             assert_eq!(label(url, false), name);
             let spelled = spelled(url);
             assert_eq!(spelled, if name.starts_with('…') { url } else { name });
+        }
+        for (path, name) in [
+            ("/home/me/dotfiles/skills", "dotfiles/skills"),
+            ("C:\\work\\kit\\skills\\", "kit/skills"),
+            ("C:/skills", "skills"),
+            ("/home/me/kit", "kit"),
+        ] {
+            assert_eq!(folder(path), name);
         }
         assert_eq!(label(OFFICIAL, true), "Kuai 官方");
         assert_ne!(label(OFFICIAL, false), "Kuai 官方");

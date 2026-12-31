@@ -7384,5 +7384,8 @@
   "改为留在原处": "Laisser plutôt en place",
   "原配置中再次出现": "De retour dans sa configuration d’origine",
   "仅此主机，改动自动生效": "Cet hôte uniquement. Les modifications s’appliquent automatiquement",
-  "接管结果": "Résultat"
+  "接管结果": "Résultat",
+  "与 {name} 共用": "Partagée avec {name}",
+  "与 {n} 个项目共用": "Partagée avec {n} {n|projet|projets}",
+  "{host} 上的 {name}": "{name} sur {host}"
 }

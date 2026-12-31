@@ -762,6 +762,8 @@ fn 和别的项目共用_合起来看_分开以后各归各的() {
     };
     share(json!([["m2", one.dir]]));
     assert!(peers(&here).list[0].on && !peers(&here).list[0].sure);
+    let with = || here.book().place.with;
+    assert_eq!(with(), ["host-m2 上的 app"]);
     // 那台的内容要同步过来才有；没有远端的，共用了才同步
     let sent = |bench: &Bench| bench.memory.read_sync().unwrap().items.len();
     assert_eq!(sent(&here), 2);
@@ -825,7 +827,7 @@ fn 和别的项目共用_合起来看_分开以后各归各的() {
         .map(|item| item.name)
         .collect();
     assert_eq!(names, BTreeSet::from(["same", "goals"].map(String::from)));
-    assert!(!here.theirs().join("extra.md").exists());
+    assert!(with().is_empty() && !here.theirs().join("extra.md").exists());
     assert_eq!(here.memory.raw(&theirs).notes.len(), 3, "那边的还在");
 }
 
@@ -842,6 +844,7 @@ fn 自动共用的分开_各台写的跟着各台() {
     here.takes(&there);
     here.hears(&there);
     assert_eq!(here.book().items.len(), 2);
+    assert!(here.book().place.with.is_empty(), "同一个仓库的不用说");
     here.ask(method::SHARE, json!({ "dir": here.app(), "with": [] }))
         .unwrap();
     let names = |bench: &Bench| -> Vec<String> {

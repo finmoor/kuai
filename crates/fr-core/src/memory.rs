@@ -623,6 +623,9 @@ pub struct Place {
     /// 和它共用着的别的编号
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub also: Vec<String>,
+    /// 用户选了共用的几个叫什么；自动认出是同一个的不算
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub with: Vec<String>,
     pub name: String,
     /// 在这台主机上的哪个目录；没有的空着
     pub dir: String,

@@ -121,6 +121,7 @@ interface Page {
   rows: Row[];
   groups: Group[];
   own: Own[];
+  own_count: number;
   cost: string;
 }
 interface One {
@@ -654,7 +655,7 @@ function ListPage(props: { off: boolean }) {
       )}
       {page?.groups.map((group) => <GroupPart key={group.id} group={group} off={off} />)}
       {page && page.own.length > 0 && (
-        <Section title={t("各程序自有")} count={page.own.length} note={t("照常生效，不受以上开关控制")}>
+        <Section title={t("各程序自有")} count={page.own_count} note={t("照常生效，不受以上开关控制")}>
           <List>
             {page.own.map((own) => (
               <OwnLine key={own.paths[0]} own={own} off={off} />
