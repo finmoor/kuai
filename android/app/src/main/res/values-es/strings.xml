@@ -836,7 +836,7 @@
     <string name="mem_unpin">Desanclar</string>
     <string name="mem_pin">Fijar</string>
     <string name="mem_restore">Desarchivar</string>
-    <string name="mem_start">Iniciar la reorganización</string>
+    <string name="mem_start">Empezar a ordenar</string>
     <string name="mem_result">Resultado del orden</string>
     <string name="mem_undo_all">Deshacer todo</string>
     <string name="mem_undo">Deshacer</string>

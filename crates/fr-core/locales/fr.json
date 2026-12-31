@@ -7136,5 +7136,6 @@
   "需要写入 {path}": "Nécessite d’écrire dans {path}",
   "AI 程序会按其中的说明工作。": "Les programmes d’IA suivent les instructions qu’elle contient.",
   "[[skill]] {id} 的 dir 须为插件目录中的目录": "dir dans [[skill]] {id} doit être un dossier du plugin",
-  "由插件「{name}」提供，请停用此技能或插件": "Fournie par le plugin « {name} ». Désactivez plutôt cette compétence ou le plugin."
+  "由插件「{name}」提供，请停用此技能或插件": "Fournie par le plugin « {name} ». Désactivez plutôt cette compétence ou le plugin.",
+  "开始整理|记忆": "Lancer le rangement"
 }

@@ -806,7 +806,7 @@
     <string name="mem_unpin">Unpin</string>
     <string name="mem_pin">Pin</string>
     <string name="mem_restore">Restore</string>
-    <string name="mem_start">Start cleanup</string>
+    <string name="mem_start">Start tidying</string>
     <string name="mem_result">Tidying results</string>
     <string name="mem_undo_all">Undo all</string>
     <string name="mem_undo">Undo</string>

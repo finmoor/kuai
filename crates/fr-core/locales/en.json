@@ -7136,5 +7136,6 @@
   "需要写入 {path}": "Requires writing to {path}",
   "AI 程序会按其中的说明工作。": "AI programs follow the instructions in it.",
   "[[skill]] {id} 的 dir 须为插件目录中的目录": "dir in [[skill]] {id} must be a directory inside the plugin",
-  "由插件「{name}」提供，请停用此技能或插件": "Provided by plugin “{name}”. Turn off this skill or the plugin instead."
+  "由插件「{name}」提供，请停用此技能或插件": "Provided by plugin “{name}”. Turn off this skill or the plugin instead.",
+  "开始整理|记忆": "Start tidying"
 }

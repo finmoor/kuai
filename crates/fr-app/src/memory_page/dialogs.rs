@@ -263,7 +263,7 @@ pub(super) fn tidy(
     framed(
         form,
         (view.title, 480.),
-        tr("开始整理"),
+        trc("记忆", "开始整理"),
         now,
         TidyForm::send,
         window,

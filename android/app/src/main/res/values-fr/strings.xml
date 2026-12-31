@@ -836,7 +836,7 @@
     <string name="mem_unpin">Désépingler</string>
     <string name="mem_pin">Épingler</string>
     <string name="mem_restore">Désarchiver</string>
-    <string name="mem_start">Lancer la réorganisation</string>
+    <string name="mem_start">Lancer le rangement</string>
     <string name="mem_result">Résultat du rangement</string>
     <string name="mem_undo_all">Tout annuler</string>
     <string name="mem_undo">Annuler</string>

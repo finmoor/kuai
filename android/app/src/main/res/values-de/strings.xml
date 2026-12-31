@@ -836,7 +836,7 @@
     <string name="mem_unpin">Anheftung lösen</string>
     <string name="mem_pin">Anheften</string>
     <string name="mem_restore">Wiederherstellen</string>
-    <string name="mem_start">Bereinigung starten</string>
+    <string name="mem_start">Aufräumen starten</string>
     <string name="mem_result">Ergebnis des Aufräumens</string>
     <string name="mem_undo_all">Alles rückgängig machen</string>
     <string name="mem_undo">Rückgängig machen</string>

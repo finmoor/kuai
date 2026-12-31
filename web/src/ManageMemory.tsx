@@ -898,7 +898,7 @@ function TidyDialog(props: { place: Place; from?: From; onClose: () => void }) {
         <Writer off={busy} />
       </div>
       {bad && <p class="dbad">{bad}</p>}
-      <Foot busy={busy} label={t("开始整理")} onSend={() => void run()} />
+      <Foot busy={busy} label={t("开始整理|记忆")} onSend={() => void run()} />
     </Dialog>
   );
 }
