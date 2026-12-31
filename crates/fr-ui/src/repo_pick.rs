@@ -514,8 +514,13 @@ impl RepoPick {
             None => self.give.chosen.is_empty(),
         };
         let theme = cx.theme();
-        let (muted, act, popover) = (theme.muted_foreground, theme.link, theme.popover);
-        let (back, shadows) = lifted(popover, cell.lift, (0.06, 0.12, 0.25), cx);
+        let (muted, act) = (theme.muted_foreground, theme.link);
+        // 行要盖得住叠在下面的，底色跟着所在的弹层或对话框
+        let ground = match self.popover.upgrade() {
+            Some(_) => theme.popover,
+            None => theme.background,
+        };
+        let (back, shadows) = lifted(ground, cell.lift, (0.06, 0.12, 0.25), cx);
         let scale = steady(cell.scale);
         let name: SharedString = match item {
             Some(item) => item.name.clone().into(),
@@ -558,6 +563,7 @@ impl RepoPick {
                         el.child(
                             div()
                                 .min_w_0()
+                                .ml_auto()
                                 .truncate()
                                 .text_size(ui::text_px(12.5 * scale))
                                 .text_color(muted)
@@ -602,6 +608,7 @@ impl Render for RepoPick {
             .map(|one| Card {
                 key: one.key,
                 name: one.name.into(),
+                count: one.count.to_string().into(),
                 ..Card::default()
             })
             .collect();

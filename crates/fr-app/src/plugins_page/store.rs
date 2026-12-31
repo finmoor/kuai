@@ -553,7 +553,8 @@ impl PluginsPage {
         });
         let cards = cards.collect();
         (self.origins).update(cx, |origins, _| origins.give(cards, &view.source));
-        Some(div().mb(px(10.)).child(self.origins.clone()))
+        // 和下面一排分类左边对齐；这一排自己留了 3 的边
+        Some(div().ml(px(-14.)).mb(px(10.)).child(self.origins.clone()))
     }
 
     /// 一张卡片、一行点了打开介绍，按空格勾选。

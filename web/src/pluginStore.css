@@ -20,6 +20,8 @@
 .pls-lay svg { width: 14px; height: 14px; }
 .pf-col > div > .slide.tabs { margin: 0 0 10px; --dbg: var(--bg); }
 .pls-tags { display: flex; flex-wrap: wrap; gap: 3px; margin: 0 0 10px -11px; }
+/* 来源一排和分类左边对齐；它自己留了 3 的边 */
+.slide.tabs:has(+ .pls-tags) { margin-left: -14px; }
 .plg-ic { flex: none; display: grid; color: var(--ico); }
 .plg-ic svg { width: 17px; height: 17px; }
 :is(.plg-ic, .pls-tile, .pls-gives) svg { fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; }

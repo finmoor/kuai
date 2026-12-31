@@ -608,7 +608,12 @@ impl MemoryPage {
                     .aria_label(page.idle.clone())
                     .child(page.idle.clone())
             });
-            let title = prefs::heading_with(trc("记忆", "项目"), h_flex().children(idle), cx);
+            let count = Some(page.rows.len()).filter(|n| *n > 0);
+            let title = prefs::heading(trc("记忆", "项目"), cx)
+                .mb(px(4.))
+                .children(count.map(|n| n.to_string()))
+                .child(div().flex_1())
+                .children(idle);
             let list = v_flex().child(title).child(prefs::list(rows, cx));
             parts.push(prefs::section(None, list, cx).into_any_element());
             let setup = self.render_setup(off, window, cx);
