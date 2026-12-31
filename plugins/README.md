@@ -17,6 +17,7 @@
 | 带上用户在 Kuai 里加的 MCP 服务 | [带上 MCP 服务](docs/carry.md) | [`codebuddy-agent`](https://github.com/finmoor/kuai-plugins-official/tree/main/plugins/codebuddy-agent)、[`qwen-agent`](https://github.com/finmoor/kuai-plugins-official/tree/main/plugins/qwen-agent) |
 | 自带 MCP 服务，给各家 AI 程序用 | [MCP 服务](docs/mcp.md) | [`team-kit`](https://github.com/finmoor/kuai-plugins-official/tree/main/plugins/team-kit)：团队用的一组 |
 | 自带技能，放进各家 AI 程序的技能目录 | [技能](docs/skill.md) | 同上 |
+| 读写项目记忆 | [项目记忆](docs/memory.md) | [`remember`](https://github.com/finmoor/kuai-plugins-official/tree/main/plugins/remember)：把对话中的一条消息记到项目记忆 |
 | 预览一种文件，对比它的两版 | [文件预览](docs/preview.md) | [`notebook`](https://github.com/finmoor/kuai-plugins-official/tree/main/plugins/notebook)：Jupyter 的 `.ipynb`；[`sqlite`](https://github.com/finmoor/kuai-plugins-official/tree/main/plugins/sqlite)：SQLite 数据库，用 Python 写的 |
 | 把一种文件当目录打开 | [文件系统](docs/files.md) | [`archive`](https://github.com/finmoor/kuai-plugins-official/tree/main/plugins/archive)：zip、tar、tar.gz、tgz |
 | 自动列出一批主机 | [主机来源](docs/hosts.md) | [`tailscale-hosts`](https://github.com/finmoor/kuai-plugins-official/tree/main/plugins/tailscale-hosts)：Tailscale 网络里的主机 |
@@ -175,6 +176,7 @@ where = ["session", "file", "repo"]
 ```
 
 - 整个插件的几项（`name`、`run`、`resident`……）写在最前面：TOML 里写到第一个 `[[…]]` 后面的算那一样的。
+- `[grant]` 是要用户给的权限，没写的用不了：`memory` 见[项目记忆](docs/memory.md)。
 - `[uses]` 只给人看，不拦：启用前写「作者声明会用到：连接 api.github.com；运行 git、docker……未声明的不会被阻止。」四样用到哪样写哪样；什么都不用的只写 `[uses]` 这一行，整节没有的写「作者未声明……」。
   - 不用写的：交给它的文件、会话所在的仓库，`run` 里的解释器，Kuai 自己的命令和 `KUAI_` 开头的变量。
   - `run` 的程序照插件的 `PATH` 找一遍，没有的写「未找到 docker」，不挡着启用。装在别处的把那一处也写上，算同一个程序：`["keepassxc-cli", 'C:\Program Files\KeePassXC\keepassxc-cli.exe']`。

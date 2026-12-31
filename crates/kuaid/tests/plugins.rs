@@ -40,6 +40,8 @@ mod logs;
 mod mail;
 #[path = "plugins/mcp.rs"]
 mod mcp;
+#[path = "plugins/memory.rs"]
+mod memory;
 #[path = "plugins/oneshot.rs"]
 mod oneshot;
 #[path = "plugins/output.rs"]

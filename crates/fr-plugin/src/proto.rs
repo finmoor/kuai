@@ -1292,6 +1292,64 @@ pub struct HostSession {
     pub status: Option<fr_core::agent::Status>,
 }
 
+/// 请求 `host.memory.projects`（插件问 kuaid）的回答：开着记忆的项目。
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct HostProjects {
+    pub projects: Vec<HostProject>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct HostProject {
+    pub name: String,
+    pub dir: String,
+    /// 有几条
+    pub count: usize,
+}
+
+/// 请求 `host.memory.search|read|save|archive`（插件问 kuaid）。
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct HostMemory {
+    /// 项目里的一个目录
+    pub dir: String,
+    /// `search`：空的是全部没归档的
+    pub query: String,
+    pub name: String,
+    /// `save` 的几格
+    pub about: String,
+    pub kind: String,
+    pub text: String,
+    pub quote: String,
+    /// 改、归档一条时写读到的那个
+    pub rev: String,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct HostNotes {
+    /// 不带正文
+    pub notes: Vec<HostNote>,
+}
+
+/// 项目记忆里的一条。
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct HostNote {
+    pub name: String,
+    pub about: String,
+    /// `feedback`、`user`、`project`、`reference`
+    pub kind: String,
+    /// 谁写的：程序的编号、`you`（用户）、`tidy`（整理），插件写的是插件名
+    pub by: String,
+    /// Unix 秒
+    pub at: u64,
+    pub quote: String,
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub text: String,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub archived: bool,
+    pub rev: String,
+}
+
 /// 通知 `host.log`（插件发给 kuaid）：写一行日志。写到标准错误输出也一样。
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct HostLog {

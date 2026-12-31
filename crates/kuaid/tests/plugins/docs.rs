@@ -14,6 +14,7 @@ const PAGES: &[(&str, usize)] = &[
     ("hosts", 1),
     ("job", 1),
     ("link", 1),
+    ("memory", 1),
     ("mention", 1),
     ("notice", 1),
     ("notify", 1),

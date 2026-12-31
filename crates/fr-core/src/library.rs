@@ -197,6 +197,9 @@ pub struct Item {
     /// 作者声明会用到什么；没声明是 None
     #[serde(skip_serializing_if = "Option::is_none")]
     pub uses: Option<crate::uses::Uses>,
+    /// 要给它的权限
+    #[serde(skip_serializing_if = "crate::uses::Grant::is_none")]
+    pub grant: crate::uses::Grant,
     /// 订阅了哪几类事
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub events: Vec<String>,

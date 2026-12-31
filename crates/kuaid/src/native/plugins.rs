@@ -917,6 +917,12 @@ impl Plugins {
             .collect()
     }
 
+    /// 用着的插件 `plugin` 有哪些权限。
+    pub fn grant(&self, plugin: &str) -> fr_core::uses::Grant {
+        let known = self.find(plugin).filter(|known| known.usable);
+        known.map_or_else(Default::default, |known| known.manifest.grant.clone())
+    }
+
     /// 插件 `plugin` 自带的技能 `id` 在哪个目录；随 Kuai 提供的插件没有目录，带不了。
     pub fn skill_dir(&self, plugin: &str, id: &str) -> Option<std::path::PathBuf> {
         let known = self.find(plugin)?;
@@ -1416,6 +1422,7 @@ impl Plugins {
                 offers: one.offers.clone(),
                 resident: one.manifest.resident,
                 uses: one.manifest.uses.clone(),
+                grant: one.manifest.grant.clone(),
                 ..self.settings_shown(one)
             })
             .collect();
@@ -1473,6 +1480,7 @@ impl Plugins {
                 needs: manifest.map_or(String::new(), |one| one.needs.clone()),
                 needs_en: manifest.map_or(String::new(), |one| one.needs_en.clone()),
                 uses: manifest.and_then(|one| one.uses.clone()),
+                grant: manifest.map_or_else(Default::default, |one| one.grant.clone()),
                 missing: missing(manifest.and_then(|one| one.uses.as_ref()), path.as_deref()),
             });
         }

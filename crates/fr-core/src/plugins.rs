@@ -10,7 +10,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::i18n::tr;
 use crate::offers::Offer;
-use crate::uses::Uses;
+use crate::uses::{Grant, Uses};
 
 /// 方法名。改动的几个回的都是改完以后的 [`Plugins`]。
 pub mod method {
@@ -775,6 +775,9 @@ pub struct Plugin {
     /// 作者声明会用到什么；没声明是 None
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub uses: Option<Uses>,
+    /// 要给它的权限
+    #[serde(default, skip_serializing_if = "Grant::is_none")]
+    pub grant: Grant,
     /// 另装的：声明会运行、这台主机上没有的程序
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub missing: Vec<String>,
@@ -1108,6 +1111,7 @@ pub(crate) struct Grants<'a> {
     pub resident: bool,
     /// 作者声明会用到什么、其中主机上没有的程序
     pub uses: Option<&'a Uses>,
+    pub grant: &'a Grant,
     pub missing: &'a [String],
     /// 这一版不支持哪些
     pub unsupported: Option<String>,
@@ -1132,6 +1136,7 @@ impl<'a> From<&'a crate::library::Listed> for Grants<'a> {
             events: &item.events,
             resident: item.resident,
             uses: item.uses.as_ref(),
+            grant: &item.grant,
             missing: &listed.missing,
             unsupported: None,
             shells: item.shells.iter().collect(),
@@ -1179,6 +1184,7 @@ impl Grants<'_> {
             ],
         });
         points.extend(crate::uses::lines(self.uses, self.missing));
+        points.extend(self.grant.said().map(str::to_string));
         points.extend(crate::offers::points(&self.offers));
         points.extend(shells);
         if (self.events.iter()).any(|id| id == crate::notice::SESSION) {
@@ -1218,6 +1224,7 @@ fn confirm_points(plugin: &Plugin, program: &str) -> Vec<String> {
         events: &plugin.events,
         resident: plugin.resident,
         uses: plugin.uses.as_ref(),
+        grant: &plugin.grant,
         missing: &plugin.missing,
         unsupported: plugin.unsupported(),
         shells: plugin.shells(),

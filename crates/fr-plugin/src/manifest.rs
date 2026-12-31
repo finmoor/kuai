@@ -11,7 +11,7 @@ use fr_core::library::{Given, Item};
 use fr_core::link_rule::opens;
 use fr_core::offers::{Client, Offer, What};
 use fr_core::tf;
-use fr_core::uses::Uses;
+use fr_core::uses::{Grant, Uses};
 use serde::{Deserialize, Serialize};
 
 use crate::version::{self, Range, Version};
@@ -148,6 +148,9 @@ pub struct Manifest {
     /// 会用到什么，启用前给人看；没写是「作者未声明」
     #[serde(default)]
     pub uses: Option<Uses>,
+    /// 要用户给的权限：没写的用不了
+    #[serde(default)]
+    pub grant: Grant,
     #[serde(default)]
     pub agent: Option<Agent>,
     /// 程序表里没有的程序，插件另带的定义
@@ -1347,6 +1350,7 @@ impl Manifest {
             needs: self.needs.clone(),
             needs_en: self.needs_en.clone(),
             uses: self.uses.clone(),
+            grant: self.grant.clone(),
             events: self.events.subscribe.clone(),
             resident: self.resident,
             declared: self.run.is_empty() && self.mcp.iter().all(|one| one.run.is_empty()),

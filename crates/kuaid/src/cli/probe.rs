@@ -16,8 +16,8 @@ use fr_core::protocol::AskForm;
 use fr_core::tf;
 use fr_plugin::manifest::Manifest;
 use fr_plugin::proto::{
-    At, By, HostAnswer, HostAsk, HostKeep, HostKept, HostNoticed, HostSessions, Initialize,
-    Initialized, Screen, View, ViewAsk,
+    At, By, HostAnswer, HostAsk, HostKeep, HostKept, HostMemory, HostNote, HostNoticed, HostNotes,
+    HostProjects, HostSessions, Initialize, Initialized, Screen, View, ViewAsk,
 };
 use fr_plugin::rpc::{self, Incoming, Peer, RpcError};
 use fr_plugin::shape;
@@ -408,6 +408,19 @@ fn answered(
             return;
         }
         "host.sessions" => rpc::result(HostSessions::default()),
+        "host.memory.projects" => rpc::result(HostProjects::default()),
+        "host.memory.search" => rpc::result(HostNotes::default()),
+        // 照样写成了，不真的写
+        "host.memory.save" => rpc::params(params).and_then(|ask: HostMemory| {
+            rpc::result(HostNote {
+                name: ask.name,
+                about: ask.about,
+                kind: ask.kind,
+                quote: ask.quote,
+                text: ask.text,
+                ..HostNote::default()
+            })
+        }),
         // 当有人收着：插件报过一次就不再报的，走得到那一步
         "host.notice" => rpc::result(HostNoticed { heard: true }),
         "host.keep.get" | "host.keep.set" | "host.keep.delete" => {

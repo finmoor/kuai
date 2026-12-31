@@ -22,6 +22,39 @@ pub struct Uses {
     pub env: Vec<String>,
 }
 
+/// 要用户给的权限（`[grant]`）：和 [`Uses`] 不同，没写的真的用不了。
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Grant {
+    /// 项目记忆（`host.memory.*`）
+    pub memory: Access,
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Access {
+    #[default]
+    None,
+    Read,
+    /// 读和写
+    Write,
+}
+
+impl Grant {
+    pub fn is_none(&self) -> bool {
+        *self == Grant::default()
+    }
+
+    /// 启用前的确认里说的一句。
+    pub fn said(&self) -> Option<&'static str> {
+        match self.memory {
+            Access::None => None,
+            Access::Read => Some(tr("可读取已开启的项目记忆。")),
+            Access::Write => Some(tr("可读取、添加和归档已开启的项目记忆。")),
+        }
+    }
+}
+
 /// 程序叫什么：去掉目录、Windows 上的扩展名。别的系统的路径也认。
 pub fn program(text: &str) -> &str {
     let name = text.rsplit(['/', '\\']).next().unwrap_or(text);

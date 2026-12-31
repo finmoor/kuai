@@ -211,6 +211,10 @@ SDK 里是处理函数的第二个参数里的 `signal`（`AbortSignal`），直
 
 `program` 空的是里面没跑 AI 程序。`status`：`starting`、`idle`、`running`、`waiting`（在等人回答）、`stopped`、`failed`、`unsent`（程序起来了，第一句话没发出去）；没连着对话的是 `null`。
 
+### `host.memory.*`
+
+读写[项目记忆](memory.md)，清单里要写 `[grant] memory`。
+
 ### 别的
 
 | | |
@@ -257,6 +261,7 @@ serve({
 | `log(…)` | 写日志。`console.log` 也改到了日志里 |
 | `sessions()` | 现在有哪些会话 |
 | `notice({kind, title, text, title_en, text_en})` | 报一件事，回有没有人收 |
+| `memory.projects()`、`memory.search(dir, query)`、`memory.read(dir, name)`、`memory.save(dir, note)`、`memory.archive(dir, name, rev)` | [项目记忆](memory.md) |
 | `askUser(by, {title, text, fields, values, errors, confirm})` | 问用户，回各格的值 |
 | `progress(by, {text, done, total})` | 做到哪了 |
 | `keep.get(id)`、`keep.set(id, value)`、`keep.delete(id)` | 插件自己的密码、令牌 |

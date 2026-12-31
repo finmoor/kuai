@@ -141,6 +141,34 @@ def notice(what):
     return ask("host.notice", what).get("heard") is True
 
 
+class memory:
+    """项目记忆，清单里要写 `[grant] memory = "read"` 或 `"write"`。`dir` 是项目里的一个目录，那个项目没开记忆时抛 `MISSING`。
+
+    `save` 改已有的要带读到的 `rev`，不对时抛 `STALE`。
+    """
+
+    @staticmethod
+    def projects():
+        return ask("host.memory.projects")["projects"]
+
+    @staticmethod
+    def search(dir, query=""):
+        return ask("host.memory.search", {"dir": dir, "query": query})["notes"]
+
+    @staticmethod
+    def read(dir, name):
+        return ask("host.memory.read", {"dir": dir, "name": name})
+
+    @staticmethod
+    def save(dir, note):
+        """`note`：`{name, about, kind, text, quote, rev}`"""
+        return ask("host.memory.save", {**note, "dir": dir})
+
+    @staticmethod
+    def archive(dir, name, rev):
+        ask("host.memory.archive", {"dir": dir, "name": name, "rev": rev})
+
+
 def ask_user(by, what):
     """做到一半问用户：弹一个框，等他填好，回各格的值。
 

@@ -7056,5 +7056,7 @@
   "没有匹配的技能": "No hay habilidades que coincidan",
   "查看内容": "Ver contenido",
   "换成新版": "Sustituir",
-  "内容|技能": "Contenido"
+  "内容|技能": "Contenido",
+  "可读取已开启的项目记忆。": "Puede leer la memoria de los proyectos donde está activada.",
+  "可读取、添加和归档已开启的项目记忆。": "Puede leer, añadir y archivar la memoria de los proyectos donde está activada."
 }

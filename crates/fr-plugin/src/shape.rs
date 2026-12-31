@@ -206,6 +206,11 @@ pub const FROM_PLUGIN: &[Method] = methods! {
     "pong" Value;
     "host.sessions" Nothing => HostSessions;
     "host.notice" HostNotice => HostNoticed;
+    "host.memory.projects" Nothing => HostProjects;
+    "host.memory.search" HostMemory => HostNotes;
+    "host.memory.read" HostMemory => HostNote;
+    "host.memory.save" HostMemory => HostNote;
+    "host.memory.archive" HostMemory => Nothing;
     "host.ask" HostAsk => HostAnswer;
     "host.progress" HostProgress;
     "host.keep.get" HostKeep => HostKept;

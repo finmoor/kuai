@@ -122,6 +122,19 @@ async function notice(what) {
 }
 
 /**
+ * 项目记忆，清单里要写 `[grant] memory = "read"` 或 `"write"`。`dir` 是项目里的一个目录，那个项目没开记忆时抛 `MISSING`。
+ * `save` 改已有的要带读到的 `rev`，不对时抛 `STALE`。
+ */
+const memory = {
+  projects: async () => (await ask("host.memory.projects")).projects,
+  search: async (dir, query = "") => (await ask("host.memory.search", { dir, query })).notes,
+  read: (dir, name) => ask("host.memory.read", { dir, name }),
+  /** `note`：`{name, about, kind, text, quote, rev}` */
+  save: (dir, note) => ask("host.memory.save", { ...note, dir }),
+  archive: (dir, name, rev) => ask("host.memory.archive", { dir, name, rev }),
+};
+
+/**
  * 做到一半问用户：弹一个框，等他填好，回各格的值。`by` 是请求里带着的那个；`what` 是
  * `{title, text, fields, values, errors, confirm}`，`fields` 和清单里的字段一个写法，不写就是问他确不确定；
  * `values` 是先填上的。他取消了、没人在场时抛 `CANCELLED`，不接就是这个请求也取消了。
@@ -768,6 +781,7 @@ module.exports = {
   keep,
   load,
   log,
+  memory,
   notice,
   notify,
   output,

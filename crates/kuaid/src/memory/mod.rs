@@ -8,6 +8,7 @@
 //! - 整理见 [`tidy`]，几台主机间同步见 [`sync`]。
 
 mod claude;
+mod plugin;
 pub mod serve;
 mod sync;
 pub mod talks;
