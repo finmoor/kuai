@@ -81,9 +81,10 @@ fn 一个来源_里面有什么由_kuai_认_不进插件库() {
 
     // 重启以后还在，不用再读
     drop((library, staged));
+    let url = hub.url();
     tree::remove(&hub.0);
     let library = three.library();
-    assert_eq!(skills_of(&library, &hub.url(), ""), ["docx", "pdf"]);
+    assert_eq!(skills_of(&library, &url, ""), ["docx", "pdf"]);
 }
 
 #[test]
