@@ -1029,8 +1029,16 @@ fn 继续归档的对话_列表里先报正在启动_没起来能重新启动() 
     std::fs::create_dir_all(later.parent().unwrap()).unwrap();
     std::fs::copy(&exe, &later).unwrap();
     home.kuai(&["session", "restart", term]);
-    let shown = home.talking(term, "idle");
-    assert_eq!(shown["talk"]["session"], talk, "{shown}");
+    home.talking(term, "idle");
+    // 忙的时候先看到输入框，过一会才知道连着哪个对话
+    home.wait_or(
+        "接上原来的对话",
+        || {
+            let shown = home.json(&["session", "show", term]);
+            (shown["talk"]["session"] == talk).then_some(())
+        },
+        || home.run(&["session", "show", term, "--json"]).1,
+    );
     home.kuai(&["session", "send", term, "第二句"]);
     starts.heard(term, "第二句");
     let said = home.kuai(&["session", "capture", term, "-n", "20"]);
