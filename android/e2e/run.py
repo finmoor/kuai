@@ -575,7 +575,7 @@ def run_tests(port):
         asks += ['-e', 'tests_regex', "'.*(" + '|'.join(re.escape(one) for one in ARGS.only) + ").*'"]
     proc = subprocess.Popen([ADB, '-s', SERIAL, 'shell', 'am', 'instrument', '-w', '-r', *asks, f'{TEST}/androidx.test.runner.AndroidJUnitRunner'],
                             stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, **QUIET)
-    fields, key, bad, count, since = {}, None, [], 0, time.time()
+    fields, key, bad, count, since, total = {}, None, [], 0, time.time(), 0
     raw = open(OUT / 'instrument.log', 'w', encoding='utf-8')
     for line in proc.stdout:
         line = line.decode('utf-8', 'replace').rstrip('\r\n')
@@ -586,6 +586,7 @@ def run_tests(port):
             fields[key] = value
         elif line.startswith('INSTRUMENTATION_STATUS_CODE: '):
             code, name, stack = int(line.split()[-1]), fields.get('test', ''), fields.get('stack', '')
+            total = int(fields.get('numtests') or total)
             fields, key = {}, None
             if code == 1:
                 since = time.time()
@@ -607,6 +608,10 @@ def run_tests(port):
     proc.wait()
     if not count and not bad:
         bad.append('一条也没跑')
+    # 设备断了、测试进程被结束了：没跑完的不能当过了
+    if count < total:
+        bad.append(f'中途断了：{total} 条只跑完 {count} 条')
+        print(bad[-1], flush=True)
     print(f'共 {count} 条，挂 {len(bad)} 条')
     return bad
 

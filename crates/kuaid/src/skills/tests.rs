@@ -630,3 +630,58 @@ fn 插件自带的_跟着插件来去_开关还记着() {
     bench.lib.settle();
     assert!(bench.read("claude/pdf/SKILL.md").unwrap().contains("mine"));
 }
+
+#[test]
+fn 另用一个主目录时_不动用户在用的技能目录() {
+    let at = |own: &str, dir: &str| apart(dir.into(), Path::new(own), Path::new("/home/me"));
+    let theirs = "/home/me/.claude/skills";
+    assert_eq!(at("/home/me", theirs), Path::new(theirs));
+    assert_eq!(at("/tmp/t", theirs), Path::new("/tmp/t/.claude/skills"));
+    assert_eq!(at("/tmp/t", "/tmp/t/x"), Path::new("/tmp/t/x"));
+    assert_eq!(at("/tmp/t", "/opt/c"), Path::new("/tmp/t/outside/opt/c"));
+    // 就在用户的主目录里另开的
+    let own = "/home/me/.kuai-dev/a";
+    let mine = Path::new("/home/me/.kuai-dev/a/.claude/skills");
+    assert_eq!(at(own, theirs), mine);
+}
+
+#[test]
+fn 两套配置用链接共用一份_算放了_只列一条() {
+    let link = |target: &Path, at: &Path| {
+        #[cfg(windows)]
+        crate::junction::create(target, at).unwrap();
+        #[cfg(unix)]
+        std::os::unix::fs::symlink(target, at).unwrap();
+    };
+    let mut bench = Bench::new();
+    let at = bench.dir.clone();
+    let around = Around {
+        programs: Box::new(move || {
+            let mut all = known(&at);
+            all[0].places.push(vec![at.join("claude-f")]);
+            all
+        }),
+        builtin: Box::new(|| "---\nname: kuai\ndescription: builtin\n---\n".into()),
+        offers: Box::new(Vec::new),
+        took: Box::new(|_| {}),
+        changed: Box::new(|| {}),
+    };
+    bench.lib = Lib::new(bench.dir.join(".kuai-2"), around);
+    bench.write("claude/mine/SKILL.md", &skill("mine", ""));
+    std::fs::create_dir_all(bench.at("claude-f")).unwrap();
+    link(
+        &bench.at("claude").join("mine"),
+        &bench.at("claude-f").join("mine"),
+    );
+    assert!(bench.read("claude-f/mine/SKILL.md").is_some());
+    let own = bench.lib.shelf().own;
+    let listed: Vec<(&str, bool)> = (own.iter())
+        .map(|one| (one.name.as_str(), one.link.is_empty()))
+        .collect();
+    assert_eq!(listed, [("mine", true)]);
+    bench.ask(m::ADOPT, json!({ "path": own[0].path })).unwrap();
+    let row = bench.row("mine");
+    assert!(row.blocked.is_empty(), "{:?}", row.blocked);
+    assert_eq!(row.seen["claude"], Seen::On);
+    assert!(bench.lib.shelf().own.is_empty());
+}

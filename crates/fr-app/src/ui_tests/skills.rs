@@ -26,7 +26,7 @@ fn write(file: PathBuf, text: &str) {
 
 /// Claude Code 的技能目录里的。
 fn placed(ui: &Ui, path: &str) -> PathBuf {
-    ui.dir.join("home/.claude/skills").join(path)
+    ui.dir.join("kuaid-home/.claude/skills").join(path)
 }
 
 fn row(ui: &Ui, name: &str) -> Option<Row> {

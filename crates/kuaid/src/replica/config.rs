@@ -210,6 +210,7 @@ impl File {
 
     /// 主机名单里没有了的、从同步里去掉了的，记着的公钥都去掉。用户说了不直接采用的留着：它再来也还是不。
     fn tidy(&mut self, store: &Store) {
+        self.ledger.regroup();
         self.direct.retain(|id, _| store.server(id).is_some());
         let members = &store.replica.members;
         let gone = |machine: &String| members.get(machine).is_some_and(Member::is_gone);

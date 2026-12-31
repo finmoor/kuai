@@ -40,6 +40,9 @@
 - Android: Add, import, edit and check MCP servers from the host page, sign in to them in the phone's browser, and search the official registry.
 - Sessions in a run environment can no longer be opened in a directory that contains Kuai's own data, such as your home directory, because programs inside could reach it. Choose a subdirectory instead.
 - Fixed a Claude Code chat still asking about folder trust, and never sending your first message, after you had declined, restarted and accepted.
+- Fixed renaming an MCP server on one host turning it back on for an AI program that another host had just turned off, when the two hosts were disconnected at the time.
+- Searching the official MCP registry lists a publisher's own server first, and finds names typed with spaces.
+- `kuai mcp check` exits with 1 when a server is not available. `kuai mcp add` reports options written after a URL instead of adding them as a command.
 
 ## 3.5.0
 

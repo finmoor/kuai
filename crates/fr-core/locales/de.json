@@ -7137,5 +7137,7 @@
   "AI 程序会按其中的说明工作。": "KI-Programme folgen den darin enthaltenen Anweisungen.",
   "[[skill]] {id} 的 dir 须为插件目录中的目录": "dir in [[skill]] {id} muss ein Verzeichnis im Plugin sein",
   "由插件「{name}」提供，请停用此技能或插件": "Vom Plugin „{name}“ bereitgestellt. Deaktivieren Sie stattdessen diesen Skill oder das Plugin.",
-  "开始整理|记忆": "Aufräumen starten"
+  "开始整理|记忆": "Aufräumen starten",
+  "网址后面不能再写内容，选项写在网址前面": "Nach der URL darf nichts mehr stehen. Optionen gehören davor",
+  "{bad} 个服务无法使用": "{bad} {bad|Server ist|Server sind} nicht verfügbar"
 }

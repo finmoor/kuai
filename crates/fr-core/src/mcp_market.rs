@@ -3,7 +3,7 @@
 //! 照条目写的结构拼命令，不套模板。要用户填的做成变量，参数里写 `${名称}`，启动时换（`Hub::resolve`）。版本写死：
 //! 发布者以后改了包，不会自己进来。
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -12,12 +12,33 @@ use crate::i18n::tr;
 use crate::mcp::{self, Entry, Kind, Server, Var};
 
 const BASE: &str = "https://registry.modelcontextprotocol.io/v0.1/servers";
-/// 一次最多列多少
+/// 问一次最多要多少
 pub const MOST: usize = 30;
 
-pub fn search(query: &str) -> String {
-    let query = crate::oauth::encode(query.trim());
-    format!("{BASE}?limit={MOST}&version=latest&search={query}")
+/// 搜 `query` 要问的几个网址，先列的在前。目录只在全名里找字、按字母排：搜 `github` 时，一大片 `io.github.…` 把官方的
+/// 挤到后面。所以先找发布者是它的（`….github/`），再找名称以它开头的，最后才是带着它的。名称里没有空格：几个词的
+/// 用 `-` 连着、直接连着各找一次。
+pub fn searches(query: &str) -> Vec<String> {
+    let words: Vec<&str> = query.split_whitespace().collect();
+    let asks = match words[..] {
+        [] => Vec::new(),
+        [one] if one.contains('/') => vec![one.to_string()],
+        [one] => vec![format!(".{one}/"), format!("/{one}"), one.to_string()],
+        _ => vec![words.join("-"), words.concat()],
+    };
+    let url = |ask: String| {
+        let ask = crate::oauth::encode(&ask);
+        format!("{BASE}?limit={MOST}&version=latest&search={ask}")
+    };
+    asks.into_iter().map(url).collect()
+}
+
+/// 几次问到的合在一起，重复的只留头一个。
+pub fn join(found: Vec<Vec<Listed>>) -> Vec<Listed> {
+    let mut seen = BTreeSet::new();
+    (found.into_iter().flatten())
+        .filter(|one| seen.insert(one.id.clone()))
+        .collect()
 }
 
 /// 目录里的一个。
@@ -526,9 +547,25 @@ mod tests {
         let all = read(body.to_string().as_bytes()).unwrap();
         assert_eq!((all.len(), &*all[0].name), (1, "[2J新"));
         assert!(read(b"<html>").is_none());
-        assert_eq!(
-            search(" a b&"),
-            format!("{BASE}?limit=30&version=latest&search=a%20b%26")
-        );
+    }
+
+    #[test]
+    fn 先找发布者是它的_几个词的连起来找() {
+        let asks = |query: &str| -> Vec<String> {
+            let start = format!("{BASE}?limit=30&version=latest&search=");
+            (searches(query).iter())
+                .map(|url| url.strip_prefix(&start).unwrap().to_string())
+                .collect()
+        };
+        assert_eq!(asks(" github "), [".github%2F", "%2Fgithub", "github"]);
+        assert_eq!(asks("file system"), ["file-system", "filesystem"]);
+        assert_eq!(asks("io.x/a&b"), ["io.x%2Fa%26b"]);
+        assert!(asks(" ").is_empty());
+        let one = |id: &str| Listed {
+            id: id.into(),
+            ..Listed::default()
+        };
+        let all = join(vec![vec![one("b")], vec![], vec![one("a"), one("b")]]);
+        assert_eq!(all, [one("b"), one("a")]);
     }
 }

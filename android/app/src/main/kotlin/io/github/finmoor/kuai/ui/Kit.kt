@@ -420,7 +420,8 @@ internal fun Modifier.atMost(share: Float) = layout { inner, constraints ->
 
 /**
  * 一行：图标（`icon`，或者 `lead` 自己画）、标题、下面一句（`subLines` 行），右边一格。图标在页面上带一点主色（`tint` 换成
- * 别的），弹层里是灰的。`on`：选中的，垫一块淡底；`off`：淡一档；`onLong`：长按；`beside`：标题后面跟着的小标记。
+ * 别的），弹层里是灰的。`on`：选中的，垫一块淡底；`off`：淡一档；`onLong`：长按；`beside`：标题后面跟着的小标记；`whole`：标题先占够，
+ * 标记（用 `weight`）用剩下的。
  */
 @Composable
 internal fun RowItem(
@@ -439,6 +440,7 @@ internal fun RowItem(
     danger: Boolean = false,
     enabled: Boolean = true,
     beside: (@Composable RowScope.() -> Unit)? = null,
+    whole: Boolean = false,
     subLead: (@Composable () -> Unit)? = null,
     onLong: (() -> Unit)? = null,
     onClick: (() -> Unit)? = null,
@@ -464,7 +466,8 @@ internal fun RowItem(
         }
         Column(Modifier.weight(1f)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
-                Text(title, color = color, fontSize = size, maxLines = lines, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f, fill = false))
+                val room = if (whole) Modifier else Modifier.weight(1f, fill = false)
+                Text(title, color = color, fontSize = size, maxLines = lines, overflow = TextOverflow.Ellipsis, modifier = room)
                 beside?.invoke(this)
             }
             if (sub.isNotEmpty()) {
