@@ -63,7 +63,7 @@ private fun CodeSheet(core: Core, host: String, now: String, onDone: (Boolean) -
     val said = remember(text) { core.codeCheck(host, text) }
     Sheet({ onDone(false) }, stringResource(R.string.host_code), scroll = true) {
         Column(Modifier.padding(horizontal = EDGE)) {
-            Prompted(text, secret = false) {
+            Prompted(text, secret = false, latin = true) {
                 text = it
                 error = null
             }

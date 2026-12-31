@@ -102,6 +102,7 @@ import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.text.style.TextAlign
@@ -893,7 +894,8 @@ internal fun Tag(
     }
 }
 
-/** 搜索框。`glass`：浮在底部的一条；在弹层、页面里的是一块圆角的底。 */
+/** 搜索框。`glass`：浮在底部的一条；在弹层、页面里的是一块圆角的底。`type`：也用来填网址、命令、路径的，弹哪种键盘；
+ * 这时输入法不改写打的字。 */
 @Composable
 internal fun SearchField(
     value: String,
@@ -901,6 +903,7 @@ internal fun SearchField(
     icon: Int = R.drawable.ic_search,
     modifier: Modifier = Modifier.padding(start = 20.dp, end = 20.dp, top = 2.dp, bottom = 8.dp),
     glass: Boolean = false,
+    type: KeyboardType? = null,
     focus: FocusRequester? = null,
     onDone: (() -> Unit)? = null,
     onChange: (String) -> Unit,
@@ -916,7 +919,11 @@ internal fun SearchField(
         textStyle = TextStyle(color = p.fg, fontSize = 17.sp, lineHeight = 24.sp),
         cursorBrush = SolidColor(p.fg),
         interactionSource = source,
-        keyboardOptions = if (onDone == null) KeyboardOptions.Default else KeyboardOptions(imeAction = ImeAction.Search),
+        keyboardOptions = KeyboardOptions(
+            keyboardType = type ?: KeyboardType.Unspecified,
+            autoCorrectEnabled = if (type != null) false else null,
+            imeAction = if (onDone == null) ImeAction.Unspecified else ImeAction.Search,
+        ),
         keyboardActions = KeyboardActions(onSearch = { onDone?.invoke() }),
         modifier = modifier.fillMaxWidth().then(if (focus != null) Modifier.focusRequester(focus) else Modifier),
         decorationBox = { inner ->

@@ -480,7 +480,7 @@ fun PromptSheet(prompt: PromptView, home: String, onAnswer: (String?) -> Unit) {
 }
 
 @Composable
-internal fun Prompted(text: String, secret: Boolean, onChange: (String) -> Unit) {
+internal fun Prompted(text: String, secret: Boolean, latin: Boolean = false, onChange: (String) -> Unit) {
     val p = kuai
     val focus = remember { FocusRequester() }
     LaunchedEffect(Unit) { focus.requestFocus() }
@@ -497,7 +497,7 @@ internal fun Prompted(text: String, secret: Boolean, onChange: (String) -> Unit)
         textStyle = TextStyle(color = p.fg, fontSize = 16.sp),
         cursorBrush = SolidColor(p.fg),
         visualTransformation = if (secret) PasswordVisualTransformation() else VisualTransformation.None,
-        keyboardOptions = KeyboardOptions(keyboardType = if (secret) KeyboardType.Password else KeyboardType.Text, autoCorrectEnabled = false),
+        keyboardOptions = KeyboardOptions(keyboardType = if (secret) KeyboardType.Password else if (latin) KeyboardType.Uri else KeyboardType.Text, autoCorrectEnabled = false),
         modifier = Modifier.padding(top = 12.dp).fillMaxWidth().focusRequester(focus),
         decorationBox = { inner ->
             Box(Modifier.fillMaxWidth().field(true).heightIn(min = 50.dp).padding(horizontal = 16.dp), contentAlignment = Alignment.CenterStart) { inner() }

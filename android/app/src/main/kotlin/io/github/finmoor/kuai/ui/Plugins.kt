@@ -37,6 +37,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -643,7 +644,7 @@ private fun RemoveSheet(ask: RemoveAsk, closes: String, also: String, onDismiss:
 private fun InstallSheet(onDismiss: () -> Unit, onInstall: (String) -> Unit) {
     var source by remember { mutableStateOf("") }
     Sheet(onDismiss, stringResource(R.string.plugin_install_title), scroll = true) {
-        SearchField(source, stringResource(R.string.plugin_source_hint), icon = R.drawable.ic_folder_git_2) { source = it }
+        SearchField(source, stringResource(R.string.plugin_source_hint), icon = R.drawable.ic_folder_git_2, type = KeyboardType.Uri) { source = it }
         Lead(stringResource(R.string.plugin_install_note))
         Btns {
             Btn(stringResource(R.string.cancel), Modifier.weight(1f), onClick = onDismiss)

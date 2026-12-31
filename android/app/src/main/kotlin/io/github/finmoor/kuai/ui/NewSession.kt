@@ -55,6 +55,7 @@ import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.dp
@@ -638,7 +639,7 @@ private fun DirSheet(current: String, onDismiss: () -> Unit, onPick: (String) ->
     val p = kuai
     var value by remember { mutableStateOf(current) }
     PickSheet(stringResource(R.string.other_dir_title), onDismiss) {
-        SearchField(value, stringResource(R.string.other_dir_hint), icon = R.drawable.ic_folder) { value = it }
+        SearchField(value, stringResource(R.string.other_dir_hint), icon = R.drawable.ic_folder, type = KeyboardType.Uri) { value = it }
         Btns {
             Btn(stringResource(R.string.cancel), Modifier.weight(1f), onClick = onDismiss)
             Btn(stringResource(R.string.ok), Modifier.weight(1f), Kind.MAIN, enabled = value.isNotBlank()) { onPick(value.trim()) }
