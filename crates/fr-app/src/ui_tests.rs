@@ -55,6 +55,7 @@ mod secrets;
 mod seen;
 mod shots;
 mod side;
+mod skills;
 mod starts;
 mod subs;
 mod sync;

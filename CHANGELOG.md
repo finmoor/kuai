@@ -19,6 +19,15 @@
 - An AI in a session can suggest an MCP server, which stays off until you allow it.
 - The MCP servers section in a session's details now tells the ones provided by Kuai from the ones in your own settings files, and says why one was left out.
 - New commands: `kuai mcp list`, `add`, `remove`, `on`, `off`, `check`, `login`, `logout` and `search`.
+- New Skills page under Manage This Host. Install a skill once, and Kuai puts it in the skills directory of each AI program, so sessions you start from the command line can use it too. Turn it on or off for each program.
+- Add skills from a GitHub repository, any Git URL or a directory on the host, or search skills.sh. Read the files before installing; lines that download and run code, read credentials or delete files are pointed out first.
+- Check installed skills for updates. Files you changed yourself are kept unless you choose to replace them, and you can view what you changed.
+- Skills already in your AI programs' directories are listed too, and Kuai can take over managing them. The page also shows about how many tokens skills use at the start of a session.
+- An AI in a session can suggest a skill, which stays off until you have looked at it and allowed it.
+- Skills installed from Git sync between your hosts.
+- The kuai skill moved from the Presets page to the Skills page.
+- New commands: `kuai skill add`, `remove`, `on`, `off` and `update`.
+- Android: Install, update, turn on or off and delete skills from the host page, and read their files.
 - Android: Add, import, edit and check MCP servers from the host page, sign in to them in the phone's browser, and search the official registry.
 - Sessions in a run environment can no longer be opened in a directory that contains Kuai's own data, such as your home directory, because programs inside could reach it. Choose a subdirectory instead.
 
