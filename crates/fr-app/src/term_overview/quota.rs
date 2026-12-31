@@ -10,6 +10,7 @@ use std::time::{Instant, SystemTime, UNIX_EPOCH};
 
 use fr_core::program::Program;
 use fr_core::quota as q;
+use fr_ui::logo::Logo;
 use fr_ui::marks;
 use fr_ui::quota_state::Book;
 
@@ -112,8 +113,8 @@ fn unix_now() -> u64 {
 
 use q::window_label;
 
-/// 一个订阅的图标、颜色：用它的那个预设的，找不到用程序自己的。圈也是这个颜色。
-fn mark(host: &str, key: &Key, cx: &App) -> (String, Hsla) {
+/// 一个订阅的标志、圈的颜色：用它的那个预设的，找不到用程序自己的。
+fn mark(host: &str, key: &Key, cx: &App) -> (Logo, Hsla) {
     let preset = presets::all(host, cx)
         .into_iter()
         .find(|preset| preset.name == key.1 && !preset.icon.is_empty());
@@ -122,7 +123,7 @@ fn mark(host: &str, key: &Key, cx: &App) -> (String, Hsla) {
         None => (key.0.spec().logo.unwrap_or("bot").to_string(), None),
     };
     let color = presets::color(&icon, hue, cx);
-    (icon, color)
+    (logo(icon, hue, 0.), color)
 }
 
 /// 一个订阅画成什么样。
@@ -143,8 +144,7 @@ impl Look<'_> {
             Some(account) => marks::quota_arcs(account, color, cx),
             None => [empty, empty],
         };
-        let icon = presets::icon(&icon).size(px(glyph)).text_color(color);
-        marks::rings(size, 3.6, &arcs, cx).child(icon)
+        marks::rings(size, 3.6, &arcs, cx).child(icon.size(glyph))
     }
 
     /// 一句话：名字、各档用了多少、没读到的原因。

@@ -1,23 +1,15 @@
-//! 选程序、模型的弹层和新建页共用的几样：一节的标题、行、行尾的勾、模型的搜索框、选项前的记号。
+//! 弹层共用的几样：一节的标题、行、行尾的勾、搜索框、选项前的记号。
 
 use gpui_kit::assets::IconName;
 use gpui_kit::component::input::InputState;
-use gpui_kit::component::{ActiveTheme as _, Icon, Sizable as _, h_flex, v_flex};
+use gpui_kit::component::{ActiveTheme as _, Icon, Sizable as _, h_flex};
 use gpui_kit::prelude::*;
 use gpui_kit::*;
 
 use crate::fonts;
-use crate::ui::{self, Faces as _};
+use crate::ui;
 
-/// 模型列表最高多高：有搜索框时让出它的高度，弹层总高不变（窗口矮时弹层本就会盖住按钮）。
-pub fn list_high(search: bool) -> Pixels {
-    match search {
-        true => px(330.),
-        false => px(360.),
-    }
-}
-
-/// 模型列表上面的搜索框（连上边距约 30 高，见 [`list_high`]）。
+/// 模型列表上面的搜索框。
 pub fn search_box(state: &Entity<InputState>, cx: &App) -> Div {
     let muted = cx.theme().muted_foreground;
     div().px(px(6.)).pt(px(6.)).child(
@@ -40,37 +32,29 @@ pub fn section_head(text: &'static str, cx: &App) -> Div {
         .child(div().flex_1().child(text))
 }
 
-/// 模型的一行里写的：名字，下面小字是说明；列得多的（`many`）说明写在右边。
-pub fn model_line(label: String, detail: &str, many: bool, cx: &App) -> Div {
-    let muted = cx.theme().muted_foreground;
+/// 模型的一行里写的：名字，右边小字是说明。
+pub fn model_line(label: String, detail: &str, cx: &App) -> Div {
     let small = (!detail.is_empty()).then(|| {
         div()
             .min_w_0()
             .truncate()
             .text_size(fonts::chat_px(12.))
-            .text_color(muted)
+            .text_color(cx.theme().muted_foreground)
             .child(detail.to_string())
     });
-    match many {
-        true => h_flex()
-            .flex_1()
-            .min_w_0()
-            .gap(px(10.))
-            .child(
-                div()
-                    .flex_none()
-                    .max_w(relative(0.7))
-                    .truncate()
-                    .child(label),
-            )
-            .child(div().flex_1())
-            .children(small),
-        false => v_flex()
-            .flex_1()
-            .min_w_0()
-            .child(div().truncate().child(label))
-            .children(small),
-    }
+    h_flex()
+        .flex_1()
+        .min_w_0()
+        .gap(px(10.))
+        .child(
+            div()
+                .flex_none()
+                .max_w(relative(0.7))
+                .truncate()
+                .child(label),
+        )
+        .child(div().flex_1())
+        .children(small)
 }
 
 /// 选项前面的记号：选一个的是圆圈，选几个的是方框打勾。
@@ -127,16 +111,6 @@ pub fn check(cx: &App) -> Icon {
         .text_color(ui::pick_tint(cx).mark)
 }
 
-/// 行里名字后面的小字（第六版 `.sub`）。
-pub fn sub(text: impl Into<SharedString>, cx: &App) -> Div {
-    div()
-        .min_w_0()
-        .truncate()
-        .text_size(fonts::chat_px(12.))
-        .text_color(ui::tones(cx).dim)
-        .child(text.into())
-}
-
 /// 空着的一栏写一句（无模型可选、无思考深度）。
 pub fn empty(text: impl Into<SharedString>, cx: &App) -> Div {
     div()
@@ -145,45 +119,4 @@ pub fn empty(text: impl Into<SharedString>, cx: &App) -> Div {
         .text_size(fonts::chat_px(13.))
         .text_color(ui::tones(cx).dim)
         .child(text.into())
-}
-
-/// 一排程序里的一格：图标在上、名字在下。
-pub fn program(
-    id: impl Into<ElementId>,
-    icon: Icon,
-    name: String,
-    (on, enabled): (bool, bool),
-    cx: &App,
-) -> Stateful<Div> {
-    let theme = cx.theme();
-    let (muted, act, hover) = (theme.muted_foreground, theme.link, theme.list_hover);
-    v_flex()
-        .id(id)
-        .aria_label(name.clone())
-        .w_full()
-        .items_center()
-        .gap(px(6.))
-        .px(px(4.))
-        .pt(px(10.))
-        .pb(px(8.))
-        .rounded(px(10.))
-        .text_size(fonts::chat_px(12.))
-        .text_color(if on { act } else { muted })
-        .when(on, |el| el.picked_face(cx))
-        .when(enabled && !on, |el| {
-            el.cursor_pointer().hover(|s| s.bg(hover))
-        })
-        .when(!enabled, |el| el.opacity(0.45))
-        .child(icon.size(px(19.)))
-        .child(div().max_w_full().truncate().child(name))
-}
-
-/// 一排四个 [`program`]，多的折下去。
-pub fn programs(cells: Vec<AnyElement>) -> Div {
-    let each = relative(1. / cells.len().clamp(2, 4) as f32);
-    div().flex().flex_wrap().p(px(1.)).children(
-        cells
-            .into_iter()
-            .map(|one| div().w(each).p(px(2.)).child(one)),
-    )
 }

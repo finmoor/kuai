@@ -45,6 +45,7 @@ use gpui_kit::*;
 
 use crate::app_state::AppState;
 use crate::leave::Leave;
+use crate::logo;
 use crate::prefs::{SettingField, SettingGroup, SettingItem};
 use crate::ui;
 
@@ -287,8 +288,8 @@ fn logo(name: &str) -> Option<&'static [u8]> {
         .or_else(|| fr_core::program::logo_svg(name).map(str::as_bytes))
 }
 
-/// 预设的图标（没设颜色、大小）。认不出的名字画成三角。
-pub fn icon(name: &str) -> Icon {
+/// 预设的图标（没设颜色、大小）。认不出的名字画成三角。画出来一律经 [`logo::logo`]，颜色才对。
+pub(crate) fn icon(name: &str) -> Icon {
     match logo(name) {
         // 画过的照路径存着：路径里带上内容的摘要，插件换了标志跟着换
         Some(svg) => {
@@ -460,19 +461,13 @@ fn menu_row(
     on_start: &OnStart,
     cx: &App,
 ) -> PopupMenuItem {
-    let theme = cx.theme();
-    let (name, icon): (SharedString, Icon) = match &start {
-        Some(start) => (
-            start.name.clone().into(),
-            icon(&start.icon).text_color(color(&start.icon, start.hue, cx)),
-        ),
-        None => (
-            tr("终端").into(),
-            Icon::new(IconName::SquareTerminal).text_color(theme.muted_foreground),
-        ),
+    let name: SharedString = match &start {
+        Some(start) => start.name.clone().into(),
+        None => tr("终端").into(),
     };
+    let mark = (start.as_ref()).map(|start| logo::logo(start.icon.clone(), start.hue, 13.));
     let (id, on) = (id.into(), on_start.clone());
-    PopupMenuItem::element(move |_, cx| {
+    let body = move |_: &mut Window, cx: &mut App| {
         let muted = cx.theme().muted_foreground;
         h_flex()
             .w_full()
@@ -496,8 +491,14 @@ fn menu_row(
                         .child(shortcut),
                 )
             })
-    })
-    .icon(icon)
+    };
+    match mark {
+        Some(mark) => logo::in_menu(mark, body),
+        None => {
+            let icon = Icon::new(IconName::SquareTerminal);
+            PopupMenuItem::element(body).icon(icon.text_color(cx.theme().muted_foreground))
+        }
+    }
     .on_click(move |_, window, cx| on(start.clone(), window, cx))
 }
 
@@ -540,41 +541,33 @@ pub fn first_buttons(
     let default_id = default.as_ref().map(|preset| preset.id.clone());
     // 「或者直接运行」：默认运行的那个已经在按钮上了，不再列；默认的是预设时列上只开 shell。
     // 只写名字，不提示命令（命令在设置里看）
-    let mut others: Vec<(Option<Start>, Icon, SharedString, Option<SharedString>)> = Vec::new();
+    let mut others: Vec<Option<Start>> = Vec::new();
     if default.is_some() {
-        others.push((
-            None,
-            ui::icon(IconName::SquareTerminal).text_color(muted),
-            tr("仅 shell").into(),
-            None,
-        ));
+        others.push(None);
     }
     for preset in all(machine, cx)
         .iter()
         .filter(|preset| preset.shown && Some(&preset.id) != default_id.as_ref())
     {
-        others.push((
-            Some(Start::of(preset)),
-            icon(&preset.icon)
-                .size_3p5()
-                .text_color(color(&preset.icon, preset.hue, cx)),
-            preset.name.clone().into(),
-            None,
-        ));
+        others.push(Some(Start::of(preset)));
     }
     let links: Vec<Button> = others
         .into_iter()
         .enumerate()
-        .map(|(ix, (start, glyph, name, tip))| {
+        .map(|(ix, start)| {
             let on = on_start.clone();
             // 带边框：原来是没有底色、没有边框的按钮，和旁边的字连在一起，看不出能点
-            Button::new(("first-run", ix))
-                .secondary()
-                .xsmall()
-                .icon(glyph)
-                .label(name)
-                .when_some(tip, |button, tip| button.tooltip(tip))
-                .on_click(move |_, window, cx| on(start.clone(), window, cx))
+            let button = Button::new(("first-run", ix)).secondary().xsmall();
+            let button = match &start {
+                Some(start) => {
+                    let mark = logo::logo(start.icon.clone(), start.hue, 14.);
+                    logo::on_button(button, mark, start.name.clone())
+                }
+                None => button
+                    .icon(ui::icon(IconName::SquareTerminal).text_color(muted))
+                    .label(tr("仅 shell")),
+            };
+            button.on_click(move |_, window, cx| on(start.clone(), window, cx))
         })
         .collect();
     let (on_main, start) = (on_start.clone(), default.as_ref().map(Start::of));
@@ -952,11 +945,7 @@ fn copy_dialog(app: Entity<AppState>, machine: SharedString, window: &mut Window
                         .w(px(170.))
                         .flex_none()
                         .gap_2()
-                        .child(icon(&preset.icon).flex_none().size_4().text_color(color(
-                            &preset.icon,
-                            preset.hue,
-                            cx,
-                        )))
+                        .child(logo::logo(preset.icon.clone(), preset.hue, 16.))
                         .child(ui::clipped(("copy-name", ix), preset.name.clone()).text_sm()),
                 )
                 .child(
@@ -1226,12 +1215,7 @@ fn table(
                 style.border_t_2().border_color(ui::pick_tint(cx).mark)
             })
             .on_drop(move |drag: &DragPreset, _, cx| move_preset(&drop_on, drag.index, index, cx))
-            .child(
-                icon(&preset.icon)
-                    .flex_none()
-                    .size(px(17.))
-                    .text_color(color(&preset.icon, preset.hue, cx)),
-            )
+            .child(logo::logo(preset.icon.clone(), preset.hue, 17.).plain(!preset.shown))
             .child(
                 v_flex()
                     .flex_1()

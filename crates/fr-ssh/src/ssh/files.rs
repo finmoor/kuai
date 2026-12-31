@@ -2717,7 +2717,7 @@ fn source_list(
         this.pane(Side::Left).site.clone(),
         this.pane(Side::Right).site.clone(),
     );
-    let search = sources.len() > ui::SEARCH_FROM;
+    let search = sources.len() > fr_front::pick::SEARCH_FROM;
     let query = match search {
         true => this.query.read(cx).value().trim().to_lowercase(),
         false => String::new(),

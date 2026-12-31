@@ -7,7 +7,9 @@ use std::sync::Arc;
 use fr_core::program::logo_art;
 use fr_front::marks::Mark;
 use fr_front::pick::AiSeat;
-use gpui_kit::component::ActiveTheme as _;
+use gpui_kit::component::button::Button;
+use gpui_kit::component::menu::PopupMenuItem;
+use gpui_kit::component::{ActiveTheme as _, Icon, h_flex};
 use gpui_kit::prelude::*;
 use gpui_kit::*;
 
@@ -50,6 +52,36 @@ impl Logo {
         self.size = size;
         self
     }
+}
+
+/// 前面画标志的按钮：按钮自己的图标只有单色的。
+pub fn on_button(button: Button, logo: Logo, label: impl Into<SharedString>) -> Button {
+    let label = label.into();
+    (button.accessibility_label(label.clone())).child(h_flex().gap(px(6.)).child(logo).child(label))
+}
+
+/// 前面画标志的菜单项，`body` 是后面的。菜单的图标那一格只画单色的：留着空的，标志画在它上面。
+pub fn in_menu<E: IntoElement>(
+    logo: Logo,
+    body: impl Fn(&mut Window, &mut App) -> E + 'static,
+) -> PopupMenuItem {
+    PopupMenuItem::element(move |window, cx| {
+        let mark = h_flex()
+            .absolute()
+            .top_0()
+            .bottom_0()
+            // 图标 0.75，和后面的隔着 0.25
+            .left(rems(-1.))
+            .w(rems(0.75))
+            .justify_center()
+            .child(logo.clone());
+        h_flex()
+            .relative()
+            .w_full()
+            .child(mark)
+            .child(body(window, cx))
+    })
+    .icon(Icon::empty())
 }
 
 fn grey(color: Hsla) -> Hsla {

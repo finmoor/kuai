@@ -2532,9 +2532,7 @@ fn job_icon(kit: &Kit, task: &TaskDef, size: f32, cx: &App) -> AnyElement {
         return kinds::mark(&kit.job_mark(&job.job), size, muted);
     }
     let (icon, hue) = (&task.preset.icon, task.preset.hue);
-    (fr_ui::presets::icon(icon).size(px(size)).flex_none())
-        .text_color(fr_ui::presets::color(icon, hue, cx))
-        .into_any_element()
+    fr_ui::logo::logo(icon.clone(), hue, size).into_any_element()
 }
 
 /// 「步骤」：运行前的，运行内容，运行后的，用箭头连着；插件不在了的是琥珀的。

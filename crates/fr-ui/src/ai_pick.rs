@@ -473,7 +473,7 @@ impl AiPick {
                             .test_support()
                             .aria_label(row.name.clone())
                             .aria_selected(row.on)
-                            .child(pick::model_line(row.name.clone(), &row.detail, true, cx))
+                            .child(pick::model_line(row.name.clone(), &row.detail, cx))
                             .when(!detail.is_empty(), |el| {
                                 el.tooltip(move |window, cx| ui::tip(detail.clone(), window, cx))
                             })

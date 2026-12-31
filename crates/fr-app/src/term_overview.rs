@@ -60,6 +60,7 @@ use fr_term::term_split::{self, Handler};
 use fr_term::terminal::{self, FRAME, LinkBase, TerminalEvent, TerminalView};
 use fr_ui::app_state::AppState;
 use fr_ui::kinds::Lacks;
+use fr_ui::logo::logo;
 use fr_ui::machines::{LOCAL, WorkspaceKey, machine_of, split_relay};
 use fr_ui::menu_at::MenuAt;
 use fr_ui::settings::{RepoEntry, TermSlot};

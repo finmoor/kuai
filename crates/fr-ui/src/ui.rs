@@ -1473,19 +1473,6 @@ pub fn tool_menu(
         )
 }
 
-/// 模型多于这么多个时列表上面有搜索框（新建会话、对话、定时任务的模型列表）。
-pub const SEARCH_FROM: usize = 12;
-
-/// 搜索框里的字对得上这个模型：每个词都出现在编号、名字或说明里（不分大小写）。新建会话、对话、
-/// 定时任务的模型列表共用。
-pub fn model_hit(query: &str, id: &str, name: &str, detail: &str) -> bool {
-    let text = format!("{id} {name} {detail}").to_lowercase();
-    query
-        .to_lowercase()
-        .split_whitespace()
-        .all(|word| text.contains(word))
-}
-
 #[cfg(test)]
 mod tests {
     use super::one_line;
