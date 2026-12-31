@@ -1473,8 +1473,11 @@ impl Talk {
         if found.version.is_some() && found.version != core.version {
             core.version = found.version.clone();
         }
-        core.registered = found.status.clone();
-        core.sure = found.sure;
+        // 认领过、这一次没认出来的（程序正在重写登记文件）：照上一次的
+        if found.state != LocateState::Pending || core.conversation.is_none() {
+            core.registered = found.status.clone();
+            core.sure = found.sure;
+        }
         core.loosen(found.loose);
         match (found.state, found.conversation) {
             (LocateState::Bound, Some(conversation)) => {

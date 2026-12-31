@@ -175,7 +175,9 @@ impl Agent for Claude {
             (screens.get(&ask.at.session)).is_some_and(|seen| seen.run == ask.at.run && seen.full)
         };
         let mut sessions = self.sessions.lock().unwrap_or_else(|e| e.into_inner());
-        if let Some(kept) = sessions.get_mut(&ask.at.session) {
+        // 登记文件正在重写、这一次没读到的：认出过的留着，不然下一次读记录成了「还没说过话」
+        let known = found.conversation.is_some();
+        if let Some(kept) = sessions.get_mut(&ask.at.session).filter(|_| known) {
             kept.conversation = found.conversation.clone();
             kept.records = locate::records_path(&found.records);
         }
@@ -200,7 +202,13 @@ impl Agent for Claude {
                         }
                         found
                     }
-                    (None, None) => None,
+                    // 还没认出来（插件刚重启）：手上的先留着，认出来再读
+                    (None, None) => {
+                        return Ok(Records {
+                            state: fr_plugin::proto::RecordsState::Busy,
+                            ..Records::default()
+                        });
+                    }
                 }
             }
             // 没在跑的对话：记录找不到就是没了（运行中的找不到是还没建）
@@ -306,5 +314,86 @@ impl Agent for Claude {
             }
         }
         Ok(view)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// 程序换状态时重写登记文件，正好读到清空了的：认出过的对话还读得到，不当成还没说过话。
+    #[test]
+    fn 登记文件一时读不到_认出过的对话照读() {
+        let dir = std::env::temp_dir().join(format!("agent-claude-kept-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let session = "c323b398-7bc2-40fc-9210-a4de57fa9f5e";
+        let (login, project) = (dir.join("sessions"), dir.join("projects").join("code"));
+        std::fs::create_dir_all(&login).unwrap();
+        std::fs::create_dir_all(&project).unwrap();
+        let said = serde_json::json!({
+            "type": "user", "uuid": "1", "timestamp": "2027-01-01T00:00:00Z",
+            "message": { "role": "user", "content": "看看改了什么" },
+        });
+        let record = project.join(format!("{session}.jsonl"));
+        std::fs::write(record, format!("{said}\n")).unwrap();
+
+        let claude = Claude::new();
+        let at = At {
+            session: "t1".into(),
+            run: 1,
+            ..At::default()
+        };
+        let mut ctx = Ctx {
+            cwd: "code".into(),
+            ..Ctx::default()
+        };
+        (ctx.env).insert("CLAUDE_CONFIG_DIR".into(), dir.to_string_lossy().into());
+        let open = SessionOpen {
+            at: at.clone(),
+            group: Group::Session,
+            ctx,
+            pid: Some(7),
+            started: 0,
+            argv: Vec::new(),
+            title: String::new(),
+            conversation: None,
+            runner: None,
+        };
+        claude.session_open(open).unwrap();
+        let locate = || {
+            let ask = LocateAsk {
+                at: at.clone(),
+                ..LocateAsk::default()
+            };
+            claude.locate(ask).unwrap().state
+        };
+        let read = || {
+            let ask = RecordsAsk {
+                at: Some(at.clone()),
+                reference: None,
+                sub: String::new(),
+                mode: ReadMode::Open,
+                r#gen: None,
+                tail: None,
+                head: None,
+                limit: 10,
+            };
+            claude.records_read(ask).unwrap()
+        };
+        // 还没认出来：不说成没有记录
+        assert_eq!(read().state, RecordsState::Busy);
+
+        let file = login.join("7.json");
+        let told = serde_json::json!({ "pid": 7, "sessionId": session, "cwd": "code" });
+        std::fs::write(&file, told.to_string()).unwrap();
+        assert_eq!(locate(), LocateState::Bound);
+        let before = read();
+        assert_eq!(before.items.len(), 1);
+
+        std::fs::write(&file, "").unwrap();
+        assert_eq!(locate(), LocateState::Pending);
+        let after = read();
+        assert_eq!((after.r#gen, after.items.len()), (before.r#gen, 1));
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

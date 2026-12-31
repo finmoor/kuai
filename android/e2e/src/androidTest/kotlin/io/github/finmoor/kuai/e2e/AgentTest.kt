@@ -83,6 +83,8 @@ class AgentTest : Flow() {
         type(Host.place("kit"))
         tap("添加")
         reads("2 个技能", 40)
+        // 弹层还在收，这时返回只关了它
+        gone("取消")
         back()
         see("添加技能")
         downTo("tidy-notes")
@@ -94,12 +96,12 @@ class AgentTest : Flow() {
         see("已安装")
         toSources()
         reads("2 个技能", 40)
-        tap("kit")
+        tapPart("/kit")
         tap("移除…")
-        see("移除来源 kit？")
+        reads("移除来源 ")
         tap("同时删除其中的 1 个技能")
         tap("移除")
-        gone("kit", 30)
+        holds("来源没了", 30) { !mentions("/kit") }
         holds("技能也删了", 30) { managed("tidy-notes") == null }
     }
 
