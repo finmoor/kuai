@@ -82,8 +82,19 @@ fn 插件带来的_会话里能用_关了停用了就没有() {
     home.wait("凭条收掉", || (!ticket.exists()).then_some(()));
     home.kuai(&["mcp", "off", id, "claude"]);
     assert_eq!(row(id).unwrap()["server"]["off"], json!(["claude"]));
+    // 自带的技能放进了 Claude Code 的技能目录，停用了收回
+    let skill = home.dir.join(".claude/skills/team-docs/SKILL.md");
+    home.wait("技能放上", || skill.is_file().then_some(()));
+    let listed = home.json(&["skill", "list"]);
+    let mut rows = listed["skills"].as_array().unwrap().iter();
+    let from = rows
+        .find(|row| row["skill"]["name"] == "team-docs")
+        .unwrap()["skill"]["from"]
+        .clone();
+    assert_eq!(from["plugin"]["plugin"], "team-kit");
     home.kuai(&["plugin", "disable", "team-kit"]);
     assert!(row(id).is_none());
+    home.wait("技能收回", || (!skill.exists()).then_some(()));
 }
 
 #[test]

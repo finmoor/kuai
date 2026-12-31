@@ -133,6 +133,7 @@ pub fn from_text(from: &From) -> String {
         From::Builtin => tr("内置").into(),
         From::Git { url, .. } => url.trim_start_matches("https://github.com/").to_string(),
         From::Dir { path } => path.clone(),
+        From::Plugin { plugin, .. } => tf!("由插件「{name}」提供", name = plugin.as_str()),
     }
 }
 
@@ -359,7 +360,7 @@ pub fn one(shelf: &Shelf, name: &str) -> Option<SkillOne> {
             false => update_label(found).into(),
         },
         row,
-        removable: name != BUILTIN,
+        removable: name != BUILTIN && !matches!(found.skill.from, From::Plugin { .. }),
         updatable: matches!(found.skill.from, From::Git { .. }),
     })
 }
@@ -538,7 +539,7 @@ pub struct SkillTouched {
 }
 
 /// 两份文字差在哪，前后各带三行。
-fn hunks(old: &str, new: &str) -> Vec<Hunk> {
+pub(crate) fn hunks(old: &str, new: &str) -> Vec<Hunk> {
     let (old, new): (Vec<&str>, Vec<&str>) = (old.lines().collect(), new.lines().collect());
     let ops = similar::capture_diff_slices(similar::Algorithm::Myers, &old, &new);
     (similar::group_diff_ops(ops, 3).iter())

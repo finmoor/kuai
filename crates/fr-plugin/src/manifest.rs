@@ -206,6 +206,9 @@ pub struct Manifest {
     /// 密钥来源：密码存成引用，要用时向它取（`[[secret]]`）
     #[serde(default)]
     pub secret: Vec<SecretDef>,
+    /// 自带的技能（`[[skill]]`）
+    #[serde(default)]
+    pub skill: Vec<SkillDef>,
     /// 自带的 MCP 服务（`[[mcp]]`）
     #[serde(default)]
     pub mcp: Vec<McpDef>,
@@ -241,10 +244,10 @@ struct Shelved {
 }
 
 /// 清单最上面认得的 `[[…]]`。
-const KINDS: [&str; 22] = [
+const KINDS: [&str; 23] = [
     "setting", "notify", "notice", "trigger", "job", "step", "runner", "export", "command",
     "preview", "files", "hosts", "reach", "connect", "link", "mention", "secret", "shell", "page",
-    "panel", "forge", "mcp",
+    "panel", "forge", "mcp", "skill",
 ];
 
 /// 插件库的目录里的一种，这一版认不认得。
@@ -710,6 +713,20 @@ pub struct McpDef {
     pub env: BTreeMap<String, String>,
 }
 
+/// 插件自带的技能（`[[skill]]`）：放进各家 AI 程序的技能目录，用户按程序开关。只声明，不问插件。
+#[derive(Debug, Clone, Default, PartialEq, Deserialize)]
+#[serde(default)]
+pub struct SkillDef {
+    pub id: String,
+    pub name: String,
+    pub name_en: String,
+    pub os: Vec<Os>,
+    pub clients: Vec<Client>,
+    pub icon: String,
+    /// 技能在插件目录里的哪个目录（里面有 `SKILL.md`）
+    pub dir: String,
+}
+
 /// 一个密钥来源（`secret.list`、`secret.get`）。
 #[derive(Debug, Clone, Default, PartialEq, Deserialize)]
 #[serde(default)]
@@ -853,7 +870,7 @@ macro_rules! headed {
 
 headed!(
     Notify NoticeDef CommandDef Export Preview FilesDef HostsDef ReachDef ConnectDef LinkDef MentionDef
-    SecretDef ShellDef PageDef PanelDef ForgeDef StepDef McpDef
+    SecretDef ShellDef PageDef PanelDef ForgeDef StepDef McpDef SkillDef
 );
 
 /// 后缀的写法归一：小写、不带点，去掉空的。
@@ -916,12 +933,14 @@ fn check_heads(heads: &[Head]) -> Result<(), String> {
     Ok(())
 }
 
+/// 写的是插件目录里头的一处。空的一段：写成了完整的路径，或者 `\\服务器\共享` 这样的。
+fn inside(path: &str) -> bool {
+    (path.split(['/', '\\'])).all(|part| !["", ".."].contains(&part) && !part.contains(':'))
+}
+
 /// 图标是插件目录里的一个 SVG 文件；没写的不算错。
 fn check_icon(at: &str, icon: &str) -> Result<(), String> {
-    // 空的一段：写成了完整的路径，或者 `\\服务器\共享` 这样的
-    let inside =
-        (icon.split(['/', '\\'])).all(|part| !["", ".."].contains(&part) && !part.contains(':'));
-    if !icon.is_empty() && !(icon.ends_with(".svg") && inside) {
+    if !icon.is_empty() && !(icon.ends_with(".svg") && inside(icon)) {
         return Err(tf!(
             "{at} 的图标（icon）只能是插件目录中的 .svg 文件：{icon}",
             at,
@@ -975,6 +994,7 @@ impl Manifest {
             .chain(each("panel", &self.panel, PanelDef::head))
             .chain(each("forge", &self.forge, ForgeDef::head))
             .chain(each("mcp", &self.mcp, McpDef::head))
+            .chain(each("skill", &self.skill, SkillDef::head))
             .collect()
     }
 
@@ -1033,6 +1053,14 @@ impl Manifest {
                 return Err(tf!(
                     "[[mcp]] {id} 须填写 run，或以 http:// 或 https:// 开头的 url",
                     id = mcp.id
+                ));
+            }
+        }
+        for skill in &manifest.skill {
+            if !inside(&skill.dir) {
+                return Err(tf!(
+                    "[[skill]] {id} 的 dir 须为插件目录中的目录",
+                    id = skill.id
                 ));
             }
         }
@@ -1197,8 +1225,8 @@ impl Manifest {
         agent.or(self.program.as_ref().map(|def| def.id.as_str()))
     }
 
-    /// 写明了怎么运行，或者用不着运行：只写了 AI 程序的定义、shell、带网址的链接、只能打开网页的托管平台、MCP 服务
-    /// 的，都是 kuaid 和各端照清单做的。
+    /// 写明了怎么运行，或者用不着运行：只写了 AI 程序的定义、shell、带网址的链接、只能打开网页的托管平台、MCP 服务、
+    /// 技能的，都是 kuaid 和各端照清单做的。
     pub fn runnable(&self) -> bool {
         let links = self.link.iter().filter(|link| !link.url.is_empty());
         let forges = self.forge.iter().filter(|one| one.rule.features.is_empty());
@@ -1208,6 +1236,7 @@ impl Manifest {
             forge: forges.cloned().collect(),
             settings: self.settings.clone(),
             mcp: self.mcp.clone(),
+            skill: self.skill.clone(),
             program: self.program.clone().filter(|_| self.agent.is_none()),
             unknown: self.unknown.clone(),
             protocol: self.protocol,
@@ -1221,7 +1250,7 @@ impl Manifest {
             ..Manifest::default()
         };
         let some = !(self.shell.is_empty() && self.link.is_empty() && self.forge.is_empty())
-            || !self.mcp.is_empty()
+            || !(self.mcp.is_empty() && self.skill.is_empty())
             || self.program.is_some();
         !self.run.is_empty() || (some && *self == declared)
     }
@@ -1427,6 +1456,9 @@ impl Manifest {
                 false => one.url.clone(),
             };
             add(one.head(), &[], What::Mcp { at });
+        }
+        for one in &self.skill {
+            add(one.head(), &[], What::Skill {});
         }
         all
     }

@@ -239,15 +239,20 @@ impl Shared {
     /// 主机上现在的预设，内置的也在里面。
     /// MCP 服务的清单，存在仓库列表旁边。
     fn skill_lib(self: &Arc<Self>) -> Arc<crate::skills::Lib> {
-        let (weak, changed) = (Arc::downgrade(self), Arc::downgrade(self));
+        let weak = || Arc::downgrade(self);
+        let (programs, offers, changed) = (weak(), weak(), weak());
         let around = crate::skills::Around {
             programs: Box::new(move || {
-                let shared = weak.upgrade();
+                let shared = programs.upgrade();
                 shared.map_or_else(Vec::new, |shared| {
                     crate::skills::known(&shared.native, &shared.presets())
                 })
             }),
             builtin: Box::new(|| crate::skills::builtin(fr_core::i18n::lang())),
+            offers: Box::new(move || {
+                let shared = offers.upgrade();
+                shared.map_or_else(Vec::new, |shared| shared.native.skill_offers())
+            }),
             took: Box::new(crate::skill::forget),
             changed: Box::new(move || {
                 if let Some(shared) = changed.upgrade() {

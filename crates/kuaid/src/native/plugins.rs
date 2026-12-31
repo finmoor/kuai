@@ -772,6 +772,10 @@ impl Plugins {
         for plugin in gone {
             plugin.stop();
         }
+        // 插件自带的技能跟着放上、收回
+        if let Some(lib) = crate::skills::lib() {
+            std::thread::spawn(move || lib.settle());
+        }
     }
 
     /// 装着的、指定的、停用的和上次看到的不一样：记一次，各端照它重读列表。
@@ -911,6 +915,16 @@ impl Plugins {
             .filter(|one| one.usable && one.does(program))
             .map(|one| one.manifest.clone())
             .collect()
+    }
+
+    /// 插件 `plugin` 自带的技能 `id` 在哪个目录；随 Kuai 提供的插件没有目录，带不了。
+    pub fn skill_dir(&self, plugin: &str, id: &str) -> Option<std::path::PathBuf> {
+        let known = self.find(plugin)?;
+        let def = known.manifest.skill.iter().find(|one| one.id == id)?;
+        match &known.origin {
+            Origin::Installed { dir, .. } => Some(dir.join(&def.dir)),
+            Origin::Builtin { .. } => None,
+        }
     }
 
     /// 插件 `plugin` 自带的 MCP 服务 `id`：设置代好了，命令在它的目录里运行。

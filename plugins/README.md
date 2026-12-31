@@ -16,6 +16,7 @@
 | 额度用了多少 | [额度](docs/quota.md) | [`opencode-budget`](https://github.com/finmoor/kuai-plugins-official/tree/main/plugins/opencode-budget)：OpenCode 本月花费占预算的百分之几 |
 | 带上用户在 Kuai 里加的 MCP 服务 | [带上 MCP 服务](docs/carry.md) | [`codebuddy-agent`](https://github.com/finmoor/kuai-plugins-official/tree/main/plugins/codebuddy-agent)、[`qwen-agent`](https://github.com/finmoor/kuai-plugins-official/tree/main/plugins/qwen-agent) |
 | 自带 MCP 服务，给各家 AI 程序用 | [MCP 服务](docs/mcp.md) | [`team-kit`](https://github.com/finmoor/kuai-plugins-official/tree/main/plugins/team-kit)：团队用的一组 |
+| 自带技能，放进各家 AI 程序的技能目录 | [技能](docs/skill.md) | 同上 |
 | 预览一种文件，对比它的两版 | [文件预览](docs/preview.md) | [`notebook`](https://github.com/finmoor/kuai-plugins-official/tree/main/plugins/notebook)：Jupyter 的 `.ipynb`；[`sqlite`](https://github.com/finmoor/kuai-plugins-official/tree/main/plugins/sqlite)：SQLite 数据库，用 Python 写的 |
 | 把一种文件当目录打开 | [文件系统](docs/files.md) | [`archive`](https://github.com/finmoor/kuai-plugins-official/tree/main/plugins/archive)：zip、tar、tar.gz、tgz |
 | 自动列出一批主机 | [主机来源](docs/hosts.md) | [`tailscale-hosts`](https://github.com/finmoor/kuai-plugins-official/tree/main/plugins/tailscale-hosts)：Tailscale 网络里的主机 |

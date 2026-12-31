@@ -151,6 +151,17 @@ impl Native {
         super::oneshot::installed(&command, running::search_path().as_deref())
     }
 
+    /// 用着的插件自带的技能：哪个插件的、编号、在哪个目录。
+    pub fn skill_offers(&self) -> Vec<(String, String, std::path::PathBuf)> {
+        let plugins = &self.0.plugins;
+        (plugins.of_kind("skill"))
+            .filter_map(|offer| {
+                let dir = plugins.skill_dir(&offer.plugin, &offer.id)?;
+                Some((offer.plugin.clone(), offer.id.clone(), dir))
+            })
+            .collect()
+    }
+
     /// 用着的插件自带的 MCP 服务。
     pub fn mcp_offers(&self) -> Vec<Offered> {
         let plugins = &self.0.plugins;

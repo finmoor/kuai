@@ -91,6 +91,7 @@ fn open(dir: &Path) -> Arc<Lib> {
         Around {
             programs: Box::new(move || known(&at)),
             builtin: Box::new(|| "---\nname: kuai\ndescription: builtin\n---\n".into()),
+            offers: Box::new(Vec::new),
             took: Box::new(|_| {}),
             changed: Box::new(|| {}),
         },
@@ -549,6 +550,7 @@ fn 后来才装上的程序_补放_一时认不出来的不撤掉() {
                 all
             }),
             builtin: Box::new(|| "---\nname: kuai\ndescription: builtin\n---\n".into()),
+            offers: Box::new(Vec::new),
             took: Box::new(|_| {}),
             changed: Box::new(|| {}),
         };
@@ -568,4 +570,63 @@ fn 后来才装上的程序_补放_一时认不出来的不撤掉() {
     // 关掉照样收回
     bench.switch("pdf", "claude", false);
     assert!(!bench.at("claude/pdf").exists());
+}
+
+#[test]
+fn 插件自带的_跟着插件来去_开关还记着() {
+    let offers = Arc::new(Mutex::new(Vec::new()));
+    let mut bench = Bench::new();
+    let (at, given) = (bench.dir.clone(), offers.clone());
+    let around = Around {
+        programs: Box::new(move || known(&at)),
+        builtin: Box::new(|| "---\nname: kuai\ndescription: builtin\n---\n".into()),
+        offers: Box::new(move || given.locked().clone()),
+        took: Box::new(|_| {}),
+        changed: Box::new(|| {}),
+    };
+    bench.lib = Lib::new(bench.dir.join(".kuai-2"), around);
+    bench.write("plug/release/SKILL.md", &skill("release", "one"));
+    let mine = ("kit".to_string(), "r".to_string(), bench.at("plug/release"));
+    offers.locked().push(mine.clone());
+    bench.lib.settle();
+    assert!(
+        bench
+            .read("claude/release/SKILL.md")
+            .unwrap()
+            .contains("one")
+    );
+    assert!(bench.ask(m::REMOVE, json!({ "name": "release" })).is_err());
+    bench.switch("release", "codex", false);
+    // 更新了跟着换
+    bench.write("plug/release/SKILL.md", &skill("release", "two"));
+    bench.lib.settle();
+    assert!(
+        bench
+            .read("claude/release/SKILL.md")
+            .unwrap()
+            .contains("two")
+    );
+    // 停用：收回；再启用：关着的还关着
+    offers.locked().clear();
+    bench.lib.settle();
+    assert!(!bench.at("claude/release").exists());
+    assert!(
+        bench
+            .lib
+            .shelf()
+            .skills
+            .iter()
+            .all(|row| row.skill.name != "release")
+    );
+    offers.locked().push(mine);
+    bench.lib.settle();
+    assert!(bench.row("release").skill.off.contains("codex"));
+    // 用户自己装的同名的不动
+    bench.write("src/pdf/SKILL.md", &skill("pdf", "mine"));
+    bench.add("src", &["pdf"]).unwrap();
+    bench.write("plug/pdf/SKILL.md", &skill("pdf", "theirs"));
+    let same = ("kit".to_string(), "p".to_string(), bench.at("plug/pdf"));
+    offers.locked().push(same);
+    bench.lib.settle();
+    assert!(bench.read("claude/pdf/SKILL.md").unwrap().contains("mine"));
 }

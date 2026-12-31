@@ -195,6 +195,8 @@ pub enum What {
     },
     /// 托管平台（[`crate::hosting`]、[`crate::forge`]）。指定、认主机名都不分端，不看 `clients`
     Forge(crate::hosting::Def),
+    /// 自带的技能（[`crate::skills`]）：放进各程序的技能目录，由用户开关
+    Skill {},
     /// 自带的 MCP 服务（[`crate::mcp`]）：进清单，由用户开关
     Mcp {
         /// 运行什么、连哪里，启用前给人看
@@ -232,6 +234,7 @@ impl What {
             What::Panel { .. } => "panel",
             What::Forge(_) => "forge",
             What::Mcp { .. } => "mcp",
+            What::Skill {} => "skill",
             What::Unknown => "",
         }
     }
@@ -300,6 +303,7 @@ pub fn label(kind: &str) -> &str {
         "job" => tr("任务种类"),
         "step" => tr("任务步骤"),
         "mcp" => tr("MCP 服务"),
+        "skill" => tr("技能"),
         other => other,
     }
 }
@@ -313,7 +317,8 @@ pub const PLACES: [&str; 7] = [
 pub fn place(kind: &str) -> &'static str {
     match kind {
         "connect" | "hosts" | "reach" | "secret" => "remote",
-        "agent" | "mcp" | "runner" | "shell" | "link" | "mention" | "panel" | "export" => "session",
+        "agent" | "mcp" | "skill" | "runner" | "shell" | "link" | "mention" | "panel"
+        | "export" => "session",
         "forge" | "command" => "git",
         "preview" | "files" => "files",
         "job" | "step" | "trigger" => "task",
@@ -359,6 +364,7 @@ pub fn icon(kind: &str) -> &'static str {
         "job" => "play",
         "step" => "list",
         "mcp" => "wrench",
+        "skill" => "bookmark",
         _ => "package",
     }
 }
@@ -386,6 +392,7 @@ pub fn does(kind: &str) -> &'static str {
         "job" => tr("可在主机上运行定时任务的命令。"),
         "step" => tr("可在任务运行前后修改仓库、运行命令。"),
         "mcp" => tr("由 Kuai 启动的 AI 会话可调用其工具。"),
+        "skill" => tr("AI 程序会按其中的说明工作。"),
         _ => "",
     }
 }

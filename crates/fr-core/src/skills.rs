@@ -66,6 +66,8 @@ pub enum From {
     },
     /// 从这台主机的目录装的、收进来的：不能更新
     Dir { path: String },
+    /// 插件自带的（`[[skill]]`）：跟着插件来、更新、去掉
+    Plugin { plugin: String, id: String },
 }
 
 /// 库里的一个。

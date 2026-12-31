@@ -42,6 +42,9 @@ const TEXT: u64 = 1 << 20;
 #[serde(default)]
 struct Kept {
     skills: Vec<Skill>,
+    /// 插件自带的（`插件/编号`）关给了哪几家：插件停用、卸载以后还记着
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    plugin_off: BTreeMap<String, BTreeSet<String>>,
     /// 见过装着的几家程序
     #[serde(skip_serializing_if = "BTreeSet::is_empty")]
     met: BTreeSet<String>,
@@ -53,6 +56,8 @@ pub struct Around {
     pub programs: Box<dyn Fn() -> Vec<Known> + Send + Sync>,
     /// kuai 技能的正文
     pub builtin: Box<dyn Fn() -> String + Send + Sync>,
+    /// 用着的插件自带的：插件、编号、在哪个目录
+    pub offers: Box<dyn Fn() -> Vec<(String, String, PathBuf)> + Send + Sync>,
     /// 这个技能目录里以前装的 kuai 技能由技能库接着管
     pub took: Box<dyn Fn(&Path) + Send + Sync>,
     /// 库里的变了：同步给别的主机，叫开着的页面重读
@@ -309,12 +314,91 @@ impl Lib {
         });
     }
 
+    /// 插件自带的照插件现在的来：新的、变了的拷进库，插件停用、卸载了的收回。
+    fn renew_offers(&self) {
+        let mut there = BTreeSet::new();
+        for (plugin, id, dir) in (self.around.offers)() {
+            let from = From::Plugin {
+                plugin: plugin.clone(),
+                id: id.clone(),
+            };
+            let seen = self.seen_in(&dir, &dir, &[]);
+            let old = {
+                let mut kept = self.kept.locked();
+                let mut skills = kept.get().skills.iter();
+                skills.find(|one| one.name == seen.name).cloned()
+            };
+            let why = match &old {
+                _ if !seen.bad.is_empty() => seen.bad.clone(),
+                Some(old) if old.from != from => {
+                    tf!("已有同名技能 {name}", name = seen.name.as_str())
+                }
+                _ => String::new(),
+            };
+            let laid = match why.is_empty() {
+                true => sums(&dir).map_err(|why| refuse(ErrorCode::Failed, why)),
+                false => Err(refuse(ErrorCode::Failed, why)),
+            }
+            .and_then(|files| {
+                if old.as_ref().is_none_or(|old| old.files != files) {
+                    self.store(&seen.name, &dir, &files)?;
+                }
+                self.kept.locked().change(|kept| {
+                    let key = format!("{plugin}/{id}");
+                    match kept.skills.iter_mut().find(|one| one.name == seen.name) {
+                        Some(one) => (one.about, one.files) = (seen.about.clone(), files),
+                        None => kept.skills.push(Skill {
+                            name: seen.name.clone(),
+                            about: seen.about.clone(),
+                            off: kept.plugin_off.get(&key).cloned().unwrap_or_default(),
+                            from: from.clone(),
+                            files,
+                            ..Skill::default()
+                        }),
+                    }
+                })
+            });
+            match laid {
+                Ok(()) => {
+                    there.insert(seen.name);
+                }
+                Err(err) => crate::daemon::log(&format!("Skill {plugin}/{id}: {err:#}")),
+            }
+        }
+        let gone: Vec<Skill> = {
+            let mut kept = self.kept.locked();
+            let skills = kept.get().skills.iter();
+            skills
+                .filter(|one| matches!(one.from, From::Plugin { .. }) && !there.contains(&one.name))
+                .cloned()
+                .collect()
+        };
+        for skill in gone {
+            for old in &skill.placed {
+                self.withdraw(&skill.name, old);
+            }
+            let From::Plugin { plugin, id } = &skill.from else {
+                continue;
+            };
+            self.kept.locked().apply(|kept| {
+                kept.skills.retain(|one| one.name != skill.name);
+                let key = format!("{plugin}/{id}");
+                match skill.off.is_empty() {
+                    true => kept.plugin_off.remove(&key),
+                    false => kept.plugin_off.insert(key, skill.off.clone()),
+                };
+            });
+            tree::remove(&self.home(&skill.name));
+        }
+    }
+
     /// 照清单、开关把各处对齐。
     pub fn settle(&self) {
         let _one = self.settling.locked();
         let known = (self.around.programs)();
         let (readers, paths) = self.readers(&known);
         self.renew_builtin(&readers, &paths);
+        self.renew_offers();
         let kept = self.kept.locked().get().clone();
         let mut done: BTreeMap<String, Vec<Placed>> = BTreeMap::new();
         for skill in &kept.skills {
@@ -1169,6 +1253,15 @@ impl Lib {
             return Err(refuse(
                 ErrorCode::BadRequest,
                 tr("内置技能不能删除，可以停用"),
+            ));
+        }
+        if let From::Plugin { plugin, .. } = &skill.from {
+            return Err(refuse(
+                ErrorCode::BadRequest,
+                tf!(
+                    "由插件「{name}」提供，请停用此技能或插件",
+                    name = plugin.as_str()
+                ),
             ));
         }
         let _one = self.settling.locked();

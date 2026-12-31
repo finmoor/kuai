@@ -196,6 +196,7 @@ fn source(from: &From) -> String {
         From::Builtin => tr("内置").into(),
         From::Git { url, .. } => url.trim_start_matches("https://github.com/").to_string(),
         From::Dir { path } => path.clone(),
+        From::Plugin { plugin, .. } => tf!("插件 {name}", name = plugin.as_str()),
     }
 }
 

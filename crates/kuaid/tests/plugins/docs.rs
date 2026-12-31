@@ -32,7 +32,7 @@ const PAGES: &[(&str, usize)] = &[
 ];
 
 /// 没有代码的几篇：讲共用的、只写清单的。
-const NONE: [&str; 5] = ["mcp", "program", "protocol", "shell", "shots"];
+const NONE: [&str; 6] = ["mcp", "program", "protocol", "shell", "shots", "skill"];
 
 /// 一篇里的代码块：` ``` ` 后面写的、里面的字。
 fn blocks(page: &str) -> Vec<(String, String)> {
