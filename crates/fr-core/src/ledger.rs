@@ -107,6 +107,8 @@ pub const LOOK: &str = "ui";
 
 /// 插件的那组字段：从哪来、哪一次提交。
 pub const CODE: &str = "code";
+/// MCP 服务的名称那一组。
+const NAME: &str = "name";
 
 /// 一种记录。
 #[derive(Debug, PartialEq, Eq)]
@@ -170,11 +172,13 @@ const KINDS: [Kind; 9] = [
     Kind {
         id: MCP,
         class: Class::Mcp,
-        // 带给谁也在里面：别的主机放宽了范围，和换了命令一样要核对
-        groups: &[(
-            "run",
-            &["name", "run", "vars", "client", "off", "only", "hid.*"],
-        )],
+        // 都要核对：别的主机放宽了带给谁，和换了命令一样。各算各的：一台改名、一台关掉一家，两样都留下
+        groups: &[
+            ("run", &["run", "vars", "client", "hid.*"]),
+            (NAME, &["name"]),
+            ("off", &["off"]),
+            ("only", &["only"]),
+        ],
     },
     Kind {
         id: SKILL,
@@ -635,6 +639,20 @@ pub fn name_of(fields: &Fields) -> String {
 }
 
 impl Ledger {
+    /// 读进来以后先调：MCP 的名称、带给谁原来和命令是一组，那时的签名对不上现在的分组。这一类忘掉重来，当作头一次记
+    /// （[`Self::fresh`]），各台一样的照样并上。
+    pub fn regroup(&mut self) {
+        let is = |key: &str| Kind::of(key).is_some_and(|kind| kind.id == MCP);
+        if !(self.rows.iter()).any(|(key, row)| is(key) && !row.seals.contains_key(NAME)) {
+            return;
+        }
+        self.rows.retain(|key, _| !is(key));
+        self.gone.retain(|key, _| !is(key));
+        self.held.retain(|key, _| !is(key));
+        self.nodded.retain(|key, _| !is(key));
+        self.known.remove(&Class::Mcp);
+    }
+
     /// 发下一个时间戳。
     fn next(&mut self, hand: &Hand) -> Stamp {
         self.clock = hand.wall.max(self.clock + 1);
