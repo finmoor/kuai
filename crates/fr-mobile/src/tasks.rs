@@ -105,6 +105,13 @@ impl Core {
         Ok(())
     }
 
+    /// 重试运行后失败的那一步。
+    pub fn task_redo(&self, host: String, run: String) -> Result<(), CoreError> {
+        let conn = self.live(&host)?;
+        runtime().block_on(conn.task_redo(&run))?;
+        Ok(())
+    }
+
     /// 一次运行里一步的输出。
     pub fn task_step(
         &self,

@@ -27,9 +27,31 @@
 - Skills installed from Git sync between your hosts.
 - The kuai skill moved from the Presets page to the Skills page.
 - New commands: `kuai skill add`, `remove`, `on`, `off` and `update`.
+- New Memory page under Manage This Host. Claude Code, Codex, OpenCode, Antigravity and pi sessions started by Kuai in the same project share one memory: what you asked for, decisions made and causes found. It is off until you turn it on for a project.
+- Turning memory on can import what Claude Code already remembers about the project. The original files are kept.
+- Read, search, add, edit, pin, archive and delete what is remembered, and see which program wrote each entry. Entries that appear to contain a password or key are left out.
+- Tidy up memory from recent sessions, by hand or automatically: duplicates are merged, outdated entries are archived and the index stays short. Every change is listed with its reason and can be undone.
+- The details of a session show how much is remembered about its project, and open it from there.
+- The Memory page tells you when Antigravity cannot use memory yet, and asks before writing to its settings file.
+- Project memory syncs between your hosts.
+- New command: `kuai memory`.
+- Android: View and edit project memory from the host page or a session's details, tidy it up and undo changes.
 - Android: Install, update, turn on or off and delete skills from the host page, and read their files.
 - Android: Add, import, edit and check MCP servers from the host page, sign in to them in the phone's browser, and search the official registry.
 - Sessions in a run environment can no longer be opened in a directory that contains Kuai's own data, such as your home directory, because programs inside could reach it. Choose a subdirectory instead.
+- Fixed a Claude Code chat still asking about folder trust, and never sending your first message, after you had declined, restarted and accepted.
+- Fixed renaming an MCP server on one host turning it back on for an AI program that another host had just turned off, when the two hosts were disconnected at the time.
+- Searching the official MCP registry lists a publisher's own server first, and finds names typed with spaces.
+- `kuai mcp check` exits with 1 when a server is not available. `kuai mcp add` reports options written after a URL instead of adding them as a command.
+- Retry a step that failed after a scheduled task ran, such as opening a pull request, without running the task again. It continues in the same worktree and branch.
+- A scheduled run you stop yourself, with End or Ctrl+C, is now shown as Stopped instead of failed. It is not retried and sends no failure notification.
+- New commands: `kuai task stop` and `kuai task redo`.
+- A one-time task now follows the "previous run still in progress" setting, so it no longer starts a second copy next to a run you started by hand.
+- Comparing two versions of an Excel or SQLite file now says when the file has changed even though the cells shown are the same, for example when only a formula changed.
+- Updating a plugin keeps the current version when the new one needs a program that is not on the host.
+- An MCP server in the official registry that offers both a URL and a local package is listed once for each.
+- Fixed a newly added repository not appearing under Selected projects while an MCP server or skill was open.
+- Android: Stop a scheduled run from its page.
 
 ## 3.5.0
 

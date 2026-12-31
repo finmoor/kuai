@@ -13,7 +13,7 @@ import { attempt, confirm, fail, Popup, Switch } from "./ui";
 import { offsetAt } from "./zone";
 import "./sync.css";
 
-export type SyncId = "hosts" | "ssh" | "plugins" | "presets" | "notify" | "forges" | "mcp" | "skills" | "look";
+export type SyncId = "hosts" | "ssh" | "plugins" | "presets" | "notify" | "forges" | "mcp" | "skills" | "memory" | "look";
 
 interface SyncLine {
   machine: string;
@@ -289,7 +289,7 @@ export function SyncButton(props: { of: SyncId }) {
 
 // ---------- 「管理此主机 › 同步」 ----------
 
-const ICONS: Record<SyncId, string> = { hosts: "monitor", ssh: "server", plugins: "plug", presets: "rocket", notify: "bell", forges: "pr", mcp: "wrench", skills: "layers", look: "palette" };
+const ICONS: Record<SyncId, string> = { hosts: "monitor", ssh: "server", plugins: "plug", presets: "rocket", notify: "bell", forges: "pr", mcp: "wrench", skills: "layers", memory: "brain", look: "palette" };
 
 /** 一类：图标、名称和数量、右边只写最要紧的一样、整类的开关；点开看各台、不一样的几条、最近的更改。 */
 function ClassRow(props: { view: SyncClass; open: boolean; onToggle: () => void }) {

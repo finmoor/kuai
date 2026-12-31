@@ -383,6 +383,17 @@ impl TaskPage {
                         .on_click(self.stop(machine, run, cx)),
                 )
             })
+            .when(run.redo, |head| {
+                head.child(
+                    Button::new("task-run-redo")
+                        .secondary()
+                        .small()
+                        .icon(ui::icon(IconName::RefreshCw))
+                        .label(tr("重试步骤"))
+                        .disabled(!live)
+                        .on_click(self.redo(machine, run, cx)),
+                )
+            })
             .when(open, |head| {
                 head.child(
                     Button::new("task-run-end")
@@ -442,6 +453,22 @@ impl TaskPage {
             cx.stop_propagation();
             page.update(cx, |page, cx| {
                 (page.app).update(cx, |app, cx| app.cancel_task_wait(&machine, &run, cx));
+            })
+            .ok();
+        }
+    }
+
+    /// 重试运行后失败的那一步。
+    fn redo(
+        &self,
+        machine: &str,
+        run: &Run,
+        cx: &Context<Self>,
+    ) -> impl Fn(&ClickEvent, &mut Window, &mut App) + 'static + use<> {
+        let (machine, run, page) = (machine.to_string(), run.id.clone(), cx.weak_entity());
+        move |_, _, cx| {
+            page.update(cx, |page, cx| {
+                (page.app).update(cx, |app, cx| app.redo_task_step(&machine, &run, cx));
             })
             .ok();
         }

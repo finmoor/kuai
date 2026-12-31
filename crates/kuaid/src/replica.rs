@@ -309,7 +309,9 @@ impl Replicator {
             crate::skills::lib().map(|lib| lib.mark()),
             crate::memory::here().map(|memory| memory.mark()),
         ];
-        let shown = serde_json::to_string(&(status, marks)).unwrap_or_default();
+        // MCP、技能的页面里列着仓库
+        let repos = shared.workspaces.get().repos;
+        let shown = serde_json::to_string(&(status, marks, repos)).unwrap_or_default();
         let turn = {
             let mut state = self.state.locked();
             if state.shown == shown {

@@ -1670,6 +1670,14 @@ impl Plugins {
         // 取的时候照常能用，只在换的那一下停着
         let latest = |url: &str| self.library.latest(url);
         let staged = (self.store).fetch_again(name, &self.login(name), &latest)?;
+        // 换上就用不了的不换，现在这份接着用
+        let manifest = super::installed::runnable(staged.dir())?;
+        if let Some(program) = super::running::lacks(&manifest, staged.dir()) {
+            return Err(tf!(
+                "新版需要 {program}，此主机上未找到，已保留当前版本",
+                program
+            ));
+        }
         let _changing = self.changing.locked();
         let done = self.halted(name, || self.store.swap(name, staged, None));
         self.retry(name);

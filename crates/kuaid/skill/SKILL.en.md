@@ -141,6 +141,8 @@ kuai task screen <run>                  # Terminal screen at the end of the run
 kuai task export <run> [-o <file>]      # The AI program's whole chat in this run, as Markdown
 kuai task step <run> 2                  # Output of step 2; omit the number to list the steps
 kuai task answers <run>                 # what was answered automatically, and by which rule
+kuai task stop <run>                    # stop the run; if it is waiting to retry, cancel the retry
+kuai task redo <run>                    # retry the failed step after the run (such as opening a pull request) without running the task again
 kuai task kinds --json                  # Available task types and steps, and their fields
 kuai task triggers --json               # Available triggers and their fields
 kuai task run <task> --wait             # Run now and print the last line once the command ends or the AI program has replied
@@ -350,7 +352,7 @@ Add a server once and every AI program started by Kuai can use it; the list sync
 kuai mcp list --json                          # Servers, the programs they are on for, the last check, and those configured in each program
 kuai mcp add [--name <name>] <url>            # Headers: --header <name>=<value>
 kuai mcp add [--name <name>] <command> <argument>…   # Environment variables: --env <name>=<value>, before the command
-kuai mcp check [<id>]                         # Connect once and list the tools; a URL that answers 401 shows "Sign-in required"
+kuai mcp check [<id>]                         # Connect once and list the tools; a URL that answers 401 shows "Sign-in required". Exits with 1 if any server is not available
 kuai mcp on|off <id> <program>                # Programs: claude, codex, opencode, agy, pi. Change only when the user asks
 kuai mcp search <keyword> --json              # Search the official MCP registry; let the user choose when unsure
 kuai mcp login <id>                           # Prints a URL for the user to sign in with a browser, and waits; all programs share the sign-in

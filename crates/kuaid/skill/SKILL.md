@@ -141,6 +141,8 @@ kuai task screen <运行>                 # 运行结束时的终端画面
 kuai task export <运行> [-o <文件>]     # AI 程序在这次运行中的整段对话，Markdown
 kuai task step <运行> 2                 # 第 2 步的输出；省略序号时列出各步
 kuai task answers <运行>                # 自动回答了什么，依据哪条规则
+kuai task stop <运行>                   # 停止运行；在等重试的，取消重试
+kuai task redo <运行>                   # 重试运行后失败的步骤（如创建合并请求），不重新运行任务内容
 kuai task kinds --json                  # 可用的任务种类、步骤，和各自要填的项
 kuai task triggers --json               # 可用的触发器，和各自要填的项
 kuai task run <任务> --wait             # 立即运行，等命令结束或 AI 程序回答完，输出最后一行
@@ -350,7 +352,7 @@ kuai skill install|uninstall <目录>…          # 本技能装到上述程序�
 kuai mcp list --json                          # 服务、对哪些程序启用、上次检查的结果，和各程序自行配置的
 kuai mcp add [--name <名称>] <网址>            # 请求头：--header <名称>=<值>
 kuai mcp add [--name <名称>] <命令> <参数>…     # 环境变量：--env <名称>=<值>，写在命令前面
-kuai mcp check [<编号>]                       # 连一次，列出工具；网址返回 401 的显示「需要登录」
+kuai mcp check [<编号>]                       # 连一次，列出工具；网址返回 401 的显示「需要登录」。有连不上的，退出码为 1
 kuai mcp on|off <编号> <程序>                 # 程序：claude、codex、opencode、agy、pi；用户要求才改
 kuai mcp search <关键词> --json                # 在官方 MCP 目录中搜索；没有把握的服务先让用户挑
 kuai mcp login <编号>                         # 打印网址，由用户在浏览器中登录，等到登录完成；各程序共用这一次登录

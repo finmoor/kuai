@@ -642,6 +642,12 @@ pub struct Run {
     /// 怎么结束的；没有步骤、不是命令类的不记
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub end: Option<End>,
+    /// 用户停下的（点了「停止运行」、在终端里按了 Ctrl+C）：`end` 是 [`End::Interrupted`]，不算没成
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub stopped: bool,
+    /// 失败的那一步能重试（`task.redo`）。只在推给客户端的那份里，不存盘
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub redo: bool,
     /// 各步怎么样：运行前的，接着运行后的。没设步骤的是空的
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub steps: Vec<StepRun>,
@@ -695,6 +701,39 @@ impl Run {
     /// 还有步骤没做完：运行前的在做，或者运行后的还没做、在做。
     pub fn unfinished(&self) -> bool {
         self.outcome == Outcome::Waiting || self.steps.iter().any(|step| step.state.left())
+    }
+
+    /// 正在做运行内容，停得下来。
+    pub fn stoppable(&self) -> bool {
+        self.outcome == Outcome::Started
+            && self.term.is_some()
+            && self.ended.is_none()
+            && self.end.is_none()
+            && !self.detached
+    }
+
+    /// 运行后的一步失败了，能从它接着做。
+    pub fn redoable(&self) -> bool {
+        self.outcome == Outcome::Started
+            && self.end == Some(End::Step)
+            && (self.steps.iter())
+                .any(|step| step.when == When::After && step.state == StepState::Failed)
+    }
+
+    /// 运行后失败的那一步和它后面的，回到还没做的样子。
+    pub fn redo(&mut self) {
+        let failed = (self.steps.iter())
+            .position(|step| step.when == When::After && step.state == StepState::Failed);
+        for step in self.steps.iter_mut().skip(failed.unwrap_or(usize::MAX)) {
+            *step = StepRun {
+                step: std::mem::take(&mut step.step),
+                name: std::mem::take(&mut step.name),
+                when: step.when,
+                ..StepRun::default()
+            };
+        }
+        self.end = Some(End::Ok);
+        self.reason.clear();
     }
 
     /// 不再等人回答、等额度了。
@@ -782,6 +821,8 @@ pub enum RunState {
     Timeout,
     /// 常驻进程断了，不知道做到哪了
     Interrupted,
+    /// 用户停下的
+    Stopped,
     /// 额度用完了，在等重置
     Quota,
 }
@@ -808,6 +849,7 @@ impl RunState {
             RunState::RunFailed => tr("运行失败"),
             RunState::Timeout => tr("已超时"),
             RunState::Interrupted => tr("已中断"),
+            RunState::Stopped => tr("已停止"),
             RunState::Quota => tr("等待额度重置"),
         }
     }
@@ -846,7 +888,7 @@ impl RunState {
 
     /// 运行过、现在停着：看得到它的回答，能接着聊。
     pub fn over(self) -> bool {
-        self.finished() || self.failed() && self != RunState::Failed
+        self.finished() || self == RunState::Stopped || self.failed() && self != RunState::Failed
     }
 }
 
@@ -887,6 +929,7 @@ pub fn run_state(
     // 跑完了：运行后的步骤还没做完的不算
     let over = |state: RunState| match run.end {
         _ if run.unfinished() => RunState::Running,
+        _ if run.stopped => RunState::Stopped,
         Some(End::Step) => RunState::StepFailed,
         Some(End::Failed) => RunState::RunFailed,
         Some(End::Timeout) => RunState::Timeout,
@@ -1317,11 +1360,14 @@ impl TaskFile {
         self.owed.len() != before
     }
 
-    /// 做完了的、运行记录已经没有了的，启动时的任务不再留着。命令还没输完的留着（[`Self::resumable`]）。
+    /// 做完了的、运行记录已经没有了的，启动时的任务不再留着。命令还没输完的（[`Self::resumable`]）、失败的那步
+    /// 还能重试的留着。
     pub fn trim_snaps(&mut self) {
         let runs = &self.runs;
         (self.snaps).retain(|snap| {
-            (runs.iter()).any(|run| run.id == snap.run && (run.unfinished() || run.pending))
+            (runs.iter())
+                .filter(|run| run.id == snap.run)
+                .any(|run| run.unfinished() || run.pending || run.redoable())
         });
     }
 
@@ -2135,7 +2181,26 @@ mod tests {
         run.end = Some(End::Step);
         assert_eq!(state(&run), RunState::StepFailed);
         assert!(!run.unfinished());
+        // 失败的那步还能重试：启动时的任务留着
         *file.run_mut("r1").unwrap() = run.clone();
+        file.trim_snaps();
+        assert!(file.snap("r1").is_some());
+        let mut again = run.clone();
+        again.steps[1].message = "推不上去".into();
+        again.steps[1].seconds = Some(3);
+        again.reason = "推不上去".into();
+        assert!(again.redoable());
+        again.redo();
+        assert!(again.unfinished() && !again.redoable() && again.reason.is_empty());
+        assert_eq!(again.steps[0], run.steps[0]);
+        assert_eq!(again.steps[1], step(When::After, StepState::Waiting));
+        assert_eq!(state(&again), RunState::Running);
+        // 运行前的一步失败的没得接着做，整次重来
+        again.steps[0].state = StepState::Failed;
+        again.steps[1].state = StepState::Skipped;
+        again.end = Some(End::Step);
+        assert!(!again.redoable());
+        *file.run_mut("r1").unwrap() = again;
         file.trim_snaps();
         assert!(file.snaps.is_empty());
         assert!(!file.has_scheduled());
@@ -2148,6 +2213,10 @@ mod tests {
             run.end = Some(end);
             assert_eq!(state(&run), wanted);
         }
+        run.stopped = true;
+        assert_eq!(state(&run), RunState::Stopped);
+        assert!(!RunState::Stopped.needs_hand() && RunState::Stopped.over());
+        run.stopped = false;
         // 运行前就失败的：没开过终端
         run.outcome = Outcome::Failed;
         run.end = Some(End::Step);

@@ -42,10 +42,10 @@ if (args.includes("--input-format") || args.includes("app-server")) {
 "#;
 
 /// 放好两家的替身，预设指到它们。
-struct Fakes(PathBuf);
+pub(super) struct Fakes(PathBuf);
 
 impl Fakes {
-    fn new(ui: &Ui) -> Fakes {
+    pub(super) fn new(ui: &Ui) -> Fakes {
         let dir = ui.dir.join("fake");
         std::fs::create_dir_all(&dir).unwrap();
         let script = dir.join("one.js");
@@ -78,7 +78,7 @@ impl Fakes {
         fakes
     }
 
-    fn mode(&self, mode: Value) {
+    pub(super) fn mode(&self, mode: Value) {
         std::fs::write(self.0.join("mode.json"), mode.to_string()).unwrap();
     }
 

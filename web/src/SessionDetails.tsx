@@ -5,12 +5,13 @@ import { signal } from "@preact/signals";
 import type { ComponentChildren } from "preact";
 import { useEffect, useState } from "preact/hooks";
 import type { ModTree, PaneTab } from "./chat-types";
-import { abouts, askAbout, homely, sideDialog, talkSides } from "./chatSide";
+import { abouts, askAbout, askMind, homely, minds, sideDialog, talkSides } from "./chatSide";
 import { mod_pane, path_parent, provider_rows } from "./core/fr_web";
 import { filesUrl } from "./filesState";
 import { gitUrl, wantedChange } from "./gitState";
 import { Icon } from "./icons";
 import { t, tf } from "./i18n";
+import { bookPlace, bookSeat, turnOn } from "./ManageMemory";
 import { ModPane } from "./ModView";
 import { openDir } from "./openPath";
 import { pluginRow } from "./PluginDialogs";
@@ -19,7 +20,7 @@ import { loadPlugins } from "./plugins";
 import { AgentIcon, RowCell } from "./SideList";
 import { Counts, PathText } from "./ChatRows";
 import { sidePrefs } from "./sessionMenu";
-import { call, can, connection, generation, go, groupOf, groups, hostName, narrow, see, sessionInfo, tick, type SessionRow } from "./state";
+import { call, can, connection, core, generation, go, groupOf, groups, hostName, narrow, see, sessionInfo, tick, type SessionRow } from "./state";
 import { termMenu } from "./termMenu";
 import { copyText, fail, menu, reason, useWide } from "./ui";
 import "./details.css";
@@ -244,6 +245,34 @@ function useAbout(row: SessionRow) {
   return on || row.talk_saved ? abouts.value[id] : undefined;
 }
 
+/** 「记忆」那一行：项目开着 Kuai 的记忆的写它有几条；没开的，程序自己有的写它的几条（`own`），没有的写「未开启」。 */
+function MemoryLine(props: { row: SessionRow; own?: number; dir: string; awake: boolean }) {
+  const { row, own, dir, awake } = props;
+  const { id } = row;
+  const on = can("memory") && row.talk && dir !== "";
+  const turn = core()?.sync_turn() ?? 0;
+  void tick.value;
+  useEffect(() => {
+    if (on) void askMind(id, dir);
+  }, [id, on, dir, turn, generation.value]);
+  const book = can("memory") ? minds.value[id] : undefined;
+  const place = book ? bookPlace(book) : null;
+  if (book && place && (place.on || !own)) {
+    const open = () => (sideDialog.value = { kind: "mind", id, name: place.name, title: row.title, dir: place.dir || dir });
+    return (
+      <Line icon="brain" end={bookSeat(book)} run={place.on ? open : awake ? () => turnOn(place, true) : undefined}>
+        {t("记忆")}
+      </Line>
+    );
+  }
+  if (own === undefined) return null;
+  return (
+    <Line icon="brain" end={own} run={awake ? () => (sideDialog.value = { kind: "memory", id }) : undefined}>
+      {t("记忆")}
+    </Line>
+  );
+}
+
 /** MCP 服务的清单改过，会话带着的还是旧的那份：重启会话（休眠再接上）后生效。 */
 function Late(props: { row: SessionRow }) {
   const { id, talk, state } = props.row;
@@ -331,11 +360,7 @@ function Details(props: { row: SessionRow }) {
             {t("指令")}
           </Line>
         )}
-        {about?.memories != null && (
-          <Line icon="brain" end={about.memories} run={awake ? () => (sideDialog.value = { kind: "memory", id }) : undefined}>
-            {t("记忆")}
-          </Line>
-        )}
+        {about && <MemoryLine row={row} own={about.memories ?? undefined} dir={dir} awake={awake} />}
       </Part>
       {!!about?.servers.length && (
         <Part title={t("MCP 服务")}>

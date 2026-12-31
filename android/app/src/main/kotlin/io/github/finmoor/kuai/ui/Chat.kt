@@ -718,7 +718,12 @@ fun ChatBody(
     }
     if (details != null) when (val page = details.page) {
         DetailPage.Rules -> return RulesScreen(core, host, details.about?.rules.orEmpty(), live) { details.page = null }
-        DetailPage.Memories -> return MemoriesScreen(core, host, id, live) { details.page = null }
+        DetailPage.Memories -> return MemoriesScreen(core, host, id, details.mind, live) { details.page = null }
+        is DetailPage.Mind -> {
+            val board = (LocalContext.current.applicationContext as Kuai).board
+            val from = remember(id) { MemFrom(id, board.titleOf(host, id).orEmpty()) }
+            return MindScreen(core, host, from, page.dir, live) { details.page = null }
+        }
         is DetailPage.Diff -> return DiffScreen(core, host, page.dir, page.file) { details.page = null }
         null -> {}
     }

@@ -2,7 +2,7 @@
 
 use super::*;
 
-/// 转一种假的表格：一行一行、逗号隔开；写着「锁」的转不了。每转一次在旁边记一笔。
+/// 转一种假的表格：一行一行、逗号隔开，`#` 开头的不给出来；写着「锁」的转不了。每转一次在旁边记一笔。
 const BOOK: &str = r#"const fs = require("node:fs");
 const path = require("node:path");
 const { serve, fail, codes } = require("./kuai.js");
@@ -12,7 +12,7 @@ serve({
     const text = fs.readFileSync(ask.path, "utf8");
     if (text.startsWith("锁")) throw fail("加了密", { code: codes.LOCKED });
     if (text.startsWith("页")) return { format: "html", text: `<p>${text}</p>`, ...(ask.purpose === "agent" ? { format: "text", text } : {}) };
-    return { format: "sheets", sheets: [{ name: "表", head: true, rows: text.trim().split(/\r?\n/).map((line) => line.split(",")) }] };
+    return { format: "sheets", sheets: [{ name: "表", head: true, rows: text.trim().split(/\r?\n/).filter((line) => !line.startsWith('#')).map((line) => line.split(",")) }] };
   },
 });"#;
 
@@ -132,4 +132,33 @@ fn 改动对比() {
             .2
             .contains("--diff")
     );
+}
+
+#[test]
+fn 显示的一样文件不一样_说出来() {
+    let Some(home) = Home::new() else { return };
+    home.write(
+        "book/plugin.toml",
+        "protocol = 4\nname = \"book\"\nversion = \"1.0.0\"\nrun = [\"node\", \"main.js\"]\n[[preview]]\nid = \"book\"\nname = \"book\"\nextensions = [\"book\"]\n",
+    );
+    home.write("book/main.js", BOOK);
+    std::fs::copy(repo("plugins/sdk/kuai.js"), home.dir.join("book/kuai.js")).unwrap();
+    home.kuai(&["plugin", "add", "./book", "-q"]);
+    home.kuai(&["plugin", "enable", "book", "--yes"]);
+    let root = home.dir.join("app");
+    let book = home.write("app/a.book", "总价,6\n#=B2*C2\n");
+    git(&root, &["init", "-q", "-b", "main"]);
+    git(&root, &["add", "."]);
+    git(&root, &["commit", "-q", "-m", "first"]);
+    let diff = || home.json(&["fs", "preview", &book, "--diff"]);
+    // 公式换了，算出来的一样
+    home.write("app/a.book", "总价,6\n#=B2*E2\n");
+    let got = diff();
+    assert_eq!(got["same"], true, "{got}");
+    let said = got["said"].as_str().unwrap();
+    assert!(said.contains("文件已更改"), "{got}");
+    // 只差换行符的不算
+    home.write("app/a.book", "总价,6\r\n#=B2*C2\r\n");
+    let got = diff();
+    assert_eq!((&got["same"], &got["said"]), (&json!(true), &Value::Null));
 }

@@ -49,7 +49,10 @@ fn changes(ctx: &Ctx, done: &fr_core::preview_diff::Compared) -> Result<()> {
         }
     }
     if done.same {
-        errln!("{}", tr("内容无变化"));
+        match done.said.is_empty() {
+            true => errln!("{}", tr("内容无变化")),
+            false => errln!("{}", done.said),
+        }
         return Ok(());
     }
     if let Some(only) = &done.only {

@@ -311,6 +311,92 @@ fn 步骤_失败_没过检查_命令没成() {
 }
 
 #[test]
+fn 运行后失败的步骤_重试接着原来那次_不重新运行() {
+    let Some(work) = Work::new() else { return };
+    let home = &work.home;
+    let job = format!("command {}", work.step("job"));
+    let tail = format!("command {}", work.step("tail"));
+    // 主目录里有 `gate.ok` 才成
+    home.write(
+        "gate.js",
+        "process.exit(require('node:fs').existsSync(__dirname + '/gate.ok') ? 0 : 7)",
+    );
+    let gate = format!("command node {}", home.dir.join("gate.js").display());
+    let steps = [
+        "--before", "worktree", "--job", &job, "--after", &gate, "--after", &tail,
+    ];
+    work.add("发布", &steps);
+    let id = work.start("发布");
+    let run = work.done(&id);
+    assert_eq!(states(&run), ["ok", "failed", "skipped"], "{run}");
+    let ask = json!({}).to_string();
+    let shown = home.json(&["api", "task.get", &ask]);
+    assert_eq!(shown["runs"][0]["redo"], true, "{shown}");
+
+    // 还没好：再失败一次，后面的照样不做
+    home.kuai(&["task", "redo", &id]);
+    let again = work.done(&id);
+    assert_eq!(states(&again), ["ok", "failed", "skipped"], "{again}");
+    home.write("gate.ok", "");
+    home.kuai(&["task", "redo", &id]);
+    let run = home.wait("都做完", || {
+        Some(work.run(&id)).filter(|run| states(run) == ["ok", "ok", "ok"])
+    });
+    assert_eq!(
+        (&run["end"], &run["branch"]),
+        (&json!("ok"), &again["branch"])
+    );
+    assert!(run["reason"].is_null(), "{run}");
+    assert_eq!((work.ran("job").len(), work.ran("tail").len()), (1, 1));
+    let runs = home.json(&["task", "runs"]);
+    assert_eq!(runs["items"].as_array().unwrap().len(), 1, "{runs}");
+    let err = home.fails(&["task", "redo", &id]);
+    assert!(err.contains("没有可重试的步骤"), "{err}");
+}
+
+#[test]
+fn 用户停下的运行_记成已停止_不重试() {
+    let Some(work) = Work::new() else { return };
+    let home = &work.home;
+    let slow = format!("command {}", work.step("slow wait"));
+    let tail = format!("command {}", work.step("tail"));
+    let steps = [
+        "--job",
+        &slow,
+        "--after",
+        &tail,
+        "--retry",
+        "2",
+        "--retry-every",
+        "1s",
+    ];
+    work.add("清理", &steps);
+    let ways: [fn(&Home, &str, &str); 3] = [
+        |home, run, _| drop(home.kuai(&["task", "stop", run])),
+        |home, _, term| drop(home.kuai(&["session", "close", term, "--yes"])),
+        |home, _, term| drop(home.kuai(&["session", "keys", term, "Ctrl+C"])),
+    ];
+    for (index, stop) in ways.into_iter().enumerate() {
+        let id = work.start("清理");
+        home.wait("开始了", || {
+            (work.ran("slow").len() == index + 1).then_some(())
+        });
+        let term = work.run(&id)["term"].as_str().unwrap().to_string();
+        stop(home, &id, &term);
+        let run = work.done(&id);
+        assert_eq!(
+            (&run["stopped"], &run["end"], states(&run)),
+            (&json!(true), &json!("interrupted"), vec!["skipped"]),
+            "第 {index} 种：{run}"
+        );
+        assert!(run["retry"].is_null(), "{run}");
+    }
+    let runs = home.kuai(&["task", "runs", "清理"]);
+    assert_eq!(runs.matches("已停止").count(), 3, "{runs}");
+    assert!(work.ran("tail").is_empty());
+}
+
+#[test]
 fn 步骤_取消_常驻进程停了_换了_接着做() {
     let Some(work) = Work::new() else { return };
     let home = &work.home;

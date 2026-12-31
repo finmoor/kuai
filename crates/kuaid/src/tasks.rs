@@ -1006,11 +1006,10 @@ impl Tasks {
             run.attempt = owed.attempt;
             run.inside = self.during(shared, &task.id, owed.changed);
         }
-        // 检查「上一次仍在运行」和登记这一次之间占着位，同时来的两次不会都通过。仅一次的到点运行
-        // 不看：跳过就再也不运行
-        let only_chance = trigger.timed() && matches!(task.schedule, Schedule::Once { .. });
+        // 检查「上一次仍在运行」和登记这一次之间占着位，同时来的两次不会都通过。仅一次的也跳过：能和它撞上的只有
+        // 刚点的「立即运行」
         let _slot = match task.overlap {
-            Overlap::Skip if !only_chance => match self.reserve(shared, task) {
+            Overlap::Skip => match self.reserve(shared, task) {
                 Some(slot) => Some(slot),
                 None => {
                     run.outcome = Outcome::Skipped;
@@ -1018,7 +1017,7 @@ impl Tasks {
                     return self.record(shared, task, run);
                 }
             },
-            _ => None,
+            Overlap::Run => None,
         };
         // 改动是上一次运行时有的：多半是它自己改的，再运行就没完没了
         if run.inside {
@@ -1282,14 +1281,22 @@ impl Tasks {
     }
 
     /// `task.cancel`：在等代理的、在做运行前的步骤的不再运行，记成「已跳过」；在做运行后的步骤的，剩下的
-    /// 不做；没成、等着重试的不再重试。
-    pub fn cancel(&self, run: &str) -> Result<()> {
+    /// 不做；没成、等着重试的不再重试；在做运行内容的结束会话，记成「已停止」，不重试、不报。
+    pub fn cancel(&self, shared: &Shared, run: &str) -> Result<()> {
         if self.going.cancel(|id| id == run) {
             return Ok(());
         }
         {
             let mut file = self.file.locked();
             if file.drop_retry(run) {
+                self.commit(&file);
+                return Ok(());
+            }
+            if let Some(going) = file.run_mut(run).filter(|run| run.stoppable()) {
+                going.end = Some(End::Interrupted);
+                going.stopped = true;
+                self.close_run(shared, &mut file, run, true);
+                file.trim_snaps();
                 self.commit(&file);
                 return Ok(());
             }
@@ -1301,6 +1308,28 @@ impl Tasks {
             )));
         }
         self.cancelled.locked().insert(run.to_string());
+        Ok(())
+    }
+
+    /// `task.redo`：运行后失败的那一步从头重做，接着做后面的。
+    pub fn redo(&self, shared: &Arc<Shared>, run: &str) -> Result<()> {
+        {
+            let mut file = self.file.locked();
+            let ready = file.snap(run).is_some();
+            let Some(failed) = (file.run_mut(run)).filter(|run| ready && run.redoable()) else {
+                bail!(fr_core::protocol::ApiError::not_found(tr(
+                    "该运行没有可重试的步骤"
+                )));
+            };
+            if let Some(tree) = &failed.worktree
+                && !Path::new(tree).is_dir()
+            {
+                bail!(tf!("工作树 {path} 已删除，无法重试", path = tree));
+            }
+            failed.redo();
+            self.commit(&file);
+        }
+        self.carry_on(shared);
         Ok(())
     }
 
@@ -1916,8 +1945,10 @@ impl Tasks {
             // 命令运行完了
             if run.direct && run.end.is_none() && !session.is_alive() {
                 run.exit = session.exit_code();
+                run.stopped = run.exit != Some(0) && session.interrupted();
                 run.end = Some(match run.exit {
                     Some(0) => End::Ok,
+                    _ if run.stopped => End::Interrupted,
                     _ => End::Failed,
                 });
             }
@@ -2242,6 +2273,15 @@ impl Tasks {
         let Some((id, stale)) = found else {
             return false;
         };
+        // 没跑完就结束的是用户停下的
+        let halfway = (shared.terms.get(term).filter(|_| !stale)).is_some_and(|session| {
+            (file.runs.iter().find(|run| run.id == id))
+                .is_some_and(|run| self.halfway(shared, run, &session))
+        });
+        if let Some(run) = file.run_mut(&id).filter(|_| halfway) {
+            run.end = Some(End::Interrupted);
+            run.stopped = true;
+        }
         self.close_run(shared, &mut file, &id, !stale);
         self.commit(&file);
         !stale
@@ -3152,6 +3192,9 @@ fn pushed(file: &TaskFile, waiting: &[Run]) -> TaskFile {
     let mut copy = file.clone();
     copy.clock = Some(clock::now().clock);
     copy.owed.clear();
+    for run in &mut copy.runs {
+        run.redo = run.redoable() && file.snap(&run.id).is_some();
+    }
     copy.snaps.clear();
     copy.runs.retain(|run| !again(waiting, run));
     copy.runs.splice(0..0, waiting.iter().cloned());

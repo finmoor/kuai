@@ -189,8 +189,10 @@ pub struct RunView {
     pub notice: String,
     /// 等着的重试（「14:30 重试」）
     pub retry: String,
-    /// `task.cancel` 停得下什么：`run`、`after`、`retry`；没有是空的
+    /// `task.cancel` 停得下什么：`run`、`now`、`after`、`retry`；没有是空的
     pub cancel: String,
+    /// 失败的那一步能重试（`task.redo`）
+    pub redo: bool,
     /// 自动回答过的
     pub answers: Vec<AnswerView>,
     /// 这次在哪个运行环境里；在主机上的没有
@@ -227,6 +229,8 @@ pub enum RunState {
     Timeout,
     /// 常驻进程断了，不知道做到哪了
     Interrupted,
+    /// 用户停下的
+    Stopped,
     /// 额度用完了，在等重置
     Quota,
 }
@@ -247,6 +251,7 @@ impl From<tasks::RunState> for RunState {
             tasks::RunState::RunFailed => RunState::RunFailed,
             tasks::RunState::Timeout => RunState::Timeout,
             tasks::RunState::Interrupted => RunState::Interrupted,
+            tasks::RunState::Stopped => RunState::Stopped,
             tasks::RunState::Quota => RunState::Quota,
         }
     }
@@ -512,6 +517,7 @@ pub fn hollow(state: tasks::RunState) -> bool {
             | tasks::RunState::Skipped
             | tasks::RunState::Detached
             | tasks::RunState::Timeout
+            | tasks::RunState::Stopped
     )
 }
 
@@ -801,6 +807,7 @@ fn run_view(at: &Place, task: &Task, run: &Run, program: &str) -> RunView {
         notice: task_run::notice(run, state, times),
         retry: task_run::retry(run, times),
         cancel: task_run::cancel(run).to_string(),
+        redo: run.redo && online,
         answers: task_run::answers(run, times),
         runner: board.runner_mark(run.runner.as_ref()),
     }

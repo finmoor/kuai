@@ -331,14 +331,16 @@ impl TermOverview {
                 .child(Item::end(end, cx))
                 .on_click(cx.listener(|this, _, window, cx| this.open_rules(window, cx)))
         });
-        let memory = about.and_then(|about| about.memories).map(|count| {
-            Self::line("details-memory", cx)
+        let memory = row.filter(|_| about.is_some()).and_then(|row| {
+            let end = self.memory_end(&row.id, cx)?;
+            let line = Self::line("details-memory", cx)
                 .test_support()
-                .aria_label(tr("记忆"))
+                .aria_label(format!("{} {end}", tr("记忆")))
                 .child(Item::icon(IconName::Brain, cx))
                 .child(div().flex_1().child(tr("记忆")))
-                .child(Item::end(count.to_string(), cx))
-                .on_click(cx.listener(|this, _, window, cx| this.open_memory(window, cx)))
+                .child(Item::end(end, cx))
+                .on_click(cx.listener(|this, _, window, cx| this.open_memory(window, cx)));
+            Some(line)
         });
         v_flex()
             .child(Self::title(tr("环境")))
@@ -578,11 +580,49 @@ impl TermOverview {
         );
     }
 
-    fn open_memory(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if let Some((id, conn)) = self.about_conn(cx) {
-            let changed = Self::when_changed(cx);
-            crate::session_notes::memory_dialog(conn, id.term, changed, window, cx);
+    /// 「记忆」右边写的；没有这回事的是 None。项目开着 Kuai 的记忆的写它有几条；没开的，程序自己有的写它的几条，
+    /// 没有的写「未开启」。
+    fn memory_end(&self, id: &TermId, cx: &App) -> Option<String> {
+        let own = self.about_of(id)?.memories.map(|count| count.to_string());
+        let conn = self.board.read(cx).conn(&id.machine)?;
+        if !conn.can(fr_core::protocol::CAP_MEMORY) {
+            return own;
         }
+        match self.mind_of(id)? {
+            Some(book) if book.place.on => Some(fr_front::memory::seat(book)),
+            Some(book) => {
+                (own.filter(|own| own != "0")).or_else(|| Some(fr_front::memory::seat(book)))
+            }
+            None => own,
+        }
+    }
+
+    fn open_memory(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        use crate::memory_page::{Host, from_session, turn_on};
+        let Some((id, conn)) = self.about_conn(cx) else {
+            return;
+        };
+        let host = Host::new(self.app.clone(), &id.machine);
+        let place = (self.mind_of(&id).flatten()).map(|book| book.place.clone());
+        let own = self.about_of(&id).and_then(|about| about.memories);
+        let place = match place {
+            Some(place) if place.on => {
+                let row = self.board.read(cx).row(&id);
+                let title = row.map_or(String::new(), |row| row.label.to_string());
+                let dir = place.dir.clone();
+                return from_session(host, (id.term, title), &place, dir, window, cx);
+            }
+            Some(place) if own.is_none_or(|count| count == 0) => {
+                return turn_on(host, place, true, window, cx);
+            }
+            place => place,
+        };
+        // 程序自己的记忆：照旧能看，能改用 Kuai 的
+        let changed = Self::when_changed(cx);
+        let on = place.map(|place| -> crate::session_notes::TurnOn {
+            Rc::new(move |window, cx| turn_on(host.clone(), place.clone(), true, window, cx))
+        });
+        crate::session_notes::memory_dialog(conn, id.term, changed, on, window, cx);
     }
 
     /// 显示着的会话各组由谁提供（连着对话的才有），运行环境由哪个插件提供。

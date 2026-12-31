@@ -43,6 +43,8 @@ import io.github.finmoor.kuai.R
 import io.github.finmoor.kuai.core.Core
 import io.github.finmoor.kuai.core.NoteText
 import io.github.finmoor.kuai.core.fileAt
+import io.github.finmoor.kuai.core.memBook
+import io.github.finmoor.kuai.core.memPlaceOf
 import io.github.finmoor.kuai.core.memoryBlocks
 import io.github.finmoor.kuai.front.MemoryPage
 import io.github.finmoor.kuai.front.MemoryRow
@@ -234,9 +236,14 @@ internal fun RulesScreen(core: Core, host: String, rules: List<RuleRow>, live: B
     }
 }
 
-/** 记忆：先列出来，点进去看、改、删。 */
+/** 程序自己的记忆：先列出来，点进去看、改、删。[mind]：所在项目的（[Details.mind]），没开 Kuai 的记忆的能开启。 */
 @Composable
-internal fun MemoriesScreen(core: Core, host: String, id: String, live: Boolean, onBack: () -> Unit) {
+internal fun MemoriesScreen(core: Core, host: String, id: String, mind: String?, live: Boolean, onBack: () -> Unit) {
+    val scope = rememberCoroutineScope()
+    val desk = remember(core, host) { MemDesk(core, host, scope) }
+    val able = remember(mind) { mind != null && memBook(mind, 0).project.let { !it.on && it.turn } }
+    // 开了：这一份不再用
+    LaunchedEffect(desk.turn) { if (desk.turn > 0) onBack() }
     var page by remember { mutableStateOf<MemoryPage?>(null) }
     var error by remember { mutableStateOf<String?>(null) }
     var turn by remember { mutableIntStateOf(0) }
@@ -258,6 +265,11 @@ internal fun MemoriesScreen(core: Core, host: String, id: String, live: Boolean,
             now == null -> Below(pad) { Waiting(stringResource(R.string.reading)) }
             else -> BoxWithConstraints(Modifier.fillMaxSize()) {
                 LazyColumn(Modifier.fillMaxSize(), list, pad.wideIn(maxWidth)) {
+                    if (able && mind != null) item {
+                        Notice(R.drawable.ic_info, stringResource(R.string.mem_own_note), kuai.mute) {
+                            TextLink(stringResource(R.string.mem_turn_on), enabled = live) { desk.opening = memPlaceOf(mind) }
+                        }
+                    }
                     if (now.rows.isEmpty()) item { Blank(R.drawable.ic_brain, stringResource(R.string.no_memories)) }
                     items(now.rows, key = { it.file }) { one ->
                         RowItem(one.name, sub = one.about, subLines = 2, onClick = { open = one.file }) { Tail(one.kind) }
@@ -266,6 +278,7 @@ internal fun MemoriesScreen(core: Core, host: String, id: String, live: Boolean,
             }
         }
     }
+    desk.opening?.let { MemOnSheet(desk, it, live) { desk.opening = null } }
 }
 
 /** 一条记忆：正文，「编辑」「删除」（索引不能删）。 */

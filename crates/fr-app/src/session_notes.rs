@@ -30,6 +30,8 @@ const SHEET_LOW: f32 = 120.;
 pub(crate) type Changed = Rc<dyn Fn(&mut App)>;
 /// 「在文件页中打开」：文件的绝对路径。
 pub(crate) type OpenFile = Rc<dyn Fn(String, &mut Window, &mut App)>;
+/// 「开启…」：改用 Kuai 的项目记忆。
+pub(crate) type TurnOn = Rc<dyn Fn(&mut Window, &mut App)>;
 
 // ---------- 改一个文件 ----------
 
@@ -888,11 +890,12 @@ fn memory_high(window: &Window) -> Pixels {
     (window.viewport_size().height - px(200.)).clamp(px(260.), px(480.))
 }
 
-/// 「记忆」：左边一列，右边是选着的那一条，能改能删。
+/// 程序自己的「记忆」：左边一列，右边是选着的那一条，能改能删。`on`：此项目能开启 Kuai 的记忆。
 pub(crate) fn memory_dialog(
     conn: Arc<Connection>,
     term: String,
     changed: Changed,
+    on: Option<TurnOn>,
     window: &mut Window,
     cx: &mut App,
 ) {
@@ -904,10 +907,38 @@ pub(crate) fn memory_dialog(
             let view = view.clone();
             Leave::new(move |cx| view.read(cx).filling(cx))
         };
+        let offer = on.clone().map(|on| {
+            let muted = cx.theme().muted_foreground;
+            h_flex()
+                .mb(px(12.))
+                .gap(px(10.))
+                .text_size(ui::text_px(13.))
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .whitespace_normal()
+                        .text_color(muted)
+                        .child(tr(
+                            "以下仅此程序使用。开启后，此项目中的各程序共用一份记忆。",
+                        )),
+                )
+                .child(
+                    Button::new("memory-turn-on")
+                        .secondary()
+                        .small()
+                        .label(tr("开启…"))
+                        .on_click(move |_, window, cx| {
+                            window.close_dialog(cx);
+                            on(window, cx)
+                        }),
+                )
+        });
         leave
             .on(dialog.title(tr("记忆")), cx)
             .w((wide - px(48.)).min(px(900.)))
             .on_ok(|_, _, _| false)
+            .children(offer)
             .child(div().h(height).child(view.clone()))
     });
 }

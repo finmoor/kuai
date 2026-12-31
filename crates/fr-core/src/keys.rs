@@ -336,6 +336,14 @@ pub fn enters(bytes: &[u8]) -> bool {
     (pastes(bytes).into_iter()).any(|(pasted, text)| !pasted && enter(text))
 }
 
+/// 里面有没有按下 Ctrl+C（两种写法都算）：粘贴的不算。
+pub fn breaks(bytes: &[u8]) -> bool {
+    let kitty: &[u8] = b"\x1b[99;5u";
+    let broke =
+        |text: &[u8]| text.contains(&3) || text.windows(kitty.len()).any(|part| part == kitty);
+    (pastes(bytes).into_iter()).any(|(pasted, text)| !pasted && broke(text))
+}
+
 /// 粘贴的文字里有没有换行。
 pub fn pastes_lines(bytes: &[u8]) -> bool {
     let line = |text: &[u8]| text.iter().any(|byte| matches!(byte, b'\r' | b'\n'));

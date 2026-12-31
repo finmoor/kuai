@@ -59,6 +59,8 @@ interface Compared {
   old: Version;
   new: Version;
   same?: boolean;
+  /** 显示的没有差别、文件本身却不一样的，写这一句 */
+  said?: string;
   only?: PreviewData;
   sheets?: SheetDiff[];
 }
@@ -259,7 +261,7 @@ export function PreviewDiff(props: { face: Face; path: string; split: boolean; w
     return (
       <>
         <FaceBar face={face} />
-        <div class="pd-none">{sheets ? t("单元格内容无变化") : t("文字内容无变化")}</div>
+        <div class="pd-none">{data.said || (sheets ? t("单元格内容无变化") : t("文字内容无变化"))}</div>
       </>
     );
   }

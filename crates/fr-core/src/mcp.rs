@@ -870,10 +870,10 @@ fn command_name(command: &str, args: &[String]) -> String {
         Some(at) if at > 0 => &last[..at],
         _ => last,
     };
-    let last = last
-        .trim_end_matches(".js")
-        .trim_end_matches(".py")
-        .trim_end_matches(".ts");
+    let last = [".js", ".cjs", ".mjs", ".py", ".ts"]
+        .into_iter()
+        .find_map(|end| last.strip_suffix(end))
+        .unwrap_or(last);
     let words: Vec<&str> = (last.split(['-', '_']))
         .filter(|word| !["mcp", "server", ""].contains(word))
         .collect();

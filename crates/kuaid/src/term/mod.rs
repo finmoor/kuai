@@ -426,6 +426,8 @@ struct State {
     /// 最后一次往里按回车的时候：客户端发来的，也算定时任务自己敲的命令、粘的提示词。这之后的输出
     /// 算干活（见 [`Activity::work`]）
     asked: Option<Moment>,
+    /// 最近一次按 Ctrl+C
+    broke: Option<Moment>,
     clients: Vec<Client>,
     /// 发出去的消息，从早到晚，最多 [`fr_core::protocol::TERM_MARKS`] 条（见 [`Session::input`]）
     marks: Vec<TermMark>,
@@ -1061,6 +1063,9 @@ impl Session {
         if fr_core::keys::enters(&bytes) {
             state.asked = Some(Moment::now());
         }
+        if fr_core::keys::breaks(&bytes) {
+            state.broke = Some(Moment::now());
+        }
         if let Some(tall) = &mut state.tall {
             tall.typed();
         }
@@ -1450,6 +1455,17 @@ impl Session {
     /// 程序结束多久了；还没结束是 None。
     pub fn over(&self) -> Option<Duration> {
         self.state.locked().ended.map(|at| at.elapsed())
+    }
+
+    /// 程序是用户按 Ctrl+C 停下的：按过以后没多久就结束了。
+    pub fn interrupted(&self) -> bool {
+        /// 收尾最多算这么久
+        const WINDING: Duration = Duration::from_secs(10);
+        let state = self.state.locked();
+        let (Some(broke), Some(ended)) = (state.broke, state.ended) else {
+            return false;
+        };
+        broke.elapsed().saturating_sub(ended.elapsed()) <= WINDING
     }
 
     /// 定时任务的运行记录里写的「最后一行」，`replies`：运行的是不是 AI 助手（见
@@ -2666,6 +2682,7 @@ impl Registry {
                 entered: None,
                 drafting: false,
                 asked: None,
+                broke: None,
                 clients: Vec::new(),
                 marks: Vec::new(),
                 viewed: None,
@@ -3169,6 +3186,7 @@ impl Registry {
                 entered: None,
                 drafting: false,
                 asked: None,
+                broke: None,
                 clients: Vec::new(),
                 marks: frozen.marks,
                 viewed: frozen.viewed,

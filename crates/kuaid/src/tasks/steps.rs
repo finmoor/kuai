@@ -620,6 +620,10 @@ impl Tasks {
 
     /// 一次运行结束了，发到通知渠道：没成的、（没有别人替它报的）做完了的。
     pub(super) fn report(&self, shared: &Shared, task: Option<&Task>, run: &Run) {
+        // 用户自己停下的，不用告诉他
+        if run.stopped {
+            return;
+        }
         let state = match run.end {
             Some(End::Step) => RunState::StepFailed,
             Some(End::Failed) => RunState::RunFailed,

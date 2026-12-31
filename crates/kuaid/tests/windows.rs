@@ -2270,7 +2270,7 @@ fn 定时任务_工作树里有改动就留着() {
 }
 
 #[test]
-fn 仅一次的任务_试运行还开着_到点照样运行() {
+fn 仅一次的任务_到点时刚点的还在运行_跳过并停用() {
     let mut home = Home::new();
     home.env = vec![
         ("FR_KUAID_CLOCK".into(), "2026-11-27 08:59:54".into()),
@@ -2303,9 +2303,9 @@ fn 仅一次的任务_试运行还开着_到点照样运行() {
             .unwrap_or(Value::Null);
         !scheduled.is_null()
     });
-    assert_eq!(scheduled["outcome"], "started", "{scheduled}");
-    // 命令输完才用掉一次性的计划
-    wait_until("到点运行后停用", || {
+    assert_eq!(scheduled["outcome"], "skipped", "{scheduled}");
+    assert_eq!(scheduled["reason"], "上一次仍在运行", "{scheduled}");
+    wait_until("用掉了计划，停用", || {
         client.call("task.get", json!({}))["tasks"][0]["enabled"] == false
     });
 }

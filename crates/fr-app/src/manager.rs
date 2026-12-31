@@ -97,6 +97,8 @@ pub struct ManagerView {
     mcp: Option<Entity<crate::mcp_page::McpPage>>,
     /// 技能那一页（见 [`Self::skills_page`]）
     skills: Option<Entity<crate::skill_page::SkillsPage>>,
+    /// 记忆那一页（见 [`Self::memory_page`]）
+    memory: Option<Entity<crate::memory_page::MemoryPage>>,
     /// 「插件」那一页（哪台主机的）：「AI 程序」的提供方、左栏的数也读它
     plugins: Option<(Entity<crate::plugins_page::PluginsPage>, Subscription)>,
     /// 右边那一块滚到哪了；插件库看完介绍回来停在原处
@@ -139,6 +141,8 @@ pub enum Section {
     Mcp,
     /// 放进各程序目录的技能（见 `skill_page.rs`）
     Skills,
+    /// 各项目的记忆（见 `memory_page.rs`）
+    Memory,
     /// 主机上的插件（见 `plugins_page.rs`）
     Plugins,
     /// 通知渠道（见 `notify_page.rs`）
@@ -251,6 +255,7 @@ impl ManagerView {
             programs: None,
             mcp: None,
             skills: None,
+            memory: None,
             plugins: None,
             scroll: ScrollHandle::new(),
             notify: None,
@@ -757,6 +762,9 @@ impl ManagerView {
             Section::Skills if self.lacks(fr_core::protocol::CAP_SKILL_LIB, host, cx) => {
                 self.first_section(host, cx)
             }
+            Section::Memory if self.lacks(fr_core::protocol::CAP_MEMORY, host, cx) => {
+                self.first_section(host, cx)
+            }
             section => section,
         }
     }
@@ -831,6 +839,28 @@ impl ManagerView {
         // 左栏的数、点跟着它变
         cx.observe(&page, |_, _, cx| cx.notify()).detach();
         self.skills = Some(page.clone());
+        Some(page)
+    }
+
+    /// 「记忆」那一页：主机认得 `memory` 才有，换了主机重新建。
+    pub(crate) fn memory_page(
+        &mut self,
+        key: &str,
+        cx: &mut Context<Self>,
+    ) -> Option<Entity<crate::memory_page::MemoryPage>> {
+        use crate::memory_page::MemoryPage;
+        let can = (self.app.read(cx).live_conn(key))
+            .is_some_and(|conn| conn.can(fr_core::protocol::CAP_MEMORY));
+        let kept = (self.memory.as_ref()).filter(|page| page.read(cx).key() == key);
+        // 断开以后页面留着（上面写着没连接），左栏那一项不显示
+        if !can || kept.is_some() {
+            return kept.cloned();
+        }
+        let app = self.app.clone();
+        let page = cx.new(|cx| MemoryPage::new(app, key, cx));
+        // 左栏的数、点跟着它变
+        cx.observe(&page, |_, _, cx| cx.notify()).detach();
+        self.memory = Some(page.clone());
         Some(page)
     }
 
@@ -1135,6 +1165,15 @@ impl ManagerView {
                 page.load(cx)
             });
         }
+        // 回到「记忆」的清单：再读一遍（Claude Code 自己的目录可能有新的）
+        if section == Section::Memory
+            && let Some(page) = &self.memory
+        {
+            page.update(cx, |page, cx| {
+                page.home(cx);
+                page.load(cx)
+            });
+        }
         // 「插件」和「AI 程序」的提供方：再读一遍（命令行可能装过、改过，文件可能变了）
         if matches!(section, Section::Programs | Section::Plugins)
             && let Some((page, _)) = &self.plugins
@@ -1362,6 +1401,9 @@ impl ManagerView {
             page.update(cx, |page, cx| page.load(cx));
         }
         if let Some(page) = &self.skills {
+            page.update(cx, |page, cx| page.load(cx));
+        }
+        if let Some(page) = &self.memory {
             page.update(cx, |page, cx| page.load(cx));
         }
         if let Some((page, _)) = &self.plugins {
@@ -1683,6 +1725,15 @@ impl ManagerView {
                     .and_then(|page| page.read(cx).side())
                     .unwrap_or_default()
             });
+        // 主机认得 `memory` 才有「记忆」；数是开着的项目，有索引满了的画一个点
+        let memory = (app.live_conn(&host))
+            .is_some_and(|conn| conn.can(fr_core::protocol::CAP_MEMORY))
+            .then(|| {
+                (self.memory.as_ref())
+                    .filter(|page| page.read(cx).key() == host)
+                    .and_then(|page| page.read(cx).side())
+                    .unwrap_or_default()
+            });
         // 主机认得 `plugins` 才有「插件」；等着确认的有几个写在后面
         let plugins = (app.live_conn(&host))
             .is_some_and(|conn| conn.can(fr_core::protocol::CAP_PLUGINS))
@@ -1760,6 +1811,14 @@ impl ManagerView {
             rows.push(
                 item(Section::Skills, IconName::Layers, tr("技能"), None)
                     .children(need_dot("skill-need", side.need))
+                    .children(need_count(side.count))
+                    .into_any_element(),
+            );
+        }
+        if let Some(side) = memory {
+            rows.push(
+                item(Section::Memory, IconName::Brain, tr("记忆"), None)
+                    .children(need_dot("mem-need", side.need))
                     .children(need_count(side.count))
                     .into_any_element(),
             );
@@ -2915,6 +2974,10 @@ impl ManagerView {
                 Some(page) => page.into_any_element(),
                 None => self.offline_page(tr("技能"), cx),
             },
+            Section::Memory => match self.memory_page(host, cx) {
+                Some(page) => page.into_any_element(),
+                None => self.offline_page(tr("记忆"), cx),
+            },
             Section::Forges => match self.forges_page(host, cx) {
                 Some(page) => page.into_any_element(),
                 None => self.offline_page(tr("托管平台"), cx),
@@ -3002,6 +3065,7 @@ impl Render for ManagerView {
         // 左栏要写有几个等着确认、几个服务、几个主机名
         self.mcp_page(&host, cx);
         self.skills_page(&host, cx);
+        self.memory_page(&host, cx);
         self.plugins_page(&host, cx);
         self.forges_page(&host, cx);
         let side = self.render_side(&selected, width, cx);

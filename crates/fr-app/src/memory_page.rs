@@ -1,0 +1,712 @@
+//! 「管理此主机 → 记忆」（同网页 `ManageMemory.tsx`）：各个项目的记忆、自动整理的设置。一个项目的各条在 [`pane`]，会话的
+//! 右侧栏点开的是同一个部件；开启、关闭、整理、结果、新建和编辑的对话框在 [`dialogs`]，选程序和模型的在 [`writer`]。
+//!
+//! 写什么字由 [`fr_front::memory`] 定，这里只画、只调接口。记忆变了、整理有进展，主机都推一次，照着重读。
+
+use std::rc::Rc;
+use std::sync::Weak;
+
+use fr_channel::Connection;
+use fr_core::i18n::{tr, trc};
+use fr_core::ledger::Class;
+use fr_core::mcp::Agree;
+use fr_core::memory::{Shelf, method};
+use fr_core::oneshot::Setting;
+use fr_core::protocol::{ApiError, ErrorCode};
+use fr_front::mcp::McpAsk;
+use fr_front::memory::{self, MemPending, MemPick, MemProject, MemSet, MemSide};
+use fr_front::sync::Clock;
+use fr_ui::app_state::AppState;
+use fr_ui::lay::{self, Look};
+use fr_ui::settings::RepoEntry;
+use fr_ui::{prefs, ui};
+use futures::lock::Mutex;
+use gpui_kit::assets::IconName;
+use gpui_kit::component::button::{Button, ButtonVariants as _};
+use gpui_kit::component::input::{InputEvent, InputState};
+use gpui_kit::component::menu::{DropdownMenu as _, PopupMenuItem};
+use gpui_kit::component::switch::Switch;
+use gpui_kit::component::{
+    ActiveTheme as _, Disableable as _, Sizable as _, WindowExt as _, h_flex, v_flex,
+};
+use gpui_kit::prelude::*;
+use gpui_kit::*;
+use serde::de::DeserializeOwned;
+use serde_json::{Value, json};
+
+mod dialogs;
+mod pane;
+mod writer;
+
+pub(crate) use dialogs::{from_session, turn_on};
+use pane::Pane;
+use writer::Writer;
+
+/// 问哪台主机。
+#[derive(Clone)]
+pub(crate) struct Host {
+    app: Entity<AppState>,
+    key: String,
+}
+
+/// 照哪条连接、那时记忆变过几次读的：变了就再读。
+pub(crate) struct Turn(Weak<Connection>, u64);
+
+impl PartialEq for Turn {
+    fn eq(&self, other: &Turn) -> bool {
+        self.0.ptr_eq(&other.0) && self.1 == other.1
+    }
+}
+
+impl Host {
+    pub(crate) fn new(app: Entity<AppState>, key: &str) -> Host {
+        Host {
+            app,
+            key: key.to_string(),
+        }
+    }
+
+    fn live(&self, cx: &App) -> bool {
+        self.app.read(cx).live_conn(&self.key).is_some()
+    }
+
+    /// 没连着是 None。
+    pub(crate) fn turn(&self, cx: &App) -> Option<Turn> {
+        let app = self.app.read(cx);
+        let conn = app.live_conn(&self.key)?;
+        let sync = app.machine(&self.key).map_or(0, |own| own.store.sync);
+        Some(Turn(std::sync::Arc::downgrade(&conn), sync))
+    }
+
+    pub(crate) fn call<T: DeserializeOwned + Send + 'static>(
+        &self,
+        method: &'static str,
+        params: Value,
+        cx: &App,
+    ) -> impl Future<Output = Result<T, ApiError>> + 'static + use<T> {
+        let conn = self.app.read(cx).live_conn(&self.key);
+        async move {
+            let Some(conn) = conn else {
+                return Err(ApiError::new(ErrorCode::Failed, tr("主机未连接")));
+            };
+            let got = conn.mcp(method, params).await;
+            got.map_err(|err| ApiError::from_anyhow(&err))
+        }
+    }
+
+    /// 做一件事，没成的弹出原因；成了的结果主机会推过来，页面自己重读。
+    fn send(&self, method: &'static str, params: Value, window: &mut Window, cx: &mut App) {
+        let ask = self.call::<Value>(method, params, cx);
+        window
+            .spawn(cx, async move |cx| {
+                if let Err(err) = ask.await {
+                    cx.update(|window, cx| {
+                        window.push_notification(fr_ui::failure::from_text(&err.message), cx)
+                    })
+                    .ok();
+                }
+            })
+            .detach();
+    }
+
+    /// 这台主机上的目录 `dir`，在文件页中打开。
+    fn open_files(&self, dir: &str, cx: &mut App) {
+        let entry = RepoEntry {
+            server: (self.key != fr_ui::machines::LOCAL).then(|| self.key.clone()),
+            path: dir.to_string(),
+        };
+        crate::windows::with_front(cx, move |ws, window, cx| {
+            let path = entry.path.clone();
+            ws.open_session_path(&entry, path, None, true, window, cx)
+        });
+    }
+}
+
+/// 这台电脑现在几点。
+fn clock() -> Clock {
+    let now = fr_ui::clock::now();
+    Clock {
+        now: now.timestamp_millis().max(0) as u64,
+        offset: now.offset().local_minus_utc() / 60,
+    }
+}
+
+pub struct MemoryPage {
+    host: Host,
+    /// 读到的；读到之前留着上次的
+    shelf: Option<Shelf>,
+    /// 没读到的原因
+    error: Option<String>,
+    /// 读和改一个一个来：后点的不会先到
+    order: Rc<Mutex<()>>,
+    /// 有一次读排着，还没开始
+    queued: bool,
+    seen: Option<Turn>,
+    /// 筛选框，项目多了才有
+    find: Option<(Entity<InputState>, Subscription)>,
+    /// 选整理用的程序和模型
+    writer: Option<Entity<Writer>>,
+    /// 开着的项目；页头写着它的东西，它变了也要重画
+    open: Option<(Entity<Pane>, Subscription)>,
+    /// 从别处点来的，等画的时候打开
+    going: Option<String>,
+    _watch: Subscription,
+}
+
+impl MemoryPage {
+    pub fn new(app: Entity<AppState>, key: &str, cx: &mut Context<Self>) -> Self {
+        let watch = cx.observe(&app, |this: &mut Self, _, cx| this.follow(cx));
+        let mut page = Self {
+            host: Host::new(app, key),
+            shelf: None,
+            error: None,
+            order: Rc::default(),
+            queued: false,
+            seen: None,
+            find: None,
+            writer: None,
+            open: None,
+            going: None,
+            _watch: watch,
+        };
+        page.follow(cx);
+        page
+    }
+
+    pub fn key(&self) -> &str {
+        &self.host.key
+    }
+
+    /// 左栏写的：开着几个、几个的索引满了（写在点上）。
+    pub fn side(&self) -> Option<MemSide> {
+        self.shelf.as_ref().map(memory::side)
+    }
+
+    /// 回到清单。
+    pub fn home(&mut self, cx: &mut Context<Self>) {
+        self.open = None;
+        self.going = None;
+        cx.notify();
+    }
+
+    /// 打开项目 `key`。
+    pub fn show(&mut self, key: &str, cx: &mut Context<Self>) {
+        self.going = Some(key.to_string());
+        cx.notify();
+    }
+
+    /// 重新连上了、记忆变了：再读一遍。
+    fn follow(&mut self, cx: &mut Context<Self>) {
+        let Some(turn) = self.host.turn(cx) else {
+            // 上面的按钮要变灰
+            return cx.notify();
+        };
+        if self.seen.as_ref() == Some(&turn) {
+            return;
+        }
+        self.seen = Some(turn);
+        self.load(cx);
+    }
+
+    pub fn load(&mut self, cx: &mut Context<Self>) {
+        if self.queued || !self.host.live(cx) {
+            return;
+        }
+        self.queued = true;
+        let order = self.order.clone();
+        cx.spawn(async move |this, cx| {
+            let one = order.lock().await;
+            // 开始读了：这以后又变了的，另排一次
+            let ask = this.update(cx, |this, cx| {
+                this.queued = false;
+                this.host.call::<Shelf>(method::LIST, json!({}), cx)
+            });
+            let Ok(ask) = ask else { return };
+            let got = ask.await;
+            drop(one);
+            this.update(cx, |this, cx| {
+                match got {
+                    Ok(shelf) => this.put(shelf, cx),
+                    Err(why) => this.error = Some(why.message),
+                }
+                cx.notify();
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    fn put(&mut self, shelf: Shelf, cx: &mut Context<Self>) {
+        if let Some(writer) = &self.writer {
+            let now = shelf.setup.clone();
+            writer.update(cx, |writer, cx| writer.set_now(now, cx));
+        }
+        self.shelf = Some(shelf);
+        self.error = None;
+    }
+
+    /// 做一个改动，回来的是整份清单。没成的弹出原因，再读一遍。
+    fn change(
+        &mut self,
+        method: &'static str,
+        params: Value,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let ask = self.host.call::<Shelf>(method, params, cx);
+        let order = self.order.clone();
+        cx.spawn_in(window, async move |this, cx| {
+            let one = order.lock().await;
+            let got = ask.await;
+            drop(one);
+            this.update_in(cx, |this, window, cx| {
+                match got {
+                    Ok(shelf) => this.put(shelf, cx),
+                    Err(err) => {
+                        window.push_notification(fr_ui::failure::from_text(&err.message), cx);
+                        this.load(cx);
+                    }
+                }
+                cx.notify();
+            })
+            .ok();
+        })
+        .detach();
+        cx.notify();
+    }
+
+    /// 自动整理的一项。先照改了的画。
+    fn set(&mut self, change: MemSet, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(shelf) = &mut self.shelf else { return };
+        shelf.setup = memory::set(&shelf.setup, &change);
+        let params = json!(shelf.setup);
+        self.change(method::SETUP, params, window, cx);
+    }
+
+    /// 开、关一个项目。
+    fn flip(&mut self, key: &str, window: &mut Window, cx: &mut Context<Self>) {
+        let shelf = self.shelf.iter().flat_map(|shelf| &shelf.projects);
+        let Some(place) = shelf.into_iter().find(|place| place.key == key).cloned() else {
+            return;
+        };
+        let host = self.host.clone();
+        match place.on {
+            true => dialogs::turn_off(host, &place, window, cx),
+            false => dialogs::turn_on(host, place, false, window, cx),
+        }
+    }
+
+    // ---------- 清单 ----------
+
+    fn project_row(
+        &self,
+        at: usize,
+        row: &MemProject,
+        busy: bool,
+        off: bool,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let look = Look::of(cx);
+        let small = |id: &'static str, text: &str, color: Hsla| {
+            (!text.is_empty()).then(|| {
+                ui::clipped((id, at), text.to_string())
+                    .test_support()
+                    .aria_label(text.to_string())
+                    .text_size(ui::text_px(12.))
+                    .text_color(color)
+            })
+        };
+        let words = v_flex()
+            .flex_1()
+            .min_w_0()
+            .child(
+                h_flex()
+                    .min_w_0()
+                    .gap(px(8.))
+                    .child(
+                        ui::clipped(("mem-name", at), row.name.clone())
+                            .flex_shrink(1.)
+                            .text_size(ui::text_px(13.5)),
+                    )
+                    .child(
+                        ui::clipped(("mem-dir", at), row.dir.clone())
+                            .flex_shrink(4.)
+                            .font_family(fr_ui::fonts::mono())
+                            .text_size(ui::text_px(12.))
+                            .text_color(look.muted),
+                    ),
+            )
+            .children(small("mem-line", &row.line, look.muted))
+            .children(small("mem-trouble", &row.trouble, look.warning));
+        let cell = |id: &'static str, text: &str, color: Hsla| {
+            (!text.is_empty()).then(|| {
+                lay::cell(look)
+                    .id((id, at))
+                    .test_support()
+                    .aria_label(text.to_string())
+                    .text_color(color)
+                    .child(text.to_string())
+            })
+        };
+        let running = (!row.run.is_empty()).then(|| {
+            lay::cell(look)
+                .id(("mem-run", at))
+                .test_support()
+                .aria_label(row.run.clone())
+                .child(fr_ui::marks::sticks(14.))
+                .child(row.run.clone())
+        });
+        let cancel = running.is_some().then(|| {
+            prefs::button(("mem-cancel", at), tr("取消"))
+                .flex_none()
+                .disabled(off)
+                .on_click(cx.listener(|this, _, window, cx| {
+                    cx.stop_propagation();
+                    this.change(method::CANCEL, json!({}), window, cx);
+                }))
+        });
+        let news = row.news.then(|| {
+            let key = row.key.clone();
+            prefs::button(("mem-news", at), tr("查看结果"))
+                .flex_none()
+                .disabled(off)
+                .on_click(cx.listener(move |this, _, window, cx| {
+                    cx.stop_propagation();
+                    dialogs::result(this.host.clone(), &key, window, cx);
+                }))
+        });
+        let tidy = row.tidy.then(|| {
+            let key = row.key.clone();
+            prefs::button(("mem-tidy", at), memory::tidy_label())
+                .flex_none()
+                .disabled(off || busy)
+                .on_click(cx.listener(move |this, _, window, cx| {
+                    cx.stop_propagation();
+                    let shelf = this.shelf.iter().flat_map(|shelf| &shelf.projects);
+                    let place = shelf.into_iter().find(|place| place.key == key).cloned();
+                    if let Some(place) = place {
+                        dialogs::tidy(this.host.clone(), place, None, window, cx);
+                    }
+                }))
+        });
+        let turn = {
+            let key = row.key.clone();
+            let control = Switch::new(("mem-on", at))
+                .small()
+                .accessibility_label(row.name.clone())
+                .checked(row.on)
+                .disabled(off || !row.turn)
+                .on_click(
+                    cx.listener(move |this, _: &bool, window, cx| this.flip(&key, window, cx)),
+                );
+            div()
+                .id(("mem-switch", at))
+                .flex_none()
+                // 点开关不打开这一行
+                .on_click(|_, _, cx| cx.stop_propagation())
+                .child(control)
+        };
+        let key = row.key.clone();
+        prefs::list_row(("mem-row", at), cx)
+            .test_support()
+            .aria_label(row.name.clone())
+            .when(row.open, |line| {
+                line.cursor_pointer()
+                    .on_click(cx.listener(move |this, _, _, cx| this.show(&key, cx)))
+            })
+            .child(
+                ui::icon(IconName::FolderGit2)
+                    .flex_none()
+                    .text_color(look.muted),
+            )
+            .child(words)
+            .children(cell("mem-full", &row.full, look.warning))
+            .children(cell("mem-asked", &row.asked, look.warning))
+            .children(cell("mem-talks", &row.talks, look.muted))
+            .children(running)
+            .children(cancel)
+            .children(news)
+            .children(tidy)
+            .child(turn)
+            .into_any_element()
+    }
+
+    fn render_list(&mut self, off: bool, window: &mut Window, cx: &mut Context<Self>) -> Div {
+        let sync = fr_ui::sync::pill(&self.host.app, &self.host.key, Class::Memory, cx);
+        let head = lay::page_head(
+            tr("记忆"),
+            tr("同一项目中，各程序共用一份"),
+            h_flex().flex_none().children(sync),
+            cx,
+        );
+        let query = (self.find.as_ref()).map(|(find, _)| find.read(cx).value().to_string());
+        let page = (self.shelf.as_ref())
+            .map(|shelf| memory::home(shelf, query.as_deref().unwrap_or_default()));
+        let many = page.as_ref().is_some_and(|page| page.filter);
+        if many && self.find.is_none() {
+            let find = cx.new(|cx| InputState::new(window, cx).placeholder(tr("筛选项目")));
+            let heard = cx.subscribe(&find, |_, _, event: &InputEvent, cx| {
+                if matches!(event, InputEvent::Change) {
+                    cx.notify();
+                }
+            });
+            self.find = Some((find, heard));
+        }
+        let mut rows: Vec<AnyElement> = Vec::new();
+        match &page {
+            None => {
+                let text = match &self.error {
+                    Some(error) => error.clone(),
+                    None if off => tr("主机未连接").to_string(),
+                    None => tr("正在读取…").to_string(),
+                };
+                rows.push(prefs::nothing(text, cx));
+            }
+            Some(page) => {
+                rows.extend((self.error.iter()).map(|why| prefs::nothing(why.clone(), cx)));
+                if let Some((find, _)) = self.find.as_ref().filter(|_| page.filter) {
+                    rows.push(prefs::free(ui::filter_field(find, cx)).into_any_element());
+                }
+                if page.rows.is_empty() {
+                    let text = match page.filter {
+                        true => tr("没有匹配的项目"),
+                        false => trc("仓库", "暂无项目"),
+                    };
+                    rows.push(prefs::nothing(text, cx));
+                }
+                let all = page.rows.iter().enumerate();
+                rows.extend(all.map(|(at, row)| self.project_row(at, row, page.busy, off, cx)));
+            }
+        }
+        let mut parts = Vec::new();
+        if let Some(pending) = page.as_ref().filter(|page| !page.pending.is_empty()) {
+            let lines = self.render_pending(&pending.pending, off, cx);
+            parts.push(prefs::section(None, lines, cx).into_any_element());
+        }
+        parts.push(prefs::section(None, prefs::list(rows, cx), cx).into_any_element());
+        if page.is_some() {
+            let setup = self.render_setup(off, window, cx);
+            parts.push(prefs::section(Some(tr("自动整理").into()), setup, cx).into_any_element());
+            let note = tr("会话开始时只加载索引，正文在用到时读取。");
+            parts.push(prefs::lead(note, cx).into_any_element());
+        }
+        prefs::page("host-memory", head, prefs::WIDE, None, parts)
+    }
+
+    /// 还用不上记忆的程序：说清要写哪个文件，点了先确认（同 MCP 页）。
+    fn render_pending(&self, list: &[MemPending], off: bool, cx: &mut Context<Self>) -> Div {
+        let all = list.iter().enumerate();
+        let rows = all.map(|(at, one)| {
+            let (program, ask) = (one.id.clone(), one.ask.clone());
+            let allow = prefs::button(("mem-allow", at), tr("允许…"))
+                .flex_none()
+                .disabled(off)
+                .on_click(cx.listener(move |_, _, window, cx| {
+                    let (page, program) = (cx.entity().downgrade(), program.clone());
+                    let McpAsk {
+                        title,
+                        body,
+                        action,
+                        ..
+                    } = ask.clone();
+                    ui::confirm_in(title, body, action, false, window, cx, move |window, cx| {
+                        page.update(cx, |page, cx| page.agree(&program, window, cx))
+                            .ok();
+                    });
+                }));
+            let note = Some(one.note.clone().into());
+            div()
+                .id(("mem-pending", at))
+                .test_support()
+                .aria_label(format!("{}：{}", one.title, one.note))
+                .child(prefs::line(one.title.clone(), note, allow, cx))
+                .into_any_element()
+        });
+        prefs::card(rows.collect::<Vec<_>>(), cx)
+    }
+
+    /// 同意往程序 `program` 的配置文件里写，再读一遍清单。
+    fn agree(&mut self, program: &str, window: &mut Window, cx: &mut Context<Self>) {
+        let ask = json!(Agree {
+            program: program.to_string(),
+            on: true,
+        });
+        let ask = self
+            .host
+            .call::<Value>(fr_core::mcp::method::AGREE, ask, cx);
+        cx.spawn_in(window, async move |this, cx| {
+            let got = ask.await;
+            this.update_in(cx, |this, window, cx| {
+                if let Err(err) = got {
+                    window.push_notification(fr_ui::failure::from_text(&err.message), cx);
+                }
+                this.load(cx);
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    /// 一项里选一个的。
+    fn picks(
+        &self,
+        id: &'static str,
+        now: String,
+        list: Vec<MemPick>,
+        off: bool,
+        change: fn(u32) -> MemSet,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement + use<> {
+        let page = cx.entity().downgrade();
+        ui::field_button(Button::new(id), cx)
+            .small()
+            .label(now)
+            .dropdown_caret(true)
+            .disabled(off)
+            .dropdown_menu_with_anchor(Anchor::TopRight, move |menu, _, _| {
+                list.iter().fold(menu, |menu, one| {
+                    let (page, value) = (page.clone(), one.value);
+                    menu.item(
+                        PopupMenuItem::new(one.label.clone())
+                            .checked(one.on)
+                            .on_click(move |_, window, cx| {
+                                page.update(cx, |page, cx| page.set(change(value), window, cx))
+                                    .ok();
+                            }),
+                    )
+                })
+            })
+    }
+
+    fn render_setup(&mut self, off: bool, window: &mut Window, cx: &mut Context<Self>) -> Div {
+        let Some(shelf) = &self.shelf else {
+            return div();
+        };
+        let now = shelf.setup.clone();
+        let writer = (self.writer.get_or_insert_with(|| {
+            let (host, now) = (self.host.clone(), now.clone());
+            cx.new(|cx| Writer::new("mem-writer", host, Some(now), window, cx))
+        }))
+        .clone();
+        let view = memory::setup(&now, None::<&Setting>);
+        let auto = view.auto;
+        let switch = Switch::new("mem-auto")
+            .small()
+            .accessibility_label(tr("自动整理"))
+            .checked(auto)
+            .disabled(off)
+            .on_click(cx.listener(move |this, _: &bool, window, cx| {
+                let change = MemSet {
+                    auto: Some(!auto),
+                    ..MemSet::default()
+                };
+                this.set(change, window, cx)
+            }));
+        let note = tr("没有新会话时不运行").into();
+        let mut rows = vec![prefs::line(tr("自动整理"), Some(note), switch, cx).into_any_element()];
+        if auto {
+            let every = self.picks(
+                "mem-every",
+                view.every,
+                view.everys,
+                off,
+                |every| MemSet {
+                    every: Some(every),
+                    ..MemSet::default()
+                },
+                cx,
+            );
+            rows.push(prefs::line(tr("间隔"), None, every, cx).into_any_element());
+            let floor = self.picks(
+                "mem-floor",
+                view.floor,
+                view.floors,
+                off,
+                |floor| MemSet {
+                    floor: Some(floor),
+                    ..MemSet::default()
+                },
+                cx,
+            );
+            rows.push(prefs::line(tr("额度低于此值时跳过"), None, floor, cx).into_any_element());
+        }
+        let note = tr("手动整理也使用此模型").into();
+        rows.push(prefs::line(tr("使用的模型"), Some(note), writer, cx).into_any_element());
+        prefs::card(rows, cx)
+    }
+
+    // ---------- 一个项目 ----------
+
+    fn render_one(&self, pane: &Entity<Pane>, off: bool, cx: &mut Context<Self>) -> Div {
+        let head = pane.update(cx, |pane, cx| pane.head(cx));
+        let buttons = head.view.as_ref().map(|view| {
+            let last = (!view.last.is_empty()).then(|| {
+                lay::cell(Look::of(cx))
+                    .id("mem-last")
+                    .test_support()
+                    .aria_label(view.last.clone())
+                    .child(view.last.clone())
+            });
+            let (tidy, add) = (pane.clone(), pane.clone());
+            h_flex()
+                .flex_none()
+                .gap(px(6.))
+                .children(last)
+                .when(view.edit, |buttons| {
+                    buttons
+                        .child(
+                            lay::aside("mem-pane-tidy", memory::tidy_label())
+                                .disabled(off || view.busy || !view.project.tidy)
+                                .on_click(move |_, window, cx| {
+                                    tidy.update(cx, |pane, cx| pane.tidy(window, cx))
+                                }),
+                        )
+                        .child(lay::create("mem-new", tr("新建…")).disabled(off).on_click(
+                            move |_, window, cx| add.update(cx, |pane, cx| pane.add(window, cx)),
+                        ))
+                })
+                .child(pane::more(pane, view, off))
+        });
+        let back = Button::new("mem-back")
+            .ghost()
+            .small()
+            .icon(ui::icon(IconName::ArrowLeft))
+            .tooltip(tr("返回"))
+            .on_click(cx.listener(|this, _, _, cx| this.home(cx)));
+        let head = lay::back_head(
+            back,
+            head.name,
+            head.note,
+            h_flex().flex_none().children(buttons),
+            cx,
+        );
+        v_flex().size_full().child(head).child(
+            div()
+                .flex_1()
+                .min_h_0()
+                .px(px(24.))
+                .pb(px(16.))
+                .child(pane.clone()),
+        )
+    }
+}
+
+impl Render for MemoryPage {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        if let Some(key) = self.going.take() {
+            let host = self.host.clone();
+            let name = (self.shelf.iter().flat_map(|shelf| &shelf.projects))
+                .find(|place| place.key == key)
+                .map_or(String::new(), |place| place.name.clone());
+            let ask = pane::At::Key(key);
+            let pane = cx.new(|cx| Pane::new(host, ask, name, window, cx));
+            let heard = cx.observe(&pane, |_, _, cx| cx.notify());
+            self.open = Some((pane, heard));
+        }
+        let off = !self.host.live(cx);
+        match self.open.as_ref().map(|(pane, _)| pane.clone()) {
+            Some(pane) => self.render_one(&pane, off, cx),
+            None => self.render_list(off, window, cx),
+        }
+    }
+}

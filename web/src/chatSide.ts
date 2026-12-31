@@ -4,6 +4,7 @@ import { useEffect, useRef, useState } from "preact/hooks";
 import type { AboutView, PaneTab } from "./chat-types";
 import { about_view, file_decode, file_encode } from "./core/fr_web";
 import { readAll, type Decoded, type FsStat } from "./filesState";
+import { ApiError } from "./conn";
 import { t, tf } from "./i18n";
 import { connection, core } from "./state";
 import { fail, reason } from "./ui";
@@ -27,6 +28,8 @@ export function tellSide(id: string, side: TalkSide | null): void {
 type SideDialog =
   | { kind: "rules"; id: string }
   | { kind: "memory"; id: string }
+  /** 由 Kuai 管理的项目记忆：`name` 是项目，`title` 是会话的标题，`dir` 是它所在的目录 */
+  | { kind: "mind"; id: string; name: string; title: string; dir: string }
   | { kind: "server"; id: string; name: string }
   | { kind: "past"; id: string; program: string; cwd: string; query: string };
 export const sideDialog = signal<SideDialog | null>(null);
@@ -48,6 +51,26 @@ export async function askAbout(id: string): Promise<void> {
     if (last[id] === turn) abouts.value = { ...abouts.value, [id]: view };
   } catch (err) {
     console.warn("chat.about", err);
+  }
+}
+
+// ---------- 项目记忆 ----------
+
+/** 会话所在项目的记忆（会话编号 → `memory.book` 回的，JSON）；空的是不在哪个项目里。没读到过的没有。 */
+export const minds = signal<Record<string, string>>({});
+const minding: Record<string, number> = {};
+
+/** 会话 `id` 在目录 `dir` 里：读它那个项目的。没读成的照手上的。 */
+export async function askMind(id: string, dir: string): Promise<void> {
+  const live = connection();
+  if (!live) return;
+  const turn = (minding[id] = ++asked);
+  const put = (book: string) => minding[id] === turn && (minds.value = { ...minds.value, [id]: book });
+  try {
+    put(JSON.stringify(await live.call("memory.book", { dir })));
+  } catch (err) {
+    if (err instanceof ApiError && err.code === "not_found") put("");
+    else console.warn("memory.book", err);
   }
 }
 

@@ -2154,6 +2154,16 @@ pub enum TaskCmd {
         #[arg(value_name = "N", help = tr("第几步，从 1 开始；省略时列出各步"))]
         step: Option<usize>,
     },
+    #[command(about = tr("停止运行，或取消等待中的重试"))]
+    Stop {
+        #[arg(value_name = trc("参数名", "运行"))]
+        run: String,
+    },
+    #[command(about = tr("重试运行后失败的步骤，并继续后面的步骤"))]
+    Redo {
+        #[arg(value_name = trc("参数名", "运行"))]
+        run: String,
+    },
     #[command(about = tr("查看一次运行中自动回答了什么，依据哪条规则"))]
     Answers {
         #[arg(value_name = trc("参数名", "运行"))]

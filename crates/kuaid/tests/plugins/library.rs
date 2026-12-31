@@ -418,6 +418,19 @@ fn 插件源_添加_同名的_更新_移除_重启还在() {
     home.kuai(&["plugin", "enable", "hello", "--yes"]);
     assert!(home.kuai(&say).contains("你好呀"));
 
+    // 新版要的程序这台没有：不换，现在的接着用
+    write(&home, "acme", "hello", "1.2.0", "你好吗");
+    change(
+        &acme.join("plugins/hello/plugin.toml"),
+        "\"node\"",
+        "\"no-such-program\"",
+    );
+    publish(&acme);
+    let failed = home.fails(&["plugin", "update", "hello"]);
+    assert!(failed.contains("新版需要 no-such-program"), "{failed}");
+    assert_eq!(mine(&home, "hello")["version"], "1.1.0");
+    assert!(home.kuai(&say).contains("你好呀"));
+
     // 移除：先说清楚从它装的怎样；那些照常能用，没有新版
     let (ok, _, asked) = home.run(&["plugin", "source", "remove", &third]);
     assert!(

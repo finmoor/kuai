@@ -4,6 +4,7 @@
 //! 每次改了都整个对齐一遍（[`Lib::settle`]），说几次结果都一样；常驻进程启动时也对一次。每个文件单独看：
 //! 磁盘上的和放的时候一样，才换、才删；不一样是用户改过的，留着。放的是文件不是链接：Antigravity 不认目录联接。
 
+use std::collections::btree_map::Entry;
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, OnceLock};
@@ -623,13 +624,19 @@ impl Lib {
         let mut placed_all: BTreeSet<String> = BTreeSet::new();
         let mut skills = Vec::new();
         for skill in kept.skills {
-            let keys: Vec<String> = skill
-                .placed
-                .iter()
-                .map(|one| dir_key(Path::new(&one.dir)))
-                .collect();
             let at = |dir: &str| Path::new(dir).join(&skill.name);
-            placed_all.extend(skill.placed.iter().map(|one| dir_key(&at(&one.dir))));
+            let spots: BTreeSet<String> = (skill.placed.iter())
+                .map(|one| dir_key(&at(&one.dir)))
+                .collect();
+            // 放了的几处；那里是个链接、指到放了的一处的（几套配置共用一份），也算放了
+            let keys: Vec<String> = (skill.placed.iter())
+                .map(|one| dir_key(Path::new(&one.dir)))
+                .chain((paths.iter()).filter_map(|(key, dir)| {
+                    let target = dir.join(&skill.name);
+                    (is_link(&target) && spots.contains(&dir_key(&target))).then(|| key.clone())
+                }))
+                .collect();
+            placed_all.extend(spots);
             let mut seen: BTreeMap<String, Seen> = BTreeMap::new();
             for reader in &readers {
                 let on = skill.asked.is_none() && !skill.off.contains(&reader.id);
@@ -688,7 +695,8 @@ impl Lib {
         paths: &BTreeMap<String, PathBuf>,
         placed: &BTreeSet<String>,
     ) -> Vec<Own> {
-        let mut found: Vec<Own> = Vec::new();
+        // 几处指着同一份的（几套配置用链接共用）合成一条，路径写真正在的那处
+        let mut found: BTreeMap<String, Own> = BTreeMap::new();
         for (key, dir) in paths {
             let programs: BTreeSet<&str> = (readers.iter())
                 .filter(|one| one.dirs.contains(key))
@@ -702,7 +710,8 @@ impl Lib {
                 let Ok(text) = std::fs::read_to_string(path.join(FILE)) else {
                     continue;
                 };
-                if placed.contains(&dir_key(&path)) {
+                let spot = dir_key(&path);
+                if placed.contains(&spot) {
                     continue;
                 }
                 let name = one.file_name().to_string_lossy().into_owned();
@@ -711,15 +720,29 @@ impl Lib {
                     true => std::fs::canonicalize(&path).unwrap_or_default(),
                     false => PathBuf::new(),
                 };
-                found.push(Own {
+                let mut made = Own {
                     name,
                     about,
                     path: crate::dirs::shown(&path.to_string_lossy()),
                     programs: programs.iter().map(|id| id.to_string()).collect(),
                     link: crate::dirs::shown(&fr_core::dir::show(&link)),
-                });
+                };
+                // 名称不一样的是两个技能
+                match found.entry(format!("{spot}|{}", made.name)) {
+                    Entry::Vacant(empty) => drop(empty.insert(made)),
+                    Entry::Occupied(mut old) => {
+                        let old = old.get_mut();
+                        if !old.link.is_empty() && made.link.is_empty() {
+                            std::mem::swap(old, &mut made);
+                        }
+                        old.programs.append(&mut made.programs);
+                        old.programs.sort();
+                        old.programs.dedup();
+                    }
+                }
             }
         }
+        let mut found: Vec<Own> = found.into_values().collect();
         found.sort_by(|a, b| (&a.name, &a.path).cmp(&(&b.name, &b.path)));
         found
     }
@@ -1386,6 +1409,27 @@ pub fn builtin(lang: Lang) -> String {
     crate::skill::text(lang).to_string()
 }
 
+/// kuaid 另用一个主目录时（测试、开发版）技能放在那里面，不动用户在用的：放在 `own` 下和 `user` 下一样的位置。
+fn apart(dir: PathBuf, own: &Path, user: &Path) -> PathBuf {
+    if own == user {
+        return dir;
+    }
+    if dir.starts_with(own) {
+        return dir;
+    }
+    match dir.strip_prefix(user) {
+        Ok(rest) => own.join(rest),
+        Err(_) => {
+            use std::path::Component;
+            let named = dir.components().filter_map(|part| match part {
+                Component::Normal(name) => Some(name),
+                _ => None,
+            });
+            own.join("outside").join(named.collect::<PathBuf>())
+        }
+    }
+}
+
 /// 读技能的几家：照各个预设的命令看用的是哪套配置（几套的都算），没有预设的照程序的名字。
 pub fn known(native: &crate::native::Native, presets: &[fr_core::preset::Preset]) -> Vec<Known> {
     use fr_core::program::Skills;
@@ -1397,6 +1441,7 @@ pub fn known(native: &crate::native::Native, presets: &[fr_core::preset::Preset]
                 Skills::Config(_) => seat.config.join("skills"),
                 Skills::Home(path) => home.join(path),
             })
+            .map(|dir| apart(dir, &crate::dirs::home_dir(), &home))
             .collect()
     };
     (Program::all().filter(|program| !program.reads.is_empty()))

@@ -24,6 +24,7 @@ mod looks;
 pub mod manage;
 pub mod mcp;
 pub mod md;
+pub mod memory;
 pub mod notify;
 pub mod offers;
 pub mod pair;

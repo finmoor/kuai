@@ -227,7 +227,8 @@ impl TaskEditor {
                 .child(Self::line(
                     tr("错过运行时间"),
                     missed.into_any_element(),
-                    None,
+                    (self.missed == Missed::Skip)
+                        .then(|| tr("停机不超过 3 分钟时仍会运行").to_string()),
                     cx,
                 ))
                 .child(Self::line(

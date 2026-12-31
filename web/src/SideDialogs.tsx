@@ -1,16 +1,18 @@
-// 对话页、右侧栏点开的几个弹窗（同电脑版）：指令、记忆、一个 MCP 服务、恢复会话。从哪个会话点开的就管哪个会话
+// 对话页、右侧栏点开的几个弹窗（同电脑版）：指令、程序自己的记忆、项目记忆、一个 MCP 服务、恢复会话。从哪个会话点开的就管哪个会话
 // 的；会话休眠、断线重连时留着，正编辑的不丢。
-import { useEffect, useState } from "preact/hooks";
+import { useEffect, useRef, useState } from "preact/hooks";
 import type { MemoryPage, MemoryRow, RuleRow, ServerRow } from "./chat-types";
 import { Markdown } from "./ChatRows";
-import { abouts, askAbout, homely, sideDialog, useTextFile, type TextFile } from "./chatSide";
-import { memory_page } from "./core/fr_web";
+import { abouts, askAbout, homely, minds, sideDialog, useTextFile, type TextFile } from "./chatSide";
+import { mem_tidy_label, memory_page } from "./core/fr_web";
 import { fullPath } from "./filesState";
 import { Icon } from "./icons";
 import { t, tf } from "./i18n";
+import { MoreButton } from "./lay";
+import { bookPlace, bookView, memoryUrl, moreItems, Pane, tidyBook, turnOn, useBook } from "./ManageMemory";
 import { openPath } from "./openPath";
 import { PastDialog } from "./PastDialog";
-import { call, narrow, route } from "./state";
+import { call, can, go, link, narrow, route } from "./state";
 import { Cancel, confirm, Dialog, fail, reason } from "./ui";
 import "./sideDialogs.css";
 
@@ -25,6 +27,8 @@ export function SideDialogs() {
       return <RulesDialog id={now.id} onClose={close} />;
     case "memory":
       return <MemoryDialog id={now.id} onClose={close} />;
+    case "mind":
+      return <MindDialog id={now.id} name={now.name} title={now.title} dir={now.dir} onClose={close} />;
     case "server":
       return <ServerDialog id={now.id} name={now.name} onClose={close} />;
     case "past":
@@ -146,7 +150,45 @@ function RulesDialog(props: { id: string; onClose: () => void }) {
   );
 }
 
-// ---------- 记忆 ----------
+// ---------- 项目记忆 ----------
+
+/** 会话所在项目的记忆：和「管理此主机 › 记忆」里的是同一个部件。 */
+function MindDialog(props: { id: string; name: string; title: string; dir: string; onClose: () => void }) {
+  const { onClose } = props;
+  const at = { dir: props.dir };
+  const from = { id: props.id, title: props.title };
+  const book = useBook(at);
+  const adding = useRef<() => void>(() => undefined);
+  const view = book.raw ? bookView(book.raw) : null;
+  const off = link.value.phase !== "live";
+  const manage = () => {
+    onClose();
+    go(memoryUrl(bookPlace(book.raw).key));
+  };
+  return (
+    <Dialog title={tf("{name} 的记忆", { name: props.name })} class="sdd mind" onClose={onClose}>
+      <Pane at={at} book={book} from={from} adding={adding} />
+      <div class="dbtns">
+        <button class="btn ghost mem-left" disabled={!view} onClick={manage}>
+          {t("在管理页中打开")}
+        </button>
+        <MoreButton disabled={off || !view} items={() => moreItems(book.raw, onClose)} />
+        {view?.edit && (
+          <button class="btn" disabled={off || view.busy} onClick={() => tidyBook(book.raw, from)}>
+            {mem_tidy_label()}
+          </button>
+        )}
+        {view?.edit && (
+          <button class="btn" disabled={off} onClick={() => adding.current()}>
+            {t("新建…")}
+          </button>
+        )}
+      </div>
+    </Dialog>
+  );
+}
+
+// ---------- 程序自己的记忆 ----------
 
 /** 头上 `---` 之间的不画。 */
 const body = (text: string) => text.replace(/^\uFEFF?---[ \t]*\r?\n(?:[\s\S]*?\r?\n)?---[ \t]*(?:\r?\n|$)/, "");
@@ -224,6 +266,17 @@ function MemoryDialog(props: { id: string; onClose: () => void }) {
       ))}
     </div>
   );
+  // 此项目没开 Kuai 的记忆：能改用它的
+  const mind = can("memory") ? minds.value[id] : undefined;
+  const place = mind ? bookPlace(mind) : null;
+  const offer = place && !place.on && (
+    <p class="sdn">
+      <span>{t("以下仅此程序使用。开启后，此项目中的各程序共用一份记忆。")}</span>
+      <button class="btn sm" disabled={file.dirty} onClick={() => (onClose(), turnOn(place, true))}>
+        {t("开启…")}
+      </button>
+    </p>
+  );
   const shown = row && (
     <div class="sdv">
       <div class="sdvh">
@@ -268,6 +321,7 @@ function MemoryDialog(props: { id: string; onClose: () => void }) {
   );
   return (
     <Dialog title={t("记忆")} class="sdd memory" changed={file.dirty} onClose={onClose}>
+      {offer}
       {error ? (
         <div class="none">{tf("读取失败：{err}", { err: error })}</div>
       ) : !page ? (
