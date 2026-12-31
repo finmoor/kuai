@@ -312,6 +312,10 @@
     <string name="before_run">Antes de la ejecución</string>
     <string name="after_run">Después de la ejecución</string>
     <string name="cancel_run">Cancelar ejecución</string>
+    <string name="stop_run">Detener la ejecución</string>
+    <string name="stop_run_ask">¿Detener esta ejecución?</string>
+    <string name="stop_run_note">La sesión termina y se omiten los pasos posteriores.</string>
+    <string name="redo_step">Reintentar el paso</string>
     <string name="stop_steps">Detener los pasos</string>
     <string name="cancel_retry">Cancelar el reintento</string>
     <string name="run_waits">Se inicia cuando terminan los pasos previos a la ejecución.</string>

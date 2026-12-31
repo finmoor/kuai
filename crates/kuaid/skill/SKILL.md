@@ -141,6 +141,8 @@ kuai task screen <运行>                 # 运行结束时的终端画面
 kuai task export <运行> [-o <文件>]     # AI 程序在这次运行中的整段对话，Markdown
 kuai task step <运行> 2                 # 第 2 步的输出；省略序号时列出各步
 kuai task answers <运行>                # 自动回答了什么，依据哪条规则
+kuai task stop <运行>                   # 停止运行；在等重试的，取消重试
+kuai task redo <运行>                   # 重试运行后失败的步骤（如创建合并请求），不重新运行任务内容
 kuai task kinds --json                  # 可用的任务种类、步骤，和各自要填的项
 kuai task triggers --json               # 可用的触发器，和各自要填的项
 kuai task run <任务> --wait             # 立即运行，等命令结束或 AI 程序回答完，输出最后一行

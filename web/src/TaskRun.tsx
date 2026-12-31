@@ -37,6 +37,7 @@ const picks = (run: RunView) => {
 };
 
 /** 停下运行前后的步骤、等着的重试。 */
+export const redoRun = (run: RunView) => void attempt(() => call("task.redo", { run: run.id }));
 export const stopRun = (run: RunView) => void attempt(() => call("task.cancel", { run: run.id }));
 
 /** `found`：从「搜索对话」来的，看它的对话、接着找；`onFound`：查找栏关了。 */
@@ -153,6 +154,12 @@ export function RunPage(props: { task: TaskView; run: RunView; back: string; fou
           <button class="btn h24" disabled={!live} onClick={() => stopRun(run)}>
             <Icon name="x" />
             {run.cancel === "run" ? t("取消运行") : t("停止步骤")}
+          </button>
+        )}
+        {run.redo && (
+          <button class="btn h24" disabled={!live} onClick={() => redoRun(run)}>
+            <Icon name="refresh" />
+            {t("重试步骤")}
           </button>
         )}
         {open && (

@@ -141,6 +141,8 @@ kuai task screen <run>                  # Terminal screen at the end of the run
 kuai task export <run> [-o <file>]      # The AI program's whole chat in this run, as Markdown
 kuai task step <run> 2                  # Output of step 2; omit the number to list the steps
 kuai task answers <run>                 # what was answered automatically, and by which rule
+kuai task stop <run>                    # stop the run; if it is waiting to retry, cancel the retry
+kuai task redo <run>                    # retry the failed step after the run (such as opening a pull request) without running the task again
 kuai task kinds --json                  # Available task types and steps, and their fields
 kuai task triggers --json               # Available triggers and their fields
 kuai task run <task> --wait             # Run now and print the last line once the command ends or the AI program has replied

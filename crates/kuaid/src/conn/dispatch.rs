@@ -900,9 +900,15 @@ pub(super) fn handle(
         }
         m::TASK_CANCEL => {
             let cancelled = required(&request.params, "run")
-                .and_then(|run| shared.tasks.cancel(&run))
+                .and_then(|run| shared.tasks.cancel(shared, &run))
                 .map(|()| json!({}));
             conn.reply(id, cancelled);
+        }
+        m::TASK_REDO => {
+            let redone = required(&request.params, "run")
+                .and_then(|run| shared.tasks.redo(shared, &run))
+                .map(|()| json!({}));
+            conn.reply(id, redone);
         }
         "task.screen" => {
             match required(&request.params, "run").and_then(|run| shared.tasks.screen(&run)) {

@@ -669,6 +669,8 @@ pub mod method {
     pub const TASK_APPLY: &str = "task.apply";
     pub const TASK_RUN: &str = "task.run";
     pub const TASK_CANCEL: &str = "task.cancel";
+    /// 运行后失败的那一步和它后面的重做一遍（`{ "run" }`），还在原来那次运行的工作树、分支上
+    pub const TASK_REDO: &str = "task.redo";
     pub const TASK_SCREEN: &str = "task.screen";
     /// 一次运行里一步的输出：`{run, index}`（从 0 数）→ [`crate::steps::StepOutput`]
     pub const TASK_STEP: &str = "task.step";

@@ -7139,5 +7139,15 @@
   "由插件「{name}」提供，请停用此技能或插件": "Vom Plugin „{name}“ bereitgestellt. Deaktivieren Sie stattdessen diesen Skill oder das Plugin.",
   "开始整理|记忆": "Aufräumen starten",
   "网址后面不能再写内容，选项写在网址前面": "Nach der URL darf nichts mehr stehen. Optionen gehören davor",
-  "{bad} 个服务无法使用": "{bad} {bad|Server ist|Server sind} nicht verfügbar"
+  "{bad} 个服务无法使用": "{bad} {bad|Server ist|Server sind} nicht verfügbar",
+  "停机不超过 3 分钟时仍会运行": "Läuft trotzdem, wenn der Host höchstens 3 Minuten aus war",
+  "重试步骤": "Schritt wiederholen",
+  "重试失败：{err}": "Wiederholen fehlgeschlagen: {err}",
+  "该运行没有可重试的步骤": "Diese Ausführung hat keinen Schritt zum Wiederholen",
+  "工作树 {path} 已删除，无法重试": "Worktree {path} wurde gelöscht, der Schritt kann nicht wiederholt werden",
+  "停止运行，或取消等待中的重试": "Eine Ausführung stoppen oder einen anstehenden erneuten Versuch abbrechen",
+  "重试运行后失败的步骤，并继续后面的步骤": "Den nach der Ausführung fehlgeschlagenen Schritt wiederholen und fortfahren",
+  "新版需要 {program}，此主机上未找到，已保留当前版本": "Die neue Version benötigt {program}, das auf diesem Host nicht gefunden wurde. Die aktuelle Version bleibt",
+  "已比较的部分无变化，文件的其他部分已更改": "Im verglichenen Teil keine Änderungen, der Rest der Datei wurde geändert",
+  "显示的内容无变化，文件已更改（可能是公式、格式或图片）": "Keine sichtbaren Änderungen, aber die Datei wurde geändert (möglicherweise Formeln, Formatierung oder Bilder)"
 }

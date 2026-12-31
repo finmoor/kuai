@@ -7139,5 +7139,15 @@
   "由插件「{name}」提供，请停用此技能或插件": "Proporcionada por el complemento «{name}». Desactive esta habilidad o el complemento.",
   "开始整理|记忆": "Empezar a ordenar",
   "网址后面不能再写内容，选项写在网址前面": "No puede haber nada después de la URL. Escriba las opciones antes",
-  "{bad} 个服务无法使用": "{bad} {bad|servidor no disponible|servidores no disponibles}"
+  "{bad} 个服务无法使用": "{bad} {bad|servidor no disponible|servidores no disponibles}",
+  "停机不超过 3 分钟时仍会运行": "Se ejecuta igualmente si el host estuvo apagado 3 minutos o menos",
+  "重试步骤": "Reintentar el paso",
+  "重试失败：{err}": "No se pudo reintentar: {err}",
+  "该运行没有可重试的步骤": "Esta ejecución no tiene ningún paso que reintentar",
+  "工作树 {path} 已删除，无法重试": "El árbol de trabajo {path} se ha eliminado y no se puede reintentar",
+  "停止运行，或取消等待中的重试": "Detener una ejecución o cancelar un reintento pendiente",
+  "重试运行后失败的步骤，并继续后面的步骤": "Reintentar el paso fallido tras la ejecución y continuar con el resto",
+  "新版需要 {program}，此主机上未找到，已保留当前版本": "La nueva versión necesita {program}, que no se encontró en este host. Se conserva la versión actual",
+  "已比较的部分无变化，文件的其他部分已更改": "Sin cambios en la parte comparada, pero el resto del archivo ha cambiado",
+  "显示的内容无变化，文件已更改（可能是公式、格式或图片）": "Sin cambios visibles, pero el archivo ha cambiado (quizá fórmulas, formato o imágenes)"
 }

@@ -341,6 +341,24 @@ impl AppState {
         .detach();
     }
 
+    /// 重试运行后失败的那一步，接着做后面的。
+    pub fn redo_task_step(&mut self, key: &str, run: &str, cx: &mut Context<Self>) {
+        let Some(conn) = self.task_conn(key, cx) else {
+            return;
+        };
+        let call = conn.task_redo(run);
+        cx.spawn(async move |this, cx| {
+            if let Err(err) = call.await {
+                this.update(cx, |_, cx| {
+                    let text = tf!("重试失败：{err}", err = format!("{err:#}"));
+                    cx.emit(Notice::Error(text.into()));
+                })
+                .ok();
+            }
+        })
+        .detach();
+    }
+
     /// 立即运行一次。跳过了、没运行成的说一声原因。
     pub fn run_task(&mut self, key: &str, id: &str, cx: &mut Context<Self>) {
         let Some(conn) = self.task_conn(key, cx) else {

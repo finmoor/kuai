@@ -612,6 +612,7 @@ export type RunState =
   | "run_failed"
   | "timeout"
   | "interrupted"
+  | "stopped"
   | "quota";
 
 // 以下几个见 fr-front `task_run`
@@ -720,7 +721,9 @@ export interface RunView {
   failed: string;
   notice: string;
   retry: string;
-  cancel: "" | "run" | "after" | "retry";
+  cancel: "" | "run" | "now" | "after" | "retry";
+  /** 失败的那一步能重试 */
+  redo: boolean;
   answers: AnswerView[];
   can_detach: boolean;
 }

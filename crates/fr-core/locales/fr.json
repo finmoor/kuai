@@ -7139,5 +7139,15 @@
   "由插件「{name}」提供，请停用此技能或插件": "Fournie par le plugin « {name} ». Désactivez plutôt cette compétence ou le plugin.",
   "开始整理|记忆": "Lancer le rangement",
   "网址后面不能再写内容，选项写在网址前面": "Rien ne peut suivre l’URL. Placez les options avant",
-  "{bad} 个服务无法使用": "{bad} {bad|serveur indisponible|serveurs indisponibles}"
+  "{bad} 个服务无法使用": "{bad} {bad|serveur indisponible|serveurs indisponibles}",
+  "停机不超过 3 分钟时仍会运行": "S’exécute quand même si l’hôte a été arrêté 3 minutes ou moins",
+  "重试步骤": "Réessayer l’étape",
+  "重试失败：{err}": "Impossible de réessayer : {err}",
+  "该运行没有可重试的步骤": "Cette exécution n’a aucune étape à réessayer",
+  "工作树 {path} 已删除，无法重试": "L’arborescence de travail {path} a été supprimée, impossible de réessayer",
+  "停止运行，或取消等待中的重试": "Arrêter une exécution ou annuler une nouvelle tentative en attente",
+  "重试运行后失败的步骤，并继续后面的步骤": "Réessayer l’étape échouée après une exécution, puis continuer",
+  "新版需要 {program}，此主机上未找到，已保留当前版本": "La nouvelle version nécessite {program}, introuvable sur cet hôte. La version actuelle est conservée",
+  "已比较的部分无变化，文件的其他部分已更改": "Aucun changement dans la partie comparée, mais le reste du fichier a changé",
+  "显示的内容无变化，文件已更改（可能是公式、格式或图片）": "Aucun changement visible, mais le fichier a changé (formules, mise en forme ou images, par exemple)"
 }

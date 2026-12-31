@@ -301,6 +301,10 @@
     <string name="before_run">运行前</string>
     <string name="after_run">运行后</string>
     <string name="cancel_run">取消运行</string>
+    <string name="stop_run">停止运行</string>
+    <string name="stop_run_ask">停止此次运行？</string>
+    <string name="stop_run_note">会话将结束，运行后的步骤不再执行。</string>
+    <string name="redo_step">重试步骤</string>
     <string name="stop_steps">停止步骤</string>
     <string name="cancel_retry">取消重试</string>
     <string name="run_waits">运行前的步骤完成后开始。</string>

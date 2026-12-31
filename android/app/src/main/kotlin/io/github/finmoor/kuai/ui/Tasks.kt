@@ -306,6 +306,18 @@ fun RunScreen(
         }
         Unit
     }
+    var redoing by remember(run.id, run.redo) { mutableStateOf(false) }
+    val redo = {
+        redoing = true
+        error = null
+        scope.launch {
+            call { core.taskRedo(host.id, run.id) }.onFailure {
+                error = it.reason()
+                redoing = false
+            }
+        }
+        Unit
+    }
     // 打开时定下看哪个：看着的时候程序停下了、会话结束了，不换掉正看着的。接着聊的对话结束了重新定一次
     // （打开时它可能正等确认，那时还不算读得到回答）；运行前的步骤做完了、刚开起终端的也是
     val live = remember(run.id, chat != null, run.term) { run.term != null && !run.answer && run.state != RunState.DONE }
@@ -332,8 +344,17 @@ fun RunScreen(
     val exports = session != null && run.liveExport || run.answer
     // 下面是终端、对话：自己有输入框，停止放到顶栏上
     val typing = step == null && session != null
-    val ends = run.cancel == "run" || run.cancel == "after"
-    val endText = stringResource(if (run.cancel == "run") R.string.cancel_run else R.string.stop_steps)
+    val ends = run.cancel == "run" || run.cancel == "now" || run.cancel == "after"
+    val endText = stringResource(
+        when (run.cancel) {
+            "run" -> R.string.cancel_run
+            "now" -> R.string.stop_run
+            else -> R.string.stop_steps
+        },
+    )
+    // 正在做的停下来就接不上了，先问
+    var sure by remember(run.id, run.cancel) { mutableStateOf(false) }
+    val halt = { if (run.cancel == "now") sure = true else stop() }
     val head: @Composable () -> Unit = {
         Column {
             // 超时的带上等了多久（核心写成「· 1 小时内未回答」）
@@ -342,7 +363,8 @@ fun RunScreen(
                 if (step != null && step.url.isNotEmpty()) BarButton(R.drawable.ic_external_link, stringResource(R.string.open_in_browser)) { openUrl(context, step.url) }
                 if (text.isNotEmpty()) BarButton(R.drawable.ic_copy, stringResource(R.string.copy)) { copyText(clipboard, scope, text) }
                 if (typing && show.switches) TalkSwitch(show.wants) { show.pick(!show.wants) }
-                if (ends && typing) BarButton(R.drawable.ic_square, endText, busy = stopping, onClick = stop)
+                if (run.redo && typing) BarButton(R.drawable.ic_refresh_cw, stringResource(R.string.redo_step), busy = redoing, onClick = redo)
+                if (ends && typing) BarButton(R.drawable.ic_square, endText, busy = stopping, onClick = halt)
                 if (exports || find.ready) BarButton(R.drawable.ic_ellipsis, stringResource(R.string.more)) { menu = true }
             }
             if (!WindowInsets.isImeVisible) {
@@ -367,9 +389,10 @@ fun RunScreen(
     // 看着回答时可以另看终端画面；看着终端、接着聊的不用（对话页自己有输入框）
     val screen = chat == null && answer && run.state != RunState.FAILED
     val next = chat == null && (moved != null || run.canContinue)
-    val foot: (@Composable () -> Unit)? = if (typing || !(ends || screen || next || note.isNotEmpty() || error != null)) null else ({
+    val foot: (@Composable () -> Unit)? = if (typing || !(ends || run.redo || screen || next || note.isNotEmpty() || error != null)) null else ({
         FootColumn(note, error) {
-            if (ends) Btn(endText, kind = Kind.SOFT, wide = true, busy = stopping, onClick = stop)
+            if (run.redo) Btn(stringResource(R.string.redo_step), kind = Kind.SOFT, wide = true, busy = redoing, onClick = redo)
+            if (ends) Btn(endText, kind = Kind.SOFT, wide = true, busy = stopping, onClick = halt)
             if (screen || next) {
                 Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                     if (screen) Btn(stringResource(R.string.run_screen), Modifier.weight(1f), Kind.SOFT, wide = true, onClick = onScreen)
@@ -391,6 +414,12 @@ fun RunScreen(
             }
         }
     })
+    if (sure) {
+        Confirm(stringResource(R.string.stop_run_ask), stringResource(R.string.stop_run_note), stringResource(R.string.stop_run), onDismiss = { sure = false }) {
+            sure = false
+            stop()
+        }
+    }
     LinkHost(rememberFileNav(core, host, place)) {
         CompositionLocalProvider(LocalChatFind provides find) {
             val term = run.term

@@ -336,6 +336,14 @@ pub fn task(ctx: &Ctx, cmd: TaskCmd) -> Result<()> {
         TaskCmd::Kinds => steps::print_kinds(ctx, &mut client),
         TaskCmd::Step { run, step } => steps::print_step(ctx, &mut client, &file, &run, step),
         TaskCmd::Answers { run } => rules::print_answers(ctx, &file, &run),
+        TaskCmd::Stop { run } => {
+            use fr_core::protocol::method::TASK_CANCEL;
+            client.call(TASK_CANCEL, json!({ "run": run })).map(drop)
+        }
+        TaskCmd::Redo { run } => {
+            use fr_core::protocol::method::TASK_REDO;
+            client.call(TASK_REDO, json!({ "run": run })).map(drop)
+        }
         TaskCmd::Show { task } => {
             let task = find(&file, &task)?;
             if ctx.json {

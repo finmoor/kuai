@@ -43,6 +43,15 @@
 - Fixed renaming an MCP server on one host turning it back on for an AI program that another host had just turned off, when the two hosts were disconnected at the time.
 - Searching the official MCP registry lists a publisher's own server first, and finds names typed with spaces.
 - `kuai mcp check` exits with 1 when a server is not available. `kuai mcp add` reports options written after a URL instead of adding them as a command.
+- Retry a step that failed after a scheduled task ran, such as opening a pull request, without running the task again. It continues in the same worktree and branch.
+- A scheduled run you stop yourself, with End or Ctrl+C, is now shown as Stopped instead of failed. It is not retried and sends no failure notification.
+- New commands: `kuai task stop` and `kuai task redo`.
+- A one-time task now follows the "previous run still in progress" setting, so it no longer starts a second copy next to a run you started by hand.
+- Comparing two versions of an Excel or SQLite file now says when the file has changed even though the cells shown are the same, for example when only a formula changed.
+- Updating a plugin keeps the current version when the new one needs a program that is not on the host.
+- An MCP server in the official registry that offers both a URL and a local package is listed once for each.
+- Fixed a newly added repository not appearing under Selected projects while an MCP server or skill was open.
+- Android: Stop a scheduled run from its page.
 
 ## 3.5.0
 

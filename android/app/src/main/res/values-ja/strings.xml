@@ -308,6 +308,10 @@
     <string name="before_run">実行前</string>
     <string name="after_run">実行後</string>
     <string name="cancel_run">実行をキャンセル</string>
+    <string name="stop_run">実行を停止</string>
+    <string name="stop_run_ask">この実行を停止しますか？</string>
+    <string name="stop_run_note">セッションは終了し、実行後の手順は行われません。</string>
+    <string name="redo_step">手順を再試行</string>
     <string name="stop_steps">手順を停止</string>
     <string name="cancel_retry">再試行をキャンセル</string>
     <string name="run_waits">実行前の手順が完了すると開始します。</string>

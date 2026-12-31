@@ -842,7 +842,13 @@ impl Connection {
         async move { parsed(call.await?.0) }.boxed()
     }
 
-    /// 停下运行前后的步骤、等着的重试；在等代理的那次不再等（记成「已跳过」）。
+    /// 重试运行后失败的那一步，接着做后面的。
+    pub fn task_redo(&self, run: &str) -> BoxFuture<'static, Result<()>> {
+        let call = self.call(m::TASK_REDO, json!({ "run": run }), Vec::new());
+        async move { call.await.map(|_| ()) }.boxed()
+    }
+
+    /// 停下这次运行、运行前后的步骤、等着的重试；在等代理的那次不再等（记成「已跳过」）。
     pub fn task_cancel(&self, run: &str) -> BoxFuture<'static, Result<()>> {
         let call = self.call(m::TASK_CANCEL, json!({ "run": run }), Vec::new());
         async move { call.await.map(|_| ()) }.boxed()

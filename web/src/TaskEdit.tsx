@@ -612,7 +612,7 @@ function TimePage(props: {
       </div>
       {props.children}
       <div class="te-sec g8">
-        <Line label={t("错过运行时间")}>
+        <Line label={t("错过运行时间")} note={draft.missed === "skip" ? t("停机不超过 3 分钟时仍会运行") : undefined}>
           <Drop
             name={t("错过运行时间")}
             label={look.missed.find((one) => one.id === draft.missed)?.name ?? ""}

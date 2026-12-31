@@ -637,6 +637,7 @@ impl Registry {
                 entered: None,
                 drafting: false,
                 asked: None,
+                broke: None,
                 clients: Vec::new(),
                 // 程序恢复时重新画对话，刻度跟着新的画面重记
                 marks: Vec::new(),
@@ -808,6 +809,7 @@ impl Registry {
                 entered: None,
                 drafting: false,
                 asked: None,
+                broke: None,
                 clients: Vec::new(),
                 marks: snapshot.marks.clone(),
                 viewed: None,

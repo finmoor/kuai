@@ -337,6 +337,7 @@ fn core(
         _ if run.ended.is_some() && matches!(talk, Some(Status::Starting | Status::Running)) => {
             ("busy", StepState::Running.label(), none())
         }
+        _ if run.stopped => ("skip", RunState::Stopped.label(), none()),
         (_, Some(End::Failed)) => ("fail", StepState::Failed.label(), or(why(), &exit)),
         (_, Some(End::Timeout | End::Interrupted)) => {
             ("fail", now.label(), or(why(), &|| now.label().to_string()))
@@ -460,11 +461,12 @@ pub fn steps_text(all: &[RunStep]) -> String {
     }
 }
 
-/// `task.cancel` 现在停得下什么：`run`（还没轮到运行内容，这次不再运行）、`after`（运行后剩下的步骤）、
-/// `retry`（等着的重试）；空的是没有。
+/// `task.cancel` 现在停得下什么：`run`（还没轮到运行内容，这次不再运行）、`now`（正在做的运行内容，会话一起结束）、
+/// `after`（运行后剩下的步骤）、`retry`（等着的重试）；空的是没有。
 pub fn cancel(run: &Run) -> &'static str {
     match run.outcome {
         Outcome::Waiting => "run",
+        _ if run.stoppable() => "now",
         Outcome::Started if run.end == Some(End::Ok) && run.unfinished() => "after",
         _ if run.retry.is_some() => "retry",
         _ => "",
