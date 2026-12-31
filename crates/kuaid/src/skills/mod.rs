@@ -42,6 +42,9 @@ const TEXT: u64 = 1 << 20;
 #[serde(default)]
 struct Kept {
     skills: Vec<Skill>,
+    /// 见过装着的几家程序
+    #[serde(skip_serializing_if = "BTreeSet::is_empty")]
+    met: BTreeSet<String>,
 }
 
 /// 从外面要的几样。
@@ -95,12 +98,19 @@ pub struct Lib {
 
 static LIB: OnceLock<Arc<Lib>> = OnceLock::new();
 
+/// 隔多久看一次有没有后来才装上的程序
+const LOOK: Duration = Duration::from_secs(60);
+
 pub fn start(lib: Arc<Lib>) {
     if LIB.set(lib.clone()).is_ok() {
         std::thread::spawn(move || {
             lib.settle();
             // 五家以外的目录里装的 kuai 技能，照旧换成这一版
             crate::skill::refresh();
+            loop {
+                std::thread::sleep(LOOK);
+                lib.keep_up();
+            }
         });
     }
 }
@@ -217,7 +227,20 @@ impl Lib {
     fn readers(&self, known: &[Known]) -> (Vec<Reader>, BTreeMap<String, PathBuf>) {
         let mut paths = BTreeMap::new();
         let mut readers: Vec<Reader> = Vec::new();
-        for one in known.iter().filter(|one| one.there) {
+        // 装过的一直算装着：一时认不出来（PATH 还没读到）的，放好的不撤掉
+        let met = {
+            let mut kept = self.kept.locked();
+            let there = known.iter().filter(|one| one.there);
+            let fresh: Vec<String> = there
+                .filter(|one| !kept.get().met.contains(&one.id))
+                .map(|one| one.id.clone())
+                .collect();
+            if !fresh.is_empty() {
+                kept.apply(|kept| kept.met.extend(fresh));
+            }
+            kept.get().met.clone()
+        };
+        for one in known.iter().filter(|one| met.contains(&one.id)) {
             for dirs in &one.places {
                 let mut keys: Vec<String> = Vec::new();
                 for dir in dirs {
@@ -337,6 +360,25 @@ impl Lib {
                 }
             }
         });
+    }
+
+    /// 有该放、还没放的（后来才装上的程序）就放。
+    fn keep_up(&self) {
+        let known = (self.around.programs)();
+        let (readers, paths) = self.readers(&known);
+        let kept = self.kept.locked().get().clone();
+        let missing = kept.skills.iter().any(|skill| {
+            let on = |id: &str| skill.asked.is_none() && !skill.off.contains(id);
+            let placed =
+                |key: &str| (skill.placed.iter()).any(|one| dir_key(Path::new(&one.dir)) == key);
+            (api::plan(&readers, &on).iter())
+                .filter(|key| !placed(key))
+                .filter_map(|key| paths.get(key))
+                .any(|dir| dir.join(&skill.name).symlink_metadata().is_err())
+        });
+        if missing {
+            self.settle();
+        }
     }
 
     /// 把一个技能放进技能目录 `dir`。`old` 是上次放的；`take`：用户改过、答应换成库里的文件。
@@ -490,6 +532,7 @@ impl Lib {
     // ---------- 清单 ----------
 
     pub fn shelf(&self) -> Shelf {
+        self.keep_up();
         let known = (self.around.programs)();
         let (readers, paths) = self.readers(&known);
         let kept = self.kept.locked().get().clone();

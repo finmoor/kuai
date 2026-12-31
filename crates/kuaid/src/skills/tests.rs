@@ -533,3 +533,39 @@ fn 同步_照提交号自己取_同名的不盖掉() {
         "从别处装的同名技能不盖掉"
     );
 }
+
+#[test]
+fn 后来才装上的程序_补放_一时认不出来的不撤掉() {
+    let there = Arc::new(Mutex::new(BTreeSet::<&str>::new()));
+    let bench = {
+        let mut bench = Bench::new();
+        let (at, there) = (bench.dir.clone(), there.clone());
+        let around = Around {
+            programs: Box::new(move || {
+                let there = there.locked().clone();
+                let mut all = known(&at);
+                all.iter_mut()
+                    .for_each(|one| one.there = there.contains(&*one.id));
+                all
+            }),
+            builtin: Box::new(|| "---\nname: kuai\ndescription: builtin\n---\n".into()),
+            took: Box::new(|_| {}),
+            changed: Box::new(|| {}),
+        };
+        bench.lib = Lib::new(bench.dir.join(".kuai-2"), around);
+        bench
+    };
+    bench.write("src/pdf/SKILL.md", &skill("pdf", ""));
+    bench.add("src", &["pdf"]).unwrap();
+    assert!(!bench.at("claude/pdf").exists());
+    there.locked().insert("claude");
+    let row = bench.row("pdf");
+    assert!(row.blocked.is_empty() && row.seen["claude"] == Seen::On);
+    assert!(bench.at("claude/pdf/SKILL.md").is_file() && !bench.at("agents/pdf").exists());
+    there.locked().clear();
+    bench.lib.settle();
+    assert!(bench.at("claude/pdf/SKILL.md").is_file());
+    // 关掉照样收回
+    bench.switch("pdf", "claude", false);
+    assert!(!bench.at("claude/pdf").exists());
+}
