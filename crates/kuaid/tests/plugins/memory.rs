@@ -27,7 +27,8 @@ fn 把消息记到项目记忆_写明是哪个插件_没开的记不了() {
         .collect();
     names.sort_unstable();
     assert_eq!(names, ["release-tests", "release-tests-2"]);
-    let note = home.json(&[&["memory", "read", "release-tests"][..], &dir].concat());
+    let read = home.json(&[&["memory", "read", "release-tests"][..], &dir].concat());
+    let note = &read["note"];
     assert_eq!(
         (&note["by"], &note["kind"], &note["quote"]),
         (

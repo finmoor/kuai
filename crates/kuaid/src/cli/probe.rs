@@ -16,7 +16,7 @@ use fr_core::protocol::AskForm;
 use fr_core::tf;
 use fr_plugin::manifest::Manifest;
 use fr_plugin::proto::{
-    At, By, HostAnswer, HostAsk, HostKeep, HostKept, HostMemory, HostNote, HostNoticed, HostNotes,
+    At, By, HostAnswer, HostAsk, HostKeep, HostKept, HostMemory, HostNote, HostNotes, HostNoticed,
     HostProjects, HostSessions, Initialize, Initialized, Screen, View, ViewAsk,
 };
 use fr_plugin::rpc::{self, Incoming, Peer, RpcError};

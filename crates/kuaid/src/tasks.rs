@@ -1281,22 +1281,14 @@ impl Tasks {
     }
 
     /// `task.cancel`：在等代理的、在做运行前的步骤的不再运行，记成「已跳过」；在做运行后的步骤的，剩下的
-    /// 不做；没成、等着重试的不再重试；在做运行内容的结束会话，记成「已停止」，不重试、不报。
-    pub fn cancel(&self, shared: &Shared, run: &str) -> Result<()> {
+    /// 不做；没成、等着重试的不再重试。在做运行内容的见 [`Self::stop`]。
+    pub fn cancel(&self, run: &str) -> Result<()> {
         if self.going.cancel(|id| id == run) {
             return Ok(());
         }
         {
             let mut file = self.file.locked();
             if file.drop_retry(run) {
-                self.commit(&file);
-                return Ok(());
-            }
-            if let Some(going) = file.run_mut(run).filter(|run| run.stoppable()) {
-                going.end = Some(End::Interrupted);
-                going.stopped = true;
-                self.close_run(shared, &mut file, run, true);
-                file.trim_snaps();
                 self.commit(&file);
                 return Ok(());
             }
@@ -1309,6 +1301,20 @@ impl Tasks {
         }
         self.cancelled.locked().insert(run.to_string());
         Ok(())
+    }
+
+    /// `task.cancel` 时在做运行内容的：结束会话，记成「已停止」，不重试、不报。不在做的返回 false。
+    pub fn stop(&self, shared: &Shared, run: &str) -> bool {
+        let mut file = self.file.locked();
+        let Some(going) = file.run_mut(run).filter(|run| run.stoppable()) else {
+            return false;
+        };
+        going.end = Some(End::Interrupted);
+        going.stopped = true;
+        self.close_run(shared, &mut file, run, true);
+        file.trim_snaps();
+        self.commit(&file);
+        true
     }
 
     /// `task.redo`：运行后失败的那一步从头重做，接着做后面的。
@@ -3193,7 +3199,9 @@ fn pushed(file: &TaskFile, waiting: &[Run]) -> TaskFile {
     copy.clock = Some(clock::now().clock);
     copy.owed.clear();
     for run in &mut copy.runs {
-        run.redo = run.redoable() && file.snap(&run.id).is_some();
+        // 没有改动的工作树运行完就删了，没处接着做
+        let there = |run: &Run| (run.worktree.as_ref()).is_none_or(|tree| Path::new(tree).is_dir());
+        run.redo = run.redoable() && file.snap(&run.id).is_some() && there(run);
     }
     copy.snaps.clear();
     copy.runs.retain(|run| !again(waiting, run));

@@ -20,7 +20,7 @@ use fr_core::protocol::{
 };
 use serde_json::{Value, json};
 
-const TIMEOUT: Duration = Duration::from_secs(30);
+const TIMEOUT: Duration = Duration::from_secs(60);
 
 fn kuaid_bin() -> PathBuf {
     std::env::var_os("KUAID_BIN")

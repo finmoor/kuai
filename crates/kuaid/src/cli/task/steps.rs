@@ -177,6 +177,7 @@ pub fn outcome(run: &Run) -> String {
             _ => why(tr("运行失败")),
         },
         (_, Some(End::Timeout)) => why(tr("已超时")),
+        _ if run.stopped => tr("已停止").into(),
         (_, Some(End::Interrupted)) => why(tr("已中断")),
         (Outcome::Waiting, _) => match (&run.wait, step) {
             (Some(wait), _) => tf!("等待代理就绪 · {proxy}", proxy = wait.proxy.as_str()),

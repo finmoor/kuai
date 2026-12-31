@@ -314,7 +314,8 @@ fn 步骤_失败_没过检查_命令没成() {
 fn 运行后失败的步骤_重试接着原来那次_不重新运行() {
     let Some(work) = Work::new() else { return };
     let home = &work.home;
-    let job = format!("command {}", work.step("job"));
+    // 留下改动，工作树才留着
+    let job = format!("command {} && echo x> new.txt", work.step("job"));
     let tail = format!("command {}", work.step("tail"));
     // 主目录里有 `gate.ok` 才成
     home.write(

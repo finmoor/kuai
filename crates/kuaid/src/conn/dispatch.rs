@@ -900,7 +900,10 @@ pub(super) fn handle(
         }
         m::TASK_CANCEL => {
             let cancelled = required(&request.params, "run")
-                .and_then(|run| shared.tasks.cancel(shared, &run))
+                .and_then(|run| match shared.tasks.stop(shared, &run) {
+                    true => Ok(()),
+                    false => shared.tasks.cancel(&run),
+                })
                 .map(|()| json!({}));
             conn.reply(id, cancelled);
         }
