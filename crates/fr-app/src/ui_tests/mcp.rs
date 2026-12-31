@@ -229,6 +229,13 @@ async fn 粘贴网址添加_按程序开关_改使用范围_删除(cx: &mut Test
         label(window, "mcp-range-text") == "仅 mochi"
     })
     .await;
+    // 页面开着时在别处加了仓库：也列出来，选好的不变
+    let other = changed_repo(&ui, "nori");
+    ui.kuai(&["repo", "add", &other.to_string_lossy()]);
+    until(cx, handle, "新加的仓库", |window, _| {
+        label(window, ("mcp-project", 1usize)) == "nori" && label(window, project) == "mochi"
+    })
+    .await;
     click(cx, handle, project);
     click(cx, handle, all);
     until_kept(cx, &ui, "local", "换回所有项目", |row| {
