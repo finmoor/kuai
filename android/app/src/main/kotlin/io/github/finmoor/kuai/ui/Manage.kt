@@ -247,6 +247,8 @@ fun HostScreen(
     var skills by remember { mutableStateOf<SkillSide?>(null) }
     // 开着记忆的项目，同上
     var memory by remember { mutableStateOf<MemSide?>(null) }
+    // 来源；旧版主机没有这一行
+    var sources by remember { mutableStateOf(false) }
     // 主机编号；旧版主机没有
     var code by remember { mutableStateOf("") }
     var sub by rememberSaveable { mutableStateOf<String?>(null) }
@@ -264,6 +266,7 @@ fun HostScreen(
         skills = if (shelf) call { skillSide(core.skillsList(host.id)) }.getOrDefault(SkillSide(0u, "")) else null
         val minds = call { core.canMemory(host.id) }.getOrDefault(false)
         memory = if (minds) call { memSide(core.memoryList(host.id)) }.getOrDefault(MemSide(0u, "")) else null
+        sources = call { core.canSources(host.id) }.getOrDefault(false)
         code = call { core.interlink(host.id).code }.getOrDefault("")
     }
     val connected = host.status is HostStatus.Connected
@@ -279,6 +282,7 @@ fun HostScreen(
         "skills" -> return SkillsScreen(core, host.id, connected) { sub = null }
         "memory" -> return ProjectMemoryScreen(core, host.id, connected) { sub = null }
         "plugins" -> return PluginsScreen(core, host.id) { sub = null }
+        "sources" -> return SourcesScreen(core, host.id, connected) { sub = null }
         "notify" -> return NotifyScreen(core, host.id) { sub = null }
         "sync" -> return SyncScreen(core, host.id, host.name) { sub = null }
         "interlink" -> return InterlinkScreen(core, host.id, host.name, host.status is HostStatus.Connected) { sub = null }
@@ -389,6 +393,7 @@ fun HostScreen(
                     // 等着确认的插件有几个（未确认、文件变了）
                     ValueRow(stringResource(R.string.plugins), if (waiting > 0u) waiting.toString() else "", valueColor = p.wait) { sub = "plugins" }
                 }
+                if (sources) ValueRow(stringResource(R.string.sources), "") { sub = "sources" }
                 if (notify) ValueRow(stringResource(R.string.notify), "") { sub = "notify" }
                 if (connected) {
                     val (state, color) = syncState(sync.board)

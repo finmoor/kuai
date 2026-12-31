@@ -327,6 +327,16 @@
     <string name="no_diff">没有逐行的改动</string>
     <string name="diff_truncated">内容过长，只显示了前面一部分</string>
     <string name="refresh">刷新</string>
+    <string name="sources">来源</string>
+    <string name="source">来源</string>
+    <string name="sources_sub">插件、技能和 MCP 服务共用</string>
+    <string name="source_add">添加来源</string>
+    <string name="source_hint">例如 所有者/仓库、https://…</string>
+    <string name="source_kinds">Git 仓库、MCP 目录、网站或主机上的文件夹</string>
+    <string name="source_auto">自动加入新增的技能</string>
+    <string name="remove_ellipsis">移除…</string>
+    <string name="searching">正在搜索…</string>
+    <string name="location">位置</string>
     <string name="tab_sessions">会话</string>
     <string name="ssh_search_hint">搜索主机或输入 用户名@主机地址</string>
     <string name="connect_to">连接 %1$s</string>
@@ -663,13 +673,6 @@
     <string name="plugins_installed">已安装</string>
     <string name="plugin_library">插件库</string>
     <string name="select_plugins">选择插件</string>
-    <string name="plugin_sources">插件源</string>
-    <string name="plugin_sources_note">插件以您的身份在主机上运行，Kuai 不审查第三方插件。</string>
-    <string name="plugin_source_add">添加插件源</string>
-    <string name="plugin_source_url">git 地址</string>
-    <string name="plugin_source_url_hint">例如 https://github.com/acme/kuai-plugins</string>
-    <string name="plugin_source_add_note">仓库的 plugins 目录中，每个插件一个目录。</string>
-    <string name="copy_address">复制地址</string>
     <string name="search_plugins">搜索插件</string>
     <string name="store_failed">无法加载插件库</string>
     <string name="plugin_install_source">从目录或 git 地址安装…</string>
@@ -735,7 +738,6 @@
     <string name="mcp_add_count">添加 %1$d 个</string>
     <string name="mcp_has">已添加</string>
     <string name="mcp_add_ellipsis">添加…</string>
-    <string name="mcp_common">常用</string>
     <string name="mcp_command_note">将在使用它的每台主机上运行</string>
     <string name="mcp_env">环境变量</string>
     <string name="mcp_headers">请求头</string>
@@ -766,10 +768,6 @@
     <string name="mcp_client_id">客户端 ID</string>
     <string name="mcp_client_secret">客户端密钥（可选）</string>
     <string name="mcp_callback">回调地址</string>
-    <string name="mcp_market">官方 MCP 目录</string>
-    <string name="mcp_market_none">没有匹配的服务</string>
-    <string name="mcp_market_site">打开项目网页</string>
-    <string name="mcp_market_wait">正在搜索…</string>
     <string name="skills">技能</string>
     <string name="skill_sub">由 Kuai 放入各程序的技能目录</string>
     <string name="skill_none">暂无技能</string>
@@ -784,7 +782,6 @@
     <string name="skill_add">添加技能</string>
     <string name="skill_add_hint">搜索，或粘贴仓库地址、主机上的目录</string>
     <string name="skill_common">常用来源</string>
-    <string name="skill_market_none">没有匹配的技能</string>
     <string name="skill_all">全选</string>
     <string name="skill_take">换成新版</string>
     <string name="skill_same">无改动</string>

@@ -15,8 +15,6 @@ import {
   mcp_import,
   mcp_login,
   mcp_login_client,
-  mcp_market,
-  mcp_market_draft,
   mcp_one,
   mcp_page,
   mcp_range,
@@ -29,6 +27,7 @@ import {
   mcp_sync_key,
   mcp_takeover,
   mcp_took,
+  source_service,
 } from "./core/fr_web";
 import { Disconnected, type Conn } from "./conn";
 import { lang, t, tf } from "./i18n";
@@ -38,6 +37,7 @@ import { PCheck } from "./ManagePresets";
 import { Aside, Btn, Card, Free, Line, List, ListRow, Name, Nothing, PrefPage, RefreshButton, Section, Words } from "./prefs";
 import { call, can, connection, core, generation, go, link, quietOn, tick } from "./state";
 import { ItemDialog, ItemNames, type PickOffer } from "./repoPick";
+import { Shelf, type ShelfNow, type ShelfRow, type ShelfSection, sources } from "./shelf";
 import { SyncButton, useSync, withAlso } from "./sync";
 import { autofocus, Cancel, confirm, copyText, Dialog, fail, menu, reason, Switch, useChanged } from "./ui";
 import { offsetAt } from "./zone";
@@ -118,19 +118,7 @@ interface Entry {
 interface Add {
   bad: string;
   entries: Entry[];
-  common: { name: string; mark: Mark; about: string; need: string; has: boolean; ask: boolean }[];
-  none: string;
   query: string;
-}
-interface Listed {
-  name: string;
-  mark: Mark;
-  publisher: string;
-  about: string;
-  at: string;
-  site: string;
-  able: boolean;
-  has: boolean;
 }
 interface Login {
   title: string;
@@ -770,7 +758,7 @@ function OnePage(props: { id: string; off: boolean }) {
           <Card>
             {row.seats.map((seat) => (
               <div key={seat.id} class="pf-line mcp-prog">
-                <ProgramIcon icon={seat.logo} />
+                <ProgramIcon icon={seat.logo} class={`agi ${seat.look}`} />
                 <Name title={seat.name} note={seat.note} />
                 <div class="pf-ctl">
                   {seat.look === "own" ? (
@@ -815,14 +803,14 @@ function OnePage(props: { id: string; off: boolean }) {
 /** 添加页的输入框里写着的：开着对话框、加完一条都还在，离开这一页才清掉 */
 const typed = signal("");
 
-/** 加粘贴的第 `index` 条，或者常用的 `common`；有要填的先开对话框，不然直接加。 */
-async function add(index: number, common: string, ask: boolean, stay: boolean): Promise<string> {
+/** 加粘贴的第 `index` 条；有要填的先开对话框，不然直接加。 */
+async function add(index: number, ask: boolean, stay: boolean): Promise<string> {
   if (ask) {
-    dialog.value = { kind: "form", draft: read(mcp_draft_new(typed.value, index, common)), add: !stay };
+    dialog.value = { kind: "form", draft: read(mcp_draft_new(typed.value, index, "")), add: !stay };
     return "";
   }
   try {
-    saved(await call("mcp.save", JSON.parse(mcp_save_new(typed.value, index, common)) as object), "");
+    saved(await call("mcp.save", JSON.parse(mcp_save_new(typed.value, index, "")) as object), "");
   } catch (err) {
     return reason(err);
   }
@@ -861,7 +849,7 @@ function Pasted(props: { entries: Entry[]; off: boolean }) {
     setBusy(true);
     let bad = false;
     for (const index of list) {
-      const why = await add(index, "", !many && entries[index].ask, stay);
+      const why = await add(index, !many && entries[index].ask, stay);
       if (why) bad = true;
       setFailed((all) => ({ ...all, [index]: why }));
     }
@@ -897,7 +885,7 @@ function Pasted(props: { entries: Entry[]; off: boolean }) {
               <Cell>{t("已添加")}</Cell>
             ) : many ? (
               entry.blank && (
-                <Btn disabled={off} onClick={() => void add(index, "", true, true)}>
+                <Btn disabled={off} onClick={() => void add(index, true, true)}>
                   {t("填写…")}
                 </Btn>
               )
@@ -913,110 +901,75 @@ function Pasted(props: { entries: Entry[]; off: boolean }) {
   );
 }
 
-/** 停手多久（毫秒）才去官方目录里搜 */
-const PAUSE = 400;
-
-/** 官方目录里搜 `query` 的结果：还没回来的 `got`、`error` 都空着。换了词，先发出去的不会盖掉后来的。 */
-function useMarket(query: string) {
-  const [found, setFound] = useState({ query: "", got: "", error: "" });
-  const turn = useRef(0);
-  const ask = async (pause: number) => {
-    const mine = ++turn.current;
-    setFound({ query, got: "", error: "" });
-    await sleep(pause);
-    if (mine !== turn.current) return;
-    const now = await call("mcp.market", { query }).then(
-      (got) => ({ query, got: JSON.stringify(got), error: "" }),
-      (err) => ({ query, got: "", error: reason(err) }),
-    );
-    if (mine === turn.current) setFound(now);
-  };
-  useEffect(() => {
-    if (query) void ask(PAUSE);
-    return () => void turn.current++;
-  }, [query]);
-  return { found: found.query === query ? found : { query, got: "", error: "" }, again: () => void ask(0) };
-}
-
-/** 官方目录里搜到的；正在搜、没有、没读到分开写。 */
-function Market(props: { query: string; off: boolean }) {
-  const { found, again } = useMarket(props.query);
-  const list = found.got ? read<Listed[]>(mcp_market(raw.value, found.got)) : [];
-  const pick = (index: number) => {
-    const draft = read<Draft | null>(mcp_market_draft(found.got, index));
+/** 来源里的一段：公开目录的写全，别的是一块块卡片。 */
+function ShelfRows(props: { section: ShelfSection; now: ShelfNow; off: boolean }) {
+  const { section, now } = props;
+  const registry = read<{ url: string; kind: string }[]>(sources.value || "[]").some((one) => one.url === section.id && one.kind === "registry");
+  const pick = (row: ShelfRow) => {
+    const draft = read<Draft | null>(source_service(now.got, now.query, row.url, row.index));
     if (draft) dialog.value = { kind: "form", draft, add: true };
   };
-  return (
-    <Section title={t("官方 MCP 目录")}>
-      <List>
-        {!found.got && !found.error && (
-          <p class="mcp-said">
-            <i class="spin sm" />
-            {t("正在搜索…")}
-          </p>
+  const act = (row: ShelfRow) =>
+    row.able ? (
+      <Btn disabled={props.off} onClick={() => pick(row)}>
+        {row.act}
+      </Btn>
+    ) : (
+      <>
+        <Cell>{row.act}</Cell>
+        {registry && row.site && (
+          <a class="btn h24" href={row.site} target="_blank" rel="noreferrer">
+            {t("打开项目网页")}
+          </a>
         )}
-        {found.error && (
-          <p class="mcp-said">
-            <span>{tf("读取失败：{err}", { err: found.error })}</span>
-            <Btn disabled={props.off} onClick={again}>
-              {t("重试")}
-            </Btn>
-          </p>
-        )}
-        {found.got && list.length === 0 && <Nothing>{t("没有匹配的服务")}</Nothing>}
-        {list.map((one, index) => (
-          <ListRow key={one.publisher} class="mcp-row tall">
-            <Tile mark={one.mark} />
-            <span class="mcp-entry">
-              <b>
-                {one.name}
-                <small class="mcp-by" title={one.publisher}>
-                  {one.publisher}
-                </small>
-              </b>
-              {one.about && <small>{one.about}</small>}
-              {one.able || one.has ? <code>{one.at}</code> : <small>{one.at}</small>}
+      </>
+    );
+  if (!registry) {
+    return (
+      <div class="mcp-cards">
+        {section.rows.map((row) => (
+          <div key={row.index} class="mcp-card">
+            <Tile mark={row.mark} />
+            <span class="ly-words" title={[row.about, row.at].filter(Boolean).join("\n")}>
+              <b>{row.name}</b>
+              <small>{row.about || row.at}</small>
             </span>
-            {one.has ? (
-              <Cell>{t("已添加")}</Cell>
-            ) : one.able ? (
-              <Btn disabled={props.off} onClick={() => pick(index)}>
-                {t("添加…")}
-              </Btn>
-            ) : (
-              one.site && (
-                <a class="btn h24" href={one.site} target="_blank" rel="noreferrer">
-                  {t("打开项目网页")}
-                </a>
-              )
-            )}
-          </ListRow>
+            {act(row)}
+          </div>
         ))}
-      </List>
-    </Section>
+      </div>
+    );
+  }
+  return (
+    <List>
+      {section.rows.map((row) => (
+        <ListRow key={row.index} class="mcp-row tall">
+          <Tile mark={row.mark} />
+          <span class="mcp-entry">
+            <b>{row.name}</b>
+            {row.about && <small>{row.about}</small>}
+            {row.at && <code>{row.at}</code>}
+          </span>
+          {act(row)}
+        </ListRow>
+      ))}
+    </List>
   );
 }
 
 function AddPage(props: { off: boolean }) {
-  const [busy, setBusy] = useState("");
+  const { off } = props;
   useEffect(() => () => void (typed.value = ""), []);
   const view = raw.value ? read<Add>(mcp_add(raw.value, typed.value)) : null;
-  const query = can("mcp_login") ? (view?.query ?? "") : "";
-  const off = props.off || busy !== "";
-  const pick = async (name: string, ask: boolean) => {
-    setBusy(ask ? "" : name);
-    const why = await add(0, name, ask, false);
-    setBusy("");
-    if (why) fail(why);
-  };
   const clear = (event: KeyboardEvent) => {
     if (event.key !== "Escape" || !typed.value) return;
     event.stopPropagation();
     typed.value = "";
   };
   const bar = <FilterField search class="mcp-find" box={autofocus} value={typed.value} placeholder={t("搜索，或粘贴网址、命令、JSON 配置")} onInput={(text) => (typed.value = text)} onKeyDown={clear} />;
+  const side = can("sources") && <Aside onClick={() => go("/manage/sources")}>{t("来源|列表")}</Aside>;
   return (
-    <PrefPage title={t("添加 MCP 服务")} onBack={() => go(HOME)} bar={bar} wide class="mcp">
+    <PrefPage title={t("添加 MCP 服务")} side={side} onBack={() => go(HOME)} bar={bar} wide class="mcp">
       {!view && (
         <List>
           <Nothing>{error.value || (link.value.phase === "live" ? t("正在读取…") : t("主机未连接"))}</Nothing>
@@ -1028,34 +981,11 @@ function AddPage(props: { off: boolean }) {
         </Strip>
       )}
       {view && view.entries.length > 0 && <Pasted key={typed.value} entries={view.entries} off={off} />}
-      {view?.none && !query && (
-        <List>
-          <Nothing>{view.none}</Nothing>
-        </List>
+      {view && !view.bad && view.entries.length === 0 && (
+        <Shelf mcp text={view.query} have={raw.value}>
+          {(section, now) => <ShelfRows section={section} now={now} off={off} />}
+        </Shelf>
       )}
-      {view && view.common.length > 0 && (
-        <Section title={t("常用|服务")}>
-          <div class="mcp-cards">
-            {view.common.map((one) => (
-              <div key={one.name} class="mcp-card">
-                <Tile mark={one.mark} />
-                <span class="ly-words" title={[one.about, one.need].filter(Boolean).join("\n")}>
-                  <b>{one.name}</b>
-                  <small>{one.about}</small>
-                </span>
-                {one.has ? (
-                  <Cell>{t("已添加")}</Cell>
-                ) : (
-                  <Btn busy={busy === one.name} disabled={off} onClick={() => void pick(one.name, one.ask)}>
-                    {one.ask ? t("添加…") : t("添加")}
-                  </Btn>
-                )}
-              </div>
-            ))}
-          </div>
-        </Section>
-      )}
-      {query && <Market query={query} off={off} />}
     </PrefPage>
   );
 }

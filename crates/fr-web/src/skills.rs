@@ -52,6 +52,12 @@ pub fn skill_adopting(shelf: &str, paths: Vec<String>) -> Result<String, JsError
     told(shelf, |shelf| front::adopting(shelf, &paths))
 }
 
+/// 从 `source` 加时先问放哪（[`front::SkillWay`] 的数组）；不是此主机文件夹的是空的，不问。
+#[wasm_bindgen]
+pub fn skill_adding(source: &str) -> String {
+    json(&front::adding(source))
+}
+
 /// 去掉各程序自有的一行的确认框（[`front::SkillAsk`]）。
 #[wasm_bindgen]
 pub fn skill_dropping(shelf: &str, paths: Vec<String>) -> Result<String, JsError> {

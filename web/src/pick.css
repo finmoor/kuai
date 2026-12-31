@@ -32,6 +32,7 @@
 .aito small { flex: 1; font-size: var(--s); line-height: 18px; color: var(--mute); }
 /* 选项目 */
 .rpk { position: relative; }
+.dlg > .rpk { margin-top: 14px; }
 .rpk .psrch { height: 30px; margin: 0; }
 .rpa { display: flex; align-items: center; gap: 10px; width: 100%; height: 34px; padding: 0 10px; border-bottom: 1px solid var(--line); font-size: calc(13px * var(--k)); }
 .rpa:disabled { opacity: .5; }

@@ -681,6 +681,14 @@ fn ways(real: Option<&str>) -> Vec<SkillWay> {
     }
 }
 
+/// 从 `source` 加时先问放哪；不是此主机文件夹的空着，不问。
+pub fn adding(source: &str) -> Vec<SkillWay> {
+    match skills::source(source) {
+        Some(skills::Source::Dir(_)) => ways(None),
+        _ => Vec::new(),
+    }
+}
+
 /// 由 Kuai 接管各程序自有的一行（[`SkillOwn::paths`]）。
 pub fn adopting(shelf: &Shelf, paths: &[String]) -> Option<SkillAdopt> {
     let found: Vec<&Own> = (shelf.own.iter())

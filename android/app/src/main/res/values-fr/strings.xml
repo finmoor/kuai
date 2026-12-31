@@ -353,6 +353,16 @@
     <string name="no_diff">Aucune ligne modifiée</string>
     <string name="diff_truncated">Trop long : seul le début est affiché</string>
     <string name="refresh">Actualiser</string>
+    <string name="sources">Sources</string>
+    <string name="source">Source</string>
+    <string name="sources_sub">Communes aux extensions, compétences et serveurs MCP</string>
+    <string name="source_add">Ajouter une source</string>
+    <string name="source_hint">Par exemple propriétaire/dépôt ou https://…</string>
+    <string name="source_kinds">Dépôt Git, annuaire MCP, site web ou dossier de l’hôte</string>
+    <string name="source_auto">Ajoute automatiquement les nouvelles compétences</string>
+    <string name="remove_ellipsis">Retirer…</string>
+    <string name="searching">Recherche en cours…</string>
+    <string name="location">Emplacement</string>
     <string name="tab_sessions">Sessions</string>
     <string name="ssh_search_hint">Recherchez un hôte ou saisissez user@address</string>
     <string name="connect_to">Se connecter à %1$s</string>
@@ -697,13 +707,6 @@
     <string name="plugins_installed">Installées</string>
     <string name="plugin_library">Bibliothèque</string>
     <string name="select_plugins">Sélectionner des extensions</string>
-    <string name="plugin_sources">Sources d’extensions</string>
-    <string name="plugin_sources_note">Les extensions s’exécutent sur l’hôte sous votre compte. Kuai ne vérifie pas les extensions tierces.</string>
-    <string name="plugin_source_add">Ajouter une source d’extensions</string>
-    <string name="plugin_source_url">URL Git</string>
-    <string name="plugin_source_url_hint">Par exemple : https://github.com/acme/kuai-plugins</string>
-    <string name="plugin_source_add_note">Le dépôt contient un dossier plugins avec un sous-dossier par extension.</string>
-    <string name="copy_address">Copier l’adresse</string>
     <string name="search_plugins">Rechercher des extensions</string>
     <string name="store_failed">Impossible de charger la bibliothèque d’extensions</string>
     <string name="plugin_install_source">Installer depuis un dossier ou une URL Git…</string>
@@ -769,7 +772,6 @@
     <string name="mcp_add_count">En ajouter %1$d</string>
     <string name="mcp_has">Déjà ajouté</string>
     <string name="mcp_add_ellipsis">Ajouter…</string>
-    <string name="mcp_common">Populaires</string>
     <string name="mcp_command_note">S’exécute sur chaque hôte qui l’utilise</string>
     <string name="mcp_env">Variables d’environnement</string>
     <string name="mcp_headers">En-têtes</string>
@@ -800,10 +802,6 @@
     <string name="mcp_client_id">ID client</string>
     <string name="mcp_client_secret">Secret client (facultatif)</string>
     <string name="mcp_callback">URL de rappel</string>
-    <string name="mcp_market">Registre MCP officiel</string>
-    <string name="mcp_market_none">Aucun serveur correspondant</string>
-    <string name="mcp_market_site">Ouvrir la page du projet</string>
-    <string name="mcp_market_wait">Recherche en cours…</string>
     <string name="skills">Compétences</string>
     <string name="skill_sub">Placées par Kuai dans le répertoire de compétences de chaque programme</string>
     <string name="skill_none">Aucune compétence</string>
@@ -818,7 +816,6 @@
     <string name="skill_add">Ajouter des compétences</string>
     <string name="skill_add_hint">Rechercher, ou coller l’URL d’un dépôt ou un répertoire de l’hôte</string>
     <string name="skill_common">Sources populaires</string>
-    <string name="skill_market_none">Aucune compétence correspondante</string>
     <string name="skill_all">Tout sélectionner</string>
     <string name="skill_take">Remplacer</string>
     <string name="skill_same">Aucune modification</string>

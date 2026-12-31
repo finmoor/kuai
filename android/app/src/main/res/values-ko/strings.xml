@@ -344,6 +344,16 @@
     <string name="no_diff">변경된 줄이 없습니다</string>
     <string name="diff_truncated">너무 길어 앞부분만 표시합니다</string>
     <string name="refresh">새로고침</string>
+    <string name="sources">소스</string>
+    <string name="source">출처</string>
+    <string name="sources_sub">플러그인, 스킬, MCP 서버가 함께 사용</string>
+    <string name="source_add">소스 추가</string>
+    <string name="source_hint">예: owner/repo, https://…</string>
+    <string name="source_kinds">Git 저장소, MCP 디렉터리, 웹사이트 또는 호스트의 폴더</string>
+    <string name="source_auto">새 스킬 자동 추가</string>
+    <string name="remove_ellipsis">제거…</string>
+    <string name="searching">검색 중…</string>
+    <string name="location">위치</string>
     <string name="tab_sessions">세션</string>
     <string name="ssh_search_hint">호스트 검색 또는 user@address 입력</string>
     <string name="connect_to">%1$s에 연결</string>
@@ -683,13 +693,6 @@
     <string name="plugins_installed">설치됨</string>
     <string name="plugin_library">라이브러리</string>
     <string name="select_plugins">플러그인 선택</string>
-    <string name="plugin_sources">플러그인 소스</string>
-    <string name="plugin_sources_note">플러그인은 호스트에서 사용자 계정으로 실행됩니다. Kuai는 타사 플러그인을 검토하지 않습니다.</string>
-    <string name="plugin_source_add">플러그인 소스 추가</string>
-    <string name="plugin_source_url">Git URL</string>
-    <string name="plugin_source_url_hint">예: https://github.com/acme/kuai-plugins</string>
-    <string name="plugin_source_add_note">저장소에는 plugins 폴더가 있으며, 그 안에 플러그인별 폴더가 있습니다.</string>
-    <string name="copy_address">주소 복사</string>
     <string name="search_plugins">플러그인 검색</string>
     <string name="store_failed">플러그인 라이브러리를 불러올 수 없습니다</string>
     <string name="plugin_install_source">폴더 또는 Git URL에서 설치…</string>
@@ -755,7 +758,6 @@
     <string name="mcp_add_count">%1$d개 추가</string>
     <string name="mcp_has">이미 추가됨</string>
     <string name="mcp_add_ellipsis">추가…</string>
-    <string name="mcp_common">자주 사용</string>
     <string name="mcp_command_note">사용하는 모든 호스트에서 실행됩니다</string>
     <string name="mcp_env">환경 변수</string>
     <string name="mcp_headers">요청 헤더</string>
@@ -786,10 +788,6 @@
     <string name="mcp_client_id">클라이언트 ID</string>
     <string name="mcp_client_secret">클라이언트 시크릿(선택 사항)</string>
     <string name="mcp_callback">콜백 URL</string>
-    <string name="mcp_market">공식 MCP 레지스트리</string>
-    <string name="mcp_market_none">일치하는 서버가 없습니다</string>
-    <string name="mcp_market_site">프로젝트 페이지 열기</string>
-    <string name="mcp_market_wait">검색 중…</string>
     <string name="skills">스킬</string>
     <string name="skill_sub">Kuai가 각 프로그램의 스킬 디렉터리에 넣습니다</string>
     <string name="skill_none">스킬 없음</string>
@@ -804,7 +802,6 @@
     <string name="skill_add">스킬 추가</string>
     <string name="skill_add_hint">검색하거나 저장소 URL, 호스트의 디렉터리 붙여넣기</string>
     <string name="skill_common">자주 쓰는 소스</string>
-    <string name="skill_market_none">일치하는 스킬이 없습니다</string>
     <string name="skill_all">모두 선택</string>
     <string name="skill_take">새 버전으로 교체</string>
     <string name="skill_same">변경 사항 없음</string>

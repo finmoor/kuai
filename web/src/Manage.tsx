@@ -13,6 +13,7 @@ import { ProgramsSection } from "./ManagePrograms";
 import { loadMcp, McpSection, mcpSide } from "./ManageMcp";
 import { loadMemory, MemorySection, memorySide } from "./ManageMemory";
 import { loadSkills, SkillsSection, skillSide } from "./ManageSkills";
+import { SourcesSection } from "./ManageSources";
 import { PluginsSection } from "./ManagePlugins";
 import { NotifySection } from "./ManageNotify";
 import { board, loadForges } from "./forge";
@@ -81,6 +82,7 @@ const SECTIONS: {
   { key: "memory", icon: "brain", text: () => t("记忆"), when: () => can("memory"), count: () => memorySide()?.count || undefined, need: () => memorySide()?.need ?? "" },
   // 等着确认的插件有几个（未确认、文件变了）
   { key: "plugins", icon: "plug", text: () => t("插件|列表"), when: () => can("plugins"), wait: () => plugins.value?.view?.waiting ?? 0 },
+  { key: "sources", icon: "library", text: () => t("来源|列表"), when: () => can("sources") },
   { key: "notify", icon: "bell", text: () => t("通知"), when: () => can("notify") },
   { key: "forges", icon: "pr", text: () => t("托管平台"), when: () => can("forges"), count: () => board.value?.now?.sites.length || undefined },
   { key: "sync", icon: "refresh", text: () => t("同步"), when: () => can("sync") },
@@ -218,6 +220,8 @@ export function ManagePage(props: { at: ManageRoute }) {
       return <MemorySection project={props.at.server} />;
     case "plugins":
       return <PluginsSection view={props.at.view === "add" ? undefined : props.at.view} plugin={props.at.plugin} source={props.at.source} />;
+    case "sources":
+      return <SourcesSection />;
     case "notify":
       return <NotifySection />;
     case "forges":

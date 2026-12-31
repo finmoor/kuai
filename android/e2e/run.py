@@ -246,6 +246,18 @@ size = [400, 640]
     git(store, 'commit', '-q', '-m', 'Add plugins')
 
 
+def make_skill(folder, name):
+    at = folder / name
+    at.mkdir(parents=True)
+    (at / 'SKILL.md').write_text(f'---\nname: {name}\ndescription: {name} 的说明\n---\n\n{name} 的正文。\n', encoding='utf-8', newline='\n')
+
+
+def make_kit():
+    """电脑上的一个文件夹，里面两个技能：当来源用。"""
+    for name in ('tidy-notes', 'draw-chart'):
+        make_skill(WORK / 'kit' / 'skills', name)
+
+
 class Line:
     """手机连过来的那条线：假 sshd。断开就是结束它。"""
 
@@ -336,7 +348,9 @@ def start_host():
     shutil.copy(ARGS.kuaid, claude)
     (FAKE / 'settings.json').write_text(json.dumps({'env': {'CLAUDE_CONFIG_DIR': str(FAKE / 'config')}}), encoding='utf-8')
     make_docs(make_repo('shop'))
+    make_repo('tools')
     make_store()
+    make_kit()
     LINE = Line()
     shutil.copy(ARGS.kuaid, WORK / f'ssh{EXE}')
     (WORK / 'ssh.daemons').write_text(f'ops@server={OTHER}', encoding='utf-8')
@@ -411,6 +425,39 @@ def read(path, **_):
     """`code/…`、`home/…`、`fake/…` 下的一个文件；没有的是空的。"""
     one = WORK / path
     return {'out': one.read_text(encoding='utf-8', errors='replace') if one.is_file() else ''}
+
+
+def place(path, **_):
+    """临时目录里的 `path` 在电脑上的完整路径。"""
+    return {'out': (WORK / path).as_posix()}
+
+
+def own_skill(name, **_):
+    """替身 Claude Code 自己的技能目录里放一个。"""
+    make_skill(FAKE / 'config' / 'skills', name)
+    return {}
+
+
+def bare(**_):
+    """记忆关掉，自己加的来源、技能都去掉。"""
+    def api(method, ask=None):
+        said = kuai('api', method, json.dumps(ask or {}))
+        return json.loads(said['out']) if said['code'] == 0 and said['out'].strip() else None
+
+    api('memory.switch', {'on': False, 'range': 'all', 'list': []})
+    for one in api('source.list') or []:
+        if not one.get('builtin') and one['kind'] != 'plugin':
+            api('source.remove', {'url': one['url'], 'skills': True})
+    names = [one['skill']['name'] for one in (api('skills.list') or {}).get('skills', [])]
+    names = [name for name in names if name != 'kuai']
+    if names:
+        api('skills.remove', {'names': names})
+    for name in ('shop', 'tools'):
+        kuai('repo', 'remove', name)
+    skills = FAKE / 'config' / 'skills'
+    if skills.exists():
+        shutil.rmtree(skills)
+    return {}
 
 
 def pixels(path, **_):
@@ -488,7 +535,7 @@ def stop_app(**_):
 
 
 ACTIONS = {'fresh': fresh, 'line': line, 'kuai': do_kuai, 'read': read, 'write': write, 'pixels': pixels, 'said': said, 'side': side,
-           'photo': photo, 'push': push, 'unpush': unpush, 'stop_app': stop_app, 'name': name}
+           'place': place, 'own_skill': own_skill, 'bare': bare, 'photo': photo, 'push': push, 'unpush': unpush, 'stop_app': stop_app, 'name': name}
 
 
 class Bridge(http.server.BaseHTTPRequestHandler):

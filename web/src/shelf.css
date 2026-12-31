@@ -1,0 +1,3 @@
+/* 添加技能、添加 MCP 里按来源分的几段（shelf.tsx） */
+.shelf > .slide.tabs { margin: 0 0 14px; --dbg: var(--bg); }
+.shelf .pf-none { display: flex; align-items: center; gap: 12px; }

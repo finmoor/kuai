@@ -344,6 +344,16 @@
     <string name="no_diff">変更された行はありません</string>
     <string name="diff_truncated">長すぎるため、先頭部分のみ表示しています</string>
     <string name="refresh">更新</string>
+    <string name="sources">ソース</string>
+    <string name="source">提供元</string>
+    <string name="sources_sub">プラグイン、スキル、MCP サーバーで共用</string>
+    <string name="source_add">ソースを追加</string>
+    <string name="source_hint">例: owner/repo、https://…</string>
+    <string name="source_kinds">Git リポジトリ、MCP ディレクトリ、ウェブサイト、ホスト上のフォルダー</string>
+    <string name="source_auto">新しいスキルを自動で追加</string>
+    <string name="remove_ellipsis">削除…</string>
+    <string name="searching">検索中…</string>
+    <string name="location">場所</string>
     <string name="tab_sessions">セッション</string>
     <string name="ssh_search_hint">ホストを検索するか、user@address を入力</string>
     <string name="connect_to">%1$s に接続</string>
@@ -683,13 +693,6 @@
     <string name="plugins_installed">インストール済み</string>
     <string name="plugin_library">ライブラリ</string>
     <string name="select_plugins">プラグインを選択</string>
-    <string name="plugin_sources">プラグインの入手元</string>
-    <string name="plugin_sources_note">プラグインは、ホスト上であなたのユーザーアカウントとして実行されます。Kuai はサードパーティ製のプラグインを審査していません。</string>
-    <string name="plugin_source_add">プラグインの入手元を追加</string>
-    <string name="plugin_source_url">Git URL</string>
-    <string name="plugin_source_url_hint">例：https://github.com/acme/kuai-plugins</string>
-    <string name="plugin_source_add_note">リポジトリには plugins フォルダがあり、その中にプラグインごとのフォルダがあります。</string>
-    <string name="copy_address">アドレスをコピー</string>
     <string name="search_plugins">プラグインを検索</string>
     <string name="store_failed">プラグインライブラリを読み込めませんでした</string>
     <string name="plugin_install_source">フォルダまたは Git URL からインストール…</string>
@@ -755,7 +758,6 @@
     <string name="mcp_add_count">%1$d 件を追加</string>
     <string name="mcp_has">追加済み</string>
     <string name="mcp_add_ellipsis">追加…</string>
-    <string name="mcp_common">よく使われるもの</string>
     <string name="mcp_command_note">使用する各ホストで実行されます</string>
     <string name="mcp_env">環境変数</string>
     <string name="mcp_headers">リクエストヘッダー</string>
@@ -786,10 +788,6 @@
     <string name="mcp_client_id">クライアント ID</string>
     <string name="mcp_client_secret">クライアントシークレット（任意）</string>
     <string name="mcp_callback">コールバック URL</string>
-    <string name="mcp_market">公式 MCP レジストリ</string>
-    <string name="mcp_market_none">一致するサーバーがありません</string>
-    <string name="mcp_market_site">プロジェクトページを開く</string>
-    <string name="mcp_market_wait">検索中…</string>
     <string name="skills">スキル</string>
     <string name="skill_sub">Kuai が各プログラムのスキルディレクトリに配置します</string>
     <string name="skill_none">スキルはありません</string>
@@ -804,7 +802,6 @@
     <string name="skill_add">スキルを追加</string>
     <string name="skill_add_hint">検索、またはリポジトリの URL、ホスト上のディレクトリを貼り付け</string>
     <string name="skill_common">よく使われるソース</string>
-    <string name="skill_market_none">一致するスキルがありません</string>
     <string name="skill_all">すべて選択</string>
     <string name="skill_take">新しい版に置き換え</string>
     <string name="skill_same">変更なし</string>

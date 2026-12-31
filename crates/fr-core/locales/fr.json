@@ -7370,5 +7370,18 @@
   "记忆未开启，内容仅供查看。": "La mémoire est désactivée. Consultation uniquement.",
   "写入此记忆的主机": "Hôte qui a écrit cette mémoire",
   "排除项目": "Exclure des projets",
-  "项目|记忆": "Projets"
+  "项目|记忆": "Projets",
+  "来源|列表": "Sources",
+  "添加来源": "Ajouter une source",
+  "例如 所有者/仓库、https://…": "Par exemple propriétaire/dépôt ou https://…",
+  "选择文件夹…": "Choisir un dossier…",
+  "选择文件夹": "Choisir un dossier",
+  "从此主机添加…": "Ajouter depuis cet hôte…",
+  "插件、技能和 MCP 服务共用": "Communes aux extensions, compétences et serveurs MCP",
+  "全部由 Kuai 管理…": "Tout gérer dans Kuai…",
+  "再次移除": "Retirer à nouveau",
+  "改为留在原处": "Laisser plutôt en place",
+  "原配置中再次出现": "De retour dans sa configuration d’origine",
+  "仅此主机，改动自动生效": "Cet hôte uniquement. Les modifications s’appliquent automatiquement",
+  "接管结果": "Résultat"
 }

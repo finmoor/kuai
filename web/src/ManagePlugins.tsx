@@ -8,7 +8,6 @@ import { Cell, CreateButton, PickChip } from "./lay";
 import { type BatchBar, BatchBarView, type BatchNote, BatchNoteView, drawInstalled, PickBox, type StorePick } from "./pluginBatch";
 import { ViewIcon } from "./PluginBlocks";
 import { disablePlugin, pluginDialog, updateAsked } from "./PluginDialogs";
-import { PluginSources } from "./PluginSources";
 import { FindField, introUrl, PluginIntro, query, StoreBar, StoreFoot, StoreList, StoreTools, storeWhen } from "./PluginStore";
 import { loadPlugins, plugins, pluginsBusy, pluginsRaw, runPlugin, works, type PluginRow } from "./plugins";
 import { Aside, Btn, List, ListRow, Nothing, PrefPage } from "./prefs";
@@ -270,7 +269,6 @@ export function PluginsSection(props: { view?: "store" | "installed"; plugin?: s
   return (
     <PrefPage key={store ? "store" : "installed"} title={t("插件|列表")} note={store ? storeWhen() : undefined} side={side} bar={bar} foot={store ? <StoreFoot /> : <InstalledFoot />} back="/manage" wide>
       {store ? <StoreList /> : <Installed />}
-      {store && <PluginSources />}
     </PrefPage>
   );
 }

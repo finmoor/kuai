@@ -197,11 +197,12 @@ fun McpScreen(core: Core, host: String, live: Boolean, onPlugins: () -> Unit, on
     val scope = rememberCoroutineScope()
     val late = stringResource(R.string.mcp_login_late)
     val desk = remember(core, host) { McpDesk(core, host, scope, late) }
-    // 开着哪一页：空的是清单，`add`、`import`，`s/<编号>` 是单个服务
+    // 开着哪一页：空的是清单，`add`、它里面的 `add/sources`，`import`，`s/<编号>` 是单个服务
     var at by rememberSaveable { mutableStateOf("") }
     // 添加页的输入框里写着的：打开表单再回来还在。粘贴的可能带着密钥，不存进系统保管的界面状态
     var typed by remember { mutableStateOf("") }
     val picks = remember(typed) { McpPicks() }
+    val shelf = remember(core, host, at.startsWith("add")) { SourceShelf(core, host, mcp = true, scope) }
     var form by remember { mutableStateOf<McpDraft?>(null) }
     var allowing by remember { mutableStateOf<McpAllow?>(null) }
     var signing by remember { mutableStateOf<McpSignIn?>(null) }
@@ -231,7 +232,8 @@ fun McpScreen(core: Core, host: String, live: Boolean, onPlugins: () -> Unit, on
             form = null
             if (at == "add" && mcpAdd(desk.board.orEmpty(), typed).entries.size < 2) home()
         }
-        at == "add" -> McpAddPage(desk, live, typed, { typed = it }, picks, onForm = { form = it }, onDone = ::home, onBack = ::home)
+        at == "add" -> McpAddPage(desk, live, typed, { typed = it }, picks, shelf, onForm = { form = it }, onSources = { at = "add/sources" }, onDone = ::home, onBack = ::home)
+        at == "add/sources" -> SourcesScreen(core, host, live) { at = "add" }
         at == "import" -> McpImportPage(desk, live, onBack = ::home)
         at.startsWith("s/") -> McpOnePage(
             desk,
@@ -369,7 +371,7 @@ private fun McpLine(desk: McpDesk, row: McpRow, live: Boolean, onAct: () -> Unit
         } else {
             val used = row.seats.filter { it.look == McpLook.ON || it.look == McpLook.OWN }
             Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                used.forEach { ToolIco(Tool.Program(it.id), 15.dp, faint = it.look == McpLook.OWN) }
+                used.forEach { ToolIco(Tool.Program(it.id), 15.dp) }
             }
         }
     }
@@ -494,7 +496,8 @@ private fun McpOnePage(
 @Composable
 private fun SeatLine(seat: McpSeat, live: Boolean, onFlip: () -> Unit) {
     val stuck = seat.look == McpLook.ABSENT || seat.look == McpLook.UNSUPPORTED
-    val logo = @Composable { ToolIco(Tool.Program(seat.id), 20.dp, faint = stuck) }
+    val used = seat.look == McpLook.ON || seat.look == McpLook.OWN
+    val logo = @Composable { ToolIco(Tool.Program(seat.id), 20.dp, faint = !used) }
     if (seat.look == McpLook.OWN) {
         return RowItem(seat.name, sub = seat.note, subLines = 2, lead = logo) {
             if (seat.movable) TextLink(stringResource(R.string.mcp_take), enabled = live, onClick = onFlip)

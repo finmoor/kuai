@@ -150,10 +150,10 @@ internal class SkillDesk(val core: Core, val host: String, private val scope: Co
 fun SkillsScreen(core: Core, host: String, live: Boolean, onBack: () -> Unit) {
     val scope = rememberCoroutineScope()
     val desk = remember(core, host) { SkillDesk(core, host, scope) }
-    // 开着哪一页：空的是清单，`add`，`s/<名称>` 是单个技能
+    // 开着哪一页：空的是清单，`add`、它里面的 `add/sources`，`s/<名称>` 是单个技能
     var at by rememberSaveable { mutableStateOf("") }
     // 添加页写着的、取回来的：看完内容回来还在
-    val adding = remember(at == "add") { SkillAdding() }
+    val adding = remember(at.startsWith("add")) { SkillAdding(SourceShelf(core, host, mcp = false, scope)) }
     var allowing by remember { mutableStateOf<SkillAllow?>(null) }
     var peek by remember { mutableStateOf<SkillPeek?>(null) }
     var changes by remember { mutableStateOf<String?>(null) }
@@ -176,7 +176,8 @@ fun SkillsScreen(core: Core, host: String, live: Boolean, onBack: () -> Unit) {
         seen != null -> SkillChangesPage(desk, seen, live) { changes = null }
         fresh != null -> SkillUpdatePage(desk, fresh, live) { desk.fresh = null }
         allow != null -> SkillAllowPage(desk, allow, live) { allowing = null }
-        at == "add" -> SkillAddPage(desk, adding, live, onPeek = { peek = it }) { at = "" }
+        at == "add" -> SkillAddPage(desk, adding, live, onPeek = { peek = it }, onSources = { at = "add/sources" }) { at = "" }
+        at == "add/sources" -> SourcesScreen(core, host, live) { at = "add" }
         at.startsWith("s/") -> SkillOnePage(
             desk,
             at.removePrefix("s/"),
@@ -349,11 +350,12 @@ private fun SkillOnePage(
                 SectionLabel(stringResource(R.string.skill_programs))
                 row.seats.forEach { seat ->
                     val gone = seat.look == SkillLook.ABSENT
+                    val used = seat.look == SkillLook.ON || seat.look == SkillLook.FIXED
                     SwitchRow(
                         seat.name,
                         seat.on,
                         sub = seat.note.ifEmpty { null },
-                        lead = { ToolIco(Tool.Program(seat.id), 20.dp, faint = gone) },
+                        lead = { ToolIco(Tool.Program(seat.id), 20.dp, faint = !used) },
                         enabled = live && !gone,
                     ) { desk.flip(name, seat) }
                 }

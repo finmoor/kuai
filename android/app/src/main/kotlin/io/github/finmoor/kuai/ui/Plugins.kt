@@ -13,7 +13,6 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.isImeVisible
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.relocation.BringIntoViewRequester
 import androidx.compose.foundation.relocation.bringIntoViewRequester
@@ -172,7 +171,6 @@ fun PluginsScreen(core: Core, host: String, name: String? = null, open: String? 
     var mine by rememberSaveable { mutableStateOf("") }
     var source by rememberSaveable { mutableStateOf("") }
     var sources by rememberSaveable { mutableStateOf(false) }
-    val sourceActs = remember(store) { SourceActs(store, scope) }
     val shots = remember(store) { PluginShots(store) }
     var layout by remember { mutableStateOf(app.pluginLayout) }
 
@@ -208,7 +206,12 @@ fun PluginsScreen(core: Core, host: String, name: String? = null, open: String? 
 
     val shown = intro
     if (sources) {
-        SourcesScreen(sourceActs, turn, hosts?.firstOrNull { it.id == host }?.name.orEmpty(), live, { read(true) }) { sources = false }
+        SourcesScreen(core, host, live) {
+            sources = false
+            // 来源加了、移除了：主机手上已经是新的
+            store.sourcesChanged()
+            read(false)
+        }
     } else if (shown != null) {
         IntroScreen(store, turn, shown, introFrom, live, acts, shots, onMore = { more = it }) {
             acts.error = null
@@ -320,7 +323,7 @@ fun PluginsScreen(core: Core, host: String, name: String? = null, open: String? 
                 menu = false
                 choosing = true
             }
-            MenuRow(R.drawable.ic_folder_git_2, stringResource(R.string.plugin_sources)) {
+            MenuRow(R.drawable.ic_folder_git_2, stringResource(R.string.sources)) {
                 menu = false
                 sources = true
             }

@@ -353,6 +353,16 @@
     <string name="no_diff">No hay líneas modificadas</string>
     <string name="diff_truncated">Demasiado largo. Solo se muestra el principio</string>
     <string name="refresh">Actualizar</string>
+    <string name="sources">Fuentes</string>
+    <string name="source">Origen</string>
+    <string name="sources_sub">Compartidas por complementos, habilidades y servidores MCP</string>
+    <string name="source_add">Añadir fuente</string>
+    <string name="source_hint">Por ejemplo, propietario/repo o https://…</string>
+    <string name="source_kinds">Repositorio de Git, directorio MCP, sitio web o carpeta del host</string>
+    <string name="source_auto">Añade las habilidades nuevas automáticamente</string>
+    <string name="remove_ellipsis">Quitar…</string>
+    <string name="searching">Buscando…</string>
+    <string name="location">Ubicación</string>
     <string name="tab_sessions">Sesiones</string>
     <string name="ssh_search_hint">Busca un host o introduce user@address</string>
     <string name="connect_to">Conectar con %1$s</string>
@@ -697,13 +707,6 @@
     <string name="plugins_installed">Instalados</string>
     <string name="plugin_library">Biblioteca</string>
     <string name="select_plugins">Seleccionar complementos</string>
-    <string name="plugin_sources">Fuentes de complementos</string>
-    <string name="plugin_sources_note">Los complementos se ejecutan en el host con su cuenta de usuario. Kuai no revisa los complementos de terceros.</string>
-    <string name="plugin_source_add">Añadir fuente de complementos</string>
-    <string name="plugin_source_url">URL de Git</string>
-    <string name="plugin_source_url_hint">Por ejemplo, https://github.com/acme/kuai-plugins</string>
-    <string name="plugin_source_add_note">El repositorio contiene una carpeta plugins con una subcarpeta por complemento.</string>
-    <string name="copy_address">Copiar dirección</string>
     <string name="search_plugins">Buscar complementos</string>
     <string name="store_failed">No se pudo cargar la biblioteca de complementos</string>
     <string name="plugin_install_source">Instalar desde una carpeta o una URL de Git…</string>
@@ -769,7 +772,6 @@
     <string name="mcp_add_count">Añadir %1$d</string>
     <string name="mcp_has">Ya se agregó</string>
     <string name="mcp_add_ellipsis">Agregar…</string>
-    <string name="mcp_common">Populares</string>
     <string name="mcp_command_note">Se ejecuta en cada host que lo use</string>
     <string name="mcp_env">Variables de entorno</string>
     <string name="mcp_headers">Encabezados</string>
@@ -800,10 +802,6 @@
     <string name="mcp_client_id">ID de cliente</string>
     <string name="mcp_client_secret">Secreto de cliente (opcional)</string>
     <string name="mcp_callback">URL de retorno</string>
-    <string name="mcp_market">Registro oficial de MCP</string>
-    <string name="mcp_market_none">No hay servidores que coincidan</string>
-    <string name="mcp_market_site">Abrir la página del proyecto</string>
-    <string name="mcp_market_wait">Buscando…</string>
     <string name="skills">Habilidades</string>
     <string name="skill_sub">Kuai las coloca en el directorio de habilidades de cada programa</string>
     <string name="skill_none">No hay habilidades</string>
@@ -818,7 +816,6 @@
     <string name="skill_add">Añadir habilidades</string>
     <string name="skill_add_hint">Buscar, o pegar la URL de un repositorio o un directorio del host</string>
     <string name="skill_common">Orígenes populares</string>
-    <string name="skill_market_none">No hay habilidades que coincidan</string>
     <string name="skill_all">Seleccionar todo</string>
     <string name="skill_take">Sustituir</string>
     <string name="skill_same">Sin cambios</string>

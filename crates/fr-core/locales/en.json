@@ -7370,5 +7370,18 @@
   "记忆未开启，内容仅供查看。": "Memory is off. You can only view it.",
   "写入此记忆的主机": "Host that wrote this memory",
   "排除项目": "Exclude projects",
-  "项目|记忆": "Projects"
+  "项目|记忆": "Projects",
+  "来源|列表": "Sources",
+  "添加来源": "Add source",
+  "例如 所有者/仓库、https://…": "For example, owner/repo or https://…",
+  "选择文件夹…": "Choose folder…",
+  "选择文件夹": "Choose folder",
+  "从此主机添加…": "Add from this host…",
+  "插件、技能和 MCP 服务共用": "Shared by plugins, skills and MCP servers",
+  "全部由 Kuai 管理…": "Manage all in Kuai…",
+  "再次移除": "Remove again",
+  "改为留在原处": "Keep in place instead",
+  "原配置中再次出现": "Back in its original configuration",
+  "仅此主机，改动自动生效": "This host only. Changes take effect automatically",
+  "接管结果": "Results"
 }

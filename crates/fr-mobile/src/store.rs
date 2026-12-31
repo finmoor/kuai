@@ -11,8 +11,7 @@ use fr_core::plugins::{Named, Plugins, Source, Using, method};
 use fr_core::tf;
 use fr_front::batch::{Batch, BatchConfirm, BatchPick};
 use fr_front::store::{
-    self, InstalledView, IntroView, SourceRow, StoreAsk, StoreHere, StoreLayouts, StoreView,
-    StoreWork,
+    self, InstalledView, IntroView, StoreAsk, StoreHere, StoreLayouts, StoreView, StoreWork,
 };
 use serde_json::{Value, json};
 
@@ -322,15 +321,6 @@ impl PluginStore {
         if fresh {
             let _ = self.refresh();
         }
-    }
-
-    /// 插件源各是什么样；还没读到过是空的。
-    pub fn sources(&self, zone: i32) -> Vec<SourceRow> {
-        let here = self.here(zone);
-        let state = self.state.lock().unwrap();
-        let (listing, none) = (state.listing.as_ref(), Plugins::default());
-        let plugins = state.plugins.as_ref().unwrap_or(&none);
-        listing.map_or_else(Vec::new, |all| store::source_rows(all, plugins, &here))
     }
 
     /// 在「来源」页加了、移除了来源以后叫一次。

@@ -9,12 +9,12 @@ import { Icon } from "./icons";
 import { FilterField, PickChip, Strip } from "./lay";
 import { installAsked, PluginMenuButton } from "./ManagePlugins";
 import { type BatchBar, BatchBarView, type BatchNote, BatchNoteView, drawStore, PickBox, type StorePick } from "./pluginBatch";
+import { SlideStrip } from "./deck";
 import { ViewIcon } from "./PluginBlocks";
 import { pluginDialog, pluginRow, updateAsked } from "./PluginDialogs";
 import { here, listing, loadListing, NONE, reading } from "./pluginListing";
 import { Cover, Shots, type StoreShot } from "./pluginShots";
-import { openSources } from "./PluginSources";
-import { Aside, Btn, Drop, Lead, List, ListRow, Nothing, PrefPage, RefreshButton } from "./prefs";
+import { Aside, Btn, Lead, List, ListRow, Nothing, PrefPage, RefreshButton } from "./prefs";
 import { installPlugin, plugins, pluginsBusy, pluginsRaw, works } from "./plugins";
 import { call, can, generation, go, link, narrow } from "./state";
 import { reason } from "./ui";
@@ -144,19 +144,21 @@ export function storeWhen(): string | undefined {
   return listing.value ? draw().fetched : undefined;
 }
 
-/** 插件库的页头右边：刷新，插件源。 */
+/** 插件库的页头右边：刷新，到「来源」页。 */
+const openSources = () => go("/manage/sources");
+
 export function StoreTools() {
   const live = link.value.phase === "live";
   return (
     <>
       <RefreshButton busy={reading.value && listing.value !== ""} disabled={!live || reading.value} onClick={() => void loadListing(true)} />
       {narrow.value ? (
-        <button class="ib" title={t("插件源…")} disabled={!live} onClick={openSources}>
-          <Icon name="folderGit" />
+        <button class="ib" title={t("来源|列表")} disabled={!live} onClick={openSources}>
+          <Icon name="library" />
         </button>
       ) : (
         <Aside disabled={!live} onClick={openSources}>
-          {t("插件源…")}
+          {t("来源|列表")}
         </Aside>
       )}
     </>
@@ -173,23 +175,15 @@ export function FindField() {
   return <FilterField search class="pls-find" value={query.value} placeholder={t("搜索插件")} onInput={(text) => (query.value = text)} onKeyDown={clear} />;
 }
 
-/** 分栏那一行后面接的：搜索，只看一个插件源里的（只有一个源时没有）。 */
+/** 分栏那一行后面接的：搜索，换卡片、列表。 */
 export function StoreBar() {
   if (!listing.value) return null;
-  const { failed, waiting, sources, source } = draw();
+  const { failed, waiting } = draw();
   if (failed || waiting) return null;
   return (
     <>
       <FindField />
       <span class="pls-from1">
-        {sources.length > 0 && (
-          <Drop
-            label={t("插件源")}
-            text={sources.find((one) => one.id === source)?.label}
-            min={200}
-            items={() => sources.map((one) => ({ text: one.label, on: one.id === source, trail: one.id ? String(one.count) : "", run: () => (from.value = one.id) }))}
-          />
-        )}
         <LayoutSwitch />
       </span>
     </>
@@ -317,6 +311,15 @@ export function StoreList() {
             </Btn>
           </Strip>
         </div>
+      )}
+      {view.sources.length > 0 && (
+        <SlideStrip
+          chips
+          label={t("来源")}
+          now={view.source}
+          items={view.sources.map((one) => ({ key: one.id, text: one.label, count: one.count }))}
+          onPick={(id) => (from.value = id)}
+        />
       )}
       <div class="pls-tags">
         {view.tags.map((one) => (

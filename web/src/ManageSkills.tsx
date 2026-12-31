@@ -9,7 +9,6 @@ import {
   skill_allow,
   skill_found,
   skill_linked,
-  skill_market,
   skill_one,
   skill_page,
   skill_removal,
@@ -20,14 +19,17 @@ import {
   skill_touched,
   skill_typed,
   skill_updating,
+  source_skill,
 } from "./core/fr_web";
 import { Markdown } from "./ChatRows";
+import { DirBrowser } from "./DirBrowser";
 import { lang, t, tf } from "./i18n";
 import { Icon, type Mark, ProgramIcon, Tile } from "./icons";
 import { Cell, CreateButton, FilterField, Strip } from "./lay";
 import { PCheck } from "./ManagePresets";
 import { DiffFile } from "./PluginBlocks";
 import { Aside, Btn, Card, Line, List, ListRow, Name, Nothing, PrefPage, Section } from "./prefs";
+import { Shelf, type ShelfNow, type ShelfRow } from "./shelf";
 import { call, can, core, generation, go, link, tick } from "./state";
 import { SyncButton, useSync, withAlso } from "./sync";
 import { autofocus, Cancel, confirm, Dialog, fail, menu, reason, Switch } from "./ui";
@@ -136,13 +138,6 @@ interface Pick {
   anyway: boolean;
   note: string;
 }
-interface Listed {
-  name: string;
-  mark: Mark;
-  source: string;
-  installs: string;
-  has: boolean;
-}
 
 // ---------- 主机上的 ----------
 
@@ -174,6 +169,9 @@ export function loadSkills(): Promise<void> {
   if (link.value.phase !== "live" || !can("skill_lib")) return Promise.resolve();
   return call("skills.list").then(take, (err) => void (error.value = reason(err)));
 }
+
+/** 主机回的那一份；没读到过是空的。 */
+export const skillShelf = (): string => raw.value;
 
 /** 左栏写的：几个、要人处理的（写在点上）。 */
 export function skillSide(): { count: number; need: string } | null {
@@ -578,7 +576,7 @@ function OnePage(props: { name: string; off: boolean }) {
           <Card>
             {row.seats.map((seat) => (
               <div key={seat.id} class="pf-line mcp-prog">
-                <ProgramIcon icon={seat.logo} />
+                <ProgramIcon icon={seat.logo} class={`agi ${seat.look}`} />
                 <Name title={seat.name} note={seat.note} />
                 <div class="pf-ctl">
                   <Switch small label={seat.name} on={seat.on} disabled={off || seat.look === "absent"} onChange={() => void flip(name, seat)} />
@@ -600,93 +598,56 @@ const digestOf = (name: string) => (JSON.parse(raw.value) as { skills: { skill: 
 
 // ---------- 添加 ----------
 
-/** 停手多久（毫秒）才去搜 */
-const PAUSE = 400;
-const sleep = (ms: number) => new Promise((done) => window.setTimeout(done, ms));
-
-/** 在 skills.sh 里搜 `query` 的结果：还没回来的 `got`、`error` 都空着。换了词，先发出去的不会盖掉后来的。 */
-function useMarket(query: string) {
-  const [found, setFound] = useState({ query: "", got: "", error: "" });
-  const turn = useRef(0);
-  const ask = async (pause: number) => {
-    const mine = ++turn.current;
-    setFound({ query, got: "", error: "" });
-    await sleep(pause);
-    if (mine !== turn.current) return;
-    const now = await call("skills.market", { query }).then(
-      (got) => ({ query, got: JSON.stringify(got), error: "" }),
-      (err) => ({ query, got: "", error: reason(err) }),
-    );
-    if (mine === turn.current) setFound(now);
-  };
-  useEffect(() => {
-    if (query) void ask(PAUSE);
-    return () => void turn.current++;
-  }, [query]);
-  return { found: found.query === query ? found : { query, got: "", error: "" }, again: () => void ask(0) };
+/** 从哪取（核心 `skills.fetch` 的参数） */
+interface Fetch {
+  source: string;
+  path?: string;
+  only?: string;
 }
 
 /** 取一个来看：正在取它的转着，别的先不能点。 */
 interface Fetching {
   busy: string;
   off: boolean;
-  run: (source: string, only?: string) => void;
+  run: (key: string, ask: Fetch, home?: boolean) => void;
 }
-const idOf = (source: string, only = "") => `${source}\n${only}`;
 
-function FetchButton(props: { on: Fetching; source: string; only?: string; main?: boolean; children: ComponentChildren }) {
-  const { on, source, only } = props;
+function FetchButton(props: { on: Fetching; id: string; ask: () => Fetch | null; home?: boolean; main?: boolean; children: ComponentChildren }) {
+  const { on, id } = props;
+  const click = () => {
+    const ask = props.ask();
+    if (ask) on.run(id, ask, props.home);
+  };
   return (
-    <Btn tone={props.main ? "pri" : undefined} busy={on.busy === idOf(source, only)} disabled={on.off || on.busy !== ""} onClick={() => on.run(source, only)}>
+    <Btn tone={props.main ? "pri" : undefined} busy={on.busy === id} disabled={on.off || on.busy !== ""} onClick={click}>
       {props.children}
     </Btn>
   );
 }
 
-/** 搜到的；正在搜、没有、没读到分开写。 */
-function Market(props: { query: string; on: Fetching }) {
-  const { on } = props;
-  const { found, again } = useMarket(props.query);
-  const list = found.got && raw.value ? read<Listed[]>(skill_market(raw.value, found.got)) : [];
+/** 来源里的一段。 */
+function ShelfRows(props: { rows: ShelfRow[]; now: ShelfNow; on: Fetching }) {
   return (
-    <Section title="skills.sh">
-      <List>
-        {!found.got && !found.error && (
-          <p class="mcp-said">
-            <i class="spin sm" />
-            {t("正在搜索…")}
-          </p>
-        )}
-        {found.error && (
-          <p class="mcp-said">
-            <span>{tf("读取失败：{err}", { err: found.error })}</span>
-            <Btn disabled={on.off} onClick={again}>
-              {t("重试")}
-            </Btn>
-          </p>
-        )}
-        {found.got && list.length === 0 && <Nothing>{t("没有匹配的技能")}</Nothing>}
-        {list.map((one) => (
-          <ListRow key={idOf(one.source, one.name)} class="mcp-row">
-            <Tile mark={one.mark} />
-            <Named name={one.name} about={one.source} />
-            <Cell>{one.installs}</Cell>
-            {one.has ? (
-              <Cell>{t("已添加")}</Cell>
-            ) : (
-              <FetchButton on={on} source={one.source} only={one.name}>
-                {t("查看")}
-              </FetchButton>
-            )}
-          </ListRow>
-        ))}
-      </List>
-    </Section>
+    <List>
+      {props.rows.map((row) => (
+        <ListRow key={row.index} class="mcp-row">
+          <Tile mark={row.mark} />
+          <Named name={row.name} from={row.at} about={row.about} />
+          {row.able ? (
+            <FetchButton on={props.on} id={`${row.url}\n${row.index}`} ask={() => read<Fetch | null>(source_skill(props.now.got, row.url, row.index))}>
+              {row.act}
+            </FetchButton>
+          ) : (
+            <Cell>{row.act}</Cell>
+          )}
+        </ListRow>
+      ))}
+    </List>
   );
 }
 
 /** 取回来、还没装的一批：看过内容、要留意的几处，再装。 */
-function PickPage(props: { source: string; fetched: string; off: boolean; onBack: () => void }) {
+function PickPage(props: { source: string; fetched: string; off: boolean; onBack: () => void; onDone: () => void }) {
   const { fetched } = props;
   const [picked, setPicked] = useState<string[]>(() => {
     const { list } = read<Pick>(skill_found(fetched, []));
@@ -710,7 +671,7 @@ function PickPage(props: { source: string; fetched: string; off: boolean; onBack
       setBusy(false);
       return;
     }
-    go(HOME);
+    props.onDone();
   };
   const open = (name: string, file: string) => (dialog.value = { kind: "text", title: name, ask: { key, name }, file });
   const side = (
@@ -767,11 +728,15 @@ function PickPage(props: { source: string; fetched: string; off: boolean; onBack
 
 /** 添加页的输入框里写着的：看过一批回来还在，离开这一页才清掉 */
 const typed = signal("");
+/** 「从此主机添加…」正在取时的 [`Fetching::busy`] */
+const FOLDER = "folder";
 
 function AddPage(props: { off: boolean }) {
   const [busy, setBusy] = useState("");
   const [bad, setBad] = useState("");
-  const [got, setGot] = useState<{ source: string; fetched: string } | null>(null);
+  // `home`：装完回清单；从来源里点的留在这一页，那一行变成「已安装」
+  const [got, setGot] = useState<{ source: string; fetched: string; home: boolean } | null>(null);
+  const [browsing, setBrowsing] = useState(false);
   // 改了框里的字、离开了：回来的不要了
   const turn = useRef(0);
   useEffect(
@@ -781,16 +746,16 @@ function AddPage(props: { off: boolean }) {
     },
     [],
   );
-  const run = (source: string, only = "") => {
+  const run = (key: string, ask: Fetch, home = false) => {
     if (busy || props.off) return;
     const mine = ++turn.current;
-    setBusy(idOf(source, only));
+    setBusy(key);
     setBad("");
-    call("skills.fetch", { source, only }).then(
+    call("skills.fetch", ask).then(
       (fetched) => {
         if (mine !== turn.current) return;
         setBusy("");
-        setGot({ source, fetched: JSON.stringify(fetched) });
+        setGot({ source: ask.source, fetched: JSON.stringify(fetched), home });
       },
       (err) => {
         if (mine !== turn.current) return;
@@ -805,18 +770,40 @@ function AddPage(props: { off: boolean }) {
     setBusy("");
     setBad("");
   };
-  if (got) return <PickPage source={got.source} fetched={got.fetched} off={props.off} onBack={() => setGot(null)} />;
   const { source, query } = read<{ source: string; query: string }>(skill_typed(typed.value));
   const keys = (event: KeyboardEvent) => {
-    if (event.key === "Enter" && !event.isComposing && source) run(source);
+    if (event.key === "Enter" && !event.isComposing && source) run(source, { source }, true);
     if (event.key !== "Escape" || !typed.value) return;
     event.stopPropagation();
     type("");
   };
   const on: Fetching = { busy, off: props.off, run };
   const bar = <FilterField search class="mcp-find" box={autofocus} value={typed.value} placeholder={t("搜索，或粘贴仓库地址、主机上的目录")} onInput={type} onKeyDown={keys} />;
-  return (
-    <PrefPage title={t("添加技能")} onBack={() => go(HOME)} bar={bar} wide class="mcp skl">
+  const side = (
+    <>
+      {can("sources") && <Aside onClick={() => go("/manage/sources")}>{t("来源|列表")}</Aside>}
+      <Aside busy={busy === FOLDER} disabled={props.off || busy !== ""} onClick={() => setBrowsing(true)}>
+        {t("从此主机添加…")}
+      </Aside>
+    </>
+  );
+  const common = (
+    <Section title={t("常用来源")}>
+      <List>
+        {read<{ source: string; by: string; mark: Mark }[]>(skill_sources()).map((one) => (
+          <ListRow key={one.source} class="mcp-row">
+            <Tile mark={one.mark} />
+            <Named name={one.by} about={one.source} />
+            <FetchButton on={on} id={one.source} ask={() => ({ source: one.source })}>
+              {t("查看")}
+            </FetchButton>
+          </ListRow>
+        ))}
+      </List>
+    </Section>
+  );
+  const page = (
+    <PrefPage title={t("添加技能")} side={side} onBack={() => go(HOME)} bar={bar} wide class="mcp skl">
       {bad && (
         <div class="mcp-strip">
           <Strip icon="circleX" tone="bad">
@@ -829,30 +816,41 @@ function AddPage(props: { off: boolean }) {
           <List>
             <ListRow class="mcp-row">
               <code class="skl-source">{source}</code>
-              <FetchButton on={on} source={source} main>
+              <FetchButton on={on} id={source} ask={() => ({ source })} home main>
                 {t("继续")}
               </FetchButton>
             </ListRow>
           </List>
         </Section>
-      ) : query ? (
-        <Market query={query} on={on} />
+      ) : raw.value ? (
+        <Shelf mcp={false} text={query} have={raw.value} rest={common}>
+          {(section, now) => <ShelfRows rows={section.rows} now={now} on={on} />}
+        </Shelf>
       ) : (
-        <Section title={t("常用来源")}>
-          <List>
-            {read<{ source: string; by: string; mark: Mark }[]>(skill_sources()).map((one) => (
-              <ListRow key={one.source} class="mcp-row">
-                <Tile mark={one.mark} />
-                <Named name={one.by} about={one.source} />
-                <FetchButton on={on} source={one.source}>
-                  {t("查看")}
-                </FetchButton>
-              </ListRow>
-            ))}
-          </List>
-        </Section>
+        <List>
+          <Nothing>{waiting()}</Nothing>
+        </List>
+      )}
+      {browsing && (
+        <DirBrowser
+          title={t("选择文件夹")}
+          onClose={() => setBrowsing(false)}
+          onPick={(dir) => {
+            setBrowsing(false);
+            run(FOLDER, { source: dir }, true);
+          }}
+        />
       )}
     </PrefPage>
+  );
+  // 看内容时这一页还在：回来停在原处，问到的不用再问
+  return (
+    <>
+      {got && <PickPage source={got.source} fetched={got.fetched} off={props.off} onBack={() => setGot(null)} onDone={() => (got.home ? go(HOME) : setGot(null))} />}
+      <div class="pf-keep" hidden={got !== null}>
+        {page}
+      </div>
+    </>
   );
 }
 

@@ -10,7 +10,7 @@ use fr_core::skills::{
 use fr_front::skills::{
     self as front, Place, SkillAdopt, SkillAllow, SkillAsk, SkillMend, SkillOne, SkillPage,
     SkillPick, SkillRelease, SkillSide, SkillSource, SkillText, SkillTouched, SkillTyped,
-    SkillUpdate, Updated,
+    SkillUpdate, SkillWay, Updated,
 };
 use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
@@ -50,6 +50,12 @@ pub fn skill_one(shelf: String, name: String) -> Option<SkillOne> {
 #[uniffi::export]
 pub fn skill_adopting(shelf: String, paths: Vec<String>) -> Option<SkillAdopt> {
     front::adopting(&read(&shelf), &paths)
+}
+
+/// 从 `source` 加时先问放哪；不是此主机文件夹的是空的，不问。
+#[uniffi::export]
+pub fn skill_adding(source: String) -> Vec<SkillWay> {
+    front::adding(&source)
 }
 
 /// 去掉各程序自有的一行的确认。

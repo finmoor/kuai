@@ -44,12 +44,13 @@ export function PrefPage(props: {
   );
 }
 
-/** 一组的标题，后面可以带个数，右边带按钮、一句话（`children`）。 */
-export function Heading(props: { title: string; count?: number | string; children?: ComponentChildren }) {
+/** 一组的标题，后面可以带个数、一句话（`note`），右边带按钮（`children`）。 */
+export function Heading(props: { title: string; count?: number | string; note?: string; warn?: boolean; children?: ComponentChildren }) {
   return (
     <div class="pf-h">
       <span>{props.title}</span>
       {props.count !== undefined && <span>{props.count}</span>}
+      {props.note && <small class={props.warn ? "warn" : ""}>{props.note}</small>}
       {props.children && (
         <>
           <span class="sp" />
@@ -61,11 +62,11 @@ export function Heading(props: { title: string; count?: number | string; childre
 }
 
 /** 标题加一块；和下一组隔开。 */
-export function Section(props: { title?: string; count?: number | string; side?: ComponentChildren; id?: string; children: ComponentChildren }) {
+export function Section(props: { title?: string; count?: number | string; note?: string; warn?: boolean; side?: ComponentChildren; id?: string; children: ComponentChildren }) {
   return (
     <section class="pf-sec" id={props.id}>
       {props.title && (
-        <Heading title={props.title} count={props.count}>
+        <Heading title={props.title} count={props.count} note={props.note} warn={props.warn}>
           {props.side}
         </Heading>
       )}

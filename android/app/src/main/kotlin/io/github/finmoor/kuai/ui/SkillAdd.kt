@@ -1,6 +1,7 @@
 package io.github.finmoor.kuai.ui
 
 import androidx.activity.compose.BackHandler
+import androidx.compose.foundation.ScrollState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -28,33 +29,31 @@ import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import io.github.finmoor.kuai.R
+import io.github.finmoor.kuai.core.skillAdding
 import io.github.finmoor.kuai.core.skillFound
-import io.github.finmoor.kuai.core.skillMarket
 import io.github.finmoor.kuai.core.skillOne
 import io.github.finmoor.kuai.core.skillSources
 import io.github.finmoor.kuai.core.skillTyped
 import io.github.finmoor.kuai.core.skillUpdating
-import io.github.finmoor.kuai.front.Mark
+import io.github.finmoor.kuai.core.sourceSkill
 import io.github.finmoor.kuai.front.SkillAllow
 import io.github.finmoor.kuai.front.SkillFinding
 import io.github.finmoor.kuai.front.SkillFound
 import io.github.finmoor.kuai.front.SkillText
 import io.github.finmoor.kuai.front.SkillTouched
+import io.github.finmoor.kuai.front.SkillWay
 import kotlinx.coroutines.Job
-import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
 // 技能怎么来的：添加（搜、写仓库地址或目录），取回来以后选哪几个；看内容、看本地改了什么、更新、确认会话加的。清单在
 // Skills.kt。
 
-/** 添加页写着的、搜到的、取回来的。 */
+/** 添加页写着的、各个来源问到的、取回来的。 */
 @Stable
-internal class SkillAdding {
+internal class SkillAdding(val shelf: SourceShelf) {
     var typed by mutableStateOf("")
-    /** 搜到的（核心认的 JSON）；还没回来的是空的 */
-    var found by mutableStateOf<String?>(null)
-    /** 没搜成的原因 */
-    var missed by mutableStateOf<String?>(null)
+    /** 看完内容、装完回来还在原处 */
+    val scroll = ScrollState(0)
     /** 正在取哪一个；改了框里的字就不要了 */
     var fetching by mutableStateOf<String?>(null)
     var job: Job? = null
@@ -63,112 +62,86 @@ internal class SkillAdding {
     /** 取回来、还没装的一批（核心认的 JSON），从哪取的、选着的几个 */
     var fetched by mutableStateOf<String?>(null)
     var source by mutableStateOf("")
+    /** 从来源里点的：装完还在添加页 */
+    var stays by mutableStateOf(false)
     var picked by mutableStateOf<List<String>>(emptyList())
 
     fun type(text: String) {
         typed = text
-        found = null
-        missed = null
         error = null
         fetching = null
         job?.cancel()
     }
 }
 
-/** 停手多久（毫秒）才去搜 */
-private const val PAUSE = 400L
-
-/** 添加：一个输入框，搜，或者写仓库地址、主机上的目录；取回来以后换成选哪几个的那一页。 */
+/** 添加：一个输入框，搜各个来源里的，或者写仓库地址、主机上的目录；取回来以后换成选哪几个的那一页。 */
 @Composable
-internal fun SkillAddPage(desk: SkillDesk, adding: SkillAdding, live: Boolean, onPeek: (SkillPeek) -> Unit, onDone: () -> Unit) {
+internal fun SkillAddPage(desk: SkillDesk, adding: SkillAdding, live: Boolean, onPeek: (SkillPeek) -> Unit, onSources: () -> Unit, onDone: () -> Unit) {
     val fetched = adding.fetched
-    if (fetched != null) return SkillPickPage(desk, adding, fetched, live, onPeek, onDone)
+    // 从来源里点的，装完还在这一页，那一行变成「已安装」
+    if (fetched != null) return SkillPickPage(desk, adding, fetched, live, onPeek) { if (adding.stays) adding.fetched = null else onDone() }
     BackHandler {
         adding.job?.cancel()
         onDone()
     }
     val scope = rememberCoroutineScope()
     val typed = remember(adding.typed) { skillTyped(adding.typed) }
-    val query = typed.query
-    // 换了词，还没回来的不要了
-    LaunchedEffect(query, adding) {
-        if (query.isEmpty() || adding.found != null || adding.missed != null) return@LaunchedEffect
-        delay(PAUSE)
-        search(desk, adding, query)
-    }
-    fun fetch(source: String, only: String = "") {
+    /** [key] 是点的哪一行 */
+    fun fetch(key: String, source: String, path: String = "", only: String = "", stays: Boolean = true) {
         if (adding.fetching != null || !live) return
-        adding.fetching = "$source\n$only"
+        adding.fetching = key
         adding.error = null
         adding.job = scope.launch {
-            val got = call { desk.core.skillsFetch(desk.host, source, only) }
+            val got = call { desk.core.skillsFetch(desk.host, source, path, only) }
             adding.fetching = null
             got.fold({
                 val list = skillFound(it, emptyList()).list
                 // 只有一个的直接选中
                 adding.picked = list.singleOrNull()?.takeIf { one -> one.bad.isEmpty() }?.let { one -> listOf(one.name) }.orEmpty()
                 adding.source = source
+                adding.stays = stays
                 adding.fetched = it
             }, { adding.error = it.reason() })
         }
     }
+    fun fetchTyped() = fetch(typed.source, typed.source, stays = false)
     val busy = adding.fetching
     Page(
-        head = { TopBar(stringResource(R.string.skill_add), onDone) },
+        head = {
+            TopBar(stringResource(R.string.skill_add), onDone, trail = if (!live || !desk.core.canSources(desk.host)) null else ({
+                BarButton(R.drawable.ic_library, stringResource(R.string.sources), onClick = onSources)
+            }))
+        },
         foot = if (typed.source.isEmpty()) null else ({
-            Btn(stringResource(R.string.continue_label), kind = Kind.MAIN, wide = true, enabled = live, busy = busy != null) { fetch(typed.source) }
+            Btn(stringResource(R.string.continue_label), kind = Kind.MAIN, wide = true, enabled = live, busy = busy != null, onClick = ::fetchTyped)
         }),
     ) { pad ->
-        Rolling(pad) {
-            SearchField(adding.typed, stringResource(R.string.skill_add_hint), type = KeyboardType.Text, onDone = { if (typed.source.isNotEmpty()) fetch(typed.source) }, onChange = adding::type)
+        Rolling(pad, adding.scroll) {
+            SearchField(adding.typed, stringResource(R.string.skill_add_hint), type = KeyboardType.Text, onDone = { if (typed.source.isNotEmpty()) fetchTyped() }, onChange = adding::type)
             ErrorLine(adding.error)
-            /** 一行：点了取来看 */
-            @Composable
-            fun line(title: String, sub: String, mark: Mark, source: String, only: String, has: Boolean) {
-                val go = if (has || !live || busy != null) null else ({ fetch(source, only) })
-                RowItem(title, sub = sub, subLines = 2, lead = { MarkTile(mark) }, onClick = go) {
-                    when {
-                        has -> Tail(stringResource(R.string.mcp_has))
-                        busy == "$source\n$only" -> Sticks(20.dp)
-                    }
-                }
+            if (typed.source.isNotEmpty()) {
+                SectionLabel(stringResource(R.string.mcp_from))
+                Mono(typed.source)
+                return@Rolling
             }
-            when {
-                typed.source.isNotEmpty() -> {
-                    SectionLabel(stringResource(R.string.mcp_from))
-                    Mono(typed.source)
-                }
-                query.isNotEmpty() -> {
-                    val (found, missed) = adding.found to adding.missed
-                    val list = remember(desk.shelf, found) { found?.let { skillMarket(desk.shelf.orEmpty(), it) } }
-                    SectionLabel("skills.sh")
-                    when {
-                        missed != null -> Notice(R.drawable.ic_triangle_alert, stringResource(R.string.read_failed, missed)) {
-                            TextLink(stringResource(R.string.retry), enabled = live) {
-                                adding.missed = null
-                                scope.launch { search(desk, adding, query) }
-                            }
-                        }
-                        list == null -> Notice(0, stringResource(R.string.mcp_market_wait), spin = true)
-                        list.isEmpty() -> Lead(stringResource(R.string.skill_market_none))
-                        else -> list.forEach { line(it.name, listOf(it.source, it.installs).filled(), it.mark, it.source, it.name, it.has) }
+            val shelf = adding.shelf
+            ShelfList(shelf, typed.query, desk.shelf.orEmpty(), live, adding.scroll, rest = {
+                SectionLabel(stringResource(R.string.skill_common))
+                remember { skillSources() }.forEach { one ->
+                    RowItem(one.by, sub = one.source, lead = { MarkTile(one.mark) }, onClick = if (live && busy == null) ({ fetch(one.source, one.source) }) else null) {
+                        if (busy == one.source) Sticks(20.dp)
                     }
                 }
-                else -> {
-                    SectionLabel(stringResource(R.string.skill_common))
-                    remember { skillSources() }.forEach { line(it.by, it.source, it.mark, it.source, "", false) }
+            }) { row ->
+                val key = "${row.url}\n${row.index}"
+                ShelfRow(row, busy == key, enabled = live && busy == null) {
+                    sourceSkill(shelf.answers(), row.url, row.index)?.let { fetch(key, it.source, it.path, it.only) }
                 }
             }
             Spacer(Modifier.height(18.dp))
         }
     }
 }
-
-private suspend fun search(desk: SkillDesk, adding: SkillAdding, query: String) =
-    call { desk.core.skillsSearch(desk.host, query) }.let { got ->
-        // 等的时候框里又换了字
-        if (skillTyped(adding.typed).query == query) got.fold({ adding.found = it }, { adding.missed = it.reason() })
-    }
 
 // ---------------- 选哪几个 ----------------
 
@@ -178,6 +151,9 @@ private fun SkillPickPage(desk: SkillDesk, adding: SkillAdding, fetched: String,
     val scope = rememberCoroutineScope()
     val picked = adding.picked
     val view = remember(fetched, picked) { skillFound(fetched, picked) }
+    // 主机上的文件夹里的：留在原处，还是拷一份
+    val ways = remember(adding.source) { skillAdding(adding.source) }
+    var stay by remember { mutableStateOf(ways.firstOrNull()?.stay ?: false) }
     var busy by remember { mutableStateOf(false) }
     var error by remember { mutableStateOf<String?>(null) }
     fun back() {
@@ -191,7 +167,7 @@ private fun SkillPickPage(desk: SkillDesk, adding: SkillAdding, fetched: String,
         busy = true
         error = null
         scope.launch {
-            call { desk.core.skillsAdd(desk.host, fetched, picked, view.anyway) }.fold({
+            call { desk.core.skillsAdd(desk.host, fetched, picked, view.anyway, stay) }.fold({
                 desk.put(it)
                 onDone()
             }, { error = it.reason() })
@@ -219,9 +195,21 @@ private fun SkillPickPage(desk: SkillDesk, adding: SkillAdding, fetched: String,
                     onPick = if (!many || one.bad.isNotEmpty() || busy) null else ({ adding.picked = if (on) picked - one.name else picked + one.name }),
                 ) { file -> onPeek(SkillPeek(one.name, file, fetched)) }
             }
+            if (ways.isNotEmpty()) {
+                SectionLabel(stringResource(R.string.location))
+                SkillWays(ways, stay, enabled = !busy) { stay = it }
+            }
             Spacer(Modifier.height(18.dp))
         }
     }
+}
+
+/** 放哪：留在原处，还是移到 Kuai；只有一种的写一句说明。 */
+@Composable
+internal fun SkillWays(ways: List<SkillWay>, stay: Boolean, enabled: Boolean = true, onPick: (Boolean) -> Unit) {
+    val only = ways.singleOrNull()
+    if (only != null) return Lead(only.note)
+    ways.forEach { way -> PickLine(way.title, on = way.stay == stay, sub = way.note, subLines = 4, enabled = enabled) { onPick(way.stay) } }
 }
 
 /** 一个：名称、多大、说明，要留意的几处；「查看内容」。 */

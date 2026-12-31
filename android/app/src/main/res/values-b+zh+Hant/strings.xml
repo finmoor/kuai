@@ -344,6 +344,16 @@
     <string name="no_diff">沒有逐行的改動</string>
     <string name="diff_truncated">內容過長，只顯示了前面一部分</string>
     <string name="refresh">重新整理</string>
+    <string name="sources">來源</string>
+    <string name="source">來源</string>
+    <string name="sources_sub">外掛、技能和 MCP 服務共用</string>
+    <string name="source_add">新增來源</string>
+    <string name="source_hint">例如 擁有者/倉庫、https://…</string>
+    <string name="source_kinds">Git 倉庫、MCP 目錄、網站或主機上的資料夾</string>
+    <string name="source_auto">自動加入新增的技能</string>
+    <string name="remove_ellipsis">移除…</string>
+    <string name="searching">正在搜尋…</string>
+    <string name="location">位置</string>
     <string name="tab_sessions">工作階段</string>
     <string name="ssh_search_hint">搜尋主機或輸入 使用者名稱@主機地址</string>
     <string name="connect_to">連線 %1$s</string>
@@ -683,13 +693,6 @@
     <string name="plugins_installed">已安裝</string>
     <string name="plugin_library">外掛庫</string>
     <string name="select_plugins">選擇外掛</string>
-    <string name="plugin_sources">外掛源</string>
-    <string name="plugin_sources_note">外掛以您的身份在主機上執行，Kuai 不審查第三方外掛。</string>
-    <string name="plugin_source_add">新增外掛源</string>
-    <string name="plugin_source_url">git 地址</string>
-    <string name="plugin_source_url_hint">例如 https://github.com/acme/kuai-plugins</string>
-    <string name="plugin_source_add_note">儲存庫的 plugins 目錄中，每個外掛一個目錄。</string>
-    <string name="copy_address">複製地址</string>
     <string name="search_plugins">搜尋外掛</string>
     <string name="store_failed">無法載入外掛庫</string>
     <string name="plugin_install_source">從目錄或 git 地址安裝…</string>
@@ -755,7 +758,6 @@
     <string name="mcp_add_count">新增 %1$d 個</string>
     <string name="mcp_has">已新增</string>
     <string name="mcp_add_ellipsis">新增…</string>
-    <string name="mcp_common">常用</string>
     <string name="mcp_command_note">將在使用它的每台主機上執行</string>
     <string name="mcp_env">環境變數</string>
     <string name="mcp_headers">要求標頭</string>
@@ -786,10 +788,6 @@
     <string name="mcp_client_id">用戶端 ID</string>
     <string name="mcp_client_secret">用戶端密鑰（選填）</string>
     <string name="mcp_callback">回呼網址</string>
-    <string name="mcp_market">官方 MCP 目錄</string>
-    <string name="mcp_market_none">沒有相符的服務</string>
-    <string name="mcp_market_site">開啟專案網頁</string>
-    <string name="mcp_market_wait">正在搜尋…</string>
     <string name="skills">技能</string>
     <string name="skill_sub">由 Kuai 放入各程式的技能目錄</string>
     <string name="skill_none">暫無技能</string>
@@ -804,7 +802,6 @@
     <string name="skill_add">新增技能</string>
     <string name="skill_add_hint">搜尋，或貼上儲存庫網址、主機上的目錄</string>
     <string name="skill_common">常用來源</string>
-    <string name="skill_market_none">沒有相符的技能</string>
     <string name="skill_all">全選</string>
     <string name="skill_take">換成新版</string>
     <string name="skill_same">無改動</string>

@@ -102,6 +102,19 @@ object Host {
     /** 临时目录里的一个文件（`code/shop/…`、`fake/config/…`）。 */
     fun read(path: String): String = call("read", JSONObject().put("path", path)).getString("out")
 
+    /** 临时目录里的 `path` 在电脑上的完整路径。 */
+    fun place(path: String): String = call("place", JSONObject().put("path", path)).getString("out")
+
+    /** 替身 Claude Code 自己的技能目录里放一个。 */
+    fun ownSkill(name: String) {
+        call("own_skill", JSONObject().put("name", name))
+    }
+
+    /** 记忆关掉，自己加的来源、技能都去掉。 */
+    fun bare() {
+        call("bare")
+    }
+
     /** 一张 PNG 多宽多高。 */
     fun pixels(path: String): Pair<Int, Int> = call("pixels", JSONObject().put("path", path)).let { it.getInt("width") to it.getInt("height") }
 
