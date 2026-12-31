@@ -1,13 +1,17 @@
 //! 会话页主区要核心算的：转交（同电脑版 `fr_chat::chat::handoff`、`term_overview/chat.rs`）、重启终端
 //! （`term_overview/lifecycle.rs`）、结束前确认框的字（[`fr_core::term_end`]）、发进终端的文件路径怎么贴。
 
+use std::collections::BTreeMap;
+
 use anyhow::{Result, anyhow};
 use fr_core::agent;
 use fr_core::i18n::tr;
-use fr_core::preset;
+use fr_core::preset::{self, Preset};
+use fr_core::program::Program;
 use fr_core::protocol::{TermLaunch, TermOpen, method as m};
 use fr_core::session_name::split_key;
 use fr_core::task;
+use fr_front::pick::{self, AiSeat, AiSource};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 
@@ -37,6 +41,37 @@ pub fn handoff_choices(board: &Board) -> Vec<HandoffChoice> {
             preset: preset.name,
         })
         .collect()
+}
+
+/// 对话里第一排列的（能接手的预设），和会话 `session` 自己是哪一个（[`pick::talk_seats`]）。
+pub fn seats(
+    board: &Board,
+    session: &str,
+    program: &str,
+    used: &BTreeMap<String, u8>,
+) -> (Vec<AiSeat>, String) {
+    let presets: Vec<Preset> = (board.presets().into_iter())
+        .filter(|preset| preset.shown && preset.chat_program(board.machine()).is_some())
+        .collect();
+    let start = board.info(session).and_then(|info| info.start.as_ref());
+    pick::talk_seats(
+        &presets,
+        start.map(|start| (start.name.as_str(), start.command.as_str())),
+        Program::by_id(program).unwrap_or(Program::OTHER),
+        |preset| used.get(&preset.name).copied(),
+    )
+}
+
+/// 正开着的对话从哪读模型：它自己报的。命令、模式不带上，选模型用不着。
+pub fn live_models(caps: &agent::Caps) -> AiSource {
+    AiSource::Caps {
+        caps: Box::new(agent::Caps {
+            models: caps.models.clone(),
+            tier: caps.tier.clone(),
+            ..agent::Caps::default()
+        }),
+        live: true,
+    }
 }
 
 /// 新建会话页给这个预设记下的模型、思考深度、速度档、权限模式。

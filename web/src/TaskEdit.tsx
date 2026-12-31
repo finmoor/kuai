@@ -6,8 +6,11 @@ import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "preact/ho
 import { trigger_build, trigger_draft } from "./core/fr_web";
 import { t, tf, tk } from "./i18n";
 import { Icon } from "./icons";
-import { PresetIcon } from "./ManagePresets";
+import type { ModelChoices } from "./New";
+import { type AiNow, AiPanel, type AiSeat, AiText, type Asked, PickDrop, settled, TASK_RULE, turned, useModels } from "./pick";
 import { PluginForm, sourceOf, typedOf, type Typed } from "./PluginForm";
+import { weekUsed } from "./Quota";
+import { ItemDrop, type PickOffer } from "./repoPick";
 import { pickRunner, RunnerForm, runnerItems, type Boxes } from "./Runner";
 import { arrived, call, can, connection, core, generation, go, tasks, tick, type Call } from "./state";
 import "./taskEdit.css";
@@ -15,22 +18,7 @@ import { Check, Chip, COMMAND, Drop, Label, Lacking, Line, Mark, nextUid, Note, 
 import type { Draft, Filling, Kind, Look, Page } from "./taskParts";
 import { RulesPage, StepsPage } from "./TaskSteps";
 import { hasTriggers, loadTriggers, triggers, type TriggerDraft } from "./triggers";
-import { attempt, autofocus, Cancel, Dialog, fail, menu, reason, type MenuEntry, useChanged } from "./ui";
-
-/** 模型一块（核心的 `task_form::ModelsView`）。 */
-interface ModelsView {
-  chips: string[];
-  total: number;
-  status: string;
-  loading: boolean;
-  groups: { name: string; models: { id: string; name: string }[] }[];
-  empty: string;
-  source: string;
-  reload: boolean;
-  ask: Call | null;
-}
-
-type ListIn = { state: "loading" } | { state: "failed"; err: string } | { state: "ready"; list: unknown };
+import { attempt, autofocus, Cancel, Dialog, fail, menu, reason, useChanged } from "./ui";
 
 /** 没填对的（核心的 `task_form::Miss`）：在哪一页、哪一步（「before/0」，不是步骤的是空的）。 */
 interface Miss {
@@ -72,8 +60,8 @@ const PAGES: [Page, string, string][] = [
 let parked: { at: string; kept: Kept } | null = null;
 const address = () => location.pathname + location.search;
 
-/** 模型多于这么多个时列表上面有搜索框（同电脑版 `SEARCH_FROM`） */
-const SEARCH_FROM = 12;
+const NO_REPOS: PickOffer = { tabs: [], items: [] };
+
 /** 表达式那里给的几个例子（同电脑版 `examples`） */
 const EXAMPLES: [string, string][] = [
   [tk("每 30 分钟"), "*/30 * * * *"],
@@ -315,7 +303,9 @@ function ContentPage(props: {
   const { job } = draft;
   const box = look.runner;
   const why = box.problem || (box.key ? "" : box.blocked);
-  const repo = look.repos.find((one) => one.path === draft.repo) ?? null;
+  const host = core();
+  const offer = useMemo(() => (host ? (JSON.parse(host.pick_repos()) as PickOffer) : NO_REPOS), [host, tick.value]);
+  const repo = offer.items.find((one) => one.id === draft.repo);
   const kind = look.jobs.find((one) => one.key === job.key);
   const typed = job.typed ?? typedOf(look.job_cells);
   const line = look.job_cells[0];
@@ -340,21 +330,14 @@ function ContentPage(props: {
               <Icon name="server" />
               <span>{props.host}</span>
             </span>
-            <Drop
-              name={t("位置")}
-              label={repo ? repo.name : draft.repo || t("不选仓库")}
-              size={{ max: 360 }}
-              items={() => [
-                {
-                  text: t("不选仓库"),
-                  trail: t("在任务目录中运行"),
-                  on: !draft.repo,
-                  // 没有仓库就没有工作树可建
-                  run: () => set({ repo: "", before: draft.before.filter((one) => one.key !== WORKTREE) }),
-                },
-                ...(look.repos.length > 0 ? [{ sep: true } as MenuEntry] : []),
-                ...look.repos.map((one) => ({ text: one.name, on: one.path === draft.repo, run: () => set({ repo: one.path }) })),
-              ]}
+            <ItemDrop
+              label={t("位置")}
+              text={repo?.name ?? (draft.repo || t("不选仓库"))}
+              offer={offer}
+              none={{ text: t("不选仓库"), note: t("在任务目录中运行") }}
+              chosen={draft.repo ? [draft.repo] : []}
+              // 没有仓库就没有工作树可建
+              onPick={(path) => set(path ? { repo: path } : { repo: "", before: draft.before.filter((one) => one.key !== WORKTREE) })}
             />
           </div>
           {!draft.repo && look.place_note && connection() && <Note>{look.place_note}</Note>}
@@ -421,7 +404,7 @@ function ContentPage(props: {
         </div>
       </div>
       {!job.key ? (
-        <Program draft={draft} look={look} host={props.host} set={set} onLeave={props.onLeave} />
+        <Program draft={draft} look={look} set={set} />
       ) : kind?.gone ? (
         <div class="ted-lack">
           <Icon name="unplug" />
@@ -449,63 +432,64 @@ function ContentPage(props: {
   );
 }
 
-/** 运行的是 AI 程序：预设、模型、思考深度、需要确认时、提示词、将运行的命令。 */
-function Program(props: { draft: Draft; look: Look; host: string; set: (change: Partial<Draft>) => void; onLeave: (to: string) => void }) {
+/** 运行的是 AI 程序：用哪个预设和模型、需要确认时、提示词、将运行的命令。 */
+function Program(props: { draft: Draft; look: Look; set: (change: Partial<Draft>) => void }) {
   const { draft, look, set } = props;
+  const host = core();
+  const used = weekUsed();
+  const text = JSON.stringify(draft);
+  const seats = useMemo(() => (host ? (JSON.parse(host.task_seats(text, used)) as AiSeat[]) : []), [host, tick.value, draft.preset, used]);
+  const [round, setRound] = useState(0);
+  const models = useModels<ModelChoices>(
+    host ? `${generation.value}\n${draft.preset}\n${draft.custom}` : null,
+    (refresh, wait) => JSON.parse(host!.task_models(text, refresh, wait)) as Asked<ModelChoices>,
+    (got) => JSON.parse(host!.task_models_from(text, JSON.stringify(got))) as ModelChoices,
+    round,
+  );
+  const kept = useRef("{}");
+  const now = settled(models, TASK_RULE, { seat: draft.preset, model: draft.model.trim(), effort: draft.effort, tier: "" });
+  const put = ({ seat, model, effort }: AiNow) => set({ preset: seat, model, effort });
+  const seat = seats.find((one) => one.id === draft.preset);
   return (
     <>
-      <div class="te-sec">
-        <div class="te-row">
-          <Label>{t("终端预设")}</Label>
-          <span class="sp" />
-          <button class="te-link" onClick={() => props.onLeave("/manage/presets")}>
-            {t("管理预设…")}
-          </button>
-        </div>
-        <div class="te-wrap">
-          {look.presets.map((one) => (
-            <button
-              key={one.id}
-              class={`te-chip te-preset ${one.id === draft.preset ? "on" : ""}`}
-              aria-pressed={one.id === draft.preset}
-              title={one.gone ? t("预设已删除，任务保留原命令") : undefined}
-              onClick={() => {
-                if (one.id === draft.preset) return;
-                // 换到另一个程序：模型是各家自己的名字，清掉；同一种写法的留着（同电脑版）
-                const was = look.presets.find((p) => p.id === draft.preset);
-                set(was?.tool === one.tool ? { preset: one.id } : { preset: one.id, model: "" });
-              }}
-            >
-              <PresetIcon icon={one.icon} />
-              {one.name}
-            </button>
-          ))}
-        </div>
-      </div>
       <div class="ted-two">
-        <ModelSection draft={draft} look={look} host={props.host} onModel={(model) => set({ model })} />
-        <div class="te-col">
-          <div class="te-sec">
-            <Label>{t("思考深度")}</Label>
-            <div class="te-row">
-              <Seg items={look.effort_items} on={look.effort_now} disabled={!look.effort_usable} onPick={(effort) => set({ effort })} />
-            </div>
-            {look.effort_tip && <Note>{look.effort_tip}</Note>}
+        <div class="te-sec">
+          <Label>{t("模型")}</Label>
+          <div class="te-row">
+            <PickDrop
+              plain
+              label={t("模型")}
+              text={seat ? <AiText full seat={seat} now={now} models={models} rule={TASK_RULE} /> : <span class="tx">{t("请选择终端预设")}</span>}
+            >
+              {() => (
+                <AiPanel
+                  seats={seats}
+                  now={now}
+                  models={models}
+                  rule={TASK_RULE}
+                  onSeat={(id) => put(turned(kept, now, id))}
+                  onPick={(change) => put(settled(models, TASK_RULE, { ...now, ...change }))}
+                  onReload={() => setRound(round + 1)}
+                />
+              )}
+            </PickDrop>
           </div>
-          <div class="te-sec">
-            <Label>{t("需要确认时")}</Label>
-            <div class="te-row">
-              <Drop
-                name={t("需要确认时")}
-                label={look.confirm_name}
-                disabled={!look.model_usable}
-                items={() =>
-                  look.confirm_items.map((one) => ({ text: one.name, on: one.id === draft.confirm, disabled: !one.usable, run: () => set({ confirm: one.id }) }))
-                }
-              />
-            </div>
-            {!draft.custom && look.confirm_tip && <Note>{look.confirm_tip}</Note>}
+          {look.model_problem && <Note tone="bad">{look.model_problem}</Note>}
+          {look.model_note && <Note>{look.model_note}</Note>}
+        </div>
+        <div class="te-sec">
+          <Label>{t("需要确认时")}</Label>
+          <div class="te-row">
+            <Drop
+              name={t("需要确认时")}
+              label={look.confirm_name}
+              disabled={!look.model_usable}
+              items={() =>
+                look.confirm_items.map((one) => ({ text: one.name, on: one.id === draft.confirm, disabled: !one.usable, run: () => set({ confirm: one.id }) }))
+              }
+            />
           </div>
+          {!draft.custom && look.confirm_tip && <Note>{look.confirm_tip}</Note>}
         </div>
       </div>
       <div class="te-sec ted-grow">
@@ -701,184 +685,6 @@ function TriggerSection(props: { draft: TriggerDraft | null; timed: boolean; now
         />
       )}
       {picked && props.timed && <Note>{t("仅由触发器运行时，时间请选择「手动」。")}</Note>}
-    </div>
-  );
-}
-
-/** 模型（同电脑版 `render_model`）：输入框（可以自己写完整名称），下面直接点的几个、「全部 N」；有列表的输入框右边
- * 一个箭头，列表从输入框左下角展开、和它一样宽。 */
-function ModelSection(props: { draft: Draft; look: Look; host: string; onModel: (model: string) => void }) {
-  const { draft, look } = props;
-  const host = core();
-  const [list, setList] = useState<ListIn>({ state: "loading" });
-  const [refreshing, setRefreshing] = useState(false);
-  const [query, setQuery] = useState("");
-  const [open, setOpen] = useState(false);
-  const box = useRef<HTMLDivElement>(null);
-  const now = Math.floor(Date.now() / 1000);
-  const view = host ? (JSON.parse(host.task_models(JSON.stringify(draft), props.host, JSON.stringify(list), query, now)) as ModelsView) : null;
-  const ask = view?.ask ? JSON.stringify(view.ask) : "";
-  // 选的程序变了：去主机上读
-  const read = (params: object, refresh: boolean) =>
-    call(view!.ask!.method, refresh ? { ...params, refresh: true } : params).then(
-      (got) => setList({ state: "ready", list: got }),
-      (err) => !refresh && setList({ state: "failed", err: reason(err) }),
-    );
-  useEffect(() => {
-    if (!view?.ask) return;
-    let gone = false;
-    setList({ state: "loading" });
-    call(view.ask.method, view.ask.params).then(
-      (got) => !gone && setList({ state: "ready", list: got }),
-      (err) => !gone && setList({ state: "failed", err: reason(err) }),
-    );
-    return () => {
-      gone = true;
-    };
-  }, [ask, generation.value]);
-  // 列表贴着输入框下面，不被对话框的滚动区裁掉：按输入框的位置画在最上层，滚动、缩放窗口时跟着
-  const [at, setAt] = useState<{ left: number; top: number; width: number; max: number } | null>(null);
-  useLayoutEffect(() => {
-    if (!open) return setAt(null);
-    const place = () => {
-      const box2 = box.current?.getBoundingClientRect();
-      if (box2) setAt({ left: box2.left, top: box2.bottom + 4, width: box2.width, max: Math.max(160, Math.min(340, window.innerHeight - box2.bottom - 12)) });
-    };
-    place();
-    window.addEventListener("resize", place);
-    window.addEventListener("scroll", place, true);
-    return () => {
-      window.removeEventListener("resize", place);
-      window.removeEventListener("scroll", place, true);
-    };
-  }, [open]);
-  // 列表开着：点在外面、Esc 关上（Esc 不关对话框）
-  useEffect(() => {
-    if (!open) return setQuery("");
-    const down = (event: MouseEvent) => {
-      // 「全部 N」自己开关列表
-      const target = event.target as Element;
-      if (!box.current?.contains(target) && !target.closest?.(".te-mall")) setOpen(false);
-    };
-    const key = (event: KeyboardEvent) => {
-      if (event.key !== "Escape") return;
-      event.stopPropagation();
-      setOpen(false);
-    };
-    window.addEventListener("mousedown", down, true);
-    window.addEventListener("keydown", key, true);
-    return () => {
-      window.removeEventListener("mousedown", down, true);
-      window.removeEventListener("keydown", key, true);
-    };
-  }, [open]);
-  if (!view) return null;
-  const listed = view.total > 0 && !draft.custom;
-  const pick = (id: string) => {
-    props.onModel(id);
-    setOpen(false);
-  };
-  const reload = async () => {
-    if (!view.ask || refreshing) return;
-    // 重新读取时照旧列着上次读到的，底下转圈
-    setRefreshing(true);
-    if (list.state !== "ready") setList({ state: "loading" });
-    await read(view.ask.params as object, list.state === "ready");
-    setRefreshing(false);
-  };
-  const first = view.groups[0]?.models[0];
-  return (
-    <div class="te-sec">
-      <Label>{t("模型")}</Label>
-      <div class={`te-model ${draft.custom ? "faded" : ""}`} ref={box}>
-        <input
-          class="field te-in mono"
-          aria-label={t("模型")}
-          placeholder={draft.custom ? undefined : t("留空使用程序设置")}
-          value={draft.model}
-          disabled={!look.model_usable}
-          spellcheck={false}
-          onInput={(event) => props.onModel(event.currentTarget.value)}
-        />
-        {listed && (
-          <button class="ib te-arrow" title={t("全部模型")} onClick={() => setOpen(!open)}>
-            <Icon name="down" />
-          </button>
-        )}
-        {listed && open && at && (
-          <div class="te-mlist" style={{ left: `${at.left}px`, top: `${at.top}px`, width: `${at.width}px`, maxHeight: `${at.max}px` }}>
-            {view.total > SEARCH_FROM && (
-              <div class="te-msrch">
-                <input
-                  class="field te-in"
-                  ref={autofocus}
-                  value={query}
-                  onInput={(event) => setQuery(event.currentTarget.value)}
-                  onKeyDown={(event) => {
-                    if (event.key === "Enter" && first) {
-                      event.preventDefault();
-                      pick(first.id);
-                    }
-                  }}
-                />
-              </div>
-            )}
-            <div class={`te-mscroll ${view.total > SEARCH_FROM ? "" : "pt"}`}>
-              {view.groups.length === 0 && view.empty && <div class="te-mempty">{view.empty}</div>}
-              {view.groups.map((group) => (
-                <div key={group.name}>
-                  {group.name && <div class="te-mgh">{group.name}</div>}
-                  {group.models.map((model) => {
-                    const on = model.id === draft.model.trim();
-                    return (
-                      <button key={model.id} class={`te-mrow ${on ? "on" : ""}`} onClick={() => pick(model.id)}>
-                        <span class="mono">{model.id}</span>
-                        <span class="sp" />
-                        <span class="te-mn">{model.name}</span>
-                        {on && <Icon name="check" />}
-                      </button>
-                    );
-                  })}
-                </div>
-              ))}
-            </div>
-            {(view.source || view.reload) && (
-              <div class="te-mfoot">
-                <span class="te-msrc">{view.source}</span>
-                <span class="sp" />
-                {view.reload &&
-                  (refreshing ? (
-                    <span class="te-mbusy">
-                      <i class="spin sm" />
-                      {t("正在读取…")}
-                    </span>
-                  ) : (
-                    <button class="te-link" onClick={() => void reload()}>
-                      {t("重新读取")}
-                    </button>
-                  ))}
-              </div>
-            )}
-          </div>
-        )}
-      </div>
-      {look.model_usable && (
-        <div class="te-wrap">
-          <Chip text={t("默认")} on={!draft.model.trim()} onClick={() => props.onModel("")} />
-          {view.chips.map((id) => (
-            <Chip key={id} text={id} mono on={draft.model.trim() === id} onClick={() => props.onModel(id)} />
-          ))}
-          {view.total > 0 && <Chip text={tf("全部 {n}", { n: view.total })} class="te-mall" onClick={() => setOpen(!open)} />}
-          {view.status && (
-            <span class="te-note te-mstat">
-              {view.loading && <i class="spin sm" />}
-              {view.status}
-            </span>
-          )}
-        </div>
-      )}
-      {look.model_problem && <Note tone="bad">{look.model_problem}</Note>}
-      {look.model_note && <Note>{look.model_note}</Note>}
     </div>
   );
 }

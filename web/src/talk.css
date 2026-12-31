@@ -361,13 +361,6 @@ button.cxr:hover { background: var(--hov); }
 .prow.on .psub { color: color-mix(in srgb, var(--fg) 72%, transparent); }
 .pck { margin-left: auto; width: 14px; height: 14px; color: var(--act); }
 .pempty { padding: 7px 10px; font-size: calc(13px * var(--k)); color: var(--dim); overflow-wrap: anywhere; }
-.pgrid { display: grid; padding: 1px; }
-.pgrid button { display: flex; flex-direction: column; align-items: center; gap: 6px; min-width: 0; margin: 2px; padding: 10px 4px 8px; border-radius: 10px; font-size: var(--s); line-height: 17px; color: var(--mute); }
-.pgrid button:not(.on, :disabled):hover { background: var(--hov); }
-.pgrid button.on { background: var(--sel); color: var(--act); box-shadow: var(--ring); }
-.pgrid button:disabled { opacity: .45; }
-.pgrid .agi > svg { width: 19px; height: 19px; }
-.pgrid button > span:last-child { max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 /* 思考深度：能点的刻度，到现在这一档为止是实的 */
 .pscale { display: flex; padding: 0 4px; }
 .pscale button { position: relative; flex: 1; height: 26px; display: grid; place-items: center; }

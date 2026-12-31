@@ -5,12 +5,10 @@ use anyhow::{Result, bail};
 use fr_core::i18n::tr;
 use fr_core::store::{Op, RepoRef, WorktreeSetup, new_workspace_id, unique_name};
 use fr_core::tf;
+use fr_front::pick::{self, LOOSE, PickItem};
 use serde::Serialize;
 
 use crate::board::{Board, GroupKind, RowState};
-
-/// 筛选里「未加入工作区」的键。
-pub const UNBOUND: &str = "-";
 
 #[derive(Debug, Serialize)]
 pub struct ReposPage {
@@ -24,7 +22,7 @@ pub struct ReposPage {
 
 #[derive(Debug, Serialize)]
 pub struct Filter {
-    /// 空的是「全部」，[`UNBOUND`] 是「未加入」，别的是工作区 id
+    /// 空的是「全部」，[`LOOSE`] 是「未加入」，别的是工作区 id
     pub key: String,
     pub name: String,
     pub count: usize,
@@ -99,35 +97,29 @@ impl Board {
                 }
             })
             .collect();
-        let mut filters = vec![Filter {
-            key: String::new(),
-            name: tr("全部").to_string(),
-            count: rows.len(),
-        }];
-        for ws in &store.workspaces {
-            filters.push(Filter {
-                key: ws.id.clone(),
-                name: ws.name.clone(),
-                count: (rows.iter())
-                    .filter(|row| row.workspaces.iter().any(|w| w.id == ws.id))
-                    .count(),
-            });
-        }
+        // 谁在哪一组同选项目的部件；这里空着的工作区也列：在这里管它们
+        let items: Vec<PickItem> = (rows.iter())
+            .map(|row| PickItem {
+                groups: row.workspaces.iter().map(|ws| ws.id.clone()).collect(),
+                ..PickItem::default()
+            })
+            .collect();
+        let one = |key: &str, name: &str| Filter {
+            key: key.to_string(),
+            name: name.to_string(),
+            count: pick::shown(&items, key, "").len(),
+        };
+        let mut filters = vec![one("", tr("全部"))];
+        filters.extend(store.workspaces.iter().map(|ws| one(&ws.id, &ws.name)));
         if !store.workspaces.is_empty() {
-            filters.push(Filter {
-                key: UNBOUND.to_string(),
-                name: tr("未加入").to_string(),
-                count: rows.iter().filter(|row| row.workspaces.is_empty()).count(),
-            });
+            filters.push(one(LOOSE, tr("未加入")));
         }
         let known = filters.iter().any(|f| f.key == filter);
-        let rows = (rows.into_iter())
-            .filter(|row| match filter {
-                _ if !known => true,
-                "" => true,
-                UNBOUND => row.workspaces.is_empty(),
-                id => row.workspaces.iter().any(|w| w.id == id),
-            })
+        let shown = pick::shown(&items, if known { filter } else { "" }, "");
+        let rows = (0..)
+            .zip(rows)
+            .filter(|(at, _)| shown.contains(at))
+            .map(|(_, row)| row)
             .collect();
         ReposPage {
             total: repos.len(),
@@ -403,7 +395,7 @@ mod tests {
         let keys: Vec<(&str, usize)> = (page.filters.iter())
             .map(|f| (f.key.as_str(), f.count))
             .collect();
-        assert_eq!(keys, [("", 3), ("w1", 2), ("w2", 0), (UNBOUND, 1)]);
+        assert_eq!(keys, [("", 3), ("w1", 2), ("w2", 0), (LOOSE, 1)]);
         let b = &page.rows[1];
         assert_eq!(
             (b.name.as_str(), b.dir.as_str(), b.named),
@@ -411,7 +403,7 @@ mod tests {
         );
         // 别的主机上同路径的仓库不算这台的
         assert!(page.rows[2].workspaces.is_empty());
-        assert_eq!(board.repos_page(UNBOUND, true).rows.len(), 1);
+        assert_eq!(board.repos_page(LOOSE, true).rows.len(), 1);
         // 没有的工作区当「全部」
         assert_eq!(board.repos_page("w9", true).rows.len(), 3);
     }

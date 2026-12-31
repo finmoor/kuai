@@ -12,7 +12,6 @@ import { loadPlugins, pluginsRaw } from "./plugins";
 import { introUrl } from "./PluginStore";
 import type { RunnerLook } from "./Runner";
 import type { Lack } from "./sshState";
-import type { Tool } from "./state";
 import { menu, type MenuEntry, type MenuSize } from "./ui";
 
 export type Kind = "once" | "hourly" | "daily" | "weekdays" | "weekly" | "cron" | "manual";
@@ -148,8 +147,6 @@ export interface Look {
   asks: { id: string; name: string; example: string; code: boolean; answers: Choice<string>[] }[];
   units: Choice<string>[];
   wait_note: string;
-  presets: { id: string; name: string; tool: Tool; gone: boolean; icon: IconView }[];
-  repos: { path: string; name: string }[];
   model_note: string;
   confirm_tip: string;
   command: string;
@@ -174,10 +171,6 @@ export interface Look {
   runner: RunnerLook;
   model_usable: boolean;
   model_problem: string;
-  effort_items: Choice<string>[];
-  effort_usable: boolean;
-  effort_now: string;
-  effort_tip: string;
   confirm_items: { id: string; name: string; usable: boolean }[];
   confirm_name: string;
   busy_note: string;

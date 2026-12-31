@@ -720,12 +720,14 @@ function focusOnce(el: HTMLElement | null): void {
 
 // ---------- 菜单 ----------
 
-/** 点按钮弹出的一块；点外面、按 Esc 收起。`align`：贴按钮的哪一边；`up`：往上弹。要从外面打开的给 `open`、`onOpen`。 */
+/** 点按钮弹出的一块；点外面、按 Esc 收起。`align`：贴按钮的哪一边；`up`：往上弹。要从外面打开的给 `open`、`onOpen`。
+ *  `float`：贴着按钮浮在最上层，不被滚动区裁掉；`up` 那边放不下就换另一边，内容变高了重新放，不盖住按钮。 */
 export function Popup(props: {
   button: (open: boolean, toggle: () => void) => ComponentChildren;
   children: (close: () => void) => ComponentChildren;
   align?: "left" | "right";
   up?: boolean;
+  float?: boolean;
   class?: string;
   open?: boolean;
   onOpen?: (open: boolean) => void;
@@ -740,6 +742,38 @@ export function Popup(props: {
   useLayoutEffect(() => {
     const el = panel.current;
     if (!el) return;
+    if (props.float) {
+      const lay = () => {
+        const at = box.current!.getBoundingClientRect();
+        const { style } = el;
+        style.maxHeight = style.overflowY = "";
+        const [wide, high] = [el.offsetWidth, el.offsetHeight];
+        const [over, under] = [at.top - 12, window.innerHeight - at.bottom - 12];
+        const up = props.up ? high <= over || over >= under : high > under && over > under;
+        const left = side === "left" ? at.left : at.right - wide;
+        style.left = `${Math.max(8, Math.min(left, window.innerWidth - wide - 8))}px`;
+        style.right = "auto";
+        style.top = up ? "auto" : `${at.bottom + 4}px`;
+        style.bottom = up ? `${window.innerHeight - at.top + 4}px` : "auto";
+        const room = Math.max(120, up ? over : under);
+        if (high > room) {
+          style.maxHeight = `${room}px`;
+          style.overflowY = "auto";
+        }
+      };
+      lay();
+      const watch = new ResizeObserver(lay);
+      watch.observe(el);
+      // 里面自己滚的不算
+      const slid = (event: Event) => !el.contains(event.target as Node) && lay();
+      window.addEventListener("resize", lay);
+      window.addEventListener("scroll", slid, true);
+      return () => {
+        watch.disconnect();
+        window.removeEventListener("resize", lay);
+        window.removeEventListener("scroll", slid, true);
+      };
+    }
     const fit = () => {
       el.style[side] = "";
       const { left, right } = el.getBoundingClientRect();
@@ -779,7 +813,7 @@ export function Popup(props: {
     <span class="popbox" ref={box}>
       {props.button(open, () => setOpen(!open))}
       {open && (
-        <div class={`pop ${side} ${props.up ? "up" : ""} ${props.class ?? ""}`} ref={panel}>
+        <div class={`pop ${props.float ? "float" : `${side} ${props.up ? "up" : ""}`} ${props.class ?? ""}`} ref={panel}>
           {props.children(() => setOpen(false))}
         </div>
       )}

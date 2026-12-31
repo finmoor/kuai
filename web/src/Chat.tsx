@@ -631,6 +631,7 @@ function Pane(props: { source: ChatSource; onSub: OnSub; over: { current: (() =>
           chat={chat}
           info={info}
           ask={ask}
+          told={rows.length > 0}
           draft={draft}
           onSub={props.onSub}
           onZoom={setZoom}
@@ -1121,6 +1122,8 @@ function Composer(props: {
   chat: Chat;
   info: ChatInfo;
   ask: AskView | null;
+  /** 聊过了 */
+  told: boolean;
   draft: { text: string; images: Draft[] } | null;
   onSub: OnSub;
   onZoom: (url: string) => void;
@@ -1464,12 +1467,16 @@ function Composer(props: {
   if (came.current.ask !== (ask?.id ?? "")) came.current = { ask: ask?.id ?? "", at: performance.now() };
   const early = () => performance.now() - came.current.at < 500;
   // 换模型、权限模式：换个提供方可能就行的写在输入框上面，别的照旧弹提示
-  const change = (what: object) =>
-    void call("chat.set", { id: session, ...what }).catch((err) => {
-      const said = tf("更换失败：{err}", { err: reason(err) });
-      if (swappable(err)) failed(said, err);
-      else fail(said);
-    });
+  const change = (what: object): Promise<boolean> =>
+    call("chat.set", { id: session, ...what }).then(
+      () => true,
+      (err) => {
+        const said = tf("更换失败：{err}", { err: reason(err) });
+        if (swappable(err)) failed(said, err);
+        else fail(said);
+        return false;
+      },
+    );
   const stop = () =>
     void call("chat.cancel", { id: session, sub }).catch((err) => failed(tf("停止失败：{err}", { err: reason(err) }), err));
 
@@ -1620,8 +1627,8 @@ function Composer(props: {
           />
           {!sub && (
             <>
-              <ModelChip settings={settings} name={info.model} busy={live} off={waits} onPick={change} />
-              <ModeChip modes={settings.modes} mode={settings.mode} unset={t("权限模式")} off={waits} onPick={(id) => change({ mode: id })} />
+              <ModelChip chat={props.chat} session={session} settings={settings} program={info.program} name={info.model} busy={live} off={waits} told={props.told} onPick={change} />
+              <ModeChip modes={settings.modes} mode={settings.mode} unset={t("权限模式")} off={waits} onPick={(id) => void change({ mode: id })} />
             </>
           )}
           {props.noted > 0 && (

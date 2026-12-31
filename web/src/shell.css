@@ -118,7 +118,7 @@ html:not(.noside) .hist { margin-left: auto; }
 /* 程序图标；休眠的淡一半，结束了、主机没连着的淡一档 */
 .agi { flex: none; width: 15px; height: 15px; display: inline-flex; align-items: center; justify-content: center; color: var(--mute); }
 .agi > svg { width: 14px; height: 14px; }
-.agi.half > * { opacity: .5; } .agi.mute > * { opacity: .55; }
+.agi.half > *, .arc-row > .agi > * { opacity: .5; filter: grayscale(1); } .agi.mute > * { opacity: .55; filter: grayscale(1); }
 .agd { width: 7px; height: 7px; border-radius: 50%; }
 .agd.run { background: var(--mute); } .agd.quiet { background: color-mix(in srgb, var(--mute) 70%, transparent); }
 .agd.idle { border: 1px solid var(--mute); } .agd.unknown { border: 1px solid color-mix(in srgb, var(--mute) 50%, transparent); }

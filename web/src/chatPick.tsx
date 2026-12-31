@@ -1,18 +1,22 @@
 // 对话输入框底下的一排（同电脑版 fr-chat 的 menu.rs、composer.rs）：「+」、模型、模式、上下文，和它们的弹层。
 // 新建会话页也用「+」、模式两个。
 import { Fragment, type ComponentChildren } from "preact";
-import { useEffect, useState } from "preact/hooks";
+import { useEffect, useMemo, useRef, useState } from "preact/hooks";
 import type { ChatSettings, ContextRow, ContextView, ModeView } from "./chat-types";
-import { context_view, effort_name, mode_name } from "./core/fr_web";
-import { Icon } from "./icons";
+import { type Chat, context_view, effort_name, mode_name } from "./core/fr_web";
+import { canHandOff, handOff, savedPick } from "./handoff";
+import { Icon, ProgramIcon } from "./icons";
 import { t, tf } from "./i18n";
 import { Rings, tint } from "./marks";
 import { modTone } from "./ModView";
-import { EffortSection, ModelList, ModesSection, PickHead, TIER_STANDARD, TierSection } from "./pick";
-import { ProgramIcon } from "./Shell";
-import { call } from "./state";
+import type { ModelChoices } from "./New";
+import { type AiChange, type AiNow, AiPanel, type AiSeat, type Asked, type Models, ModesSection, NEW_RULE, PickDrop, settled, TALK_RULE, useModels } from "./pick";
+import { weekUsed } from "./Quota";
+import { call, core, generation } from "./state";
 import { Popup } from "./ui";
 
+/** 速度的「标准」（同 fr-core `TIER_STANDARD`） */
+const TIER_STANDARD = "default";
 /** 上下文、额度用到这么多（%）变警告色 */
 const WARN = 75;
 
@@ -257,13 +261,21 @@ export function ModeKept(props: { mode: string }) {
   );
 }
 
-/** 选了一样：模型、思考深度、速度。 */
-export type PickChange = { model: string } | { effort: string } | { tier: string };
-
 /** 模型和思考深度的按钮（同电脑版 `model_trigger`）：「Opus 5.5 · 高」，不是标准速度时后面一个闪电。`name` 是没在
- *  列表里时写的；`off`：现在换不了，只写着。 */
-export function ModelChip(props: { settings: ChatSettings; name: string; busy: boolean; off?: boolean; onPick: (change: PickChange) => void }) {
+ *  列表里时写的；`off`：现在换不了，只写着。`told`：聊过了，能转交给别的预设。 */
+export function ModelChip(props: {
+  chat: Chat;
+  session: string;
+  settings: ChatSettings;
+  program: string;
+  name: string;
+  busy: boolean;
+  off?: boolean;
+  told: boolean;
+  onPick: (change: AiChange) => Promise<boolean>;
+}) {
   const { settings } = props;
+  const hands = props.told && canHandOff();
   const label = (
     <>
       <ProgramIcon icon={settings.logo} color={settings.logo_color} />
@@ -271,34 +283,79 @@ export function ModelChip(props: { settings: ChatSettings; name: string; busy: b
       {settings.tier && settings.tier !== TIER_STANDARD && <Icon name="zap" class="zap" />}
     </>
   );
-  if (props.off || (settings.models.length === 0 && settings.modes.length === 0)) return <Shown>{label}</Shown>;
+  if (props.off || (settings.models.length === 0 && settings.modes.length === 0 && !hands)) return <Shown>{label}</Shown>;
   return (
-    <Popup
-      up
-      align="left"
-      class="mpick"
-      button={(open, toggle) => (
-        <Trigger open={open} onClick={toggle}>
-          {label}
-        </Trigger>
-      )}
-    >
-      {(close) => <ModelPicker settings={settings} busy={props.busy} onPick={(change) => (close(), props.onPick(change))} />}
-    </Popup>
+    <PickDrop label={t("模型")} text={label} up>
+      {(close) => <TalkPick {...props} hands={hands} onClose={close} />}
+    </PickDrop>
   );
 }
 
-/** 模型和思考深度的弹层（同电脑版 `model_picker`）：模型，下面是思考深度和速度；在干活时底下说从下一次请求起
- *  生效。点了一项就关上。 */
-function ModelPicker(props: { settings: ChatSettings; busy: boolean; onPick: (change: PickChange) => void }) {
-  const { settings, onPick } = props;
+/** 对话里的弹层：换自己的模型立即生效；点另一家先不换，下面换成那一家的，按「转交」才开新会话，关掉就算了。 */
+function TalkPick(props: Parameters<typeof ModelChip>[0] & { hands: boolean; onClose: () => void }) {
+  const { chat, session, settings, hands } = props;
+  const host = core();
+  const { seats, own } = useMemo(
+    () => JSON.parse(host?.talk_seats(session, props.program, weekUsed()) ?? '{"seats":[],"own":""}') as { seats: AiSeat[]; own: string },
+    [host, session, props.program],
+  );
+  const base = JSON.stringify([settings.model, settings.effort, settings.tier]);
+  // 点了、程序还没换过来的：照点的写，换过来了、没换成都不留
+  const [asked, setAsked] = useState<AiChange>({});
+  useEffect(() => setAsked({}), [base]);
+  const source = useMemo(() => chat.models(), [base, settings.models.length]);
+  const [to, setTo] = useState<AiNow | null>(null);
+  const [round, setRound] = useState(0);
+  const seen = useRef<Record<string, AiNow>>({});
+  const others = useModels<ModelChoices>(
+    to && `${generation.value}\n${to.seat}`,
+    (refresh, wait) => JSON.parse(host!.models(to!.seat, true, refresh, wait)) as Asked<ModelChoices>,
+    (got) => JSON.parse(host!.models_from(to!.seat, true, JSON.stringify(got))) as ModelChoices,
+    round,
+  );
+  const live: Models = { state: "ready", source, got: null };
+  const next = to && settled(others, NEW_RULE, to);
+  const mine: AiNow = { seat: own, model: settings.model, effort: settings.effort, tier: settings.tier, ...asked };
+  const seat = (id: string) => {
+    if (to) seen.current[to.seat] = to;
+    if (id === own) return setTo(null);
+    const { model = "", effort = "", tier = "" } = savedPick(id);
+    setTo(seen.current[id] ?? { seat: id, model, effort, tier });
+  };
+  const pick = (change: AiChange) => {
+    if (next) return setTo(settled(others, NEW_RULE, { ...next, ...change }));
+    setAsked((now) => ({ ...now, ...change }));
+    void props.onPick(change).then((ok) => ok || setAsked({}));
+  };
   return (
-    <>
-      <PickHead title={t("模型")} />
-      <ModelList models={settings.models} now={settings.model} none={t("无模型可选")} onPick={(model) => onPick({ model })} />
-      {settings.efforts.length > 0 && <EffortSection levels={settings.efforts} now={settings.effort} onPick={(effort) => onPick({ effort })} />}
-      {settings.tier_rows.length > 0 && <TierSection rows={settings.tier_rows} now={settings.tier} onPick={(tier) => onPick({ tier })} />}
-      {props.busy && <div class="pknote">{t("下一次请求起生效")}</div>}
-    </>
+    <AiPanel
+      seats={hands && seats.length > 1 ? seats : []}
+      now={next ?? mine}
+      models={next ? others : live}
+      rule={next ? NEW_RULE : TALK_RULE}
+      onSeat={seat}
+      onPick={pick}
+      onReload={() => setRound(round + 1)}
+      foot={
+        next ? (
+          <div class="aito">
+            <small>{t("新会话读取此对话后继续，原会话保留。")}</small>
+            <button
+              type="button"
+              class="btn pri"
+              onClick={() => {
+                props.onClose();
+                const { model, effort, tier } = next;
+                void handOff(session, next.seat, { ...savedPick(next.seat), model, effort, tier });
+              }}
+            >
+              {tf("转交给 {name}", { name: seats.find((one) => one.id === next.seat)?.name ?? "" })}
+            </button>
+          </div>
+        ) : (
+          props.busy && <div class="pknote">{t("下一次请求起生效")}</div>
+        )
+      }
+    />
   );
 }

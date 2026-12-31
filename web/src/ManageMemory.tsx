@@ -5,7 +5,6 @@ import { signal } from "@preact/signals";
 import type { ComponentChildren } from "preact";
 import { useEffect, useRef, useState } from "preact/hooks";
 import type { FileView } from "./chat-types";
-import type { WriterModel, WriterProgram } from "./commitBox";
 import {
   mem_book,
   mem_found,
@@ -25,20 +24,19 @@ import {
   mem_tidying,
   mem_turning_off,
   mem_turning_on,
-  writer_models,
 } from "./core/fr_web";
 import { Markdown } from "./ChatRows";
 import { ApiError } from "./conn";
 import { lang, t, tf } from "./i18n";
-import { Icon, Logo } from "./icons";
+import { Icon, ProgramIcon } from "./icons";
 import { Cell, CreateButton, FilterField, FormLine, MoreButton, PageHead, Strip } from "./lay";
 import { openDir } from "./openPath";
-import { ModelList, PickHead, PickRow, ProgramGrid } from "./pick";
+import { type AiNow, type AiSeat, OneshotPanel, PickDrop, PickRow } from "./pick";
 import { DiffFile } from "./PluginBlocks";
 import { Aside, Btn, Card, Drop, Line, List, ListRow, Nothing, PrefPage, Section } from "./prefs";
 import { call, can, core, generation, go, link, narrow, route, tick } from "./state";
 import { SyncButton, useSync, withAlso } from "./sync";
-import { autofocus, Cancel, confirm, Dialog, fail, type MenuEntry, Popup, reason, Switch } from "./ui";
+import { autofocus, Cancel, confirm, Dialog, fail, type MenuEntry, reason, Switch } from "./ui";
 import { offsetAt } from "./zone";
 import "./manageMemory.css";
 
@@ -87,7 +85,8 @@ interface Setup {
   model: string;
   follow: string;
   follows: boolean;
-  programs: WriterProgram[];
+  seats: AiSeat[];
+  now: AiNow;
 }
 interface By {
   text: string;
@@ -295,7 +294,7 @@ async function allow(one: Pending): Promise<void> {
 /** 谁写的：程序带图标。 */
 const Who = (props: { by: By }) => (
   <span class="mem-by">
-    {props.by.logo && <Logo name={props.by.logo} />}
+    {props.by.logo && <ProgramIcon icon={props.by.logo} />}
     <span>{props.by.text}</span>
   </span>
 );
@@ -317,8 +316,6 @@ function Ways(props: { name: string; list: Way[]; now: string; disabled: boolean
   );
 }
 
-type Models = { state: "loading" } | { state: "failed"; why: string } | { state: "ready"; rows: WriterModel[] };
-
 /** 整理用哪家程序、哪个模型：沿用一次性问答的，或者另选。选好存在主机上，自动、手动的都用它。 */
 function Writer(props: { off: boolean }) {
   useEffect(() => {
@@ -330,60 +327,32 @@ function Writer(props: { off: boolean }) {
   }, [generation.value]);
   const setup = setupOf();
   const view = setup ? read<Setup>(mem_setup(setup, oneshot.value)) : null;
+  const { seats = [], now } = view ?? {};
   return (
-    <Popup
-      class="mpick"
-      button={(open, toggle) => (
-        <button type="button" class={`btn h24 pf-drop ${open ? "on" : ""}`} aria-label={t("使用的模型")} disabled={props.off || !view} onClick={toggle}>
-          <span class="tx">{view?.model ?? t("正在读取…")}</span>
-          <Icon name="down" />
-        </button>
-      )}
-    >
-      {(close) => view && <WriterPick view={view} onClose={close} />}
-    </Popup>
-  );
-}
-
-function WriterPick(props: { view: Setup; onClose: () => void }) {
-  const { view } = props;
-  const used = view.programs.find((one) => one.on);
-  const [models, setModels] = useState<Models>({ state: "loading" });
-  const [round, setRound] = useState(0);
-  useEffect(() => {
-    if (!used) return;
-    let gone = false;
-    setModels({ state: "loading" });
-    call("chat.caps", { agent: used.id, command: used.command, refresh: round > 0 }).then(
-      (caps) => !gone && setModels({ state: "ready", rows: read<WriterModel[]>(writer_models(JSON.stringify(caps), used.model)) }),
-      (err) => !gone && setModels({ state: "failed", why: reason(err) }),
-    );
-    return () => void (gone = true);
-  }, [used?.id, used?.command, round]);
-  const pick = (program: string, model: string, close: boolean) => {
-    void setUp({ program, model });
-    if (close) props.onClose();
-  };
-  return (
-    <>
-      <PickRow on={view.follows} onClick={() => pick("", "", true)}>
-        <span class="pline">
-          <span class="pn">{view.follow}</span>
-        </span>
-      </PickRow>
-      <ProgramGrid programs={view.programs} onPick={(id) => pick(id, "", false)} />
-      {used && <PickHead title={t("模型")} />}
-      {used && models.state === "loading" && <div class="pempty">{t("正在读取模型列表…")}</div>}
-      {used && models.state === "failed" && (
-        <div class="pempty">
-          {tf("模型列表读取失败：{err}", { err: models.why })}{" "}
-          <button class="lnk" onClick={() => setRound(round + 1)}>
-            {t("重试")}
-          </button>
-        </div>
-      )}
-      {used && models.state === "ready" && <ModelList key={used.id} models={models.rows} now={used.model} none={t("没有匹配的模型")} onPick={(model) => pick(used.id, model, true)} />}
-    </>
+    <PickDrop plain align="right" label={t("使用的模型")} disabled={props.off || !view || !oneshot.value} text={<span class="tx">{view?.model ?? t("正在读取…")}</span>}>
+      {(close) =>
+        view && (
+          <OneshotPanel
+            setting={oneshot.value}
+            now={now!}
+            head={
+              <PickRow
+                on={view.follows}
+                onClick={() => {
+                  close();
+                  void setUp({ program: "" });
+                }}
+              >
+                <span class="pline">
+                  <span class="pn">{view.follow}</span>
+                </span>
+              </PickRow>
+            }
+            onSet={({ seat, model, effort, tier }) => setUp({ program: seats.find((one) => one.id === seat)?.program ?? "", seat, model, effort, tier })}
+          />
+        )
+      }
+    </PickDrop>
   );
 }
 

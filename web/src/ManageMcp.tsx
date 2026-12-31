@@ -32,11 +32,12 @@ import {
 } from "./core/fr_web";
 import { Disconnected, type Conn } from "./conn";
 import { lang, t, tf } from "./i18n";
-import { Icon, Logo, type Mark } from "./icons";
+import { Icon, type Mark, ProgramIcon, Tile } from "./icons";
 import { Cell, CreateButton, FilterField, FormLine, FormNote, Strip } from "./lay";
 import { PCheck } from "./ManagePresets";
 import { Aside, Btn, Card, Free, Line, List, ListRow, Name, Nothing, PrefPage, RefreshButton, Section, Words } from "./prefs";
 import { call, can, connection, core, generation, go, link, quietOn, tick } from "./state";
+import { ItemDialog, ItemNames, type PickOffer } from "./repoPick";
 import { SyncButton, useSync, withAlso } from "./sync";
 import { autofocus, Cancel, confirm, copyText, Dialog, fail, menu, reason, Switch, useChanged } from "./ui";
 import { offsetAt } from "./zone";
@@ -73,7 +74,7 @@ interface Row {
 }
 interface Page {
   rows: Row[];
-  own: { name: string; mark: string; at: string; by: string; paths: string; tag: string }[];
+  own: { name: string; mark: Mark; at: string; by: string; paths: string; tag: string }[];
   importable: number;
   writes: { program: string; name: string; path: string }[];
 }
@@ -117,7 +118,7 @@ interface Entry {
 interface Add {
   bad: string;
   entries: Entry[];
-  common: { name: string; mark: string; about: string; need: string; has: boolean; ask: boolean }[];
+  common: { name: string; mark: Mark; about: string; need: string; has: boolean; ask: boolean }[];
   none: string;
   query: string;
 }
@@ -434,12 +435,6 @@ async function logout(id: string): Promise<void> {
 
 // ---------- 小件 ----------
 
-const Tile = (props: { mark: Mark }) => (
-  <span class="mcp-tile" aria-hidden="true">
-    {props.mark.letter}
-  </span>
-);
-
 const tone = (state: State) => (state.tone === "warn" || state.tone === "bad" ? state.tone : undefined);
 
 /** 状态旁边的按钮。 */
@@ -497,7 +492,7 @@ function Seats(props: { row: Row; off: boolean }) {
           disabled={props.off || stuck(seat)}
           onClick={() => flip(props.row.id, seat)}
         >
-          <Logo name={seat.logo} />
+          <ProgramIcon icon={seat.logo} />
         </button>
       ))}
     </span>
@@ -626,7 +621,7 @@ function RangeCard(props: { id: string; only: string[] | null; off: boolean }) {
   latest.current = now;
   // 换回「所有项目」以前选着的：再换回来照旧
   const [last, setLast] = useState<string[]>([]);
-  const [query, setQuery] = useState("");
+  const [picking, setPicking] = useState(false);
   const only = now ? now.only : props.only;
   const range = read<Range>(mcp_range(raw.value, only ?? undefined));
   const put = async (next: string[] | null) => {
@@ -644,12 +639,19 @@ function RangeCard(props: { id: string; only: string[] | null; off: boolean }) {
     if (props.only === null && only?.length === 0) setNow(null);
     else void put(null);
   };
-  const wanted = query.trim().toLowerCase();
-  const shown = range.projects.filter((one) => `${one.name}\n${one.place}`.toLowerCase().includes(wanted));
+  const chosen = only ?? [];
+  const offer = range.some ? read<PickOffer>(core()?.pick_projects(raw.value, chosen) ?? '{"tabs":[],"items":[]}') : null;
+  const done = () => {
+    setPicking(false);
+    // 全取消的没有存，照主机上的
+    if (chosen.length > 0 || !props.only) return;
+    setNow(null);
+    fail(t("请至少选择一个项目"));
+  };
   return (
     <Section title={t("使用范围")}>
-      <Card class="mcp-range">
-        <Line title={range.empty ? t("仅所选项目") : range.text} note={range.empty ? range.text : range.tail} tone={range.empty ? "warn" : undefined}>
+      <Card>
+        <Line title={range.empty ? t("仅所选项目") : range.text} note={range.tail}>
           <span class="seg" role="group" aria-label={t("使用范围")}>
             {[false, true].map((some) => (
               <button key={String(some)} class={some === range.some ? "on" : ""} aria-pressed={some === range.some} disabled={off} onClick={() => pick(some)}>
@@ -658,25 +660,25 @@ function RangeCard(props: { id: string; only: string[] | null; off: boolean }) {
             ))}
           </span>
         </Line>
-        {range.some && range.many && (
+        {offer && (
           <Free>
-            <FilterField value={query} placeholder={t("筛选项目")} onInput={setQuery} />
+            <ItemNames
+              items={offer.items}
+              chosen={chosen}
+              empty={t("未选择项目")}
+              warn
+              disabled={off}
+              last={t("请至少选择一个项目")}
+              onDrop={(key) => void put(chosen.filter((one) => one !== key))}
+            >
+              <Btn disabled={off} onClick={() => setPicking(true)}>
+                {t("选择项目…")}
+              </Btn>
+            </ItemNames>
           </Free>
         )}
-        {range.some && shown.length === 0 && <Nothing>{wanted ? t("没有匹配的项目") : t("暂无项目|仓库")}</Nothing>}
-        {range.some &&
-          shown.map((one) => (
-            <label key={one.key} class="pf-line mcp-proj">
-              <PCheck
-                label=""
-                on={one.on}
-                disabled={off || one.last}
-                onChange={(on) => void put(on ? [...(only ?? []), one.key] : (only ?? []).filter((key) => key !== one.key))}
-              />
-              <Name title={one.name} note={one.place} />
-            </label>
-          ))}
       </Card>
+      {picking && offer && <ItemDialog title={t("选择项目")} offer={offer} chosen={chosen} onChange={(next) => void put(next)} onClose={done} />}
     </Section>
   );
 }
@@ -768,7 +770,7 @@ function OnePage(props: { id: string; off: boolean }) {
           <Card>
             {row.seats.map((seat) => (
               <div key={seat.id} class="pf-line mcp-prog">
-                <Logo name={seat.logo} />
+                <ProgramIcon icon={seat.logo} />
                 <Name title={seat.name} note={seat.note} />
                 <div class="pf-ctl">
                   {seat.look === "own" ? (
@@ -1469,7 +1471,7 @@ function ImportDialog(props: { onClose: () => void }) {
                 {group.choices.map((choice, at) => (
                   <button key={at} type="button" class={at === group.pick ? "on" : ""} aria-pressed={at === group.pick} disabled={!group.on} onClick={() => set(group.key, { pick: at })}>
                     <span>
-                      <Logo name={choice.logo} />
+                      <ProgramIcon icon={choice.logo} />
                       {choice.by}
                     </span>
                     <ChoiceBody choice={choice} />

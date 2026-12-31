@@ -2,28 +2,23 @@
 .mcp .ly-words b { display: flex; align-items: center; gap: 8px; }
 .mcp .ly-words .mono { font-size: calc(12px * var(--k)); }
 .mcp .plg-chip { font-style: normal; }
-.mcp-tile { flex: none; width: 28px; height: 28px; display: grid; place-items: center; border-radius: 8px; background: var(--cur); color: var(--mute); font-size: calc(13px * var(--k)); font-weight: 600; }
 .mcp-st { min-width: 84px; max-width: 260px; }
 .mcp-st > span { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
 /* 各家程序的图标：开着的亮，关着的暗；用自己的带一个点 */
 .mcp-seats { flex: none; display: inline-flex; gap: 2px; }
 .mcp-seats button { position: relative; width: 28px; height: 28px; display: grid; place-items: center; border-radius: 7px; color: var(--fg); opacity: .24; }
+.mcp-seats button:not(.on, .own) { filter: grayscale(1); }
 .mcp-seats button:hover:not(:disabled) { background: var(--hov); opacity: .7; }
 .mcp-seats button:is(.on, .own), .mcp-seats button:is(.on, .own):hover:not(:disabled) { opacity: 1; }
 .mcp-seats button:disabled { cursor: default; }
 .mcp-seats button:is(.absent, .unsupported) { opacity: .1; }
 .mcp-seats .own::after { content: ""; position: absolute; right: 3px; top: 3px; width: 5px; height: 5px; border-radius: 50%; background: var(--act); }
-.mcp-seats svg { width: 15px; height: 15px; }
+.mcp-seats .agi, .mcp-seats svg { width: 17px; height: 17px; }
 .mcp-strip { margin-bottom: 16px; }
 /* 单个服务 */
 .mcp-at { max-width: 420px; overflow-wrap: anywhere; font: calc(12.5px * var(--k))/calc(19px * var(--k)) var(--mono); color: var(--mute); user-select: text; }
 .mcp-prog { gap: 12px; }
-.mcp-prog > svg { flex: none; width: 16px; height: 16px; }
-.mcp-proj { min-height: 40px; gap: 11px; padding: 6px 16px; cursor: pointer; }
-.mcp-proj:hover { background: var(--hov); }
-.mcp-proj .pf-name { flex-direction: row; align-items: baseline; gap: 10px; }
-.mcp-proj .pf-name > * { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.mcp-proj .pf-name > b { flex: none; max-width: 60%; }
+.mcp-prog > .agi, .mcp-prog > .agi > svg { width: 17px; height: 17px; }
 .mcp-tools { display: flex; flex-wrap: wrap; gap: 6px; }
 .mcp-tools code { padding: 2px 8px; border-radius: 6px; background: var(--hov); font: calc(12px * var(--k))/calc(20px * var(--k)) var(--mono); overflow-wrap: anywhere; user-select: text; }
 /* 添加 */
@@ -111,7 +106,7 @@
   .mcp-row:not(.tall) > .ly-cell { margin-left: 40px; justify-content: flex-start; max-width: 100%; }
   .mcp-row > .mcp-seats { margin-left: auto; }
   .mcp-seats button { width: 34px; height: 34px; }
-  .mcp-seats svg { width: 17px; height: 17px; }
+  .mcp-seats .agi, .mcp-seats svg { width: 19px; height: 19px; }
   .mcp-row.tall { flex-wrap: nowrap; }
   .mcp-at { max-width: 60vw; }
   .mcp-card { height: 64px; }

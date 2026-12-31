@@ -1,29 +1,31 @@
-// 新建会话（同电脑版 session_new.rs）：从上到下是预设、仓库或目录、位置、运行环境，都直接摆着选；最下面是首条
-// 消息。顶栏右边选开成对话还是终端。选项由核心算（预设、仓库、命令怎么拼）；上次选的记在这个浏览器里。
+// 新建会话（同电脑版 session_new.rs）：从上到下是仓库或目录、位置、运行环境，都直接摆着选；最下面是首条消息，预设和
+// 模型在它底下的弹层里选。顶栏右边选开成对话还是终端。选项由核心算（预设、仓库、命令怎么拼）；上次选的记在这个浏览器里。
 import { effect, signal } from "@preact/signals";
 import type { ComponentChildren } from "preact";
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "preact/hooks";
 import { AttachStrip, dropDraft, keepFresh, prepare, toDrafts, Zoom, type Draft } from "./attach";
-import type { CommandView, ImageRef, ModelView, ModeView } from "./chat-types";
-import { AddButton, ModeChip, ModeKept, Trigger, typeMark } from "./chatPick";
-import { effort_name, fit_tabs } from "./core/fr_web";
+import type { CommandView, ImageRef, ModeView } from "./chat-types";
+import { AddButton, ModeChip, ModeKept, typeMark } from "./chatPick";
+import { SlideStrip } from "./deck";
 import { DirBrowser } from "./DirBrowser";
 import { Back } from "./Head";
 import { loadStatuses, recognizeDir, statusOf } from "./gitState";
 import { Icon } from "./icons";
 import { t, tf, tk } from "./i18n";
 import { losable } from "./leave";
-import { PresetIcon, type IconView } from "./ManagePresets";
-import { EffortSection, ModelList, PickHead, PickRow, TIER_STANDARD as STANDARD, TierSection } from "./pick";
-import { pickRunner, RunnerIcon, RunnerSection, type Boxes, type RunnerLook, type RunnerMark } from "./Runner";
+import type { IconView } from "./ManagePresets";
+import { type AiNow, AiPanel, type AiSeat, AiText, type Asked, type Models, NEW_RULE, PickDrop, settled, useModels } from "./pick";
+import { weekUsed } from "./Quota";
+import { ItemPick, type PickOffer } from "./repoPick";
+import { pickRunner, RunnerSection, type Boxes, type RunnerLook, type RunnerMark } from "./Runner";
 import { Opening, opened } from "./Chat";
 import { showTerminal, termPrefs } from "./termPrefs";
-import { call, can, core, go, hostName, keyed, listed, listedKeys, open, see, termSize, tick, type Call, type Tool } from "./state";
+import { call, can, core, generation, go, hostName, keyed, listed, listedKeys, open, see, termSize, tick, type Call, type Tool } from "./state";
 import type { Filling } from "./taskParts";
 import { Choice } from "./sessionParts";
 import { TokenMenuView, useTokenMenu } from "./tokenMenu";
 import "./newSession.css";
-import { autofocus, Dialog, fail, menu as popMenu, Popup, reason } from "./ui";
+import { autofocus, fail, menu as popMenu, Popup, reason } from "./ui";
 
 interface PresetView {
   id: string;
@@ -48,47 +50,28 @@ interface PresetView {
 interface RepoView {
   path: string;
   name: string;
-  /** 在哪几组里（`SpaceView.key`） */
+  /** 在哪几组里（`PickOffer` 的 `key`） */
   spaces: string[];
   /** 在仓库列表里；假的是开过会话的别的目录 */
   listed: boolean;
 }
 
-/** 仓库的一组。`key` 空的是全部，`-` 是未加入工作区，别的是工作区的 id */
-interface SpaceView {
-  key: string;
-  name: string;
-  count: number;
-}
-
 interface NewForm {
   presets: PresetView[];
   repos: RepoView[];
-  spaces: SpaceView[];
+  /** 选仓库的部件要的 */
+  offer: PickOffer;
   /** 主机的「默认运行」 */
   default: string;
 }
 
-interface TierRow {
-  id: string;
-  name: string;
-  detail: string;
-  usable: boolean;
-}
-
+/** 一个预设能选的（核心的 `ModelChoices`）；`source` 原样交给选模型的部件 */
 export interface ModelChoices {
-  models: ModelView[];
-  efforts: string[];
-  /** 程序不能指定思考深度时写的说明 */
-  effort_note: string;
+  source: object;
   modes: ModeView[];
   mode: string;
-  /** 各模型的速度一节（模型编号 → 行） */
-  tier_rows: Record<string, TierRow[]>;
-  /** 程序设置里的速度档 */
-  tier: string;
   commands: CommandView[];
-  /** 主机存了一阵的，正在重问：先照这个列，再带 `wait` 问一次 */
+  /** 主机存了一阵的，正在重问 */
   stale: boolean;
 }
 
@@ -112,8 +95,6 @@ interface Saved {
 }
 
 const KEY = keyed("kuai.new");
-/** 选仓库的框上次按哪个工作区筛 */
-const WS_KEY = keyed("kuai.new.ws");
 const NO_PICK: Pick = { model: "", effort: "", mode: "", tier: "" };
 /** 仓库照哪一组列 */
 const SPACE_KEY = keyed("kuai.new.space");
@@ -121,8 +102,6 @@ const SPACE_KEY = keyed("kuai.new.space");
 const FIRST = 4;
 const FIRST_INSIDE = 8;
 const RECENT = 40;
-/** 「+3」占多宽 */
-const SPACE_MORE = 46;
 /** 现有的工作树摆几个，多的在菜单里 */
 const TREES = 4;
 
@@ -178,76 +157,15 @@ function load(): Saved | null {
   }
 }
 
-export type Models =
-  | { state: "none" }
-  | { state: "loading" }
-  | { state: "failed"; why: string }
-  | { state: "ready"; choices: ModelChoices };
-
-/** 预设能选的模型：读着、读到了、没读到。`wanted` 为假（这个预设不能选模型）时不读；`reload` 变了重新读（不用缓存）。 */
-export function useModels(preset: string, chat: boolean, wanted: boolean, reload = 0): Models {
+/** 读预设 `preset` 能选的；null 不读。 */
+export function usePreset(preset: string | null, chat: boolean, round: number): Models<ModelChoices> {
   const host = core();
-  const [models, setModels] = useState<Models>({ state: "none" });
-  useEffect(() => {
-    if (!host || !wanted) {
-      setModels({ state: "none" });
-      return;
-    }
-    let gone = false;
-    setModels({ state: "loading" });
-    const ask = async (refresh: boolean, wait: boolean): Promise<ModelChoices> => {
-      const source = JSON.parse(host.models(preset, chat, refresh, wait)) as
-        | { kind: "ready"; choices: ModelChoices }
-        | { kind: "ask"; call: Call };
-      if (source.kind === "ready") return source.choices;
-      const result = await call(source.call.method, source.call.params);
-      return JSON.parse(host.models_from(preset, chat, JSON.stringify(result))) as ModelChoices;
-    };
-    const show = (choices: ModelChoices) => !gone && setModels({ state: "ready", choices });
-    ask(reload > 0, false).then(
-      (choices) => {
-        show(choices);
-        // 主机给的是存着的：等它重问完换上，没问成照旧
-        if (choices.stale && !gone) ask(false, true).then(show, () => {});
-      },
-      (err) => !gone && setModels({ state: "failed", why: reason(err) }),
-    );
-    return () => {
-      gone = true;
-    };
-  }, [host, preset, chat, wanted, reload]);
-  return models;
-}
-
-/**
- * 对话现在选的（同电脑版 `chat_model_in`、`chat_effort_in`、`chat_tier_in`、`chat_mode_in`）和要发的。还没读到
- * 程序有哪些时照记着的发：空着的主机当成没选，权限模式会变成「完全访问」。
- */
-function chatState(choices: ModelChoices | null, pick: Pick) {
-  if (!choices) {
-    return { model: null, effort: "", tier: "", mode: pick.mode, send: { model: pick.model, effort: pick.effort, tier: pick.tier ?? "", mode: pick.mode } };
-  }
-  const model =
-    choices.models.find((one) => one.id === pick.model) ?? choices.models.find((one) => one.default) ?? choices.models[0] ?? null;
-  const effort = model && model.efforts.includes(pick.effort) ? pick.effort : "";
-  const rows = model ? (choices.tier_rows[model.id] ?? []) : [];
-  // 这个模型自己的速度档（标准以外的）
-  const own = rows.filter((row) => row.usable && row.id !== STANDARD).map((row) => row.id);
-  const has = (id: string) => id !== "" && (id === STANDARD || own.includes(id));
-  const tier = own.length === 0 ? "" : ([pick.tier ?? "", choices.tier].find(has) ?? STANDARD);
-  const mode = choices.modes.some((one) => one.id === pick.mode) ? pick.mode : choices.mode;
-  return {
-    model,
-    effort,
-    tier,
-    mode,
-    send: {
-      model: choices.models.some((one) => one.id === pick.model) ? pick.model : "",
-      effort,
-      tier: own.length > 0 && has(pick.tier ?? "") ? (pick.tier ?? "") : "",
-      mode: choices.modes.some((one) => one.id === pick.mode) ? pick.mode : "",
-    },
-  };
+  return useModels<ModelChoices>(
+    host && preset !== null ? `${generation.value}\n${chat}\n${preset}` : null,
+    (refresh, wait) => JSON.parse(host!.models(preset!, chat, refresh, wait)) as Asked<ModelChoices>,
+    (got) => JSON.parse(host!.models_from(preset!, chat, JSON.stringify(got))) as ModelChoices,
+    round,
+  );
 }
 
 export function NewPage(props: { dir?: string }) {
@@ -282,7 +200,7 @@ export function NewPage(props: { dir?: string }) {
   const drafts = attached.value;
   const [zoom, setZoom] = useState<string | null>(null);
   const busy = starting.value;
-  const [dialog, setDialog] = useState<"repo" | "dir" | null>(null);
+  const [browsing, setBrowsing] = useState(false);
   const area = useRef<HTMLTextAreaElement>(null);
   const files = useRef<HTMLInputElement>(null);
 
@@ -304,9 +222,7 @@ export function NewPage(props: { dir?: string }) {
     const next = presets.find((one) => one.id === id);
     if (chosen?.runner || next?.runner) setBox(null);
     setTried(0);
-    setReload(0);
     setPreset(id);
-    area.current?.focus();
   };
   const chooseDir = (path: string) => {
     setDir(path);
@@ -346,11 +262,17 @@ export function NewPage(props: { dir?: string }) {
     else setTermPicks((now) => ({ ...now, [preset]: next }));
   };
   const takesModel = chosen != null && (asChat || chosen.term_model);
-  const models = useModels(chosen?.id ?? "", asChat, takesModel, reload);
-  const choices = models.state === "ready" ? models.choices : null;
-  const now = chatState(asChat ? choices : null, pick);
+  const models = usePreset(takesModel ? preset : null, asChat, reload);
+  const choices = models.state === "ready" ? models.got : null;
+  const now: AiNow = settled(models, NEW_RULE, { seat: preset, model: pick.model, effort: pick.effort, tier: asChat ? (pick.tier ?? "") : "" });
+  // 记着的权限模式这一家没有的，照它默认的；还没读到时照记着的发：空着的主机当成没选，会变成「完全访问」
+  const kind = !choices || choices.modes.some((one) => one.id === pick.mode) ? pick.mode : "";
+  const mode = kind || (choices?.mode ?? "");
+  const used = weekUsed();
+  const seats = useMemo(() => (host ? (JSON.parse(host.new_seats(chat, inside, used)) as AiSeat[]) : []), [host, tick.value, chat, inside, used]);
 
-  useEffect(() => area.current?.focus(), [takesText]);
+  // 弹层里换预设时焦点留在那一排
+  useEffect(() => void (document.querySelector(".aipop") ?? area.current?.focus()), [takesText]);
   useLayoutEffect(() => {
     const el = area.current;
     if (!el) return;
@@ -400,9 +322,8 @@ export function NewPage(props: { dir?: string }) {
       const said = takesText ? text.trim() : "";
       const ready = takesText && drafts.length > 0 ? await prepare(drafts, said, asChat) : { text: said, images: [] };
       const worktree = spot.kind === "new" ? { branch: branchTyped.trim() || branchDefault, base } : undefined;
-      const request = asChat
-        ? { chat: true, preset, ...now.send, text: ready.text, images: ready.images, worktree, runner: box }
-        : { chat: false, preset, model: takesModel ? pick.model : "", effort: takesModel ? pick.effort : "", mode: "", tier: "", text: ready.text, images: [], worktree, runner: box };
+      const { model, effort, tier } = takesModel ? now : NO_PICK;
+      const request = { chat: asChat, preset, model, effort, tier, mode: asChat ? kind : "", text: ready.text, images: asChat ? ready.images : [], worktree, runner: box };
       const { cols, rows } = termSize();
       const what = JSON.parse(host.start(JSON.stringify(request), where, await listedKeys(), cols, rows)) as Call;
       const id = await open(what);
@@ -435,7 +356,7 @@ export function NewPage(props: { dir?: string }) {
   // 页上的键（同电脑版）：Esc 回上一页；写不了首条消息时回车也开始
   useEffect(() => {
     const key = (event: KeyboardEvent) => {
-      if (event.defaultPrevented || event.isComposing || dialog || zoom || document.querySelector(".dim")) return;
+      if (event.defaultPrevented || event.isComposing || browsing || zoom || document.querySelector(".dim")) return;
       if (event.key === "Escape" && !document.querySelector(".pop")) {
         event.preventDefault();
         history.back();
@@ -492,13 +413,54 @@ export function NewPage(props: { dir?: string }) {
         </div>
       </div>
       <div class="ns-page">
-        {part(t("预设"), <PresetChips presets={presets} preset={preset} chat={asChat} inside={inside} onPick={(id) => id !== preset && choosePreset(id)} />)}
         <section class="ns-part">
           <div class="ns-lab">
             <h4>{t("仓库或目录")}</h4>
-            {form.spaces.length > 0 && <SpaceTabs spaces={form.spaces} now={space} onPick={chooseSpace} />}
+            {form.offer.tabs.length > 0 && (
+              <SlideStrip chips label={t("工作区")} now={space} onPick={chooseSpace} items={form.offer.tabs.map((one) => ({ key: one.key, text: one.name, count: one.count }))} />
+            )}
           </div>
-          <RepoCards repos={form.repos} recent={saved.recent} space={space} extra={extra} dir={dir} onPick={chooseDir} onOther={() => setDialog("repo")} />
+          <RepoCards repos={form.repos} recent={saved.recent} space={space} extra={extra} dir={dir} onPick={chooseDir}>
+            <Popup
+              float
+              align="right"
+              class="aipop rp"
+              button={(open, toggle) => (
+                <button aria-haspopup="dialog" aria-expanded={open} onClick={toggle}>
+                  <b>{t("其他…")}</b>
+                  <small>{form.offer.items.length > 0 ? tf("共 {n} 个仓库", { n: form.offer.items.length }) : t("选择目录")}</small>
+                </button>
+              )}
+            >
+              {(close) => (
+                <ItemPick
+                  one
+                  none={{ text: t("不选仓库"), note: t("临时目录") }}
+                  offer={form.offer}
+                  group={space}
+                  chosen={dir ? [dir] : []}
+                  onChange={([path = ""]) => {
+                    close();
+                    if (path) setExtra(path);
+                    chooseDir(path);
+                  }}
+                  foot={
+                    <button
+                      class="btn sm ghost"
+                      title={t("在非仓库目录中新建会话")}
+                      onClick={() => {
+                        close();
+                        setBrowsing(true);
+                      }}
+                    >
+                      <Icon name="folder" />
+                      {t("其他目录…")}
+                    </button>
+                  }
+                />
+              )}
+            </Popup>
+          </RepoCards>
         </section>
         {repo &&
           can("worktree") &&
@@ -619,25 +581,24 @@ export function NewPage(props: { dir?: string }) {
                   event.currentTarget.value = "";
                 }}
               />
-              {chosen && (asChat || takesModel) && (
-                <Popup
-                  up
-                  align="left"
-                  class="mpick"
-                  button={(isOpen, toggle) => (
-                    <Trigger open={isOpen} onClick={toggle}>
-                      <PresetIcon icon={asChat ? chosen.chat_icon : chosen.icon} />
-                      <span class="mn">{(asChat ? now.model?.name : pick.model) || t("默认模型")}</span>
-                      {(asChat ? now.effort : pick.effort) && <span class="ef">{effort_name(asChat ? now.effort : pick.effort)}</span>}
-                      {asChat && now.tier && now.tier !== STANDARD && <Icon name="zap" class="zap" />}
-                    </Trigger>
-                  )}
-                >
-                  {() => <ModelPick key={`${preset}/${asChat}`} chat={asChat} models={models} pick={pick} now={now} onPick={setPick} onReload={() => setReload((n) => n + 1)} />}
-                </Popup>
-              )}
-              {asChat && choices && <ModeChip modes={choices.modes} mode={now.mode} unset={t("按预设")} onPick={(id) => setPick({ mode: id })} />}
-              {asChat && !choices && now.mode && <ModeKept mode={now.mode} />}
+              <PickDrop up label={t("预设")} title={seats.find((one) => one.id === preset)?.name} text={<AiText seat={seats.find((one) => one.id === preset)} now={now} models={models} rule={NEW_RULE} />}>
+                {() => (
+                  <AiPanel
+                    seats={seats}
+                    now={now}
+                    models={models}
+                    rule={NEW_RULE}
+                    onSeat={choosePreset}
+                    onPick={(change) => {
+                      const { model, effort, tier } = settled(models, NEW_RULE, { ...now, ...change });
+                      setPick({ model, effort, tier });
+                    }}
+                    onReload={() => setReload((n) => n + 1)}
+                  />
+                )}
+              </PickDrop>
+              {asChat && choices && <ModeChip modes={choices.modes} mode={mode} unset={t("按预设")} onPick={(id) => setPick({ mode: id })} />}
+              {asChat && !choices && mode && <ModeKept mode={mode} />}
               <span class="sp" />
               <button class="csend" title={t("开始（Enter）")} disabled={busy} onClick={() => void start()}>
                 {busy ? <span class="spin" /> : <Icon name="up" />}
@@ -646,28 +607,16 @@ export function NewPage(props: { dir?: string }) {
           </div>,
         )}
       </div>
-      {dialog === "repo" && (
-        <RepoPick
-          dir={dir}
-          onPick={(path) => {
-            if (path) setExtra(path);
-            setDialog(null);
-            chooseDir(path);
-          }}
-          onOther={() => setDialog("dir")}
-          onClose={() => setDialog(null)}
-        />
-      )}
-      {dialog === "dir" && (
+      {browsing && (
         <DirBrowser
           title={tf("选择 {name} 上的目录", { name: hostName() })}
           start={repo ? "" : dir}
           onPick={(path) => {
             setExtra(path);
-            setDialog(null);
+            setBrowsing(false);
             chooseDir(path);
           }}
-          onClose={() => setDialog(null)}
+          onClose={() => setBrowsing(false)}
         />
       )}
       {zoom && <Zoom url={zoom} onClose={() => setZoom(null)} />}
@@ -679,37 +628,11 @@ function baseName(path: string): string {
   return path.split(/[\\/]/).filter(Boolean).pop() ?? path;
 }
 
-/** 预设：点了就换成它。选着运行环境时，命令放不进去的灰着，悬停写原因。 */
-function PresetChips(props: { presets: PresetView[]; preset: string; chat: boolean; inside: boolean; onPick: (id: string) => void }) {
-  return (
-    <div class="ns-chips">
-      {props.presets.map((one) => {
-        const on = one.id === props.preset;
-        const off = props.inside && !on ? one.bound : "";
-        return (
-          <button key={one.id} class={on ? "on" : ""} aria-pressed={on} disabled={Boolean(off)} title={off || undefined} onClick={() => props.onPick(one.id)}>
-            <PresetIcon icon={one.icon} />
-            <span>{props.chat && one.chat ? one.chat_name : one.name}</span>
-            {one.runner && <RunnerIcon runner={one.runner} />}
-          </button>
-        );
-      })}
-      <button class={props.preset ? "" : "on"} aria-pressed={!props.preset} onClick={() => props.onPick("")}>
-        <Icon name="term" />
-        <span>{t("终端")}</span>
-      </button>
-      <button class="edit" onClick={() => go("/manage/presets")}>
-        {t("编辑预设…")}
-      </button>
-    </div>
-  );
-}
-
 const inSpace = (repo: RepoView, key: string): boolean => key === "" || repo.spaces.includes(key);
 
 /** 照哪一组列（同电脑版 `scope::space_for`）：选着的仓库不在 `kept` 里的换成它在的那一组，别的目录是全部。 */
 function spaceFor(form: NewForm, dir: string, kept: string): string {
-  const key = form.spaces.some((one) => one.key === kept) ? kept : "";
+  const key = form.offer.tabs.some((one) => one.key === kept) ? kept : "";
   const repo = form.repos.find((one) => one.path === dir);
   if (!dir || (repo ? inSpace(repo, key) : key === "")) return key;
   return repo?.spaces[0] ?? "";
@@ -722,60 +645,8 @@ function cardsOf(repos: RepoView[], recent: string[], space: string): string[] {
   return [...new Set([...used, ...rest])].slice(0, space ? FIRST_INSIDE : FIRST);
 }
 
-/** 各组仓库，和小标题一行、靠右；放不下的收进末尾的「+3」（同电脑版 `fit_row`）。 */
-function SpaceTabs(props: { spaces: SpaceView[]; now: string; onPick: (key: string) => void }) {
-  const { spaces, now } = props;
-  const row = useRef<HTMLDivElement>(null);
-  const [width, setWidth] = useState(0);
-  const [shown, setShown] = useState<number[] | null>(null);
-  useLayoutEffect(() => {
-    const el = row.current;
-    if (!el) return;
-    const widths = [...el.querySelectorAll<HTMLElement>("[data-key]")].map((tab) => tab.getBoundingClientRect().width);
-    const on = spaces.findIndex((one) => one.key === now);
-    const fits = Array.from(fit_tabs(new Float32Array(widths), on, el.clientWidth, SPACE_MORE, 2));
-    const next = fits.length < spaces.length ? fits : null;
-    if (JSON.stringify(next) !== JSON.stringify(shown)) setShown(next);
-  }, [JSON.stringify(spaces), now, width]);
-  useEffect(() => {
-    const watch = new ResizeObserver(() => setWidth(row.current?.clientWidth ?? 0));
-    watch.observe(row.current!);
-    return () => watch.disconnect();
-  }, []);
-  const folded = spaces.filter((_, at) => shown !== null && !shown.includes(at));
-  return (
-    <div class="ns-spaces" ref={row}>
-      {spaces.map((one) => (
-        <button
-          key={one.key}
-          data-key={one.key}
-          class={`${one.key === now ? "on" : ""} ${folded.includes(one) ? "folded" : ""}`}
-          aria-pressed={one.key === now}
-          tabIndex={folded.includes(one) ? -1 : 0}
-          onClick={() => props.onPick(one.key)}
-        >
-          <span>{one.name}</span>
-          <i>{one.count}</i>
-        </button>
-      ))}
-      {folded.length > 0 && (
-        <button
-          class="more"
-          title={t("更多工作区")}
-          onClick={(event) =>
-            popMenu(event.currentTarget, folded.map((one) => ({ text: one.name, trail: `${one.count}`, run: () => props.onPick(one.key) })), { end: true, min: 200 })
-          }
-        >
-          +{folded.length}
-          <Icon name="down" />
-        </button>
-      )}
-    </div>
-  );
-}
-
-/** 仓库或目录：这一组里先摆的几个；选着的、在「其他…」里选过的总在里面。然后是临时会话、「其他…」。 */
-function RepoCards(props: { repos: RepoView[]; recent: string[]; space: string; extra: string; dir: string; onPick: (dir: string) => void; onOther: () => void }) {
+/** 仓库或目录：这一组里先摆的几个；选着的、在「其他…」里选过的总在里面。然后是临时会话、「其他…」（`children`）。 */
+function RepoCards(props: { repos: RepoView[]; recent: string[]; space: string; extra: string; dir: string; onPick: (dir: string) => void; children: ComponentChildren }) {
   const { repos, dir } = props;
   const all = repos.filter((one) => one.listed);
   const paths = cardsOf(repos, props.recent, props.space);
@@ -794,170 +665,8 @@ function RepoCards(props: { repos: RepoView[]; recent: string[]; space: string; 
         return card(path, repos.find((one) => one.path === path)?.name || baseName(path), small, path === dir, () => props.onPick(path), path);
       })}
       {card("~temp", t("临时会话"), t("在临时目录中打开"), dir === "", () => props.onPick(""))}
-      {card("~other", t("其他…"), all.length > 0 ? tf("共 {n} 个仓库", { n: all.length }) : t("选择目录"), false, props.onOther)}
+      {props.children}
     </div>
-  );
-}
-
-/** 选模型、思考深度、速度的弹层，选了不关：常几样一起选。 */
-function ModelPick(props: {
-  chat: boolean;
-  models: Models;
-  pick: Pick;
-  now: ReturnType<typeof chatState>;
-  onPick: (change: Partial<Pick>) => void;
-  onReload: () => void;
-}) {
-  const { models, pick, now, onPick } = props;
-  const choices = models.state === "ready" ? models.choices : null;
-  const failed = models.state === "failed" && <div class="pempty">{tf("模型列表读取失败：{err}", { err: models.why })}</div>;
-  const loading = models.state === "loading" && <div class="pempty">{t("正在读取模型列表…")}</div>;
-  if (props.chat) {
-    const levels = now.model?.efforts ?? [];
-    const rows = now.model ? (choices?.tier_rows[now.model.id] ?? []) : [];
-    return (
-      <>
-        <PickHead title={t("模型")} />
-        {loading}
-        {failed}
-        {failed && (
-          <button class="lnk ns-reload" onClick={props.onReload}>
-            {t("重新读取")}
-          </button>
-        )}
-        {choices && <ModelList models={choices.models} now={now.model?.id ?? ""} none={t("无模型可选")} onPick={(model) => onPick({ model })} />}
-        {levels.length > 0 && <EffortSection levels={levels} now={now.effort} onPick={(effort) => onPick({ effort })} />}
-        {rows.length > 0 && <TierSection rows={rows} now={now.tier} onPick={(tier) => onPick({ tier })} />}
-      </>
-    );
-  }
-  // 终端：模型是命令的参数。上次选的不在列表里（还没读到、主机上没有了）照样列在最前
-  const all = (choices?.models ?? []).map((one) => ({ id: one.id, name: one.id, detail: one.name === one.id ? "" : one.name }));
-  const row = (id: string, name: string) => (
-    <PickRow on={pick.model === id} onClick={() => onPick({ model: id })}>
-      {name}
-    </PickRow>
-  );
-  const model = choices?.models.find((one) => one.id === pick.model);
-  const levels = model ? model.efforts : (choices?.efforts ?? []);
-  return (
-    <>
-      <PickHead title={t("模型")} />
-      <ModelList
-        many
-        models={all}
-        now={pick.model}
-        first={
-          <>
-            {row("", t("默认"))}
-            {pick.model && !all.some((one) => one.id === pick.model) && row(pick.model, pick.model)}
-          </>
-        }
-        onPick={(id) => onPick({ model: id })}
-      >
-        {loading}
-        {failed}
-      </ModelList>
-      {choices && levels.length === 0 && <div class="pempty">{choices.effort_note || t("模型名称已含思考深度。")}</div>}
-      {levels.length > 0 && <EffortSection levels={levels} now={pick.effort} onPick={(effort) => onPick({ effort })} />}
-    </>
-  );
-}
-
-interface ReposPage {
-  filters: { key: string; name: string; count: number }[];
-  rows: { path: string; name: string; workspaces: { id: string; name: string }[] }[];
-}
-
-/** 选仓库的框（同电脑版 `QuickOpen`）：搜索、按工作区筛，第一行「不选仓库」，底下「其他目录…」。 */
-function RepoPick(props: { dir: string; onPick: (dir: string) => void; onOther: () => void; onClose: () => void }) {
-  void tick.value;
-  const host = core();
-  const [query, setQuery] = useState("");
-  const [filter, setFilter] = useState(() => localStorage.getItem(WS_KEY) ?? "");
-  const [selected, setSelected] = useState(0);
-  const list = useRef<HTMLDivElement>(null);
-  const page = host ? (JSON.parse(host.repos_page(filter)) as ReposPage) : { filters: [], rows: [] };
-  // 筛的工作区删了：当作全部
-  const on = page.filters.some((one) => one.key === filter) ? filter : "";
-  const needle = query.trim().toLowerCase();
-  const bare = t("不选仓库");
-  const rows = [
-    ...(!needle || bare.toLowerCase().includes(needle) ? [{ path: "", name: bare, mark: t("临时目录") }] : []),
-    ...page.rows
-      .filter((one) => !needle || one.name.toLowerCase().includes(needle) || one.path.toLowerCase().includes(needle))
-      .map((one) => ({ path: one.path, name: one.name, mark: one.workspaces[0]?.name ?? t("未加入工作区") })),
-  ];
-  const at = Math.min(selected, Math.max(rows.length - 1, 0));
-  useEffect(() => setSelected(0), [needle, on]);
-  useEffect(() => {
-    list.current?.querySelector(".ns-qrow.on")?.scrollIntoView({ block: "nearest" });
-  }, [at]);
-  const chips = page.filters.filter((one) => one.key !== "-" || one.count > 0);
-  return (
-    <Dialog title={t("选择仓库")} width={620} onClose={props.onClose}>
-      <div class="ns-quick">
-        <input
-          class="field"
-          ref={autofocus}
-          value={query}
-          placeholder={t("按仓库名称或路径查找")}
-          onInput={(event) => setQuery(event.currentTarget.value)}
-          onKeyDown={(event) => {
-            if (event.isComposing || rows.length === 0) return;
-            if (event.key === "ArrowDown" || event.key === "ArrowUp") {
-              event.preventDefault();
-              setSelected((at + (event.key === "ArrowDown" ? 1 : rows.length - 1)) % rows.length);
-            } else if (event.key === "Enter") {
-              event.preventDefault();
-              props.onPick(rows[at].path);
-            }
-          }}
-        />
-        {page.filters.length > 1 && (
-          <div class="ns-wsf">
-            <span>{t("工作区")}</span>
-            {chips.map((one) => (
-              <button
-                key={one.key}
-                class={one.key === on ? "on" : ""}
-                onClick={() => {
-                  setFilter(one.key);
-                  localStorage.setItem(WS_KEY, one.key);
-                }}
-              >
-                {one.name}
-                <small>{one.count}</small>
-              </button>
-            ))}
-          </div>
-        )}
-        <div class="ns-qlist" ref={list}>
-          {rows.map((one, index) => (
-            <button
-              key={one.path}
-              class={`ns-qrow ${index === at ? "on" : ""}`}
-              title={one.path || undefined}
-              onClick={() => props.onPick(one.path)}
-            >
-              <Icon name={one.path ? "folderGit" : "msgSquare"} />
-              <span class="ns-qt">
-                <span>{one.name}</span>
-                {one.path && <small>{one.path}</small>}
-              </span>
-              <span class="ns-qm">{one.mark}</span>
-            </button>
-          ))}
-          {rows.length === 0 && <div class="pempty">{t("没有匹配的仓库")}</div>}
-        </div>
-        <div class="ns-qfoot">
-          <button class="btn ghost" title={t("在非仓库目录中新建会话")} onClick={props.onOther}>
-            <Icon name="folder" />
-            {t("其他目录…")}
-          </button>
-        </div>
-      </div>
-    </Dialog>
   );
 }
 

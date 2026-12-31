@@ -5,7 +5,7 @@ import { useEffect, useRef, useState } from "preact/hooks";
 import { ChatPane, type Found } from "./Chat";
 import { programName } from "./handoff";
 import { Back, groupName } from "./Head";
-import { Icon } from "./icons";
+import { Icon, ProgramIcon } from "./icons";
 import { FilterField } from "./lay";
 import { t, tf } from "./i18n";
 import { pluginDialog } from "./PluginDialogs";
@@ -13,7 +13,6 @@ import { introUrl } from "./PluginStore";
 import { raiseFrom } from "./raise";
 import { RunnerTag, useLack } from "./Runner";
 import { exportChat } from "./sessionExport";
-import { ProgramIcon } from "./Shell";
 import {
   archiveOf,
   archives,

@@ -16,17 +16,19 @@ use fr_core::program::Program;
 use fr_core::protocol::{SessionStart, TermLaunch, TermOpen, method as m};
 use fr_core::runners::Picked;
 use fr_core::session_name::split_key;
-use fr_core::task::{self, Confirm, next_number, term_efforts};
-use fr_core::tasks::{ModelAsk, ModelList, SessionDirAsk};
+use fr_core::task::{self, Confirm, next_number};
+use fr_core::tasks::{ModelAsk, SessionDirAsk};
+use fr_front::pick::{self, AiSeat, AiSource, PickOffer};
 use fr_front::resume;
 use fr_front::runner::{self, RunnerLook, RunnerMark, Runners, Runs};
 use fr_front::talks::Outside;
 use fr_front::task_edit::Filling;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
+use std::collections::BTreeMap;
 
-use crate::board::{Board, RepoView, SpaceView, Tool, spaces_of, tool_named};
-use crate::chat::{CommandView, ModeView, ModelView, TierRow, mode_view, model_view, tier_rows};
+use crate::board::{Board, RepoView, Tool, tool_named};
+use crate::chat::{CommandView, ModeView, mode_view};
 use crate::presets::{IconView, icon_view};
 
 /// 新建页的选项。上次选的由界面记在浏览器里。
@@ -35,8 +37,8 @@ pub struct NewForm {
     /// 主机上的预设，按排的先后（隐藏了的不列）
     pub presets: Vec<PresetView>,
     pub repos: Vec<RepoView>,
-    /// 仓库分成哪几组
-    pub spaces: Vec<SpaceView>,
+    /// 选仓库的部件要的
+    pub offer: PickOffer,
     /// 主机的「默认运行」：这个浏览器没选过时先选它（列出来的预设里没有它是空的）
     pub default: String,
 }
@@ -66,25 +68,30 @@ pub struct PresetView {
 }
 
 /// 能选的模型。
-#[derive(Debug, Clone, Default, PartialEq, Serialize)]
+#[derive(Debug, Clone, Serialize)]
 pub struct ModelChoices {
-    pub models: Vec<ModelView>,
-    /// 模型选「默认」时能选的思考深度
-    pub efforts: Vec<String>,
-    /// 程序不能指定思考深度时写的说明
-    pub effort_note: String,
+    /// 交给 [`pick::look`]
+    pub source: AiSource,
     /// 能选的权限模式（开对话、程序能切的有两种以上时）；`mode`：没选时用的，照预设的命令、说不出是哪种的
     /// 是空的
     pub modes: Vec<ModeView>,
     pub mode: String,
-    /// 各模型的速度一节（模型编号 → 行）；程序的模型都没有速度档时是空的
-    pub tier_rows: std::collections::BTreeMap<String, Vec<TierRow>>,
-    /// 程序设置里的速度档：没选速度时用它
-    pub tier: String,
     /// `/` 命令和 `$` 技能（开对话时）
     pub commands: Vec<CommandView>,
     /// 主机存了一阵的，正在重问：先照这个列，再带 `wait` 问一次
     pub stale: bool,
+}
+
+impl ModelChoices {
+    pub fn of(source: AiSource) -> ModelChoices {
+        ModelChoices {
+            source,
+            modes: Vec::new(),
+            mode: String::new(),
+            commands: Vec::new(),
+            stale: false,
+        }
+    }
 }
 
 /// 「开始」。
@@ -125,12 +132,59 @@ pub struct Call {
     pub params: Value,
 }
 
-/// 模型从哪来：直接就有，或者要问主机（问到的交给 [`models_from`]）。
-#[derive(Debug, Clone, PartialEq, Serialize)]
+/// 模型从哪来：直接就有，或者要问主机（问到的交给 [`models_from`]）；`known`：没问到时列的。
+#[derive(Debug, Clone, Serialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum ModelSource {
     Ready { choices: ModelChoices },
-    Ask { call: Call },
+    Ask { call: Call, known: AiSource },
+}
+
+/// 开成终端、定时任务的：主机上读到的列表，或者内置的别名（Claude Code）。`program` 认不出的没有。
+pub(crate) fn term_models(
+    program: Option<Program>,
+    command: String,
+    refresh: bool,
+    wait: bool,
+) -> ModelSource {
+    let Some(program) = program else {
+        return ModelSource::Ready {
+            choices: ModelChoices::of(AiSource::None),
+        };
+    };
+    let known = AiSource::Known {
+        program: program.id.to_string(),
+    };
+    if !program.lists_models() {
+        return ModelSource::Ready {
+            choices: ModelChoices::of(known),
+        };
+    }
+    let ask = ModelAsk {
+        command,
+        refresh,
+        wait,
+    };
+    ModelSource::Ask {
+        call: Call {
+            method: m::MODELS_LIST,
+            params: json!(ask),
+        },
+        known,
+    }
+}
+
+/// [`term_models`] 叫去问的，问到了。
+pub(crate) fn term_models_from(program: Option<Program>, result: Value) -> Result<ModelChoices> {
+    let program = program.ok_or_else(|| anyhow!(tr("未选择程序").to_string()))?;
+    let list: fr_core::tasks::ModelList = serde_json::from_value(result)?;
+    Ok(ModelChoices {
+        stale: list.stale,
+        ..ModelChoices::of(AiSource::List {
+            program: program.id.to_string(),
+            list,
+        })
+    })
 }
 
 /// 新建页列哪些预设：显示着的，右键菜单里在后台跑的不算。
@@ -172,13 +226,30 @@ pub fn new_form(board: &Board) -> NewForm {
         true => store.preset_default.clone(),
         false => String::new(),
     };
-    let repos = board.repo_views();
     NewForm {
         presets,
         default,
-        spaces: spaces_of(store, &repos),
-        repos,
+        repos: board.repo_views(),
+        offer: pick::repos(board),
     }
+}
+
+/// 第一排：显示着的预设，最后是只开终端。`inside`：选着运行环境，命令放不进去的写明原因。`used`：各预设本周额度用了
+/// 百分之几。
+pub fn seats(board: &Board, chat: bool, inside: bool, used: &BTreeMap<String, u8>) -> Vec<AiSeat> {
+    let presets = listed(board.presets());
+    let mut seats = pick::seats(
+        &presets,
+        |preset| used.get(&preset.name).copied(),
+        chat,
+        true,
+    );
+    if inside {
+        for (seat, preset) in seats.iter_mut().zip(&presets) {
+            seat.why = runner::only_host(&Runs::Preset(preset), board.windows());
+        }
+    }
+    seats
 }
 
 /// 新建会话页的「运行环境」：`preset` 是选着的预设（空的只开 shell），`now` 是填到哪了，`dir` 是仓库、目录
@@ -218,45 +289,15 @@ pub fn models(
                 method: m::CHAT_CAPS,
                 params: json!(ask),
             },
-        });
-    }
-    let program = Program::with_args_on(board.machine(), &preset.run());
-    let Some(program) = program.filter(|program| program.term_model()) else {
-        return Ok(ModelSource::Ready {
-            choices: ModelChoices::default(),
-        });
-    };
-    if !program.lists_models() {
-        let models = fr_core::task_text::claude_aliases()
-            .iter()
-            .map(|(id, name, group)| ModelView {
-                id: id.to_string(),
-                name: name.to_string(),
-                detail: group.to_string(),
-                efforts: term_efforts(program, id),
-                default: false,
-            })
-            .collect();
-        return Ok(ModelSource::Ready {
-            choices: ModelChoices {
-                models,
-                efforts: term_efforts(program, ""),
-                effort_note: no_effort_note(program),
-                ..ModelChoices::default()
+            known: AiSource::Caps {
+                caps: Box::default(),
+                live: false,
             },
         });
     }
-    let ask = ModelAsk {
-        command: preset.run(),
-        refresh,
-        wait,
-    };
-    Ok(ModelSource::Ask {
-        call: Call {
-            method: m::MODELS_LIST,
-            params: json!(ask),
-        },
-    })
+    let program = Program::with_args_on(board.machine(), &preset.run());
+    let program = program.filter(|program| program.term_model());
+    Ok(term_models(program, preset.run(), refresh, wait))
 }
 
 /// [`models`] 叫去问的，问到了：算成能选的。
@@ -265,17 +306,7 @@ pub fn models_from(board: &Board, preset: &str, chat: bool, result: Value) -> Re
     if chat {
         let agent = (preset.chat_program(board.machine()))
             .ok_or_else(|| anyhow!(tr("此程序只能在终端中运行").to_string()))?;
-        let agent::CapsReply { caps, stale } = serde_json::from_value(result)?;
-        let models: Vec<ModelView> = caps.models.iter().map(model_view).collect();
-        let tier_rows = (caps.models.iter())
-            .map(|model| {
-                (
-                    model.id.clone(),
-                    tier_rows(&caps.models, Some(model), false),
-                )
-            })
-            .filter(|(_, rows)| !rows.is_empty())
-            .collect();
+        let agent::CapsReply { mut caps, stale } = serde_json::from_value(result)?;
         let commands = (caps.commands.iter())
             .map(|command| CommandView {
                 name: command.name.clone(),
@@ -284,11 +315,6 @@ pub fn models_from(board: &Board, preset: &str, chat: bool, result: Value) -> Re
                 skill: command.skill,
             })
             .collect();
-        let efforts = (models.iter())
-            .find(|model| model.default)
-            .or(models.first())
-            .map(|model| model.efforts.clone())
-            .unwrap_or_default();
         let modes: Vec<_> = (fr_core::agent_view::MODES.iter())
             .filter(|mode| caps.modes.iter().any(|m| m.id == mode.id))
             .map(|mode| mode_view(agent, mode.id))
@@ -297,48 +323,21 @@ pub fn models_from(board: &Board, preset: &str, chat: bool, result: Value) -> Re
             true => (modes, agent::open_mode(&caps.modes).to_string()),
             false => (Vec::new(), String::new()),
         };
+        caps.commands.clear();
+        let source = AiSource::Caps {
+            caps: Box::new(caps),
+            live: false,
+        };
         return Ok(ModelChoices {
-            models,
-            efforts,
             modes,
             mode,
-            tier_rows,
-            tier: caps.tier,
             commands,
-            effort_note: String::new(),
             stale,
+            ..ModelChoices::of(source)
         });
     }
-    let program = Program::with_args_on(board.machine(), &preset.run())
-        .ok_or_else(|| anyhow!(tr("未选择程序").to_string()))?;
-    let list: ModelList = serde_json::from_value(result)?;
-    let models = (list.models.iter())
-        .map(|model| ModelView {
-            id: model.id.clone(),
-            name: match model.name.is_empty() {
-                true => model.id.clone(),
-                false => model.name.clone(),
-            },
-            detail: String::new(),
-            efforts: term_efforts(program, &model.id),
-            default: false,
-        })
-        .collect();
-    Ok(ModelChoices {
-        models,
-        efforts: term_efforts(program, ""),
-        effort_note: no_effort_note(program),
-        stale: list.stale,
-        ..ModelChoices::default()
-    })
-}
-
-/// 程序没有思考深度的参数时写的说明。
-fn no_effort_note(program: Program) -> String {
-    match program.term_effort() {
-        true => String::new(),
-        false => fr_core::tf!("{program} 不支持指定思考深度。", program = program.name),
-    }
+    let program = Program::with_args_on(board.machine(), &preset.run());
+    term_models_from(program, result)
 }
 
 /// 不选仓库：请主机建一个临时目录。
@@ -960,9 +959,7 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn 终端能选的思考深度() {
-        assert_eq!(term_efforts(Program::CODEX, "gpt-6.2-sol")[0], "");
-        assert!(term_efforts(Program::AGY, "gemini-4-hydrogen-high").is_empty());
+    fn 终端能选模型的几家() {
         assert!(term_takes_model(Some(Program::CLAUDE)));
         assert!(!term_takes_model(Some(Program::OPENCODE)));
     }

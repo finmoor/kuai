@@ -10,7 +10,7 @@ import { gitBare, GitPage, GitSide } from "./GitPage";
 import { SessionHead } from "./Head";
 import { HostClock } from "./HostClock";
 import { farHeavy, HostGauge, HostLoadButton, HostSay } from "./HostInfo";
-import { Icon, Logo } from "./icons";
+import { Icon } from "./icons";
 import { t, tf } from "./i18n";
 import { leaving } from "./leave";
 import { NewPage } from "./New";
@@ -34,7 +34,6 @@ import { activeOf, filesUrl } from "./filesState";
 import { SettingsPage, SettingsSide } from "./Settings";
 import { ManagePage, ManageSide, manageListing } from "./Manage";
 import { MemoryDialogs } from "./ManageMemory";
-import { tint } from "./marks";
 import { Quota } from "./Quota";
 import { SourceSettings } from "./RemoteSource";
 import { loadRollHome, RollNotes, rollHome, rollMenu } from "./roll";
@@ -701,15 +700,6 @@ export function toolIcon(tool: Tool): { name: string; class: string } {
   }
   if (tool.kind === "agent") return { name: "bolt", class: "" };
   return { name: "prompt", class: "" };
-}
-
-/** 程序的图标：没有标志的画终端。 */
-export function ProgramIcon(props: { icon: string; color: string }) {
-  return (
-    <span class="agi" style={{ color: tint(props.color) }}>
-      <Logo name={props.icon || "terminal"} />
-    </span>
-  );
 }
 
 /** 看着的会话没了：刚才看着的去旁边那一个，别的（打开的链接）写一句。 */

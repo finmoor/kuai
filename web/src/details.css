@@ -46,7 +46,8 @@
 .sit { display: flex; align-items: center; gap: 11px; width: calc(100% + 16px); min-height: 34px; margin: 0 -8px; padding: 0 8px; border-radius: 8px; }
 button.sit:hover, button.sit[data-open] { background: var(--hov); }
 .sit > svg { color: var(--mute); }
-.sit > .mk { flex: none; width: 18px; height: 18px; margin: 0 -1px; border-radius: 5px; display: grid; place-items: center; background: var(--hov); font-style: normal; font-size: calc(11px * var(--k)); color: var(--mute); }
+.sit > .mk { width: 18px; height: 18px; margin: 0 -1px; border-radius: 5px; font-size: calc(11px * var(--k)); }
+.sit > .mk svg { width: 11px; height: 11px; }
 .sit > .nm { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .sit small, .sit > .r { font-size: calc(12.5px * var(--k)); color: var(--mute); }
 .sit > .r { flex: none; }
