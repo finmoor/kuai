@@ -1747,6 +1747,62 @@ impl Native {
         })
     }
 
+    /// 各家在这几个目录里存着的对话（各个预设的配置都看），`since`（Unix 毫秒）以后写过的。列不出的那家跳过。
+    pub fn stored_talks(
+        &self,
+        presets: &[fr_core::preset::Preset],
+        dirs: &[String],
+        since: u64,
+    ) -> Vec<fr_plugin::proto::SessionEntry> {
+        let mut made = Vec::new();
+        for program in Program::all().filter(|program| self.reads(program.id)) {
+            let mut commands: Vec<String> = (presets.iter())
+                .filter(|preset| preset.program() == Some(program))
+                .map(|preset| preset.run())
+                .collect();
+            if commands.is_empty() {
+                commands.push(program.bin().to_string());
+            }
+            // 同一套配置的只看一遍
+            let mut seen = HashSet::new();
+            for command in commands {
+                let env = config_dirs(program.id, &command);
+                if !seen.insert(format!("{env:?}")) {
+                    continue;
+                }
+                for dir in dirs {
+                    let mut after = None;
+                    for _ in 0..PAGES {
+                        let ask = SessionsAsk {
+                            ctx: Ctx {
+                                env: env.clone(),
+                                ..ctx_of(program.id, dir)
+                            },
+                            limit: 100,
+                            after: after.take(),
+                        };
+                        let Ok(page) = self.stored(ask) else {
+                            break;
+                        };
+                        let old = page.sessions.iter().any(|one| one.updated <= since);
+                        let fresh = page.sessions.into_iter();
+                        made.extend(fresh.filter(|one| one.updated > since));
+                        after = page.next;
+                        if old || after.is_none() {
+                            break;
+                        }
+                    }
+                }
+            }
+        }
+        made
+    }
+
+    /// 存着的一个对话的各条，太长的只给最后 [`WHOLE_ITEMS`] 条上下。
+    pub fn talk_items(&self, reference: Ref) -> Result<Vec<fr_core::agent::Item>> {
+        Ok(self.saved(reference, WHOLE_ITEMS)?.0)
+    }
+
     fn stored(&self, ask: SessionsAsk) -> Result<Sessions> {
         let plugin = self.session_plugin(&ask.ctx.program)?;
         match plugin.call("sessions.list", &ask) {

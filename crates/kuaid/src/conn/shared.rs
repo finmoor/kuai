@@ -283,6 +283,7 @@ impl Shared {
                     shared.replica.changed();
                 }
             }),
+            talks: Box::new(crate::memory::talks::Real(weak())),
         };
         crate::memory::Memory::load(&crate::dirs::kuai_root(), around)
     }

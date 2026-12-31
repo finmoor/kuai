@@ -9,6 +9,8 @@
 
 mod claude;
 pub mod serve;
+pub mod talks;
+mod tidy;
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
@@ -57,9 +59,9 @@ struct One {
     /// Claude Code 自己目录里的文件，导入过的、选了不导的
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     took: BTreeMap<String, Took>,
-    /// 各个会话整理到第几轮
+    /// 各个会话整理到第几轮、那时它最近一次写是什么时候（Unix 毫秒）
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
-    marks: BTreeMap<String, usize>,
+    marks: BTreeMap<String, (usize, u64)>,
     tidied: u64,
     #[serde(skip_serializing_if = "String::is_empty")]
     trouble: String,
@@ -94,6 +96,7 @@ pub struct Around {
     pub claude: Box<dyn Fn() -> Vec<PathBuf> + Send + Sync>,
     /// 变了：同步给别的主机、各家的配置文件跟着改
     pub changed: Box<dyn Fn() + Send + Sync>,
+    pub talks: Box<dyn tidy::Talks>,
 }
 
 pub struct Memory {
@@ -103,6 +106,7 @@ pub struct Memory {
     work: Mutex<()>,
     projects: Projects,
     around: Around,
+    tidying: tidy::Tidying,
 }
 
 static HERE: OnceLock<Arc<Memory>> = OnceLock::new();
@@ -114,6 +118,7 @@ pub fn here() -> Option<&'static Arc<Memory>> {
 
 pub fn start(memory: Arc<Memory>) {
     let watch = Arc::downgrade(&memory);
+    tidy::start(&memory);
     let _ = HERE.set(memory);
     std::thread::spawn(move || {
         loop {
@@ -129,6 +134,10 @@ pub fn start(memory: Arc<Memory>) {
 /// `memory.*`（不含 [`method::TOOL`]）。`by`：会话里的哪家 AI 在问，人来问的是 None。
 pub fn answer(method: &str, params: Value, by: Option<&str>) -> Result<Value> {
     let memory = here().ok_or_else(|| refuse(ErrorCode::Unsupported, tr("不支持的方法")))?;
+    if method == api::method::TIDY {
+        memory.begin(read(params)?)?;
+        return Ok(serde_json::to_value(memory.shelf())?);
+    }
     memory.request(method, params, by)
 }
 
@@ -285,6 +294,7 @@ impl Memory {
             work: Mutex::default(),
             projects: Projects::default(),
             around,
+            tidying: tidy::Tidying::default(),
         }
     }
 
@@ -424,7 +434,7 @@ impl Memory {
         Shelf {
             projects,
             setup: kept.setup,
-            run: None,
+            run: self.tidying.run(),
         }
     }
 
@@ -455,7 +465,7 @@ impl Memory {
                 true => own.iter().filter(fresh).count(),
                 false => 0,
             },
-            talks: 0,
+            talks: self.tidying.waiting(&one.id),
             tidied: one.tidied,
             trouble: one.trouble.clone(),
             alone: project::is_own(&one.key),
@@ -589,6 +599,17 @@ impl Memory {
             self.import(&mut one, ask.take)?;
         }
         self.touched(&one);
+        // 导入了再整理；整理不了的（没有能用的程序）写在这个项目上，不算没开成
+        if ask.on
+            && ask.take == Take::Tidy
+            && let Some(here) = here()
+        {
+            let ask = Tidy {
+                key: one.key.clone(),
+                ..Tidy::default()
+            };
+            here.begin(ask)?;
+        }
         Ok(())
     }
 
@@ -723,6 +744,18 @@ impl Memory {
                 setup.every = setup.every.clamp(1, 24 * 30);
                 setup.floor = setup.floor.min(95);
                 self.kept.locked().change(|kept| kept.setup = setup)?;
+            }
+            m::CANCEL => self.tidying.cancel(),
+            m::TIDIED => {
+                let ask: Ask = read(params)?;
+                let one = self.find(&ask.key, &ask.dir)?;
+                return Ok(serde_json::to_value(self.tidied(&one))?);
+            }
+            m::UNDO => {
+                person()?;
+                let ask: Undo = read(params)?;
+                let one = self.find(&ask.key, "")?;
+                return Ok(serde_json::to_value(self.undo(&one, &ask)?)?);
             }
             _ => return Err(refuse(ErrorCode::Unsupported, tr("不支持的方法"))),
         }

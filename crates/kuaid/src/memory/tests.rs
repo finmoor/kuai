@@ -17,6 +17,10 @@ impl Drop for Bench {
 
 impl Bench {
     fn new() -> Bench {
+        Bench::with(super::tidy::tests::Fake::default())
+    }
+
+    fn with(talks: super::tidy::tests::Fake) -> Bench {
         static NTH: AtomicUsize = AtomicUsize::new(0);
         let nth = NTH.fetch_add(1, Ordering::Relaxed);
         let home = std::env::temp_dir().join(format!("kuai-memory-{}-{nth}", std::process::id()));
@@ -28,6 +32,7 @@ impl Bench {
             repos: Box::new(move || vec![repo.to_string_lossy().into_owned()]),
             claude: Box::new(move || vec![config.clone()]),
             changed: Box::new(|| {}),
+            talks: Box::new(talks),
         };
         let memory = Memory::load(&home.join(".kuai"), around);
         Bench { memory, home }
@@ -351,4 +356,103 @@ fn 正写着的不收_静下来再收() {
     drop(file);
     assert!(bench.memory.align(&one, false).unwrap() && bench.item("new").is_some());
     assert!(!bench.memory.align(&one, false).unwrap());
+}
+
+#[test]
+fn 整理_问完核对过一起写_能撤销_答不对的什么都不动() {
+    use super::tidy::tests::{Fake, talk};
+    let at = fr_core::store::now_ms();
+    let answer = r#"[{"op":"add","name":"tests","type":"feedback","description":"Run tests first",
+        "text":"Before a release.","quote":"run the tests first","why":"asked"},
+        {"op":"archive","name":"old","why":"done"}]"#;
+    let fake = Fake {
+        talks: vec![talk("codex/1", at, "please run the tests first")],
+        answers: Mutex::new(vec![
+            "sorry".into(),
+            answer.into(),
+            "no".into(),
+            "no".into(),
+        ]),
+        ..Fake::default()
+    };
+    let asked = fake.asked.clone();
+    let bench = Bench::with(fake);
+    let key = bench.open("none").key;
+    let args =
+        json!({ "name": "old", "description": "Old", "type": "project", "text": "Old text" });
+    bench.tool("memory_save", args);
+    let find = || bench.memory.find(&key, "").unwrap();
+    let stop = std::sync::atomic::AtomicBool::new(false);
+    let work = |auto: bool| bench.memory.work_out(&find(), &Scope::New, auto, &stop);
+    work(false).unwrap();
+    assert!(asked.locked().len() == 2 && asked.locked()[0].contains("please run the tests first"));
+    assert_eq!(bench.item("tests").unwrap().quote, "run the tests first");
+    assert!(bench.item("old").unwrap().archived && find().tidied > 0);
+    // 整理过的会话不再看
+    work(false).unwrap();
+    assert_eq!(asked.locked().len(), 2, "没有新的不问");
+    let undo = |steps: Vec<usize>, accept: bool| {
+        let ask = json!({ "key": key, "steps": steps, "accept": accept });
+        serde_json::from_value::<Tidied>(bench.ask(method::UNDO, ask).unwrap()).unwrap()
+    };
+    let undone = undo(Vec::new(), false).steps;
+    assert!(undone.iter().all(|step| step.state == StepState::Undone) && undone.len() == 2);
+
+    // 模型答不对：不写，也不算整理过
+    let mut one = find();
+    (one.marks, one.tidied) = (BTreeMap::new(), 0);
+    bench.memory.keep(&one).unwrap();
+    assert!(work(false).is_err());
+    assert!(find().marks.is_empty() && find().tidied == 0);
+    stop.store(true, Ordering::Relaxed);
+    assert!(
+        work(false).is_err() && asked.locked().len() == 4,
+        "取消了不问"
+    );
+}
+
+#[test]
+fn 整理的撤销和采用_又改过的不动() {
+    use super::tidy::tests::{Fake, talk};
+    let at = fr_core::store::now_ms();
+    let answer = r#"[{"op":"add","name":"tests","type":"feedback","description":"Run tests first",
+        "text":"Before a release.","quote":"run the tests first"},
+        {"op":"add","name":"facts","type":"project","description":"Facts","text":"Known"},
+        {"op":"archive","name":"old"}]"#;
+    let fake = Fake {
+        talks: vec![talk("codex/1", at, "please run the tests first")],
+        answers: Mutex::new(vec![answer.into()]),
+        ..Fake::default()
+    };
+    let bench = Bench::with(fake);
+    let key = bench.open("none").key;
+    let save = |name: &str, text: &str| {
+        let rev = bench.item(name).map(|item| item.rev).unwrap_or_default();
+        let args = json!({ "name": name, "description": "d", "type": "project", "text": text, "rev": rev });
+        assert!(!bench.tool("memory_save", args).error);
+    };
+    save("old", "Old text");
+    let one = bench.memory.find(&key, "").unwrap();
+    let stop = std::sync::atomic::AtomicBool::new(false);
+    // 自动的：用户的要求只建议
+    bench
+        .memory
+        .work_out(&one, &Scope::New, true, &stop)
+        .unwrap();
+    assert!(bench.item("tests").is_none() && bench.item("facts").is_some());
+    let undo = |steps: Vec<usize>, accept: bool| {
+        let ask = json!({ "key": key, "steps": steps, "accept": accept });
+        let made: Tidied = serde_json::from_value(bench.ask(method::UNDO, ask).unwrap()).unwrap();
+        made.steps.iter().map(|step| step.state).collect::<Vec<_>>()
+    };
+    use StepState::{Asked, Done, Moved, Undone};
+    let shown = bench.ask(method::TIDIED, json!({ "key": key })).unwrap();
+    let shown: Tidied = serde_json::from_value(shown).unwrap();
+    assert!(shown.steps[0].state == Asked && shown.used > 0);
+    assert_eq!(undo(vec![0], true), [Done, Done, Done]);
+    assert!(bench.item("tests").is_some());
+    save("facts", "Changed since");
+    assert_eq!(undo(Vec::new(), false), [Undone, Moved, Undone]);
+    assert!(bench.item("tests").is_none() && bench.item("facts").is_some());
+    assert!(!bench.item("old").unwrap().archived);
 }

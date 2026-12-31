@@ -127,6 +127,7 @@ pub mod term_status;
 pub mod term_text;
 pub mod term_wrap;
 pub mod textfile;
+pub mod tidy;
 pub mod transfer;
 pub mod user_path;
 pub mod uses;

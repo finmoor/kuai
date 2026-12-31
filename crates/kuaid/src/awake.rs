@@ -137,7 +137,7 @@ impl Awake {
 }
 
 /// 在干活的会话有几个：最近一分钟干过活、钩子报着等人确认的 AI 终端。
-fn working(shared: &Shared) -> usize {
+pub(crate) fn working(shared: &Shared) -> usize {
     let procs = Procs::take();
     (shared.terms.all().iter())
         .filter(|session| session.is_alive())
