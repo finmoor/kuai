@@ -6994,5 +6994,7 @@
   "没有匹配的技能": "Keine passenden Skills",
   "查看内容": "Inhalt anzeigen",
   "换成新版": "Ersetzen",
-  "内容|技能": "Inhalt"
+  "内容|技能": "Inhalt",
+  "网址后面不能再写内容，选项写在网址前面": "Nach der URL darf nichts mehr stehen. Optionen gehören davor",
+  "{bad} 个服务无法使用": "{bad} {bad|Server ist|Server sind} nicht verfügbar"
 }

@@ -6994,5 +6994,7 @@
   "没有匹配的技能": "Aucune compétence correspondante",
   "查看内容": "Afficher le contenu",
   "换成新版": "Remplacer",
-  "内容|技能": "Contenu"
+  "内容|技能": "Contenu",
+  "网址后面不能再写内容，选项写在网址前面": "Rien ne peut suivre l’URL. Placez les options avant",
+  "{bad} 个服务无法使用": "{bad} {bad|serveur indisponible|serveurs indisponibles}"
 }

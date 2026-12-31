@@ -6995,5 +6995,7 @@
   "没有匹配的技能": "No matching skills",
   "查看内容": "View contents",
   "换成新版": "Replace",
-  "内容|技能": "Contents"
+  "内容|技能": "Contents",
+  "网址后面不能再写内容，选项写在网址前面": "Nothing can follow the URL. Put options before it",
+  "{bad} 个服务无法使用": "{bad} {bad|server is|servers are} not available"
 }

@@ -6994,5 +6994,7 @@
   "没有匹配的技能": "No hay habilidades que coincidan",
   "查看内容": "Ver contenido",
   "换成新版": "Sustituir",
-  "内容|技能": "Contenido"
+  "内容|技能": "Contenido",
+  "网址后面不能再写内容，选项写在网址前面": "No puede haber nada después de la URL. Escriba las opciones antes",
+  "{bad} 个服务无法使用": "{bad} {bad|servidor no disponible|servidores no disponibles}"
 }

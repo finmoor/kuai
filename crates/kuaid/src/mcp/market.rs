@@ -30,8 +30,28 @@ pub fn search(query: &str) -> Result<Vec<Listed>, String> {
     if let Some(list) = known(&FOUND.locked()) {
         return Ok(list);
     }
+    let urls = mcp_market::searches(&query);
+    let found: Result<Vec<_>, String> = std::thread::scope(|scope| {
+        let asked: Vec<_> = (urls.iter())
+            .map(|url| scope.spawn(move || fetch(url)))
+            .collect();
+        (asked.into_iter())
+            .map(|one| one.join().expect("取的时候不会崩"))
+            .collect()
+    });
+    let list = mcp_market::join(found?);
+    let mut all = FOUND.locked();
+    all.retain(|(asked, ..)| *asked != query);
+    all.push_back((query, Instant::now(), list.clone()));
+    while all.len() > KEPT {
+        all.pop_front();
+    }
+    Ok(list)
+}
+
+fn fetch(url: &str) -> Result<Vec<Listed>, String> {
     let ask = Ask {
-        url: &mcp_market::search(&query),
+        url,
         host: "registry.modelcontextprotocol.io",
         headers: &[("Accept", "application/json")],
         body: None,
@@ -42,12 +62,5 @@ pub fn search(query: &str) -> Result<Vec<Listed>, String> {
     if got.status != 200 {
         return Err(format!("HTTP {}", got.status));
     }
-    let list = mcp_market::read(&got.body).ok_or_else(|| tr("内容无法识别"))?;
-    let mut all = FOUND.locked();
-    all.retain(|(asked, ..)| *asked != query);
-    all.push_back((query, Instant::now(), list.clone()));
-    while all.len() > KEPT {
-        all.pop_front();
-    }
-    Ok(list)
+    mcp_market::read(&got.body).ok_or_else(|| tr("内容无法识别").to_string())
 }

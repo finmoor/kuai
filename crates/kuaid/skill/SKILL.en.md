@@ -350,7 +350,7 @@ Add a server once and every AI program started by Kuai can use it; the list sync
 kuai mcp list --json                          # Servers, the programs they are on for, the last check, and those configured in each program
 kuai mcp add [--name <name>] <url>            # Headers: --header <name>=<value>
 kuai mcp add [--name <name>] <command> <argument>…   # Environment variables: --env <name>=<value>, before the command
-kuai mcp check [<id>]                         # Connect once and list the tools; a URL that answers 401 shows "Sign-in required"
+kuai mcp check [<id>]                         # Connect once and list the tools; a URL that answers 401 shows "Sign-in required". Exits with 1 if any server is not available
 kuai mcp on|off <id> <program>                # Programs: claude, codex, opencode, agy, pi. Change only when the user asks
 kuai mcp search <keyword> --json              # Search the official MCP registry; let the user choose when unsure
 kuai mcp login <id>                           # Prints a URL for the user to sign in with a browser, and waits; all programs share the sign-in
