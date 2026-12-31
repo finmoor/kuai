@@ -569,3 +569,17 @@ fn 后来才装上的程序_补放_一时认不出来的不撤掉() {
     bench.switch("pdf", "claude", false);
     assert!(!bench.at("claude/pdf").exists());
 }
+
+#[test]
+fn 另用一个主目录时_不动用户在用的技能目录() {
+    let at = |own: &str, dir: &str| apart(dir.into(), Path::new(own), Path::new("/home/me"));
+    let theirs = "/home/me/.claude/skills";
+    assert_eq!(at("/home/me", theirs), Path::new(theirs));
+    assert_eq!(at("/tmp/t", theirs), Path::new("/tmp/t/.claude/skills"));
+    assert_eq!(at("/tmp/t", "/tmp/t/x"), Path::new("/tmp/t/x"));
+    assert_eq!(at("/tmp/t", "/opt/c"), Path::new("/tmp/t/outside/opt/c"));
+    // 就在用户的主目录里另开的
+    let own = "/home/me/.kuai-dev/a";
+    let mine = Path::new("/home/me/.kuai-dev/a/.claude/skills");
+    assert_eq!(at(own, theirs), mine);
+}

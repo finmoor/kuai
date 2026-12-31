@@ -1293,6 +1293,27 @@ pub fn builtin(lang: Lang) -> String {
     crate::skill::text(lang).to_string()
 }
 
+/// kuaid 另用一个主目录时（测试、开发版）技能放在那里面，不动用户在用的：放在 `own` 下和 `user` 下一样的位置。
+fn apart(dir: PathBuf, own: &Path, user: &Path) -> PathBuf {
+    if own == user {
+        return dir;
+    }
+    if dir.starts_with(own) {
+        return dir;
+    }
+    match dir.strip_prefix(user) {
+        Ok(rest) => own.join(rest),
+        Err(_) => {
+            use std::path::Component;
+            let named = dir.components().filter_map(|part| match part {
+                Component::Normal(name) => Some(name),
+                _ => None,
+            });
+            own.join("outside").join(named.collect::<PathBuf>())
+        }
+    }
+}
+
 /// 读技能的几家：照各个预设的命令看用的是哪套配置（几套的都算），没有预设的照程序的名字。
 pub fn known(native: &crate::native::Native, presets: &[fr_core::preset::Preset]) -> Vec<Known> {
     use fr_core::program::Skills;
@@ -1304,6 +1325,7 @@ pub fn known(native: &crate::native::Native, presets: &[fr_core::preset::Preset]
                 Skills::Config(_) => seat.config.join("skills"),
                 Skills::Home(path) => home.join(path),
             })
+            .map(|dir| apart(dir, &crate::dirs::home_dir(), &home))
             .collect()
     };
     (Program::all().filter(|program| !program.reads.is_empty()))
