@@ -781,4 +781,22 @@
     <string name="mcp_market_none">沒有相符的服務</string>
     <string name="mcp_market_site">開啟專案網頁</string>
     <string name="mcp_market_wait">正在搜尋…</string>
+    <string name="skills">技能</string>
+    <string name="skill_sub">由 Kuai 放入各程式的技能目錄</string>
+    <string name="skill_none">暫無技能</string>
+    <string name="skill_own">各程式自有</string>
+    <string name="skill_adopt">由 Kuai 管理…</string>
+    <string name="skill_cost">開始工作階段時佔用</string>
+    <string name="skill_programs">由哪些程式使用</string>
+    <string name="skill_contents">內容</string>
+    <string name="skill_open">檢視內容</string>
+    <string name="skill_changed">本機已修改</string>
+    <string name="skill_changes">檢視變更</string>
+    <string name="skill_add">新增技能</string>
+    <string name="skill_add_hint">搜尋，或貼上儲存庫網址、主機上的目錄</string>
+    <string name="skill_common">常用來源</string>
+    <string name="skill_market_none">沒有相符的技能</string>
+    <string name="skill_all">全選</string>
+    <string name="skill_take">換成新版</string>
+    <string name="skill_same">無改動</string>
 </resources>
