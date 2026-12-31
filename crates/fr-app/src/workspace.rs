@@ -2208,7 +2208,7 @@ impl Workspace {
             self.overview.update(cx, |overview, cx| overview.hidden(cx));
         }
         if was == Some(Page::Servers) {
-            self.manager.update(cx, |page, _| page.hidden());
+            self.manager.update(cx, |page, cx| page.hidden(cx));
         }
         if was == Some(Page::Tasks) {
             self.tasks_page.update(cx, |page, cx| page.hidden(cx));
@@ -2385,18 +2385,6 @@ impl Workspace {
     pub(crate) fn split_listed(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.overview
             .update(cx, |overview, cx| overview.split_listed(window, cx));
-    }
-
-    /// 「管理此主机 › MCP」（界面测试用）。
-    #[cfg(test)]
-    pub(crate) fn mcp(&self, cx: &App) -> Entity<crate::mcp_page::McpPage> {
-        self.manager.read(cx).mcp().expect("没开着 MCP 页")
-    }
-
-    /// 「管理此主机 › 技能」（界面测试用）。
-    #[cfg(test)]
-    pub(crate) fn skills(&self, cx: &App) -> Entity<crate::skill_page::SkillsPage> {
-        self.manager.read(cx).skills().expect("没开着技能页")
     }
 
     /// 右侧栏当成主机回的是 `about`（界面测试用）。

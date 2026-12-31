@@ -793,6 +793,7 @@ impl Render for AiPick {
                 },
                 logo: Some(logo::seat(seat, 20.)),
                 off: !seat.why.is_empty() && seat.id != on,
+                ..Card::default()
             })
             .collect();
         self.strip.update(cx, |strip, _| strip.give(cards, &on));

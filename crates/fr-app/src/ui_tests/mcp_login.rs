@@ -1,17 +1,18 @@
-//! MCP 服务的登录（替身的服务和授权服务器在同一个地址上，浏览器那一步由测试直接请求回调地址），和添加页的官方目录
-//! （不联网，结果塞进去）。
+//! MCP 服务的登录（替身的服务和授权服务器在同一个地址上，浏览器那一步由测试直接请求回调地址），和添加页按来源分的几段
+//! （目录是替身，[`registry`]）。
 
 use std::collections::BTreeMap;
 use std::io::{BufRead as _, BufReader, Read as _, Write as _};
 use std::net::{TcpListener, TcpStream};
 use std::sync::{Arc, Mutex};
 
-use fr_core::mcp::{Market, Signed};
-use fr_core::{mcp_market, oauth};
+use fr_core::mcp::Signed;
+use fr_core::oauth;
 use gpui_kit::{App, Window};
 use serde_json::{Value, json};
 
-use super::mcp::{click, kept, label, open, until_kept};
+use super::mcp::{click, kept, label, offline, open, quiet, source, until_kept};
+use super::picks::tap;
 use super::*;
 use crate::testkit::until;
 
@@ -367,70 +368,134 @@ async fn 只认登记过的客户端_填好接着登录_编辑里也有(cx: &mut
     ui.finish(cx);
 }
 
+/// 替身的 MCP 目录：没搜的分两页；搜 `web` 有一个，搜 `down` 的在 `over` 之前答不了，别的都没有。
+fn registry(over: Arc<Mutex<bool>>) -> String {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let at = listener.local_addr().unwrap();
+    std::thread::spawn(move || {
+        for mut stream in listener.incoming().flatten() {
+            let mut reader = BufReader::new(stream.try_clone().unwrap());
+            let mut first = String::new();
+            let _ = reader.read_line(&mut first);
+            let mut line = String::new();
+            while reader.read_line(&mut line).unwrap_or(0) > 2 {
+                line.clear();
+            }
+            let has = |part: &str| first.contains(part);
+            let http = |name: &str, path: &str| {
+                let url = format!("http://127.0.0.1:9/{path}");
+                json!({ "server": { "name": name,
+                    "remotes": [{ "type": "streamable-http", "url": url }] } })
+            };
+            let (list, next) = match () {
+                _ if has("search=") && has("web") => (vec![http("me/web", "mcp")], None),
+                _ if has("search=") && has("down") => (vec![http("me/down", "down")], None),
+                _ if has("search=") => (Vec::new(), None),
+                _ if has("cursor=p2") => (vec![http("me/last", "last")], None),
+                _ => {
+                    let pg = json!({ "server": { "name": "me/pg", "title": "PG", "remotes": [{
+                        "type": "streamable-http", "url": "http://127.0.0.1:9/pg",
+                        "headers": [{ "name": "X-Team", "isRequired": true, "description": "Where" }],
+                    }] } });
+                    let net = json!({ "server": { "name": "me/net", "websiteUrl": "https://net.test/",
+                        "packages": [{ "registryType": "nuget", "transport": { "type": "stdio" } }] } });
+                    (vec![pg, net, http("me/web", "mcp")], Some("p2"))
+                }
+            };
+            let body = json!({ "servers": list, "metadata": { "nextCursor": next } }).to_string();
+            let status = match has("down") && !*over.lock().unwrap() {
+                true => "500 Internal Server Error",
+                false if has("/v0.1/servers") => "200 OK",
+                false => "404 Not Found",
+            };
+            let length = body.len();
+            let _ = write!(
+                stream,
+                "HTTP/1.1 {status}\r\nContent-Type: application/json\r\nContent-Length: {length}\r\nConnection: close\r\n\r\n{body}",
+            );
+        }
+    });
+    format!("http://{at}")
+}
+
 #[gpui_kit::test]
-async fn 官方目录_搜到的_没有的_没读到的(cx: &mut TestAppContext) {
+async fn 按来源分_一页一页列_搜到的_没有的_没读到的(cx: &mut TestAppContext) {
     let mut ui = Ui::new(cx);
     ui.own_home();
+    offline(&mut ui);
     let (handle, ws, app) = ui.workspace(Ui::settings(), cx);
     ui.local_ready(&app, cx).await;
+    let over = Arc::new(Mutex::new(false));
+    quiet(&ui);
+    let base = registry(over.clone());
+    source(&ui, &base);
     ui.kuai(&["mcp", "add", "--name", "web", "http://127.0.0.1:9/mcp"]);
     open(cx, handle, &ws);
-    let show = |got: Result<Market, String>, cx: &mut TestAppContext| {
-        in_window(cx, handle, |_, cx| {
-            let page = ws.read(cx).mcp(cx);
-            page.update(cx, |page, cx| page.listed(got, cx))
-        })
-    };
     until(cx, handle, "同步来的也读到了", |window, _| {
         label(window, ("mcp-row", 0usize)) == "web" && ready(window, "mcp-add")
     })
     .await;
     click(cx, handle, "mcp-add");
-    until(cx, handle, "添加页", |window, _| {
-        shown(window, "mcp-find") && !shown(window, "mcp-market-said")
-    })
-    .await;
-    // 停手一会儿才去搜，在那之前换成塞进去的
-    in_window(cx, handle, |window, cx| window.input("zz-none", cx));
-    until(cx, handle, "在搜", |window, _| {
-        label(window, "mcp-market-said") == "正在搜索…"
-    })
-    .await;
-    show(Ok(Market::default()), cx);
-    until(cx, handle, "没有", |window, _| {
-        label(window, "mcp-market-said") == "没有匹配的服务"
-    })
-    .await;
-    show(Err("超时".into()), cx);
-    until(cx, handle, "没读到", |window, _| {
-        label(window, "mcp-market-said") == "读取失败：超时" && ready(window, "mcp-market-again")
+    // 目录没搜不列，只有「常用」
+    let title = ("shelf-title", 0usize);
+    until(cx, handle, "全部、目录、常用", |window, _| {
+        label(window, ("shelf-tab", 0usize)) == "全部"
+            && shown(window, ("shelf-tab", 2usize))
+            && label(window, title) == "常用"
     })
     .await;
 
-    // 三种：能添加的、不能自动添加的给网页、加过的
-    let found = json!({ "servers": [
-        { "server": { "name": "me/pg", "title": "PG", "remotes": [{
-            "type": "streamable-http", "url": "http://127.0.0.1:9/pg",
-            "headers": [{ "name": "X-Team", "isRequired": true, "description": "Where" }],
-        }] } },
-        { "server": { "name": "me/net", "websiteUrl": "https://net.test/",
-            "packages": [{ "registryType": "nuget", "transport": { "type": "stdio" } }] } },
-        { "server": { "name": "me/web", "remotes": [{ "type": "streamable-http", "url": "http://127.0.0.1:9/mcp" }] } },
-    ] });
-    let list = mcp_market::read(found.to_string().as_bytes()).unwrap();
-    show(Ok(Market { list }), cx);
-    let (add, site) = (("mcp-market-add", 0usize), ("mcp-market-site", 1usize));
-    until(cx, handle, "三条", |window, _| {
-        ready(window, add) && ready(window, site) && shown(window, ("mcp-market", 2usize))
+    // 点到目录：列出头一页，露出来的末尾接着取下一页
+    tap(cx, handle, "shelf-tab", base.trim_start_matches("http://")).await;
+    until(cx, handle, "两页都有了", |window, _| {
+        label(window, ("shelf-row", 0usize)) == "PG" && shown(window, ("shelf-row", 3usize))
     })
     .await;
+    // 能添加的、不能自动添加的给网页、加过的
+    let (add, site) = (("shelf-add", 0usize), ("shelf-site", 1usize));
     in_window(cx, handle, |window, _| {
-        for at in [1usize, 2] {
-            assert!(!shown(window, ("mcp-market-add", at)), "{}", dump(window));
-        }
+        assert!(
+            ready(window, add) && ready(window, site),
+            "{}",
+            dump(window)
+        );
+        assert_eq!(label(window, ("shelf-has", 1usize)), "不能自动添加");
+        assert_eq!(label(window, ("shelf-has", 2usize)), "已添加");
     });
     click(cx, handle, site);
     assert_eq!(cx.opened_url().as_deref(), Some("https://net.test/"));
+
+    // 搜：没有的说一句；没读到的写原因，能重试
+    click(cx, handle, "mcp-find");
+    in_window(cx, handle, |window, cx| window.input("zz-none", cx));
+    until(cx, handle, "没有", |window, _| {
+        label(window, "shelf-empty") == "未找到匹配的内容"
+    })
+    .await;
+    in_window(cx, handle, |window, cx| {
+        window.press("secondary-a", cx);
+        window.input("down", cx);
+    });
+    until(cx, handle, "没读到", |window, _| {
+        label(window, ("shelf-note", 0usize)).starts_with("读取失败：")
+            && ready(window, ("shelf-again", 0usize))
+    })
+    .await;
+    *over.lock().unwrap() = true;
+    click(cx, handle, ("shelf-again", 0usize));
+    until(cx, handle, "重试读到了", |window, _| {
+        ready(window, ("shelf-add", 0usize)) && !shown(window, ("shelf-again", 0usize))
+    })
+    .await;
+    in_window(cx, handle, |window, cx| {
+        window.click("mcp-find", cx);
+        window.press("secondary-a", cx);
+        window.press("backspace", cx);
+    });
+    until(cx, handle, "清空了，照旧那几行", |window, _| {
+        shown(window, ("shelf-row", 3usize)) && ready(window, add)
+    })
+    .await;
 
     // 填的下面写着发布者的说明
     click(cx, handle, add);

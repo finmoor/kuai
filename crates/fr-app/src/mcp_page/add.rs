@@ -1,22 +1,18 @@
-//! 「添加 MCP 服务」：一个框，粘贴网址、命令、JSON 配置，或者搜常用的，下面接着官方目录里搜到的。粘贴里认出好几条时
-//! 能勾，加完没成的留在这里、写着原因。
+//! 「添加 MCP 服务」：一个框，粘贴网址、命令、JSON 配置，或者在各个来源里搜（[`Shelf`]）。粘贴里认出好几条时能勾，加完
+//! 没成的留在这里、写着原因。
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::time::Duration;
 
 use fr_core::i18n::{tr, trc};
-use fr_core::mcp::{Entry, Market, method};
+use fr_core::mcp::{Entry, method};
+use fr_core::source::What;
 use fr_core::tf;
-use fr_front::mcp::{self, McpAdd, McpCommon, McpEntry, McpListed};
-use fr_ui::ui::Faces as _;
+use fr_front::mcp::{self, McpEntry};
+use fr_front::sources::Have;
 
 use super::*;
-
-/// 常用的一张卡片最窄多宽：放不下就少一列
-const CARD: f32 = 260.;
-const GAP: f32 = 10.;
-/// 停手多久才去官方目录里搜
-const PAUSE: Duration = Duration::from_millis(400);
+use crate::shelf::{Shelf, ShelfEvent, ShelfGive};
+use crate::source_page;
 
 #[derive(Default)]
 pub(super) struct Adding {
@@ -24,25 +20,10 @@ pub(super) struct Adding {
     /// 粘贴了好几条里不加的、没加成的原因，按第几条
     skipped: BTreeSet<usize>,
     failed: BTreeMap<usize, String>,
-    /// 正在加粘贴的，或者常用的哪一个
-    busy: Option<Busy>,
-    /// 官方目录里搜的
-    market: Option<Searching>,
-}
-
-/// 在官方目录里搜一个词。
-struct Searching {
-    query: String,
-    /// 还没回来的是 None
-    got: Option<Result<Market, String>>,
-    /// 换了词就丢掉：先发出去的不会盖掉后来的
-    _task: Task<()>,
-}
-
-#[derive(Clone, PartialEq, Eq)]
-enum Busy {
-    Pasted,
-    Common(String),
+    /// 正在加粘贴的
+    busy: bool,
+    /// 按来源分的几段
+    shelf: Option<(Entity<Shelf>, Subscription)>,
 }
 
 impl McpPage {
@@ -55,12 +36,27 @@ impl McpPage {
             if matches!(event, InputEvent::Change) {
                 this.adding.skipped.clear();
                 this.adding.failed.clear();
-                this.search(cx);
+                let text = this.typed(cx);
+                let board = this.board.as_ref();
+                let query = board.map_or(String::new(), |board| mcp::add(board, &text).query);
+                if let Some((shelf, _)) = &this.adding.shelf {
+                    shelf.update(cx, |shelf, cx| shelf.search(&query, cx));
+                }
                 cx.notify();
             }
         });
         find.update(cx, |find, cx| find.focus(window, cx));
         self.adding.find = Some((find, heard));
+        let (app, key) = (self.app.clone(), self.key.clone());
+        let shelf = cx.new(|cx| Shelf::new(app, &key, What::Mcp, cx));
+        let taken = cx.subscribe_in(&shelf, window, |this, _, event, window, cx| {
+            if let ShelfEvent::Service(one) = event
+                && let Some(draft) = mcp::market_draft(one)
+            {
+                this.form_dialog(draft, true, window, cx);
+            }
+        });
+        self.adding.shelf = Some((shelf, taken));
     }
 
     /// 框里写着的。
@@ -69,79 +65,23 @@ impl McpPage {
         find.map_or(String::new(), |(find, _)| find.read(cx).value().to_string())
     }
 
-    /// 框里的字拿去官方目录里搜；词没变的不再搜，不用搜的收掉。
-    fn search(&mut self, cx: &mut Context<Self>) {
-        let text = self.typed(cx);
-        let board = self.board.as_ref().filter(|_| self.can_login(cx));
-        let query = board.map_or(String::new(), |board| mcp::add(board, &text).query);
-        if query.is_empty() {
-            self.adding.market = None;
-        } else if (self.adding.market.as_ref()).is_none_or(|now| now.query != query) {
-            self.look_up(query, PAUSE, cx);
-        }
-    }
-
-    fn look_up(&mut self, query: String, pause: Duration, cx: &mut Context<Self>) {
-        let ask = json!({ "query": query });
-        let task = cx.spawn(async move |this, cx| {
-            cx.background_executor().timer(pause).await;
-            let ask = this.update(cx, |this, cx| this.call::<Market>(method::MARKET, ask, cx));
-            let Ok(ask) = ask else { return };
-            let got = ask.await;
-            this.update(cx, |this, cx| {
-                if let Some(market) = &mut this.adding.market {
-                    market.got = Some(got);
-                }
-                cx.notify();
-            })
-            .ok();
-        });
-        self.adding.market = Some(Searching {
-            query,
-            got: None,
-            _task: task,
-        });
-        cx.notify();
-    }
-
-    /// 当成官方目录回的是 `got`（界面测试用）。
-    #[cfg(test)]
-    pub(crate) fn listed(&mut self, got: Result<Market, String>, cx: &mut Context<Self>) {
-        self.adding.market = Some(Searching {
-            query: mcp::add(&self.board.clone().unwrap_or_default(), &self.typed(cx)).query,
-            got: Some(got),
-            _task: Task::ready(()),
-        });
-        cx.notify();
-    }
-
     /// 加一个：有要填的先开对话框，不然直接加。加好了回清单。
-    fn add_one(
-        &mut self,
-        entry: Entry,
-        ask: bool,
-        busy: Busy,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
+    fn add_one(&mut self, entry: Entry, ask: bool, window: &mut Window, cx: &mut Context<Self>) {
         if ask {
             return self.form_dialog(mcp::draft_new(&entry), true, window, cx);
         }
-        self.adding.busy = Some(busy.clone());
+        self.adding.busy = true;
         let ask = self.call(method::SAVE, json!(mcp::save_entry(&entry)), cx);
         cx.spawn_in(window, async move |this, cx| {
             let got = ask.await;
             this.update_in(cx, |this, window, cx| {
-                this.adding.busy = None;
-                match (got, busy) {
-                    (Ok(board), _) => {
+                this.adding.busy = false;
+                match got {
+                    Ok(board) => {
                         this.saved(board, "", window, cx);
                         this.home(cx);
                     }
-                    (Err(why), Busy::Pasted) => drop(this.adding.failed.insert(0, why)),
-                    (Err(why), Busy::Common(_)) => {
-                        window.push_notification(fr_ui::failure::from_text(&why), cx)
-                    }
+                    Err(why) => drop(this.adding.failed.insert(0, why)),
                 }
                 cx.notify();
             })
@@ -153,7 +93,7 @@ impl McpPage {
 
     /// 粘贴里勾着的几条，一条一条加；都成了回清单。
     fn add_picked(&mut self, picked: Vec<usize>, window: &mut Window, cx: &mut Context<Self>) {
-        self.adding.busy = Some(Busy::Pasted);
+        self.adding.busy = true;
         cx.notify();
         let text = self.typed(cx);
         cx.spawn_in(window, async move |this, cx| {
@@ -184,7 +124,7 @@ impl McpPage {
                 .ok();
             }
             this.update(cx, |this, cx| {
-                this.adding.busy = None;
+                this.adding.busy = false;
                 if !bad && this.at == At::Add {
                     this.home(cx);
                 }
@@ -195,13 +135,14 @@ impl McpPage {
         .detach();
     }
 
-    pub(super) fn render_add(
-        &mut self,
-        off: bool,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) -> Div {
-        let head = lay::back_head(back(cx), tr("添加 MCP 服务"), "", div(), cx);
+    pub(super) fn render_add(&mut self, off: bool, cx: &mut Context<Self>) -> Div {
+        let conn = self.app.read(cx).live_conn(&self.key);
+        let sources = source_page::has(conn.as_deref()).then(|| {
+            lay::aside("mcp-sources", trc("列表", "来源"))
+                .on_click(|_, _, cx| source_page::open(cx))
+        });
+        let buttons = h_flex().flex_none().children(sources);
+        let head = lay::back_head(back(cx), tr("添加 MCP 服务"), "", buttons, cx);
         let find = (self.adding.find.as_ref()).map(|(find, _)| find_field("mcp-find", find, cx));
         // 框不跟着滚
         let head = v_flex()
@@ -213,40 +154,29 @@ impl McpPage {
         match self.board.as_ref().map(|board| mcp::add(board, &text)) {
             None => parts.push(prefs::list([self.waiting(off, cx)], cx).into_any_element()),
             Some(view) => {
-                let McpAdd {
-                    bad,
-                    entries,
-                    common,
-                    none,
-                    query: _,
-                } = view;
-                let off = off || self.adding.busy.is_some();
-                if !bad.is_empty() {
+                let off = off || self.adding.busy;
+                if !view.bad.is_empty() {
                     let color = cx.theme().danger;
                     let text = div()
                         .id("mcp-bad")
                         .test_support()
-                        .aria_label(bad.clone())
+                        .aria_label(view.bad.clone())
                         .flex_1()
                         .min_w_0()
                         .whitespace_normal()
-                        .child(bad);
+                        .child(view.bad);
                     let strip = lay::strip(IconName::CircleX, color, cx).child(text);
                     parts.push(strip.into_any_element());
-                }
-                if !entries.is_empty() {
-                    parts.push(self.render_pasted(entries, off, cx));
-                }
-                // 官方目录里还在搜的，搜完才知道有没有
-                if !none.is_empty() && self.adding.market.is_none() {
-                    let none = prefs::nothing(none, cx);
-                    parts.push(prefs::list([none], cx).into_any_element());
-                }
-                if !common.is_empty() {
-                    parts.push(self.render_common(common, off, window, cx));
-                }
-                if self.adding.market.is_some() {
-                    parts.push(self.render_market(off, cx));
+                } else if !view.entries.is_empty() {
+                    parts.push(self.render_pasted(view.entries, off, cx));
+                } else if let Some((shelf, _)) = &self.adding.shelf {
+                    let give = ShelfGive {
+                        have: Have::of(None, self.board.as_ref()),
+                        off,
+                        ..ShelfGive::default()
+                    };
+                    shelf.update(cx, |shelf, _| shelf.give(give));
+                    parts.push(shelf.clone().into_any_element());
                 }
             }
         }
@@ -263,7 +193,7 @@ impl McpPage {
         let many = entries.len() > 1;
         let on = |at: usize| !entries[at].has && !self.adding.skipped.contains(&at);
         let picked: Vec<usize> = (0..entries.len()).filter(|at| on(*at)).collect();
-        let busy = self.adding.busy == Some(Busy::Pasted);
+        let busy = self.adding.busy;
         let title = match many {
             true => counted(tr("将添加"), entries.len(), cx),
             false => prefs::heading(tr("将添加"), cx).mb(px(4.)),
@@ -374,12 +304,12 @@ impl McpPage {
                 Some(
                     prefs::button(("mcp-paste-add", at), label)
                         .primary()
-                        .loading(self.adding.busy == Some(Busy::Pasted))
+                        .loading(self.adding.busy)
                         .disabled(off)
                         .on_click(cx.listener(move |this, _, window, cx| {
                             let text = this.typed(cx);
                             if let Some(entry) = mcp::pasted(&text, at as u32) {
-                                this.add_one(entry, opens, Busy::Pasted, window, cx);
+                                this.add_one(entry, opens, window, cx);
                             }
                         }))
                         .into_any_element(),
@@ -391,223 +321,6 @@ impl McpPage {
             .py(px(12.))
             .children(tick)
             .child(tile(&entry.mark, 28., cx))
-            .child(words)
-            .children(act)
-            .into_any_element()
-    }
-
-    fn render_common(
-        &self,
-        common: Vec<McpCommon>,
-        off: bool,
-        window: &Window,
-        cx: &mut Context<Self>,
-    ) -> AnyElement {
-        let look = Look::of(cx);
-        let viewport = window.viewport_size().width.as_f32();
-        let side = fr_ui::side_split::sidebar_open(&self.app.read(cx).settings.layout, viewport);
-        let room = (viewport - side - 48.).clamp(1., prefs::WIDE);
-        let columns = ((room + GAP) / (CARD + GAP)).max(1.) as u16;
-        let cards = common.into_iter().enumerate().map(|(at, one)| {
-            let tip: Vec<&str> = [one.about.as_str(), one.need.as_str()]
-                .into_iter()
-                .filter(|part| !part.is_empty())
-                .collect();
-            let tip = SharedString::from(tip.join("\n"));
-            let act = match one.has {
-                true => lay::cell(look).child(tr("已添加")).into_any_element(),
-                false => {
-                    let label = match one.ask {
-                        true => tr("添加…"),
-                        false => tr("添加"),
-                    };
-                    let (name, ask) = (one.name.clone(), one.ask);
-                    prefs::button(("mcp-common-add", at), label)
-                        .loading(self.adding.busy == Some(Busy::Common(one.name.clone())))
-                        .disabled(off)
-                        .on_click(cx.listener(move |this, _, window, cx| {
-                            if let Some(entry) = mcp::common(&name) {
-                                let busy = Busy::Common(name.clone());
-                                this.add_one(entry, ask, busy, window, cx);
-                            }
-                        }))
-                        .into_any_element()
-                }
-            };
-            h_flex()
-                .min_w_0()
-                .h(px(60.))
-                .px(px(12.))
-                .gap(px(11.))
-                .rounded(px(12.))
-                .card_face(cx)
-                .child(tile(&one.mark, 28., cx))
-                .child(
-                    v_flex()
-                        .id(("mcp-common", at))
-                        .test_support()
-                        .aria_label(one.name.clone())
-                        .flex_1()
-                        .min_w_0()
-                        .child(
-                            div()
-                                .truncate()
-                                .text_size(ui::text_px(13.5))
-                                .child(one.name.clone()),
-                        )
-                        .child(
-                            div()
-                                .truncate()
-                                .text_size(ui::text_px(12.))
-                                .text_color(look.muted)
-                                .child(one.about.clone()),
-                        )
-                        .tooltip(move |window, cx| ui::tip(tip.clone(), window, cx)),
-                )
-                .child(act)
-        });
-        let cards: Vec<Div> = cards.collect();
-        let grid = div()
-            .grid()
-            .grid_cols(columns)
-            .gap(px(GAP))
-            .w_full()
-            .children(cards);
-        let title = trc("服务", "常用").into();
-        prefs::section(Some(title), grid, cx).into_any_element()
-    }
-
-    /// 官方目录里搜到的；正在搜、没有、没读到分开写。
-    fn render_market(&self, off: bool, cx: &mut Context<Self>) -> AnyElement {
-        let look = Look::of(cx);
-        let got = self.adding.market.as_ref().and_then(|one| one.got.as_ref());
-        let said = |text: String| {
-            div()
-                .id("mcp-market-said")
-                .test_support()
-                .aria_label(text.clone())
-                .flex_1()
-                .min_w_0()
-                .whitespace_normal()
-                .text_size(ui::text_px(13.))
-                .text_color(look.muted)
-                .child(text)
-        };
-        let line = || h_flex().w_full().px(px(16.)).py(px(12.)).gap(px(10.));
-        let rows: Vec<AnyElement> = match got {
-            None => {
-                let sticks = fr_ui::marks::sticks(14.);
-                let line = line().child(sticks).child(said(tr("正在搜索…").into()));
-                vec![line.into_any_element()]
-            }
-            Some(Err(why)) => {
-                let again = prefs::button("mcp-market-again", tr("重试"))
-                    .flex_none()
-                    .disabled(off)
-                    .on_click(cx.listener(|this, _, _, cx| {
-                        if let Some(market) = &this.adding.market {
-                            this.look_up(market.query.clone(), Duration::ZERO, cx);
-                        }
-                    }));
-                let text = tf!("读取失败：{err}", err = why);
-                vec![line().child(said(text)).child(again).into_any_element()]
-            }
-            Some(Ok(found)) => {
-                let board = self.board.as_ref();
-                let list = board.map_or(Vec::new(), |board| mcp::market(board, found));
-                match list.is_empty() {
-                    true => {
-                        let none = said(tr("没有匹配的服务").into());
-                        vec![line().child(none).into_any_element()]
-                    }
-                    false => (list.iter().enumerate())
-                        .map(|(at, one)| self.market_row(at, one, off, look, cx))
-                        .collect(),
-                }
-            }
-        };
-        let title = tr("官方 MCP 目录").into();
-        prefs::section(Some(title), prefs::list(rows, cx), cx).into_any_element()
-    }
-
-    fn market_row(
-        &self,
-        at: usize,
-        one: &McpListed,
-        off: bool,
-        look: Look,
-        cx: &mut Context<Self>,
-    ) -> AnyElement {
-        let small = |text: &str| {
-            (!text.is_empty()).then(|| {
-                div()
-                    .whitespace_normal()
-                    .text_size(ui::text_px(12.))
-                    .text_color(look.muted)
-                    .child(text.to_string())
-            })
-        };
-        // 不能自动添加的写原因
-        let what = match one.able || one.has {
-            true => code_text(("mcp-market-at", at), &one.at, look.muted)
-                .max_w_full()
-                .text_size(ui::text_px(12.))
-                .into_any_element(),
-            false => div().children(small(&one.at)).into_any_element(),
-        };
-        let words = v_flex()
-            .flex_1()
-            .min_w_0()
-            .gap(px(3.))
-            .line_height(px(18.))
-            .child(
-                h_flex()
-                    .min_w_0()
-                    .gap(px(8.))
-                    .child(
-                        ui::clipped(("mcp-market-name", at), one.name.clone())
-                            .flex_shrink(1.)
-                            .text_size(ui::text_px(13.5)),
-                    )
-                    .child(
-                        ui::clipped(("mcp-market-by", at), one.publisher.clone())
-                            .flex_shrink(2.)
-                            .text_size(ui::text_px(12.))
-                            .text_color(look.muted),
-                    ),
-            )
-            .children(small(&one.about))
-            .child(what);
-        let act = match (one.has, one.able) {
-            (true, _) => Some(lay::cell(look).child(tr("已添加")).into_any_element()),
-            (false, true) => Some(
-                prefs::button(("mcp-market-add", at), tr("添加…"))
-                    .flex_none()
-                    .disabled(off)
-                    .on_click(cx.listener(move |this, _, window, cx| {
-                        let market = this.adding.market.as_ref();
-                        let found = market.and_then(|market| market.got.as_ref()?.as_ref().ok());
-                        let draft = found.and_then(|found| mcp::market_draft(found, at as u32));
-                        if let Some(draft) = draft {
-                            this.form_dialog(draft, true, window, cx);
-                        }
-                    }))
-                    .into_any_element(),
-            ),
-            (false, false) => (!one.site.is_empty()).then(|| {
-                let site = one.site.clone();
-                prefs::button(("mcp-market-site", at), tr("打开项目网页"))
-                    .flex_none()
-                    .on_click(move |_, _, cx| cx.open_url(&site))
-                    .into_any_element()
-            }),
-        };
-        prefs::list_row(("mcp-market", at), cx)
-            .test_support()
-            .aria_label(one.name.clone())
-            .items_start()
-            .py(px(12.))
-            .child(tile(&one.mark, 28., cx))
             .child(words)
             .children(act)
             .into_any_element()

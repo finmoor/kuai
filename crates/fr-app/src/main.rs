@@ -30,8 +30,10 @@ mod prompt;
 mod session_new;
 mod session_notes;
 mod settings_page;
+mod shelf;
 mod skill;
 mod skill_page;
+mod source_page;
 mod sync_page;
 mod term_overview;
 #[cfg(test)]
