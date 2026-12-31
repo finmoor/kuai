@@ -38,7 +38,7 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          for i in $(seq 1 80); do
+          for i in $(seq 1 120); do
             run=$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/ci.yml/runs?head_sha=$GITHUB_SHA&event=push&per_page=1" \
               --jq '.workflow_runs[0] // {} | "\(.status // "none") \(.conclusion // "")"')
             echo "CI：$run"
@@ -48,7 +48,7 @@ jobs:
             esac
             sleep 30
           done
-          echo "等了 40 分钟，这个提交的 CI 还没跑完（提交推到 main 或 release/ 分支了吗）"
+          echo "等了 60 分钟，这个提交的 CI 还没跑完（提交推到 main 或 release/ 分支了吗）"
           exit 1
 
   kuaid:
