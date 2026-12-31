@@ -163,18 +163,23 @@ async fn 从目录安装_开关_改了能看更改_删除(cx: &mut TestAppContex
     .await;
     assert!(placed(&ui, "pdf/SKILL.md").is_file());
 
-    // 在那家的目录里改了一处：写着改过，能看改了什么
+    // 在那家的目录里改了一处。放的是副本（测试目录在 git 仓库里，Windows 上不放链接）：写着改过，能看改了什么；放的是
+    // 链接，改的就是正文，没有原样可比
     let text = skill("pdf", "Read [more](more.md).\n\nMine.");
     write(placed(&ui, "pdf/SKILL.md"), &text);
     open(cx, handle, &ws);
-    let line = listed(cx, handle, "pdf", "本地已修改").await;
-    click(cx, handle, ("skill-act", line));
-    until(cx, handle, "改了什么", settled("skill-close")).await;
-    until(cx, handle, "加了两行", |window, _| {
-        label(window, "skill-edit-0-0") == "SKILL.md +2 −0"
-    })
-    .await;
-    shut(cx, handle).await;
+    let copied = cfg!(windows);
+    let state = if copied { "本地已修改" } else { "" };
+    let line = listed(cx, handle, "pdf", state).await;
+    if copied {
+        click(cx, handle, ("skill-act", line));
+        until(cx, handle, "改了什么", settled("skill-close")).await;
+        until(cx, handle, "加了两行", |window, _| {
+            label(window, "skill-edit-0-0") == "SKILL.md +2 −0"
+        })
+        .await;
+        shut(cx, handle).await;
+    }
 
     // 单个技能：在「⋯」里删除，先确认；删完回到清单，目录里的也拿走
     click(cx, handle, ("skill-row", line));
@@ -282,8 +287,10 @@ async fn 会话里加的先确认_搜到的写着装过(cx: &mut TestAppContext)
         write(root.join("skills/notes").join(file), text);
         sums.insert(file.to_string(), json!(fr_core::mcp::digest_of(text)));
     }
+    let kit = ui.dir.join("src/kit");
+    let from = kit.join("notes").to_string_lossy().into_owned();
     let kept = json!({ "skills": [{
-        "name": "notes", "about": "About notes", "from": { "dir": { "path": "/src/notes" } },
+        "name": "notes", "about": "About notes", "from": { "dir": { "path": from } },
         "files": sums, "asked": { "program": "codex", "session": "修复登录" },
     }] });
     write(root.join("skill-lib.json"), &kept.to_string());
@@ -315,7 +322,6 @@ async fn 会话里加的先确认_搜到的写着装过(cx: &mut TestAppContext)
     assert!(placed(&ui, "notes/get.sh").is_file());
 
     // 搜：装过的写着，没有的说一句
-    let kit = ui.dir.join("src/kit");
     for name in ["notes", "notes-2"] {
         write(kit.join(name).join("SKILL.md"), &skill(name, "Kit."));
     }
