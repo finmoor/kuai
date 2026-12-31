@@ -2,6 +2,7 @@
 // `ViewBlock`），这里只管样子；面板窄，样式里另收紧。
 import { useEffect, useRef, useState } from "preact/hooks";
 import { Zoom } from "./attach";
+import type { FileView } from "./chat-types";
 import { Diff, Markdown } from "./ChatRows";
 import { readAll } from "./filesState";
 import { openUrl } from "./hostUrl";
@@ -343,6 +344,22 @@ function Table(props: { table: Extract<ViewShape, { kind: "table" }>; on: Action
   );
 }
 
+/** 一个文件的改动。 */
+export function DiffFile(props: { file: FileView }) {
+  const { file } = props;
+  return (
+    <div class="pv-diff">
+      <header>
+        <Icon name="file" />
+        <span title={file.path}>{file.path || t("改动")}</span>
+        {file.added > 0 && <em class="plus">+{file.added}</em>}
+        {file.removed > 0 && <em class="minus">−{file.removed}</em>}
+      </header>
+      {file.lines.length > 0 && <Diff lines={file.lines} more={file.more} />}
+    </div>
+  );
+}
+
 function Block(props: { block: ViewBlock; on: Actions; panel?: boolean }) {
   const { block, on, panel } = props;
   switch (block.kind) {
@@ -356,15 +373,7 @@ function Block(props: { block: ViewBlock; on: Actions; panel?: boolean }) {
       return (
         <>
           {block.files.map((file, index) => (
-            <div key={`${file.path}:${index}`} class="pv-diff">
-              <header>
-                <Icon name="file" />
-                <span title={file.path}>{file.path || t("改动")}</span>
-                {file.added > 0 && <em class="plus">+{file.added}</em>}
-                {file.removed > 0 && <em class="minus">−{file.removed}</em>}
-              </header>
-              {file.lines.length > 0 && <Diff lines={file.lines} more={file.more} />}
-            </div>
+            <DiffFile key={`${file.path}:${index}`} file={file} />
           ))}
         </>
       );

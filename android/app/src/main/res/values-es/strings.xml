@@ -794,4 +794,22 @@
     <string name="mcp_market_none">No hay servidores que coincidan</string>
     <string name="mcp_market_site">Abrir la página del proyecto</string>
     <string name="mcp_market_wait">Buscando…</string>
+    <string name="skills">Habilidades</string>
+    <string name="skill_sub">Kuai las coloca en el directorio de habilidades de cada programa</string>
+    <string name="skill_none">No hay habilidades</string>
+    <string name="skill_own">Ya en cada programa</string>
+    <string name="skill_adopt">Gestionar en Kuai…</string>
+    <string name="skill_cost">Consumo al iniciar una sesión</string>
+    <string name="skill_programs">La usan</string>
+    <string name="skill_contents">Contenido</string>
+    <string name="skill_open">Ver contenido</string>
+    <string name="skill_changed">Modificado localmente</string>
+    <string name="skill_changes">Ver cambios</string>
+    <string name="skill_add">Añadir habilidades</string>
+    <string name="skill_add_hint">Buscar, o pegar la URL de un repositorio o un directorio del host</string>
+    <string name="skill_common">Orígenes populares</string>
+    <string name="skill_market_none">No hay habilidades que coincidan</string>
+    <string name="skill_all">Seleccionar todo</string>
+    <string name="skill_take">Sustituir</string>
+    <string name="skill_same">Sin cambios</string>
 </resources>

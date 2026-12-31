@@ -131,7 +131,7 @@ async fn paste(cx: &mut TestAppContext, handle: AnyWindowHandle, text: &str) {
 }
 
 /// 主机上装着 `claude`：不是 Windows 的，测试环境里没有替身。
-fn with_claude(ui: &mut Ui) {
+pub(super) fn with_claude(ui: &mut Ui) {
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt as _;

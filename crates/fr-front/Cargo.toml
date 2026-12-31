@@ -15,6 +15,8 @@ uniffi = ["dep:uniffi"]
 fr-core.workspace = true
 serde.workspace = true
 serde_json.workspace = true
+# 改过的文件和原来的差在哪
+similar = "2"
 # 时钟：浏览器里用它的，别的平台就是标准库的
 web-time = "1"
 uniffi = { workspace = true, optional = true }

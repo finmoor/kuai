@@ -781,4 +781,22 @@
     <string name="mcp_market_none">一致するサーバーがありません</string>
     <string name="mcp_market_site">プロジェクトページを開く</string>
     <string name="mcp_market_wait">検索中…</string>
+    <string name="skills">スキル</string>
+    <string name="skill_sub">Kuai が各プログラムのスキルディレクトリに配置します</string>
+    <string name="skill_none">スキルはありません</string>
+    <string name="skill_own">各プログラムにあるもの</string>
+    <string name="skill_adopt">Kuai で管理…</string>
+    <string name="skill_cost">セッション開始時の使用量</string>
+    <string name="skill_programs">使用するプログラム</string>
+    <string name="skill_contents">内容</string>
+    <string name="skill_open">内容を表示</string>
+    <string name="skill_changed">ローカルで変更済み</string>
+    <string name="skill_changes">変更を表示</string>
+    <string name="skill_add">スキルを追加</string>
+    <string name="skill_add_hint">検索、またはリポジトリの URL、ホスト上のディレクトリを貼り付け</string>
+    <string name="skill_common">よく使われるソース</string>
+    <string name="skill_market_none">一致するスキルがありません</string>
+    <string name="skill_all">すべて選択</string>
+    <string name="skill_take">新しい版に置き換え</string>
+    <string name="skill_same">変更なし</string>
 </resources>

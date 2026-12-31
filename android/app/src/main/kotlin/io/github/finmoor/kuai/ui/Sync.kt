@@ -98,6 +98,7 @@ private val ICONS = mapOf(
     "notify" to R.drawable.ic_bell,
     "forges" to R.drawable.ic_git_pull_request,
     "mcp" to R.drawable.ic_wrench,
+    "skills" to R.drawable.ic_layers,
     "look" to R.drawable.ic_palette,
 )
 

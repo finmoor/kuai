@@ -322,8 +322,25 @@ kuai tray status | enable | disable                          # 在 Windows 通�
 kuai sleep status | enable [--after <分钟>] | disable        # 休眠闲置的 AI 会话（跑着 AI 程序的终端；输入时接着原来的会话）；用户要求才改
 kuai daemon start | stop | restart | upgrade
 kuai daemon password status | set [--stdin] | clear          # Windows 主机：无人登录时常驻进程用的 Windows 密码；用户要求才改
-kuai skill list | install <目录>… | install --preset <预设> | uninstall <目录>… | show   # 本技能装在哪
 ```
+
+## 技能
+
+安装一次，Kuai 把它放进各程序读取的技能目录；从 Git 安装的在多台主机之间自动同步。
+
+```sh
+kuai skill list --json                        # 技能、哪些程序在用，和各程序目录中自有的
+kuai skill add <来源> [--skill <名称>]         # 来源：GitHub 的 所有者/仓库、Git 地址、主机上的目录；有多个技能时不写 --skill 只列出
+kuai skill search <关键词> --json              # 在 skills.sh 中搜索；没有把握的先让用户挑
+kuai skill show [<名称>]                      # 输出内容；不写名称输出本技能
+kuai skill on|off <名称> <程序>               # 程序：claude、codex、opencode、agy、pi；用户要求才改
+kuai skill update [<名称>…]                   # 用户要求才执行
+kuai skill remove <名称>
+kuai skill install|uninstall <目录>…          # 本技能装到上述程序以外的技能目录
+```
+
+- 用户要求才添加。在由 Kuai 启动的会话里添加的，要等用户在 Kuai 中允许才生效，告诉用户去「管理此主机 › 技能」。
+- 输出中有「需要留意」的内容（下载并运行程序、读取凭据、删除文件）时停下，告诉用户，不自行加 `--anyway`。
 
 ## MCP 服务
 
@@ -344,6 +361,25 @@ kuai mcp remove <编号>
 - 用户要求才添加。在由 Kuai 启动的会话里添加的，要等用户在 Kuai 中允许才生效，告诉用户去「管理此主机 › MCP」；开关、删除只能由用户操作。
 - 密钥只写名称（`--env API_KEY`、`--header Authorization`），由用户在终端中运行后输入，不写进命令。
 - 新开的会话才带上，已经开着的重新启动后生效。
+
+## 项目记忆
+
+一个项目一份，各 AI 程序共用；默认关闭，由用户开启。开启后，会话里直接有记忆：Claude Code 用自己的记忆目录，其他程序用 `kuai_memory` 的工具。以下命令用于在会话外查看和管理，默认指当前目录的项目，用 `--dir <目录>` 换。
+
+```sh
+kuai memory list --json                       # 此项目的记忆；projects 列出全部项目
+kuai memory search <关键词>                   # 包括已归档的
+kuai memory read <名称>                       # 输出版本和内容
+kuai memory save [<名称>] --about <说明> [--type feedback|user|project|reference] [--rev <版本>] < 内容
+kuai memory archive|restore <名称>…
+kuai memory on [--import tidy|copy|none] | off   # 用户要求才执行
+kuai memory tidy [--own | --session <会话>]   # 用 AI 整理，消耗用户的额度，用户要求才执行
+kuai memory result | undo [<序号>…]           # 上次整理的改动，撤销
+kuai memory remove <名称>…                    # 用户要求才执行
+```
+
+- 只记以后用得着、代码和 git 记录里看不出来的：用户的要求（附原话）、决定和原因、查明的缘由。不记密钥和个人信息。
+- 修改已有的要带 `--rev`；提示内容已变化时重新读取、合并后再存。
 
 ## 直接调用接口
 

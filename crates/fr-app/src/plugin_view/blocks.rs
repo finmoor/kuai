@@ -645,7 +645,7 @@ fn id(kind: &str, key: &str) -> SharedString {
 }
 
 /// 包成 Markdown 的代码块：围栏比里面最长的一串反引号长。
-fn fenced(text: &str, lang: &str) -> String {
+pub(crate) fn fenced(text: &str, lang: &str) -> String {
     let mut longest = 0;
     let mut run = 0;
     for c in text.chars() {
@@ -659,7 +659,7 @@ fn fenced(text: &str, lang: &str) -> String {
 }
 
 /// 一个文件的改动。
-fn diff_file(key: &str, file: &FileView, cx: &App) -> Div {
+pub(crate) fn diff_file(key: &str, file: &FileView, cx: &App) -> Div {
     let theme = cx.theme();
     let (muted, success, danger, bg) = (
         theme.muted_foreground,

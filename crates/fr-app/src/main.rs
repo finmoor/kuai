@@ -29,6 +29,7 @@ mod session_new;
 mod session_notes;
 mod settings_page;
 mod skill;
+mod skill_page;
 mod sync_page;
 mod term_overview;
 #[cfg(test)]

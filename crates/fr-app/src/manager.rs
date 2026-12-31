@@ -95,6 +95,8 @@ pub struct ManagerView {
     programs: Option<(Entity<crate::programs_page::ProgramsPage>, Subscription)>,
     /// 「MCP」那一页（哪台主机的）：左栏的数、点也读它
     mcp: Option<Entity<crate::mcp_page::McpPage>>,
+    /// 技能那一页（见 [`Self::skills_page`]）
+    skills: Option<Entity<crate::skill_page::SkillsPage>>,
     /// 「插件」那一页（哪台主机的）：「AI 程序」的提供方、左栏的数也读它
     plugins: Option<(Entity<crate::plugins_page::PluginsPage>, Subscription)>,
     /// 右边那一块滚到哪了；插件库看完介绍回来停在原处
@@ -135,6 +137,8 @@ pub enum Section {
     Programs,
     /// 由 Kuai 启动的会话用的 MCP 服务（见 `mcp_page.rs`）
     Mcp,
+    /// 放进各程序目录的技能（见 `skill_page.rs`）
+    Skills,
     /// 主机上的插件（见 `plugins_page.rs`）
     Plugins,
     /// 通知渠道（见 `notify_page.rs`）
@@ -246,6 +250,7 @@ impl ManagerView {
             overview: None,
             programs: None,
             mcp: None,
+            skills: None,
             plugins: None,
             scroll: ScrollHandle::new(),
             notify: None,
@@ -746,18 +751,27 @@ impl ManagerView {
         match self.section {
             Section::Overview if !self.has_overview(host, cx) => Section::Repos,
             // 从有这一页的主机换到旧版的
-            Section::Mcp if self.lacks_mcp(host, cx) => match self.has_overview(host, cx) {
-                true => Section::Overview,
-                false => Section::Repos,
-            },
+            Section::Mcp if self.lacks(fr_core::protocol::CAP_MCP, host, cx) => {
+                self.first_section(host, cx)
+            }
+            Section::Skills if self.lacks(fr_core::protocol::CAP_SKILL_LIB, host, cx) => {
+                self.first_section(host, cx)
+            }
             section => section,
         }
     }
 
-    /// 连着、不认得 `mcp` 的主机。
-    fn lacks_mcp(&self, host: &str, cx: &App) -> bool {
+    fn first_section(&self, host: &str, cx: &App) -> Section {
+        match self.has_overview(host, cx) {
+            true => Section::Overview,
+            false => Section::Repos,
+        }
+    }
+
+    /// 连着、不认得 `cap` 的主机。
+    fn lacks(&self, cap: &str, host: &str, cx: &App) -> bool {
         let conn = self.app.read(cx).live_conn(host);
-        conn.is_some_and(|conn| !conn.can(fr_core::protocol::CAP_MCP))
+        conn.is_some_and(|conn| !conn.can(cap))
     }
 
     /// 「概览」那一页：换了主机重新建。
@@ -796,6 +810,34 @@ impl ManagerView {
         cx.observe(&page, |_, _, cx| cx.notify()).detach();
         self.mcp = Some(page.clone());
         Some(page)
+    }
+
+    /// 「技能」那一页：主机认得 `skill_lib` 才有，换了主机重新建。
+    fn skills_page(
+        &mut self,
+        key: &str,
+        cx: &mut Context<Self>,
+    ) -> Option<Entity<crate::skill_page::SkillsPage>> {
+        use crate::skill_page::SkillsPage;
+        let can = (self.app.read(cx).live_conn(key))
+            .is_some_and(|conn| conn.can(fr_core::protocol::CAP_SKILL_LIB));
+        let kept = (self.skills.as_ref()).filter(|page| page.read(cx).key() == key);
+        // 断开以后页面留着（上面写着没连接），左栏那一项不显示
+        if !can || kept.is_some() {
+            return kept.cloned();
+        }
+        let app = self.app.clone();
+        let page = cx.new(|cx| SkillsPage::new(app, key, cx));
+        // 左栏的数、点跟着它变
+        cx.observe(&page, |_, _, cx| cx.notify()).detach();
+        self.skills = Some(page.clone());
+        Some(page)
+    }
+
+    /// 开着的「技能」页（界面测试用）。
+    #[cfg(test)]
+    pub(crate) fn skills(&self) -> Option<Entity<crate::skill_page::SkillsPage>> {
+        self.skills.clone()
     }
 
     /// 开着的「MCP」页（界面测试用）。
@@ -1026,19 +1068,24 @@ impl ManagerView {
         Some(field)
     }
 
-    /// 预设页下面的「kuai 技能」：那台的常驻进程认得技能（握手时报了 `skill`）才有。连接断开后照旧
-    /// 显示读到过的（只读）；换了主机重新建。
+    /// 预设页下面的「kuai 技能」：旧版的主机才有（握手时报了 `skill`、没报 `skill_lib`），新的在「技能」页。
+    /// 连接断开后照旧显示读到过的（只读）；换了主机重新建。
     fn skill_card(
         &mut self,
         key: &str,
         cx: &mut Context<Self>,
     ) -> Option<Entity<crate::skill::SkillCard>> {
+        use fr_core::protocol::{CAP_SKILL, CAP_SKILL_LIB};
+        let conn = self.app.read(cx).live_conn(key);
+        // 主机更新以后换到「技能」页
+        if (conn.as_ref()).is_some_and(|conn| conn.can(CAP_SKILL_LIB)) {
+            self.skill_card = None;
+            return None;
+        }
         if let Some(card) = self.skill_card.as_ref().filter(|c| c.read(cx).key() == key) {
             return Some(card.clone());
         }
-        let can = (self.app.read(cx).live_conn(key))
-            .is_some_and(|conn| conn.can(fr_core::protocol::CAP_SKILL));
-        if !can {
+        if !conn.is_some_and(|conn| conn.can(CAP_SKILL)) {
             return None;
         }
         let app = self.app.clone();
@@ -1073,6 +1120,15 @@ impl ManagerView {
         // 回到「MCP」的清单：再读一遍（各程序自己的配置可能改过）
         if section == Section::Mcp
             && let Some(page) = &self.mcp
+        {
+            page.update(cx, |page, cx| {
+                page.home(cx);
+                page.load(cx)
+            });
+        }
+        // 回到「技能」的清单：再读一遍（各程序目录里的可能改过）
+        if section == Section::Skills
+            && let Some(page) = &self.skills
         {
             page.update(cx, |page, cx| {
                 page.home(cx);
@@ -1303,6 +1359,9 @@ impl ManagerView {
             page.update(cx, |page, cx| page.load(true, cx));
         }
         if let Some(page) = &self.mcp {
+            page.update(cx, |page, cx| page.load(cx));
+        }
+        if let Some(page) = &self.skills {
             page.update(cx, |page, cx| page.load(cx));
         }
         if let Some((page, _)) = &self.plugins {
@@ -1615,6 +1674,15 @@ impl ManagerView {
                     .and_then(|page| page.read(cx).side())
                     .unwrap_or_default()
             });
+        // 主机认得 `skill_lib` 才有「技能」，同「MCP」
+        let skills = (app.live_conn(&host))
+            .is_some_and(|conn| conn.can(fr_core::protocol::CAP_SKILL_LIB))
+            .then(|| {
+                (self.skills.as_ref())
+                    .filter(|page| page.read(cx).key() == host)
+                    .and_then(|page| page.read(cx).side())
+                    .unwrap_or_default()
+            });
         // 主机认得 `plugins` 才有「插件」；等着确认的有几个写在后面
         let plugins = (app.live_conn(&host))
             .is_some_and(|conn| conn.can(fr_core::protocol::CAP_PLUGINS))
@@ -1662,11 +1730,11 @@ impl ManagerView {
                 item(Section::Programs, IconName::Bot, tr("AI 程序"), None).into_any_element(),
             );
         }
-        if let Some(side) = servers {
-            let dot = (!side.need.is_empty()).then(|| {
-                let tip = SharedString::from(side.need);
+        let need_dot = |id: &'static str, need: String| {
+            (!need.is_empty()).then(|| {
+                let tip = SharedString::from(need);
                 div()
-                    .id("mcp-need")
+                    .id(id)
                     .test_support()
                     .aria_label(tip.clone())
                     .flex_none()
@@ -1675,12 +1743,24 @@ impl ManagerView {
                     .rounded_full()
                     .bg(ui::tones(cx).wait_dot)
                     .tooltip(move |window, cx| ui::tip(tip.clone(), window, cx))
-            });
-            let count = (side.count > 0).then(|| side.count.to_string());
+            })
+        };
+        let need_count = |count: u32| {
+            (count > 0).then(|| side_row::nav_note(count.to_string(), look.muted).mr(px(6.)))
+        };
+        if let Some(side) = servers {
             rows.push(
                 item(Section::Mcp, IconName::Wrench, "MCP", None)
-                    .children(dot)
-                    .children(count.map(|n| side_row::nav_note(n, look.muted).mr(px(6.))))
+                    .children(need_dot("mcp-need", side.need))
+                    .children(need_count(side.count))
+                    .into_any_element(),
+            );
+        }
+        if let Some(side) = skills {
+            rows.push(
+                item(Section::Skills, IconName::Layers, tr("技能"), None)
+                    .children(need_dot("skill-need", side.need))
+                    .children(need_count(side.count))
                     .into_any_element(),
             );
         }
@@ -2831,6 +2911,10 @@ impl ManagerView {
                 Some(page) => page.into_any_element(),
                 None => self.offline_page("MCP", cx),
             },
+            Section::Skills => match self.skills_page(host, cx) {
+                Some(page) => page.into_any_element(),
+                None => self.offline_page(tr("技能"), cx),
+            },
             Section::Forges => match self.forges_page(host, cx) {
                 Some(page) => page.into_any_element(),
                 None => self.offline_page(tr("托管平台"), cx),
@@ -2917,6 +3001,7 @@ impl Render for ManagerView {
         let host = self.host_key(cx);
         // 左栏要写有几个等着确认、几个服务、几个主机名
         self.mcp_page(&host, cx);
+        self.skills_page(&host, cx);
         self.plugins_page(&host, cx);
         self.forges_page(&host, cx);
         let side = self.render_side(&selected, width, cx);

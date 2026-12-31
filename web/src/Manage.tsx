@@ -11,6 +11,7 @@ import { WorktreePage } from "./ManageWorktrees";
 import { PresetsSection } from "./ManagePresets";
 import { ProgramsSection } from "./ManagePrograms";
 import { loadMcp, McpSection, mcpSide } from "./ManageMcp";
+import { loadSkills, SkillsSection, skillSide } from "./ManageSkills";
 import { PluginsSection } from "./ManagePlugins";
 import { NotifySection } from "./ManageNotify";
 import { board, loadForges } from "./forge";
@@ -75,6 +76,7 @@ const SECTIONS: {
   { key: "presets", icon: "rocket", text: () => t("预设"), count: () => countOf((host) => (JSON.parse(host.presets_page()) as { rows: unknown[] }).rows.length) },
   { key: "programs", icon: "bot", text: () => t("AI 程序"), when: () => can("programs") },
   { key: "mcp", icon: "wrench", text: () => "MCP", when: () => can("mcp"), count: () => mcpSide()?.count || undefined, need: () => mcpSide()?.need ?? "" },
+  { key: "skills", icon: "layers", text: () => t("技能"), when: () => can("skill_lib"), count: () => skillSide()?.count || undefined, need: () => skillSide()?.need ?? "" },
   // 等着确认的插件有几个（未确认、文件变了）
   { key: "plugins", icon: "plug", text: () => t("插件|列表"), when: () => can("plugins"), wait: () => plugins.value?.view?.waiting ?? 0 },
   { key: "notify", icon: "bell", text: () => t("通知"), when: () => can("notify") },
@@ -132,10 +134,11 @@ export function ManageSide(props: { at: ManageRoute }) {
   void lang.value;
   void tick.value;
   const now = props.at.section ?? (narrow.value ? null : firstSection());
-  // 左栏「MCP」「插件」「托管平台」后面的数：连上了读一次（各页自己还会再读）
+  // 左栏「MCP」「技能」「插件」「托管平台」后面的数：连上了读一次（各页自己还会再读）
   const phase = link.value.phase;
   useEffect(() => {
     void loadMcp();
+    void loadSkills();
     void loadPlugins();
     if (can("forges")) void loadForges();
   }, [phase, generation.value]);
@@ -206,6 +209,8 @@ export function ManagePage(props: { at: ManageRoute }) {
       return <ProgramsSection />;
     case "mcp":
       return <McpSection add={props.at.view === "add"} server={props.at.server} />;
+    case "skills":
+      return <SkillsSection add={props.at.view === "add"} skill={props.at.server} />;
     case "plugins":
       return <PluginsSection view={props.at.view === "add" ? undefined : props.at.view} plugin={props.at.plugin} source={props.at.source} />;
     case "notify":

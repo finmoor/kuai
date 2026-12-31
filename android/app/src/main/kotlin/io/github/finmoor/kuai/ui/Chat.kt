@@ -1664,7 +1664,7 @@ private fun OutputBox(command: String, output: String) {
 
 /** 一个文件的对比。`header`：上面一行是文件名、目录、加减了几行，点了才展开；新建、删除、移动的写在后面。 */
 @Composable
-private fun FileDiff(file: FileView, header: Boolean, key: String, open: MutableMap<String, Boolean>) {
+internal fun FileDiff(file: FileView, header: Boolean, key: String, open: MutableMap<String, Boolean>) {
     val p = kuai
     val expanded = !header || open[key] == true
     if (header) {

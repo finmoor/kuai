@@ -136,6 +136,8 @@ pub enum ClassArg {
     Notify,
     Forges,
     Mcp,
+    Skills,
+    Memory,
     Look,
 }
 
@@ -149,6 +151,8 @@ impl From<ClassArg> for fr_core::ledger::Class {
             ClassArg::Notify => Self::Notify,
             ClassArg::Forges => Self::Forges,
             ClassArg::Mcp => Self::Mcp,
+            ClassArg::Skills => Self::Skills,
+            ClassArg::Memory => Self::Memory,
             ClassArg::Look => Self::Look,
         }
     }

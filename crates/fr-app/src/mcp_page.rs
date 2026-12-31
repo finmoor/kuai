@@ -37,6 +37,9 @@ mod add;
 mod dialogs;
 mod login;
 
+pub(crate) use add::find_field;
+pub(crate) use dialogs::{bad_line, rolling};
+
 /// 开着哪一页。
 #[derive(Clone, Default, PartialEq, Eq)]
 enum At {
@@ -162,11 +165,19 @@ impl McpPage {
             return;
         }
         self.queued = true;
-        let ask = self.call::<Board>(method::LIST, json!({}), cx);
+        let order = self.order.clone();
         cx.spawn(async move |this, cx| {
-            let got = ask.await;
-            this.update(cx, |this, cx| {
+            let one = order.lock().await;
+            // 开始读了：这以后又变了的，另排一次
+            let ask = this.update(cx, |this, cx| {
                 this.queued = false;
+                let conn = this.app.read(cx).live_conn(&this.key);
+                conn.map(|conn| conn.mcp::<Board>(method::LIST, json!({})))
+            });
+            let Ok(Some(ask)) = ask else { return };
+            let got = ask.await.map_err(|err| format!("{err:#}"));
+            drop(one);
+            this.update(cx, |this, cx| {
                 match got {
                     Ok(board) => this.put(board),
                     Err(why) => this.error = Some(why),
@@ -1203,7 +1214,7 @@ fn back(cx: &mut Context<McpPage>) -> Button {
 }
 
 /// 名称的头一个字，画成方块。
-fn tile(mark: &str, look: Look) -> Div {
+pub(crate) fn tile(mark: &str, look: Look) -> Div {
     div()
         .flex_none()
         .size(px(28.))
@@ -1296,7 +1307,7 @@ fn state_cell(at: usize, state: &McpState, look: Look) -> AnyElement {
 }
 
 /// 命令、网址、变量的值：等宽，长的折行。
-fn code_text(id: impl Into<ElementId>, text: &str, color: Hsla) -> Stateful<Div> {
+pub(crate) fn code_text(id: impl Into<ElementId>, text: &str, color: Hsla) -> Stateful<Div> {
     div()
         .id(id)
         .aria_label(text.to_string())
@@ -1348,7 +1359,7 @@ fn var_lines(vars: &[McpVar], look: Look) -> Vec<Div> {
 }
 
 /// 一组的标题，后面写几个；右边再接按钮。
-fn counted(title: &'static str, count: usize, cx: &App) -> Div {
+pub(crate) fn counted(title: &'static str, count: usize, cx: &App) -> Div {
     prefs::heading(title, cx)
         .mb(px(4.))
         .child(count.to_string())

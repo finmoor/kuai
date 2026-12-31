@@ -322,8 +322,25 @@ kuai tray status | enable | disable                          # Show an icon in t
 kuai sleep status | enable [--after <minutes>] | disable     # Put idle AI sessions to sleep (terminals running an AI program; typing resumes the conversation); change only at the user's request
 kuai daemon start | stop | restart | upgrade
 kuai daemon password status | set [--stdin] | clear         # Windows hosts: the Windows password the daemon uses when nobody is signed in; change only at the user's request
-kuai skill list | install <dir>… | install --preset <preset> | uninstall <dir>… | show   # Where this skill is installed
 ```
+
+## Skills
+
+Install a skill once and Kuai puts it in the directory each program reads. Those installed from Git sync between hosts.
+
+```sh
+kuai skill list --json                        # Skills, the programs that use them, and those in each program's own directory
+kuai skill add <source> [--skill <name>]      # Source: owner/repo on GitHub, a Git URL or a directory on the host. Lists them when there are several and no --skill
+kuai skill search <keyword> --json            # Search skills.sh; let the user choose when unsure
+kuai skill show [<name>]                      # Print a skill, or this one without a name
+kuai skill on|off <name> <program>            # Programs: claude, codex, opencode, agy, pi. Change only when the user asks
+kuai skill update [<name>…]                   # Only when the user asks
+kuai skill remove <name>
+kuai skill install|uninstall <dir>…           # Put this skill in a directory of another program
+```
+
+- Add skills only when the user asks. One added from a session started by Kuai stays off until the user allows it; point them to Manage This Host › Skills.
+- When the output lists lines to look at (downloading and running programs, reading credentials, deleting files), stop and tell the user. Do not add `--anyway` yourself.
 
 ## MCP Servers
 
@@ -344,6 +361,25 @@ kuai mcp remove <id>
 - Add one only when the user asks. A server added from a session started by Kuai takes effect after the user allows it in Kuai: point them to Manage this host › MCP. Only the user can turn servers on or off, or remove them.
 - For secrets give only the name (`--env API_KEY`, `--header Authorization`); the user runs the command in a terminal and enters the value. Never put it in the command.
 - New sessions get the change; sessions already open need a restart.
+
+## Project Memory
+
+One set per project, shared by all AI programs. It is off until the user turns it on. Sessions then have it directly: Claude Code through its own memory directory, other programs through the `kuai_memory` tools. The commands below view and manage it from outside a session, for the project of the current directory, or of `--dir <dir>`.
+
+```sh
+kuai memory list --json                       # Memories of this project; projects lists every project
+kuai memory search <keyword>                  # Archived ones included
+kuai memory read <name>                       # Prints the revision and the text
+kuai memory save [<name>] --about <text> [--type feedback|user|project|reference] [--rev <rev>] < text
+kuai memory archive|restore <name>…
+kuai memory on [--import tidy|copy|none] | off   # Only when the user asks
+kuai memory tidy [--own | --session <session>]   # Tidy with AI; spends the user's quota, so only when the user asks
+kuai memory result | undo [<n>…]              # What the last tidying changed, and undoing it
+kuai memory remove <name>…                    # Only when the user asks
+```
+
+- Record only what later sessions need and cannot see in the code or git history: what the user asked for (with their words), decisions and reasons, causes that took effort to find. No secrets or personal data.
+- Changing a memory needs `--rev`. If it has changed since, read it again, merge and save.
 
 ## Direct API Calls
 

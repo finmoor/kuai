@@ -7,6 +7,8 @@
 mod blocks;
 pub mod parts;
 
+pub(crate) use blocks::{diff_file, fenced};
+
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::time::{Duration, Instant};
 

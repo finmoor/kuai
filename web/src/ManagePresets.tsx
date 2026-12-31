@@ -315,7 +315,7 @@ export function PresetsSection() {
         </div>
         <p class="pf-lead after">{t("在仓库目录中运行，程序退出后返回 shell。")}</p>
       </Section>
-      {can("skill") && <SkillCard presets={page.rows} />}
+      {can("skill") && !can("skill_lib") && <SkillCard presets={page.rows} />}
       {editing && <PresetForm draft={editing} onClose={() => setEditing(null)} />}
       {copying && <CopyDialog onClose={() => setCopying(false)} />}
     </>,
@@ -815,7 +815,7 @@ interface SkillRow {
 /** 各台读到过的（断开后照旧显示，只读）：按主机名。 */
 const skills = new Map<string, { list?: unknown; failed?: string; key?: string }>();
 
-/** 预设页下面的「kuai 技能」：此主机上的程序读技能的目录、装没装，安装、更新、卸载、添加目录。 */
+/** 预设页下面的「kuai 技能」，旧版的主机才有，新的在「技能」页：此主机上的程序读技能的目录、装没装，安装、更新、卸载、添加目录。 */
 function SkillCard(props: { presets: Row[] }) {
   void tick.value;
   const live = link.value.phase === "live";
