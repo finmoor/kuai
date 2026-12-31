@@ -7,6 +7,7 @@ import { t, tf } from "./i18n";
 import { call, connection, core, generation, go, keyed, tick, type Call } from "./state";
 import { confirm, fail, notice, reason, say } from "./ui";
 import { track } from "./gitActivity";
+import { Slugs } from "./repoSlug";
 
 // ---------- 这台主机上的仓库 ----------
 
@@ -32,23 +33,29 @@ function known(path: string): RepoItem | undefined {
   return all.find((repo) => repo.path === path) ?? all.find((repo) => path_within(repo.path, path) === "");
 }
 
-/** 仓库在网址里怎么写：名字；重名的后面带「~序号」；名单里没有的写 `:` 加路径。 */
+/** 各台主机的写法分开记，刷新以后还在。 */
+const slugs = new Map<string, Slugs>();
+
+function slugsHere(): Slugs {
+  const key = keyed("kuai.repo.slugs");
+  let mine = slugs.get(key);
+  if (!mine) {
+    const saved = JSON.parse(sessionStorage.getItem(key) ?? "[]") as [string, string][];
+    mine = new Slugs(saved, (list) => sessionStorage.setItem(key, JSON.stringify(list)));
+    slugs.set(key, mine);
+  }
+  return mine;
+}
+
+/** 仓库在网址里怎么写，见 [`Slugs`]；名单里没有的写 `:` 加路径。 */
 export function slugOf(path: string): string {
-  const all = repos.value;
   const mine = known(path);
-  if (!mine) return `:${path}`;
-  const same = all.filter((repo) => repo.name === mine.name);
-  return same.length === 1 ? mine.name : `${mine.name}~${same.indexOf(mine) + 1}`;
+  return mine ? slugsHere().slugOf(repos.value, mine) : `:${path}`;
 }
 
 export function pathOf(slug: string): string | null {
-  if (slug.startsWith(":")) return known(slug.slice(1))?.path ?? slug.slice(1);
-  const all = repos.value;
-  const exact = all.filter((repo) => repo.name === slug);
-  if (exact.length >= 1) return exact[0].path;
-  const numbered = /^(.*)~(\d+)$/.exec(slug);
-  if (!numbered) return null;
-  return all.filter((repo) => repo.name === numbered[1])[Number(numbered[2]) - 1]?.path ?? null;
+  const path = slug.startsWith(":") ? slug.slice(1) : slugsHere().pathOf(repos.value, slug);
+  return path === null ? null : (known(path)?.path ?? path);
 }
 
 export function nameOf(path: string): string {

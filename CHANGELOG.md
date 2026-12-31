@@ -51,6 +51,7 @@
 - AI programs, MCP servers and skills appear with their own logos and colors.
 - Sessions in a run environment can no longer be opened in a directory that contains Kuai's own data, such as your home directory, because programs inside could reach it. Choose a subdirectory instead.
 - Fixed a Claude Code chat still asking about folder trust, and never sending your first message, after you had declined, restarted and accepted.
+- Fixed the web Git and Files pages switching to a different repository with the same name after you add or remove one, so staging or committing could go to the wrong place.
 - Fixed renaming an MCP server on one host turning it back on for an AI program that another host had just turned off, when the two hosts were disconnected at the time.
 - Searching the official MCP registry lists a publisher's own server first, and finds names typed with spaces.
 - `kuai mcp check` exits with 1 when a server is not available. `kuai mcp add` reports options written after a URL instead of adding them as a command.
