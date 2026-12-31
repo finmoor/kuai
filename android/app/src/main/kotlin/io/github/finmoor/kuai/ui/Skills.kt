@@ -297,6 +297,7 @@ private fun SkillLine(row: SkillRow, busy: Boolean, live: Boolean, onAct: () -> 
     RowItem(
         row.name,
         sub = row.state.ifEmpty { row.about },
+        subLines = 2,
         subColor = if (row.warn) kuai.wait else null,
         lead = { MarkTile(row.mark) },
         whole = true,
