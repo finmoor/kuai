@@ -485,7 +485,12 @@ impl DeskView {
             State::Up => return None,
             State::Asking(refused) => return Some(self.render_login(*refused, &name, cx)),
             State::Dialing => {
-                let rows = route_once(&here, &[name.clone()], tr("正在连接…").into(), false);
+                let rows = route_once(
+                    &here,
+                    std::slice::from_ref(&name),
+                    tr("正在连接…").into(),
+                    false,
+                );
                 v_flex()
                     .child(busy_title(tf!("正在连接 {name}…", name)))
                     .child(route_graph(rows, cx))
