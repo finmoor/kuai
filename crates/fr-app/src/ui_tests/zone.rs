@@ -26,7 +26,7 @@ fn apart(
 }
 
 #[gpui_kit::test]
-async fn 标题栏两只钟_点开能去改时区_选了和主机一样的就不显示(
+async fn 标题栏两只钟_点开能去改时区_选了和主机一样的只剩我的(
     cx: &mut TestAppContext,
 ) {
     let mut ui = Ui::new(cx);
@@ -64,9 +64,50 @@ async fn 标题栏两只钟_点开能去改时区_选了和主机一样的就不
     })
     .await;
     in_window(cx, handle, |window, cx| window.press("enter", cx));
-    cx.wait_for(handle, WAIT, |window, _| !shown(window, "host-clock"))
-        .await;
+    cx.wait_for(handle, WAIT, |window, _| {
+        let said = label(window, "host-clock");
+        said.contains("洛杉矶 UTC-") && !said.contains('\n')
+    })
+    .await;
     cx.read(|cx| assert_eq!(app.read(cx).settings.zone, HOST));
+    ui.finish(cx);
+}
+
+#[gpui_kit::test]
+async fn 我的钟一直显示_窗口窄了只收主机的_不把右边的按钮挤出去(
+    cx: &mut TestAppContext,
+) {
+    let mut ui = Ui::new(cx);
+    let (handle, _, app) = apart(&mut ui, cx);
+    ui.local_ready(&app, cx).await;
+    cx.wait_for(handle, WAIT, |window, _| {
+        label(window, "host-clock").contains('\n')
+    })
+    .await;
+    // 钟多宽，设置按钮的右边离窗口右边多远
+    let sizes = |window: &gpui_kit::Window| {
+        let settings = window.find("open-settings").bounds();
+        (
+            f32::from(window.find("host-clock").bounds().size.width),
+            f32::from(window.viewport_size().width - settings.right()),
+        )
+    };
+    let mut at = |width: f32| {
+        cx.simulate_window_resize(handle, size(px(width), px(800.)));
+        // 量出来的位置下一帧才用上
+        for _ in 0..3 {
+            in_window(cx, handle, |window, _| window.refresh());
+            cx.run_until_parked();
+        }
+        in_window(cx, handle, |window, _| sizes(window))
+    };
+    let (both, gap) = at(1400.);
+    for width in [1060., 1059., 980., 860., 720.] {
+        let (clock, now) = at(width);
+        assert_eq!(clock < both, width < 1060., "{width}：{clock}/{both}");
+        assert!(clock > 40., "{width}：{clock}");
+        assert!((now - gap).abs() < 1., "{width}：{now}/{gap}");
+    }
     ui.finish(cx);
 }
 

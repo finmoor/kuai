@@ -1,5 +1,5 @@
-//! 标题栏占用左边的两只钟（原型 `docs/design/time-zone/`）：我的时间、窗口那台主机的时间，点开看日期、星期和
-//! 时区。两边的钟一样、窗口窄时不显示。
+//! 标题栏占用左边的钟（原型 `docs/design/time-zone/`）：我的时间一直显示，窗口那台主机的时间不一样时跟在后面，
+//! 点开看日期、星期和时区。窗口窄时收掉主机的。
 //!
 //! 看得见时每分钟画一次，顺带重新读系统的时区。
 
@@ -17,10 +17,11 @@ use gpui_kit::component::{ActiveTheme as _, Icon, Sizable as _, h_flex, v_flex};
 use gpui_kit::prelude::*;
 use gpui_kit::*;
 
-/// 窗口窄于这么多时不显示
-const HIDE_BELOW: f32 = 1060.;
-/// 占多宽，占用要早这么多收成只有竖条
+/// 窗口窄于这么多时只显示我的
+const ALONE_BELOW: f32 = 1060.;
+/// 两只、一只占多宽，占用要早这么多收成只有竖条
 const WIDTH: f32 = 170.;
+const WIDTH_ALONE: f32 = 76.;
 const POP_WIDTH: f32 = 286.;
 const POP_RADIUS: f32 = 13.;
 
@@ -39,14 +40,16 @@ pub struct HostClock {
 
 impl EventEmitter<ChangeZone> for HostClock {}
 
-/// 主机 `host` 的钟和我的不一样时，两只钟。
-fn view(app: &AppState, host: &str) -> Option<ClockView> {
+fn view(app: &AppState, host: &str) -> ClockView {
     front::view(app.host_zone(host), fr_ui::clock::now().timestamp())
 }
 
-/// 标题栏里给钟留多宽：不显示的是 0。
+/// 标题栏里给钟留多宽。
 pub fn room(app: &AppState, host: &str) -> f32 {
-    view(app, host).map_or(0., |_| WIDTH)
+    match view(app, host).host {
+        Some(_) => WIDTH,
+        None => WIDTH_ALONE,
+    }
 }
 
 impl HostClock {
@@ -137,23 +140,21 @@ fn row(icon: IconName, one: &ClockRow, cx: &App) -> Div {
         )
 }
 
-/// 「我的时间　上海 UTC+8」。
+/// 「我的时间　14:34 上海 UTC+8」，有主机的再来一行。
 fn said(view: &ClockView) -> String {
     let line = |title: &str, one: &ClockRow| format!("{title}　{} {}", one.time, one.zone);
-    [
-        line(tr("我的时间"), &view.mine),
-        line(tr("主机时间"), &view.host),
-    ]
-    .join("\n")
+    let mine = line(tr("我的时间"), &view.mine);
+    match &view.host {
+        Some(host) => format!("{mine}\n{}", line(tr("主机时间"), host)),
+        None => mine,
+    }
 }
 
 impl Render for HostClock {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         load::on_screen(window, cx, |this| &mut this.screen, Self::follow);
-        let wide = window.viewport_size().width >= px(HIDE_BELOW);
-        let Some(view) = view(self.app.read(cx), &self.host).filter(|_| wide) else {
-            return div().into_any_element();
-        };
+        let wide = window.viewport_size().width >= px(ALONE_BELOW);
+        let view = view(self.app.read(cx), &self.host);
         let theme = cx.theme();
         let act = theme.link;
         let color = match self.open {
@@ -181,7 +182,9 @@ impl Render for HostClock {
                     .gap(px(13.))
                     .text_size(ui::text_px(12.))
                     .child(part(IconName::Monitor, &view.mine.time))
-                    .child(part(IconName::Server, &view.host_time)),
+                    .when(wide && view.host.is_some(), |line| {
+                        line.child(part(IconName::Server, &view.host_time))
+                    }),
             );
         let this = cx.entity().downgrade();
         let me = this.clone();
@@ -208,7 +211,7 @@ impl Render for HostClock {
                     .id("host-clock-rows")
                     .test_support()
                     .child(row(IconName::Monitor, &view.mine, cx))
-                    .child(row(IconName::Server, &view.host, cx))
+                    .children((view.host.as_ref()).map(|host| row(IconName::Server, host, cx)))
                     .child(
                         h_flex()
                             .id("host-clock-change")
@@ -238,6 +241,5 @@ impl Render for HostClock {
                     )
                     .child(fr_ui::floating::mark(px(POP_RADIUS)))
             })
-            .into_any_element()
     }
 }

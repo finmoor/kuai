@@ -41,7 +41,7 @@ pub fn host_said(secs: f64) -> String {
     clocks().host_said(secs as i64).unwrap_or_default()
 }
 
-/// 标题栏的两只钟（[`fr_front::clock::ClockView`]，JSON）；时区一样的是 `null`。
+/// 标题栏的钟（[`fr_front::clock::ClockView`]，JSON）；时区一样的 `host` 是 `null`。
 #[wasm_bindgen]
 pub fn two_clocks(now: f64) -> String {
     let host = HOST.with_borrow(Clone::clone);

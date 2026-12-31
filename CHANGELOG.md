@@ -52,6 +52,7 @@
 - An MCP server in the official registry that offers both a URL and a local package is listed once for each.
 - Fixed a newly added repository not appearing under Selected projects while an MCP server or skill was open.
 - Android: Stop a scheduled run from its page.
+- The title bar now always shows the time in your time zone, and adds the host's time when the two differ.
 
 ## 3.5.0
 

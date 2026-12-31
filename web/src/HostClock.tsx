@@ -1,4 +1,4 @@
-// 标题栏占用左边的两只钟：我的时间、正看着的主机的时间（同电脑版 host_clock.rs）；设置里选时区（同 zone_pick.rs）。
+// 标题栏占用左边的钟：我的时间，正看着的主机的不一样时跟在后面（同电脑版 host_clock.rs）；设置里选时区（同 zone_pick.rs）。
 import { signal } from "@preact/signals";
 import { useEffect, useRef, useState } from "preact/hooks";
 import { system_zone, two_clocks, zone_choices, zone_label } from "./core/fr_web";
@@ -17,7 +17,8 @@ interface ClockRow {
 }
 interface ClockView {
   mine: ClockRow;
-  host: ClockRow;
+  /** 时区一样的没有 */
+  host: ClockRow | null;
   host_time: string;
 }
 interface Choice {
@@ -45,9 +46,9 @@ export function startClock(): void {
   beat();
 }
 
-function clocks(): ClockView | null {
+function clocks(): ClockView {
   void [minute.value, turned.value, lang.value];
-  return JSON.parse(two_clocks(seconds())) as ClockView | null;
+  return JSON.parse(two_clocks(seconds())) as ClockView;
 }
 
 const Row = (props: { icon: string; one: ClockRow }) => (
@@ -62,25 +63,23 @@ const Row = (props: { icon: string; one: ClockRow }) => (
   </div>
 );
 
-/** 两行：我的、主机的；时区一样时没有。窄屏上写在占用弹层里。 */
+/** 我的一行，主机的不一样时再一行。窄屏上写在占用弹层里。 */
 export function ClockRows() {
   const now = clocks();
-  if (!now) return null;
   return (
     <div class="ckrs">
       <Row icon="monitor" one={now.mine} />
-      <Row icon="server" one={now.host} />
+      {now.host && <Row icon="server" one={now.host} />}
     </div>
   );
 }
 
 export function HostClock() {
   const now = clocks();
-  if (!now) return null;
   const line = (title: string, one: ClockRow) => `${title}　${one.time} ${one.zone}`;
-  const said = [line(t("我的时间"), now.mine), line(t("主机时间"), now.host)].join("\n");
+  const said = [line(t("我的时间"), now.mine), ...(now.host ? [line(t("主机时间"), now.host)] : [])].join("\n");
   return (
-    <span class="ckbox">
+    <span class={`ckbox ${now.host ? "two" : ""}`}>
       <Popup
         class="p-clock"
         button={(open, toggle) => (
@@ -89,10 +88,12 @@ export function HostClock() {
               <Icon name="monitor" />
               {now.mine.time}
             </span>
-            <span>
-              <Icon name="server" />
-              {now.host_time}
-            </span>
+            {now.host && (
+              <span class="ckh">
+                <Icon name="server" />
+                {now.host_time}
+              </span>
+            )}
           </button>
         )}
       >

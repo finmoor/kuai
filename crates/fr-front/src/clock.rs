@@ -17,13 +17,13 @@ pub struct ClockRow {
     pub zone: String,
 }
 
-/// 两只钟；主机的时区和我的一样时没有。
+/// 我的钟一直有；主机的时区和我的不一样时还有主机的。
 #[derive(Debug, Clone, Default, PartialEq, Eq, serde::Serialize)]
 #[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
 pub struct ClockView {
     pub mine: ClockRow,
-    pub host: ClockRow,
-    /// 主机的写在标题栏上：和我这边是同一天只写时分，不然带日期（「12-30 06:34」）
+    pub host: Option<ClockRow>,
+    /// 主机的写在标题栏上：和我这边是同一天只写时分，不然带日期（「12-30 06:34」）；没有的空着
     pub host_time: String,
 }
 
@@ -43,13 +43,14 @@ fn row(zone: &Zone, host: bool, now: i64) -> ClockRow {
 }
 
 /// `now`：现在（1970 年以来的秒数）。
-pub fn view(host: Option<Zone>, now: i64) -> Option<ClockView> {
+pub fn view(host: Option<Zone>, now: i64) -> ClockView {
     let clocks = Clocks::new(host);
-    Some(ClockView {
-        host_time: clocks.host_time(now)?,
+    let host = clocks.host.as_ref().filter(|_| clocks.differs(now));
+    ClockView {
         mine: row(&clocks.mine, false, now),
-        host: row(clocks.host.as_ref()?, true, now),
-    })
+        host: host.map(|zone| row(zone, true, now)),
+        host_time: clocks.host_time(now).unwrap_or_default(),
+    }
 }
 
 #[cfg(test)]
@@ -59,22 +60,28 @@ mod tests {
     use super::*;
 
     #[test]
-    fn 两只钟_时区一样没有() {
+    fn 我的钟一直有_时区不一样才有主机的() {
         let (_zh, _mine) = (lang(Some(Lang::Zh)), zone::scoped("Asia/Shanghai"));
         // 2026-12-30 14:34 UTC
         let now = 1_798_641_240;
         let view = |name: &str, now: i64| view(Zone::named(name), now);
-        let one = view("America/Los_Angeles", now).unwrap();
+        let one = view("America/Los_Angeles", now);
         let said = |row: &ClockRow| format!("{} {} {} {}", row.who, row.time, row.day, row.zone);
         assert_eq!(said(&one.mine), "我的 22:34 12-30 周三 上海 UTC+8");
-        assert_eq!(said(&one.host), "主机 06:34 12-30 周三 洛杉矶 UTC-8");
+        assert_eq!(
+            one.host.as_ref().map(said).as_deref(),
+            Some("主机 06:34 12-30 周三 洛杉矶 UTC-8")
+        );
         assert_eq!(one.host_time, "06:34");
-        let later = view("America/Los_Angeles", now + 7200).unwrap();
+        let later = view("America/Los_Angeles", now + 7200);
         assert_eq!(
             (later.mine.time.as_str(), later.host_time.as_str()),
             ("00:34", "12-30 08:34")
         );
-        assert_eq!(view("Asia/Hong_Kong", now), None);
-        assert_eq!(super::view(None, now), None);
+        // 一样的、不知道的只有我的
+        for alone in [view("Asia/Hong_Kong", now), super::view(None, now)] {
+            assert_eq!(said(&alone.mine), "我的 22:34 12-30 周三 上海 UTC+8");
+            assert_eq!((alone.host, alone.host_time.as_str()), (None, ""));
+        }
     }
 }
