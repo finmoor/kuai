@@ -183,6 +183,10 @@ async fn 粘贴网址添加_按程序开关_改使用范围_删除(cx: &mut Test
     .await;
     click(cx, handle, seat);
     until_kept(cx, &ui, "local", "启用", |row| row.server.off.is_empty()).await;
+    until(cx, handle, "图标亮了", |window, _| {
+        !label(window, seat).ends_with("已停用")
+    })
+    .await;
 
     // 点开：开关一家，别的不变
     click(cx, handle, ("mcp-row", 0usize));
