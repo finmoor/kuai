@@ -8,6 +8,10 @@
 
 ## Unreleased
 
+- Open a host's desktop, terminal or files without switching the window to it. Click the icon next to a host in the host menu: Windows hosts open their desktop, other hosts a terminal, in a tab in the title bar. Switching pages or hosts keeps the connection; closing the tab ends it.
+- Remote desktop on Windows now uses the control built into the system, the same one as Remote Desktop Connection, so there is no need to add the host again or install a plugin. It connects directly when possible and through SSH otherwise, follows the window size, and has full screen, all displays, sound, clipboard and local drives.
+- Windows hosts on the Remote page that connect over SSH also have a desktop button, which opens the desktop through SSH.
+- Move a host's connection to its own window to see it next to your sessions or on another display. The desktop stays connected.
 - New MCP page under Manage This Host. Add an MCP server once, and Claude Code, Codex, OpenCode, Antigravity and pi sessions started by Kuai can all use it. MCP servers already set up in those programs keep working.
 - Add an MCP server by pasting a URL, a command or a JSON configuration from its documentation, or pick a common one from the list. Kuai checks the connection and shows how many tools it offers.
 - Sign in to an MCP server once in Kuai, and all five AI programs can use it. Kuai renews the sign-in by itself, shows when it has expired, and signs out on the server too. If the browser cannot return to Kuai, paste the URL from its address bar.

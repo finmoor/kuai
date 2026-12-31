@@ -10,7 +10,7 @@
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use std::ffi::c_void;
-use std::mem::{ManuallyDrop, size_of};
+use std::mem::ManuallyDrop;
 use std::path::Path;
 use std::rc::Rc;
 use std::sync::Once;
@@ -19,22 +19,22 @@ use fr_core::i18n::tr;
 use fr_core::tf;
 use fr_ui::win::Hwnd;
 use futures::channel::oneshot;
-use gpui_kit::{Pixels, Point, RenderImage, Rgba, SharedString, point, px};
+use gpui_kit::{Pixels, Point, RenderImage, Rgba, SharedString};
 use webview2_com::Microsoft::Web::WebView2::Win32::*;
 use webview2_com::*;
 use windows::Win32::Foundation::*;
-use windows::Win32::Graphics::Gdi::*;
 use windows::Win32::Networking::WinHttp::*;
-use windows::Win32::Storage::Xps::{PRINT_WINDOW_FLAGS, PrintWindow};
 use windows::Win32::UI::Input::KeyboardAndMouse::*;
 use windows::Win32::UI::Shell::SHCreateMemStream;
 use windows::Win32::UI::WindowsAndMessaging::*;
 use windows::core::{BOOL, Error, HSTRING, Interface as _, PCWSTR, PWSTR, Result, w};
 
 use super::{Enter, Event, Load, Setup};
-use crate::layout::{Frame, Rect};
+use crate::child::{Child, holds_focus};
+use crate::layout::Frame;
 use crate::policy::{Access, STATIC_CSP, STATIC_URL, Verdict, same_page};
 use crate::script;
+use crate::stage::Native;
 
 #[cfg(test)]
 #[path = "windows_tests.rs"]
@@ -188,12 +188,8 @@ fn forget_environment() {
 
 /// 装网页的子窗口。
 struct Host {
-    window: HWND,
-    parent: HWND,
+    child: Child,
     web: RefCell<Option<Web>>,
-    frame: RefCell<Frame>,
-    scale: Cell<f32>,
-    shown: Cell<bool>,
     awake: Cell<bool>,
     report: Rc<dyn Fn(Event)>,
 }
@@ -233,29 +229,11 @@ impl Host {
             };
             unsafe { RegisterClassW(&class) };
         });
-        let window = unsafe {
-            CreateWindowExW(
-                WINDOW_EX_STYLE::default(),
-                class,
-                PCWSTR::null(),
-                WS_CHILD | WS_CLIPCHILDREN | WS_CLIPSIBLINGS,
-                0,
-                0,
-                1,
-                1,
-                Some(parent),
-                None,
-                None,
-                None,
-            )
-        }?;
+        let child = Child::new(parent, class, WINDOW_EX_STYLE::default())?;
+        let window = child.window;
         let host = Rc::new(Host {
-            window,
-            parent,
+            child,
             web: RefCell::default(),
-            frame: RefCell::default(),
-            scale: Cell::new(0.),
-            shown: Cell::new(false),
             awake: Cell::new(true),
             report,
         });
@@ -282,15 +260,8 @@ impl Host {
         if !matches!(button, WM_LBUTTONDOWN | WM_RBUTTONDOWN | WM_MBUTTONDOWN) {
             return;
         }
-        let area = self.frame.borrow().area;
-        let x = i32::from(lparam.0 as i16) + area.left;
-        let y = i32::from((lparam.0 >> 16) as i16) + area.top;
-        (self.report)(Event::Pressed(self.logical(x, y)));
-    }
-
-    fn logical(&self, x: i32, y: i32) -> Point<Pixels> {
-        let scale = self.scale.get().max(0.1);
-        point(px(x as f32 / scale), px(y as f32 / scale))
+        let (x, y) = (lparam.0 as i16, (lparam.0 >> 16) as i16);
+        (self.report)(Event::Pressed(self.child.at(x.into(), y.into())));
     }
 }
 
@@ -312,7 +283,7 @@ unsafe extern "system" fn host_proc(
                 let focused = holds_focus(window);
                 host.close();
                 if focused {
-                    let _ = unsafe { SetFocus(Some(host.parent)) };
+                    let _ = unsafe { SetFocus(Some(host.child.parent())) };
                 }
             }
             let _ = unsafe { DestroyWindow(window) };
@@ -336,13 +307,13 @@ unsafe extern "system" fn host_proc(
 // ---------- 网页 ----------
 
 /// 一个打开着的网页。丢掉就关。
-pub(crate) struct Page(Rc<Host>);
+pub struct Page(Rc<Host>);
 
 impl Drop for Page {
     fn drop(&mut self) {
         unsafe {
-            let _ = ShowWindow(self.0.window, SW_HIDE);
-            let _ = PostMessageW(Some(self.0.window), CLOSE, WPARAM(0), LPARAM(0));
+            let _ = ShowWindow(self.0.child.window, SW_HIDE);
+            let _ = PostMessageW(Some(self.0.child.window), CLOSE, WPARAM(0), LPARAM(0));
         }
     }
 }
@@ -365,7 +336,7 @@ impl Page {
         let env = environment(&setup.data, &setup.language)
             .await
             .map_err(reason)?;
-        let controller = controller(&env, page.0.window, &setup)
+        let controller = controller(&env, page.0.child.window, &setup)
             .await
             .map_err(reason)?;
         page.adopt(env, controller, &setup).map_err(reason)?;
@@ -416,7 +387,7 @@ impl Page {
     /// 焦点、按键。
     fn watch_controller(&self, controller: &ICoreWebView2Controller, setup: &Setup) -> Result<()> {
         let token = &mut 0;
-        let (report, window) = (self.0.report.clone(), self.0.window);
+        let (report, window) = (self.0.report.clone(), self.0.child.window);
         let focused = FocusChangedEventHandler::create(Box::new(move |_, _| {
             // 切窗口时会先来一次、马上又走：留住了的才算
             if holds_focus(window) {
@@ -704,71 +675,6 @@ impl Page {
 
     // ---------- 位置、显示 ----------
 
-    /// 主窗口是不是还是它（界面挪到别的窗口去了就不是）。
-    pub(crate) fn belongs_to(&self, parent: Hwnd) -> bool {
-        self.0.parent.0 as isize == parent.raw()
-    }
-
-    /// 摆好位置、形状。
-    pub(crate) fn place(&self, frame: &Frame, scale: f32) {
-        let before = self.0.frame.replace(frame.clone());
-        let rescaled = self.0.scale.replace(scale) != scale;
-        let window = self.0.window;
-        unsafe {
-            if rescaled {
-                self.tell("zoom", |web| {
-                    let controller = web.controller.cast::<ICoreWebView2Controller3>()?;
-                    controller.SetRasterizationScale(f64::from(scale))
-                });
-            }
-            if before.area != frame.area {
-                let _ = SetWindowPos(
-                    window,
-                    None,
-                    frame.area.left,
-                    frame.area.top,
-                    frame.area.width(),
-                    frame.area.height(),
-                    SWP_NOZORDER | SWP_NOACTIVATE | SWP_NOOWNERZORDER,
-                );
-            }
-            if before.page != frame.page {
-                let page = frame.page;
-                self.tell("resize", |web| {
-                    web.controller.SetBounds(RECT {
-                        left: page.left,
-                        top: page.top,
-                        right: page.right,
-                        bottom: page.bottom,
-                    })
-                });
-            }
-            // 形状不跟着大小变，大小变了要重设
-            let sized = (before.area.width(), before.area.height())
-                != (frame.area.width(), frame.area.height());
-            if sized || before.holes != frame.holes || before.corners != frame.corners {
-                SetWindowRgn(window, shape(frame), true);
-            }
-        }
-    }
-
-    pub(crate) fn show(&self) {
-        if !self.0.shown.replace(true) {
-            let _ = unsafe { ShowWindow(self.0.window, SW_SHOWNA) };
-        }
-    }
-
-    /// 只藏子窗口，网页照样活着。
-    pub(crate) fn hide(&self) {
-        if self.0.shown.replace(false) {
-            let _ = unsafe { ShowWindow(self.0.window, SW_HIDE) };
-        }
-    }
-
-    pub(crate) fn is_shown(&self) -> bool {
-        self.0.shown.get()
-    }
-
     /// 没人看了：不画，停下脚本、定时器。
     pub(crate) fn sleep(&self) {
         if !self.0.awake.replace(false) {
@@ -798,23 +704,13 @@ impl Page {
         });
     }
 
-    /// 现在的样子，在后台线程上拍。拍整个主窗口再裁：洞、圆角外面那些也要。
-    pub(crate) fn picture(&self) -> impl FnOnce() -> Option<RenderImage> + Send + 'static {
-        let (parent, window) = (self.0.parent.0 as isize, self.0.window.0 as isize);
-        move || capture(HWND(parent as *mut c_void), HWND(window as *mut c_void))
+    /// 焦点在网页里的，还给主窗口。
+    pub(crate) fn leave(&self) {
+        self.0.child.leave();
     }
 
-    /// 鼠标在网页露着的地方时，它在主窗口里的位置。
-    ///
-    /// 自己算，不问系统（`WindowFromPoint`）：它会给主窗口发消息，更新界面时接不了。
-    pub(crate) fn pointer(&self) -> Option<Point<Pixels>> {
-        let mut at = POINT::default();
-        unsafe {
-            GetCursorPos(&mut at).ok()?;
-            ScreenToClient(self.0.parent, &mut at).ok().ok()?;
-        }
-        let on = self.0.shown.get() && self.0.frame.borrow().shows(at.x, at.y);
-        on.then(|| self.0.logical(at.x, at.y))
+    pub(crate) fn has_focus(&self) -> bool {
+        self.0.child.has_focus()
     }
 
     // ---------- 样子 ----------
@@ -857,10 +753,6 @@ impl Page {
 
     // ---------- 焦点 ----------
 
-    pub(crate) fn has_focus(&self) -> bool {
-        holds_focus(self.0.window)
-    }
-
     pub(crate) fn focus(&self, how: Enter) {
         let reason = match how {
             Enter::Program => COREWEBVIEW2_MOVE_FOCUS_REASON_PROGRAMMATIC,
@@ -869,19 +761,51 @@ impl Page {
         };
         self.tell("focus", |web| unsafe { web.controller.MoveFocus(reason) });
     }
-
-    /// 焦点在网页里的，还给主窗口。
-    pub(crate) fn leave(&self) {
-        if self.has_focus() {
-            let _ = unsafe { SetFocus(Some(self.0.parent)) };
-        }
-    }
 }
 
-fn holds_focus(window: HWND) -> bool {
-    unsafe {
-        let focus = GetFocus();
-        !focus.is_invalid() && (focus == window || IsChild(window, focus).as_bool())
+impl Native for Page {
+    fn belongs_to(&self, parent: Hwnd) -> bool {
+        self.0.child.belongs_to(parent)
+    }
+
+    fn place(&self, frame: &Frame, scale: f32) {
+        let placed = self.0.child.place(frame, scale);
+        if placed.rescaled {
+            self.tell("zoom", |web| unsafe {
+                let controller = web.controller.cast::<ICoreWebView2Controller3>()?;
+                controller.SetRasterizationScale(f64::from(scale))
+            });
+        }
+        if let Some(page) = placed.inner {
+            self.tell("resize", |web| unsafe {
+                web.controller.SetBounds(RECT {
+                    left: page.left,
+                    top: page.top,
+                    right: page.right,
+                    bottom: page.bottom,
+                })
+            });
+        }
+    }
+
+    fn show(&self) {
+        self.0.child.show();
+    }
+
+    fn hide(&self) {
+        self.0.child.hide();
+    }
+
+    fn is_shown(&self) -> bool {
+        self.0.child.is_shown()
+    }
+
+    fn picture(&self) -> Box<dyn FnOnce() -> Option<RenderImage> + Send> {
+        self.0.child.boxed_picture()
+    }
+
+    fn pointer(&self) -> Option<Point<Pixels>> {
+        self.0.child.pointer()
     }
 }
 
@@ -1089,124 +1013,6 @@ fn status_text(status: COREWEBVIEW2_WEB_ERROR_STATUS) -> String {
         | COREWEBVIEW2_WEB_ERROR_STATUS_DISCONNECTED => tr("连接已断开").into(),
         other => tf!("错误码 {code}", code = other.0),
     }
-}
-
-/// 子窗口的形状。整块方的是 None。
-fn shape(frame: &Frame) -> Option<HRGN> {
-    if frame.holes.is_empty() && frame.corners == [0; 4] {
-        return None;
-    }
-    let (width, height) = (frame.area.width(), frame.area.height());
-    unsafe {
-        let whole = CreateRectRgn(0, 0, width, height);
-        let cut = |piece: HRGN| {
-            CombineRgn(Some(whole), Some(whole), Some(piece), RGN_DIFF);
-            let _ = DeleteObject(piece.into());
-        };
-        let [top_left, top_right, bottom_right, bottom_left] = frame.corners;
-        // 每个角：方块里去掉圆的那部分，剩下的切掉。圆的外框比坐标多算一格才对称
-        for (radius, left, top) in [
-            (top_left, 0, 0),
-            (top_right, width - top_right, 0),
-            (bottom_right, width - bottom_right, height - bottom_right),
-            (bottom_left, 0, height - bottom_left),
-        ] {
-            if radius <= 0 {
-                continue;
-            }
-            let square = CreateRectRgn(left, top, left + radius, top + radius);
-            let x = if left == 0 { 0 } else { width - 2 * radius };
-            let y = if top == 0 { 0 } else { height - 2 * radius };
-            let disc = CreateEllipticRgn(x, y, x + 2 * radius + 1, y + 2 * radius + 1);
-            CombineRgn(Some(square), Some(square), Some(disc), RGN_DIFF);
-            let _ = DeleteObject(disc.into());
-            cut(square);
-        }
-        for hole in &frame.holes {
-            let Rect {
-                left,
-                top,
-                right,
-                bottom,
-            } = hole.rect;
-            cut(match hole.radius {
-                0 => CreateRectRgn(left, top, right, bottom),
-                radius => {
-                    CreateRoundRectRgn(left, top, right + 1, bottom + 1, 2 * radius, 2 * radius)
-                }
-            });
-        }
-        Some(whole)
-    }
-}
-
-/// 拍下主窗口，裁出 `window` 那一块。
-fn capture(parent: HWND, window: HWND) -> Option<RenderImage> {
-    unsafe {
-        let (mut whole, mut part) = (RECT::default(), RECT::default());
-        GetWindowRect(parent, &mut whole).ok()?;
-        GetWindowRect(window, &mut part).ok()?;
-        let (width, height) = (whole.right - whole.left, whole.bottom - whole.top);
-        if width <= 0 || height <= 0 {
-            return None;
-        }
-        let info = BITMAPINFO {
-            bmiHeader: BITMAPINFOHEADER {
-                biSize: size_of::<BITMAPINFOHEADER>() as u32,
-                biWidth: width,
-                // 负的：从上往下排
-                biHeight: -height,
-                biPlanes: 1,
-                biBitCount: 32,
-                ..Default::default()
-            },
-            ..Default::default()
-        };
-        let canvas = CreateCompatibleDC(None);
-        let mut bits: *mut c_void = std::ptr::null_mut();
-        let bitmap = CreateDIBSection(Some(canvas), &info, DIB_RGB_COLORS, &mut bits, None, 0);
-        let picture = bitmap.ok().and_then(|bitmap| {
-            let before = SelectObject(canvas, bitmap.into());
-            // 2 = PW_RENDERFULLCONTENT：连系统合成的那些画面一起
-            let printed = PrintWindow(parent, canvas, PRINT_WINDOW_FLAGS(2)).as_bool();
-            let _ = GdiFlush();
-            let picture = printed
-                .then(|| {
-                    let len = width as usize * height as usize * 4;
-                    let pixels = std::slice::from_raw_parts(bits as *const u8, len);
-                    crop(pixels, width, &whole, &part)
-                })
-                .flatten();
-            SelectObject(canvas, before);
-            let _ = DeleteObject(bitmap.into());
-            picture
-        });
-        let _ = DeleteDC(canvas);
-        picture
-    }
-}
-
-/// `pixels` 是整个窗口的画面（BGRX，每行 `width` 个点）。
-fn crop(pixels: &[u8], width: i32, whole: &RECT, part: &RECT) -> Option<RenderImage> {
-    let left = part.left.max(whole.left) - whole.left;
-    let top = part.top.max(whole.top) - whole.top;
-    let right = part.right.min(whole.right) - whole.left;
-    let bottom = part.bottom.min(whole.bottom) - whole.top;
-    if right <= left || bottom <= top {
-        return None;
-    }
-    let mut out = Vec::with_capacity(((right - left) * (bottom - top) * 4) as usize);
-    for y in top..bottom {
-        let at = |x: i32| ((y * width + x) * 4) as usize;
-        out.extend_from_slice(pixels.get(at(left)..at(right))?);
-    }
-    // 系统不填透明度
-    for pixel in out.as_chunks_mut::<4>().0 {
-        pixel[3] = 255;
-    }
-    // GPUI 要的也是 BGRA，不用换
-    let image = image::RgbaImage::from_raw((right - left) as u32, (bottom - top) as u32, out)?;
-    Some(RenderImage::new([image::Frame::new(image)]))
 }
 
 /// 正按着的修饰键加上 `key`，写成快捷键的统一写法（见 [`fr_ui::keymap::web_keeps`]）。

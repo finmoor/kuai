@@ -14,16 +14,16 @@ const FINE: f32 = 1. / 16.;
 
 /// 物理像素的矩形，右、下不含在内。
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub(crate) struct Rect {
-    pub(crate) left: i32,
-    pub(crate) top: i32,
-    pub(crate) right: i32,
-    pub(crate) bottom: i32,
+pub struct Rect {
+    pub left: i32,
+    pub top: i32,
+    pub right: i32,
+    pub bottom: i32,
 }
 
 impl Rect {
     /// 逻辑像素换成物理像素，四边各自取整：挨着的两块换完还是挨着。
-    pub(crate) fn of(bounds: Bounds<Pixels>, scale: f32) -> Self {
+    pub fn of(bounds: Bounds<Pixels>, scale: f32) -> Self {
         let at = |value: Pixels| (f32::from(value) * scale).round() as i32;
         Self {
             left: at(bounds.left()),
@@ -33,15 +33,15 @@ impl Rect {
         }
     }
 
-    pub(crate) fn width(self) -> i32 {
+    pub fn width(self) -> i32 {
         self.right - self.left
     }
 
-    pub(crate) fn height(self) -> i32 {
+    pub fn height(self) -> i32 {
         self.bottom - self.top
     }
 
-    pub(crate) fn is_empty(self) -> bool {
+    pub fn is_empty(self) -> bool {
         self.width() <= 0 || self.height() <= 0
     }
 
@@ -58,27 +58,27 @@ impl Rect {
 
 /// 子窗口上的一个洞。位置以子窗口左上角为原点，可以伸到外面。
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) struct Hole {
-    pub(crate) rect: Rect,
+pub struct Hole {
+    pub rect: Rect,
     /// 圆角半径
-    pub(crate) radius: i32,
+    pub radius: i32,
 }
 
 /// 子窗口的位置和形状。
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub(crate) struct Frame {
+pub struct Frame {
     /// 子窗口在主窗口里的位置：网页看得见的那一块
-    pub(crate) area: Rect,
+    pub area: Rect,
     /// 整个网页在子窗口里的位置：上、左边滚出去的是负的
-    pub(crate) page: Rect,
-    pub(crate) holes: Vec<Hole>,
+    pub page: Rect,
+    pub holes: Vec<Hole>,
     /// 四个角的圆角半径：左上、右上、右下、左下
-    pub(crate) corners: [i32; 4],
+    pub corners: [i32; 4],
 }
 
 impl Frame {
     /// 网页占 `bounds`，只有 `mask` 里的看得见，被 `floats` 盖着。一点都看不见时是 None。
-    pub(crate) fn new(
+    pub fn new(
         bounds: Bounds<Pixels>,
         mask: Bounds<Pixels>,
         floats: &[Float],
@@ -129,7 +129,7 @@ impl Frame {
 
     /// 主窗口里的这一点上露着的是网页。
     #[cfg_attr(not(windows), allow(dead_code))]
-    pub(crate) fn shows(&self, x: i32, y: i32) -> bool {
+    pub fn shows(&self, x: i32, y: i32) -> bool {
         let inside = |rect: Rect, x: i32, y: i32| {
             (rect.left..rect.right).contains(&x) && (rect.top..rect.bottom).contains(&y)
         };
@@ -140,7 +140,7 @@ impl Frame {
 
 /// 网页被浮层盖住的地方。
 #[derive(Clone, Debug, PartialEq)]
-pub(crate) enum Cover {
+pub enum Cover {
     /// 盖住几块（没盖住时是空的）
     Parts(Vec<Bounds<Pixels>>),
     /// 整块盖住：对话框、命令面板底下铺满窗口的那层
@@ -149,7 +149,7 @@ pub(crate) enum Cover {
 
 /// 问 `area` 里的点盖没盖住，拼成矩形。浮层挡鼠标的范围都是矩形，所以一行行问：每行找出盖住的几段，
 /// 相邻两行不一样时再找从哪里变的。
-pub(crate) fn cover(area: Bounds<Pixels>, covered: impl Fn(Point<Pixels>) -> bool) -> Cover {
+pub fn cover(area: Bounds<Pixels>, covered: impl Fn(Point<Pixels>) -> bool) -> Cover {
     let (left, right) = (f32::from(area.left()), f32::from(area.right()));
     let (top, bottom) = (f32::from(area.top()), f32::from(area.bottom()));
     let columns = marks(left, right);
@@ -213,7 +213,7 @@ pub(crate) fn cover(area: Bounds<Pixels>, covered: impl Fn(Point<Pixels>) -> boo
 
 /// 照盖住的几块 `parts`（见 [`cover`]）和记下的浮层 `noted`（见 [`fr_ui::floating`]）挖洞。没记下的
 /// 是组件库的菜单、弹层：圆角是 `radius`，边线画在外面一像素。
-pub(crate) fn floats(
+pub fn floats(
     area: Bounds<Pixels>,
     parts: &[Bounds<Pixels>],
     noted: Vec<Float>,

@@ -10,6 +10,7 @@ use gpui_kit::{Pixels, Point, RenderImage, Rgba, SharedString};
 use super::{Enter, Event, Setup};
 use crate::layout::Frame;
 use crate::policy::Access;
+use crate::stage::Native;
 
 pub(crate) fn installed() -> bool {
     false
@@ -19,7 +20,7 @@ pub(crate) fn tabbing() -> Option<Enter> {
     None
 }
 
-pub(crate) struct Page(Infallible);
+pub struct Page(Infallible);
 
 impl Page {
     pub(crate) async fn open(_: Hwnd, _: Setup, _: Rc<dyn Fn(Event)>) -> Result<Page, String> {
@@ -58,26 +59,6 @@ impl Page {
         match self.0 {}
     }
 
-    pub(crate) fn belongs_to(&self, _: Hwnd) -> bool {
-        match self.0 {}
-    }
-
-    pub(crate) fn place(&self, _: &Frame, _: f32) {
-        match self.0 {}
-    }
-
-    pub(crate) fn show(&self) {
-        match self.0 {}
-    }
-
-    pub(crate) fn hide(&self) {
-        match self.0 {}
-    }
-
-    pub(crate) fn is_shown(&self) -> bool {
-        match self.0 {}
-    }
-
     pub(crate) fn sleep(&self) {
         match self.0 {}
     }
@@ -87,14 +68,6 @@ impl Page {
     }
 
     pub(crate) fn moved(&self) {
-        match self.0 {}
-    }
-
-    pub(crate) fn picture(&self) -> impl FnOnce() -> Option<RenderImage> + Send + 'static {
-        || None
-    }
-
-    pub(crate) fn pointer(&self) -> Option<Point<Pixels>> {
         match self.0 {}
     }
 
@@ -119,6 +92,36 @@ impl Page {
     }
 
     pub(crate) fn leave(&self) {
+        match self.0 {}
+    }
+}
+
+impl Native for Page {
+    fn belongs_to(&self, _: Hwnd) -> bool {
+        match self.0 {}
+    }
+
+    fn place(&self, _: &Frame, _: f32) {
+        match self.0 {}
+    }
+
+    fn show(&self) {
+        match self.0 {}
+    }
+
+    fn hide(&self) {
+        match self.0 {}
+    }
+
+    fn is_shown(&self) -> bool {
+        match self.0 {}
+    }
+
+    fn picture(&self) -> Box<dyn FnOnce() -> Option<RenderImage> + Send> {
+        match self.0 {}
+    }
+
+    fn pointer(&self) -> Option<Point<Pixels>> {
         match self.0 {}
     }
 }

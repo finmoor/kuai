@@ -716,7 +716,7 @@ pub(super) fn lack_title(name: &str) -> String {
 }
 
 /// 盖住右边、居中的一块。
-pub(super) fn cover(inner: Div, cx: &App) -> AnyElement {
+pub(crate) fn cover(inner: Div, cx: &App) -> AnyElement {
     div()
         .absolute()
         .inset_0()
@@ -743,17 +743,17 @@ fn title_row(mark: impl IntoElement, text: impl Into<SharedString>) -> Div {
 }
 
 /// 「正在连接 X…」。
-pub(super) fn busy_title(text: impl Into<SharedString>) -> Div {
+pub(crate) fn busy_title(text: impl Into<SharedString>) -> Div {
     title_row(fr_ui::marks::sticks(15.), text)
 }
 
 /// 前面一个圆点的一句，如「无法连接 X」。
-pub(super) fn dot_title(color: Hsla, text: impl Into<SharedString>) -> Div {
+pub(crate) fn dot_title(color: Hsla, text: impl Into<SharedString>) -> Div {
     title_row(div().size(px(8.)).rounded_full().bg(color), text)
 }
 
 /// 没连上的原因；ssh、插件报的用等宽字（`raw`），自己写的不用。
-pub(super) fn why(text: SharedString, raw: bool, cx: &App) -> Div {
+pub(crate) fn why(text: SharedString, raw: bool, cx: &App) -> Div {
     div()
         .max_w(px(560.))
         .when(raw, |el| el.font_family(fr_ui::fonts::mono()))

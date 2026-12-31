@@ -40,6 +40,7 @@ mod daemon;
 #[path = "daemon_win.rs"]
 mod daemon;
 mod deliver;
+mod desktop;
 mod dial;
 mod dirs;
 mod doze;

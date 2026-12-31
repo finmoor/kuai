@@ -9,6 +9,7 @@ mod host_load;
 mod interlink_page;
 mod join_dialog;
 mod keys_page;
+mod link_window;
 mod manager;
 mod mcp_page;
 mod memory_page;

@@ -281,6 +281,19 @@ pub(crate) fn open_section(host: &str, section: crate::manager::Section, cx: &mu
     });
 }
 
+/// 新窗口放哪：照最前面那个窗口的大小，往右下偏一点。
+pub(crate) fn beside(cx: &mut App) -> Option<WindowState> {
+    let front = front(cx)?;
+    let place = front.handle.update(cx, |_, window, _| {
+        let mut state = fr_ui::appearance::window_state(window);
+        state.x += 32.;
+        state.y += 32.;
+        state.maximized = false;
+        state
+    });
+    place.ok()
+}
+
 /// 再开一个窗口，看主机 `host`；`first` 有值时一开始就显示它，没有的是会话页。主窗口藏着就先把它拿出来用。新窗口比最前面的那个偏一点，不叠在正上面。
 pub(crate) fn open(host: String, first: Option<First>, place: Option<WindowState>, cx: &mut App) {
     if parked()
@@ -297,20 +310,7 @@ pub(crate) fn open(host: String, first: Option<First>, place: Option<WindowState
     let Some(shared) = cx.try_global::<Shared>().cloned() else {
         return;
     };
-    // 没给位置：照最前面那个窗口的大小，往右下偏一点
-    let place = place.or_else(|| {
-        let front = front(cx)?;
-        front
-            .handle
-            .update(cx, |_, window, _| {
-                let mut state = fr_ui::appearance::window_state(window);
-                state.x += 32.;
-                state.y += 32.;
-                state.maximized = false;
-                state
-            })
-            .ok()
-    });
+    let place = place.or_else(|| beside(cx));
     let options = crate::window_options(place, cx);
     let opened = gpui_kit::open_window(options, cx, move |window, cx| {
         let role = crate::workspace::Role::Extra { host };

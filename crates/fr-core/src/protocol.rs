@@ -123,6 +123,7 @@ pub const CAPABILITIES: &[&str] = &[
     CAP_TASK_ZONE,
     CAP_MCP,
     CAP_MCP_LOGIN,
+    CAP_DESKTOP,
     CAP_SKILL_LIB,
     CAP_MEMORY,
 ];
@@ -140,6 +141,9 @@ pub const CAP_PLUGIN_SHOTS: &str = "plugin_shots";
 
 /// 见 [`CAPABILITIES`]。
 pub const CAP_NOTIFY: &str = "notify";
+
+/// 远程桌面的情况（`desktop.info`），到远程页的主机临时开一条转发（[`ForwardAsk::host`]）。见 [`CAPABILITIES`]。
+pub const CAP_DESKTOP: &str = "desktop";
 
 /// 见 [`CAPABILITIES`]。
 pub const CAP_SYSTEM: &str = "system";
@@ -573,6 +577,8 @@ pub mod method {
 
     /// 主机信息（[`super::SystemAsk`]）：隔几秒一份，取消为止
     pub const SYSTEM_WATCH: &str = "system.watch";
+    /// 这台自己的远程桌面（没有参数 → [`crate::rdp::DesktopInfo`]）
+    pub const DESKTOP_INFO: &str = "desktop.info";
 
     pub const SSH_OPEN: &str = "ssh.open";
     pub const SSH_LOAD: &str = "ssh.load";
@@ -2078,8 +2084,15 @@ pub struct SshKeyAsk {
 /// `ssh.forward.start`、`ssh.forward.stop`、`ssh.forward.open` 的参数。
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct ForwardAsk {
-    /// 哪一条（[`crate::store::Forward::id`]）
+    /// 哪一条（[`crate::store::Forward::id`]）；空的是临时开一条，照下面两项（只有 `ssh.forward.open`，要有
+    /// [`CAP_DESKTOP`]）
     pub id: String,
+    /// 远程页的哪台主机
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub host: String,
+    /// 主机自己的哪个端口
+    #[serde(default)]
+    pub port: u16,
     /// 同 [`SshOpen::secrets`]
     #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
     pub secrets: std::collections::BTreeMap<String, String>,

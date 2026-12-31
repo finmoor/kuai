@@ -1,0 +1,22 @@
+[package]
+name = "fr-rdp"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[dependencies]
+fr-core.workspace = true
+fr-ui.workspace = true
+# 子窗口怎么摆、被盖住了怎么办，和网页同一套
+fr-webview.workspace = true
+gpui-kit.workspace = true
+futures.workspace = true
+log.workspace = true
+
+[target.'cfg(windows)'.dependencies]
+# 系统的远程桌面控件、放它的子窗口。要的特性加在根 Cargo.toml
+windows.workspace = true
+# 实现 COM 接口的宏展开后直接用它，版本和 windows 依赖的一致
+windows-core = "0.62"

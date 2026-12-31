@@ -295,8 +295,8 @@ pub(crate) struct FilesView {
     app: Entity<AppState>,
     /// 窗口的那台主机
     home: String,
-    /// 右栏的主机
-    host: String,
+    /// 右栏的 SSH 主机；看着装了 kuaid 的主机自己的文件时没有
+    host: Option<String>,
     panes: [Pane; 2],
     /// 键盘管的是哪一栏（最后点过的）
     active: Side,
@@ -392,20 +392,48 @@ impl FilesView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
-        let left = Site {
-            via: LOCAL.to_string(),
-            host: None,
-        };
         let right = Site {
             via: home.clone(),
-            host: Some(host.clone()),
+            host: Some(host),
         };
+        Self::between(app, home, right, String::new(), window, cx)
+    }
+
+    /// 右栏是主机 `key` 自己的文件（它装了 kuaid），从目录 `dir` 开始，空的是主目录。
+    pub(crate) fn of_machine(
+        app: Entity<AppState>,
+        key: String,
+        dir: String,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        let right = Site {
+            via: key,
+            host: None,
+        };
+        Self::between(app, LOCAL.to_string(), right, dir, window, cx)
+    }
+
+    /// 右栏现在看着的目录。
+    pub(crate) fn dir(&self) -> String {
+        self.pane(Side::Right).path.clone()
+    }
+
+    fn between(
+        app: Entity<AppState>,
+        home: String,
+        right: Site,
+        dir: String,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        let left = Self::local_site();
         let query = cx.new(|cx| InputState::new(window, cx).placeholder(tr("搜索主机")));
         let watch = cx.subscribe(&query, |_, _, _: &InputEvent, cx| cx.notify());
         let mut this = Self {
             app,
             home,
-            host,
+            host: right.host.clone(),
             panes: [Pane::new(left), Pane::new(right)],
             active: Side::Right,
             width: Rc::new(Cell::new(f32::INFINITY)),
@@ -422,7 +450,7 @@ impl FilesView {
             _watch: watch,
         };
         this.load(Side::Left, String::new(), window, cx);
-        this.load(Side::Right, String::new(), window, cx);
+        this.load(Side::Right, dir, window, cx);
         this._poll = Some(cx.spawn_in(window, async move |this, cx| {
             loop {
                 cx.background_executor().timer(EDIT_POLL).await;
@@ -437,6 +465,11 @@ impl FilesView {
 
     pub(crate) fn following(&self) -> bool {
         self.follow
+    }
+
+    /// 正在传、等着传。
+    pub(crate) fn busy(&self) -> bool {
+        self.jobs.iter().any(Job::live)
     }
 
     /// 改动没传回主机的编辑副本（这一页关掉时留着）。
@@ -478,11 +511,13 @@ impl FilesView {
         &self.panes[side.ix()]
     }
 
-    /// 右栏的主机怎么连。
-    fn host_way(&self, cx: &App) -> HostWay {
+    /// 右栏的 SSH 主机怎么连；不是 SSH 主机的没有。
+    fn host_way(&self, cx: &App) -> Option<HostWay> {
         let app = self.app.read(cx);
-        let host = app.ssh_host(&self.home, &self.host).unwrap_or_default();
-        app.ssh_way(&self.home, &host)
+        let host = app
+            .ssh_host(&self.home, self.host.as_ref()?)
+            .unwrap_or_default();
+        Some(app.ssh_way(&self.home, &host))
     }
 
     /// 一处的图标：本机、别的电脑、SSH 主机。
@@ -653,19 +688,24 @@ impl FilesView {
     /// 传输的那台电脑来列（见 [`Self::way`]），传的时候连接接着用。
     fn sources(&self, cx: &App) -> Vec<Site> {
         let app = self.app.read(cx);
+        let right = &self.pane(Side::Right).site;
         let mut sites: Vec<Site> = (app.machine_keys().into_iter())
             .map(|via| Site { via, host: None })
+            .filter(|site| site != right)
             .collect();
         for host in app.ssh_every_host(&self.home) {
             let way = app.ssh_way(&self.home, &host);
-            if host.id == self.host || !has_look(&way, Look::Files) {
+            if Some(&host.id) == self.host.as_ref() || !has_look(&way, Look::Files) {
                 continue;
             }
-            let way = self.relay_way(&host.id, &self.host, cx);
-            sites.push(Site {
-                via: way.runner.unwrap_or_else(|| self.home.clone()),
+            let mut site = Site {
+                via: self.home.clone(),
                 host: Some(host.id),
-            });
+            };
+            if let Some(runner) = self.way(&site, right, cx).runner {
+                site.via = runner;
+            }
+            sites.push(site);
         }
         sites
     }
@@ -775,10 +815,12 @@ impl FilesView {
     /// 两台 SSH 主机之间：由两边都能直连的那台中转，先看右栏终端走的那台；没有就经本机。同一内网的
     /// 由那台让来源直接传给目标。
     fn relay_way(&self, from: &str, to: &str, cx: &App) -> Way {
-        let first = match self.reach(&self.home, &self.host, cx) {
-            Reach::Via(via) => (self.machine_key(&via, cx)).unwrap_or_else(|| self.home.clone()),
-            _ => self.home.clone(),
+        let reach = (self.host.as_ref()).map(|host| self.reach(&self.home, host, cx));
+        let first = match reach {
+            Some(Reach::Via(via)) => self.machine_key(&via, cx),
+            _ => None,
         };
+        let first = first.unwrap_or_else(|| self.home.clone());
         let app = self.app.read(cx);
         let mut keys = vec![first];
         for key in app.machine_keys() {
@@ -1989,7 +2031,8 @@ impl FilesView {
             let one = target.names.len() == 1;
             let remote = pane.site != Self::local_site();
             // 插件连的终端不能从指定的目录开始
-            let shell = side == Side::Right && this.host_way(cx).id.is_empty();
+            let shell =
+                side == Side::Right && this.host_way(cx).is_some_and(|way| way.id.is_empty());
             let item = |label: &'static str, act: Act| Self::menu_item(&view, label, &target, act);
             let send = match side {
                 Side::Left => tr("上传"),
@@ -2195,7 +2238,8 @@ impl FilesView {
             );
         let mut tools: Vec<Stateful<Div>> = Vec::new();
         // 有终端的主机才能跟着终端的目录走
-        if side == Side::Right && has_look(&self.host_way(cx), Look::Term) {
+        let follows = |way: HostWay| has_look(&way, Look::Term);
+        if side == Side::Right && self.host_way(cx).is_some_and(follows) {
             tools.push(Self::tool(
                 ("files-follow", ix),
                 IconName::Link,

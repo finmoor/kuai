@@ -1,13 +1,8 @@
-//! 界面这一半：一块区域、各种状态，被盖住了怎么办，焦点怎么进出。
-//!
-//! 每画一帧，在它显示出来之后照这一帧摆一次网页（[`WebView::settle`]）：跟着区域走；菜单、弹层、提示
-//! 盖住几块的，在网页上挖洞，网页照样活着；对话框这种整块盖住的，换成一张照片（见 [`Show`]）。
+//! 界面这一半：各种状态，焦点怎么进出。摆在哪、被盖住了怎么办见 [`crate::stage`]。
 
-use std::cell::{Cell, RefCell};
 use std::hash::{BuildHasher as _, BuildHasherDefault, DefaultHasher};
 use std::pin::pin;
 use std::rc::Rc;
-use std::sync::Arc;
 use std::time::Duration;
 
 use fr_core::i18n::{lang, tr};
@@ -22,9 +17,9 @@ use gpui_kit::component::{ActiveTheme as _, Icon, Theme, h_flex, v_flex};
 use gpui_kit::prelude::*;
 use gpui_kit::*;
 
-use crate::layout::{self, Cover, Frame};
 use crate::page::{self, Enter, Event, Keys, Load, Page, Setup};
 use crate::policy::{Access, Origin};
+use crate::stage::{Area, Native as _, Stage, Staged};
 use crate::style::{self, Look};
 use crate::support;
 
@@ -36,14 +31,6 @@ const OPEN_LIMIT: Duration = Duration::from_secs(30);
 const SHOW_ANYWAY: Duration = Duration::from_secs(1);
 /// 打开得比这慢才写「正在打开网页…」。
 const SAY_LOADING: Duration = Duration::from_millis(400);
-/// 对话框淡出的时长。
-const FADE: Duration = Duration::from_millis(160);
-/// 洞填上以后等系统画出来再拍照。
-const REFILL: Duration = Duration::from_millis(30);
-/// 网页重新露出来要几十毫秒才画好，照片先垫着。
-const PICTURE_LINGERS: Duration = Duration::from_millis(300);
-/// 拖着东西进来这么深才算在网页上面：分隔条贴着边走。
-const DRAG_DEPTH: Pixels = px(24.);
 /// 隔这么久问一次滚到哪了。
 const FOLLOW: Duration = Duration::from_millis(150);
 /// WebView2 运行库的下载页。
@@ -51,14 +38,10 @@ const RUNTIME_PAGE: &str = "https://developer.microsoft.com/microsoft-edge/webvi
 
 type Ask = Rc<dyn Fn(&mut Window, &mut App) -> Task<Result<String, String>>>;
 type OpenOutside = Rc<dyn Fn(&mut Window, &mut App)>;
-/// 打开着的网页；元素不画了要马上藏它，所以和 [`Guard`] 共用。
-type Slot = Rc<RefCell<Option<Rc<Page>>>>;
-
 /// 一块显示网页的区域。用法见[模块说明](crate)。
 pub struct WebView {
     source: Source,
     space: String,
-    corners: Corners<Pixels>,
     keep: bool,
     terminal_keys: bool,
     themed: bool,
@@ -67,12 +50,10 @@ pub struct WebView {
 
     state: State,
     look: Look,
-    slot: Slot,
+    stage: Stage<Page>,
     /// 第几次打开：前几次的网页报的事不算
     turn: usize,
     keys: Keys,
-    /// 这块区域在画面上
-    present: Rc<Cell<bool>>,
     notes: UnboundedSender<Note>,
 
     /// 跟着看滚到哪一个的元素（见 [`WebView::follow`]），和上次问到的
@@ -82,17 +63,9 @@ pub struct WebView {
     waiting: Option<SharedString>,
     following: Option<Task<()>>,
 
-    show: Show,
-    /// 网页上挖着洞
-    holed: bool,
-    picture: Option<Picture>,
-    /// 不用了的照片，下一帧以后从显存里去掉
-    spent: Vec<Arc<RenderImage>>,
-
     opening: Option<Task<()>>,
     renewing: Option<Task<()>>,
     timer: Option<Task<()>>,
-    clearing: Option<Task<()>>,
     resting: Option<Task<()>>,
     _listen: Task<()>,
     _subscriptions: Vec<Subscription>,
@@ -137,30 +110,6 @@ enum State {
     Unsupported,
 }
 
-/// 网页和盖在上面的东西怎么摆。
-enum Show {
-    /// 网页自己露着，被盖住的几块挖了洞
-    Live,
-    /// 整块被盖住了，正在拍照，网页还露着
-    Taking { _task: Task<()> },
-    /// 网页藏了，底下垫着照片
-    Still { leaving: Leaving },
-}
-
-/// 整块盖住的走了，剩下的一块多半是对话框正在淡出，等它走完再露出网页。
-enum Leaving {
-    No,
-    Waiting { _task: Task<()> },
-    Done,
-}
-
-/// 网页的照片。
-struct Picture {
-    image: Arc<RenderImage>,
-    /// 在这块区域里的位置
-    bounds: Bounds<Pixels>,
-}
-
 /// 要在更新界面之外做的事（挪焦点会带出别的窗口消息），排队交给 [`listen`]。
 enum Note {
     /// 第几次打开的网页报的
@@ -183,13 +132,6 @@ enum After {
     Key(String),
     Click(Point<Pixels>),
     Open(String),
-}
-
-/// 这一帧画在哪。
-struct Place {
-    bounds: Bounds<Pixels>,
-    mask: Bounds<Pixels>,
-    hitbox: Hitbox,
 }
 
 impl WebView {
@@ -244,6 +186,7 @@ impl WebView {
     fn new(source: Source, space: &str, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let focus = cx.focus_handle().tab_stop(true);
         let (notes, inbox) = unbounded();
+        let gone = notes.clone();
         let subscriptions = vec![
             cx.on_focus(&focus, window, |this, _, _| {
                 let how = page::tabbing().unwrap_or(Enter::Program);
@@ -259,7 +202,7 @@ impl WebView {
             // 最小化、收进托盘
             cx.observe_window_visibility(window, |this, visibility, _, cx| {
                 match visibility.is_visible() {
-                    true if this.present.get() => this.wake(),
+                    true if this.stage.present() => this.wake(),
                     true => {}
                     false => this.rest(cx),
                 }
@@ -273,17 +216,11 @@ impl WebView {
                     }
                 }
             }),
-            cx.on_release_in(window, |this, window, cx| {
-                let picture = this.picture.take().map(|picture| picture.image);
-                for image in this.spent.drain(..).chain(picture) {
-                    cx.drop_image(image, Some(window));
-                }
-            }),
+            cx.on_release_in(window, |this, window, cx| this.stage.release(window, cx)),
         ];
         Self {
             source,
             space: profile_name(space),
-            corners: Corners::default(),
             keep: false,
             terminal_keys: false,
             themed: false,
@@ -291,23 +228,17 @@ impl WebView {
             focus,
             state: State::Idle,
             look: Look::of(cx),
-            slot: Slot::default(),
+            stage: Stage::new(move || drop(gone.unbounded_send(Note::Gone))),
             turn: 0,
             keys: Keys::default(),
-            present: Rc::default(),
             notes,
             followed: Rc::default(),
             reached: None,
             waiting: None,
             following: None,
-            show: Show::Live,
-            holed: false,
-            picture: None,
-            spent: Vec::new(),
             opening: None,
             renewing: None,
             timer: None,
-            clearing: None,
             resting: None,
             _listen: cx.spawn_in(window, async move |this, cx| listen(this, inbox, cx).await),
             _subscriptions: subscriptions,
@@ -318,7 +249,7 @@ impl WebView {
 
     /// 四个角的圆角：贴着圆角框的边放时，和框里侧的一样。画它的那一页画之前给。
     pub fn set_corners(&mut self, corners: Corners<Pixels>) {
-        self.corners = corners;
+        self.stage.set_corners(corners);
     }
 
     /// 换一份 HTML，停在原来看到的地方。
@@ -428,7 +359,7 @@ impl WebView {
     // ---------- 打开、关掉 ----------
 
     fn page(&self) -> Option<Rc<Page>> {
-        self.slot.borrow().clone()
+        self.stage.native()
     }
 
     fn note(&self, note: Note) {
@@ -497,10 +428,10 @@ impl WebView {
         });
         match started {
             Ok(page) => {
-                if !self.present.get() && !self.keep {
+                if !self.stage.present() && !self.keep {
                     page.sleep();
                 }
-                *self.slot.borrow_mut() = Some(Rc::new(page));
+                self.stage.put(Rc::new(page));
             }
             Err(err) => self.fail(err, cx),
         }
@@ -534,12 +465,8 @@ impl WebView {
     fn close(&mut self, cx: &mut Context<Self>) {
         self.turn += 1;
         self.state = State::Idle;
-        self.show = Show::Live;
-        self.holed = false;
-        self.drop_picture(cx);
         (self.opening, self.timer, self.resting) = (None, None, None);
-        let page = self.slot.borrow_mut().take();
-        drop(page);
+        drop(self.stage.clear(cx));
     }
 
     fn reopen(&mut self, cx: &mut Context<Self>) {
@@ -599,170 +526,6 @@ impl WebView {
         }
     }
 
-    // ---------- 每一帧 ----------
-
-    /// 照刚显示出来的这一帧摆网页。返回要补给 GPUI 的鼠标位置。
-    fn settle(
-        &mut self,
-        place: Place,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) -> Option<Point<Pixels>> {
-        self.present.set(true);
-        for image in self.spent.drain(..) {
-            cx.drop_image(image, Some(window));
-        }
-        if self.state == State::Idle && !support::available(cx) {
-            self.state = State::Unsupported;
-            cx.notify();
-            return None;
-        }
-        // 测试用的窗口没有句柄
-        let parent = win::hwnd(window)?;
-        if self.page().is_some_and(|page| !page.belongs_to(parent)) {
-            self.close(cx);
-        }
-        if self.state == State::Idle {
-            self.open(parent, window, cx);
-        }
-        self.wake();
-        let page = self.page().filter(|_| self.state == State::Ready)?;
-
-        let area = place.bounds.intersect(&place.mask);
-        let mouse = window.mouse_position();
-        // 拖着东西进来：要看得见拖的是什么
-        let dragged = cx.has_active_drag() && area.inset(DRAG_DEPTH).contains(&mouse);
-        let covered = layout::cover(area, |at| !place.hitbox.is_hovered_at(at, window));
-        let floats = match covered {
-            Cover::Parts(parts) if !dragged => {
-                let noted = floating::noted(window, cx);
-                Some(layout::floats(area, &parts, noted, cx.theme().radius))
-            }
-            _ => None,
-        };
-        let scale = window.scale_factor();
-        let holes = floats.as_deref().unwrap_or_default();
-        let Some(frame) = Frame::new(place.bounds, place.mask, holes, self.corners, scale) else {
-            // 整块滚出去了
-            page.hide();
-            return None;
-        };
-        page.place(&frame, scale);
-        match (&self.show, floats) {
-            (Show::Live | Show::Taking { .. }, Some(_)) => {
-                self.show = Show::Live;
-                self.holed = !frame.holes.is_empty();
-                self.reveal(&page, window);
-            }
-            // 还没露过面，没什么可拍的
-            (Show::Live, None) if !page.is_shown() => {
-                self.show = Show::Still {
-                    leaving: Leaving::No,
-                };
-            }
-            (Show::Live, None) => {
-                let at = Bounds::new(area.origin - place.bounds.origin, area.size);
-                self.take_picture(&page, at, window, cx);
-            }
-            (Show::Taking { .. }, None) => {}
-            // 照片已经画出来了
-            (Show::Still { .. }, None) => {
-                self.show = Show::Still {
-                    leaving: Leaving::No,
-                };
-                page.hide();
-            }
-            (Show::Still { leaving }, Some(floats)) => {
-                if floats.is_empty() || matches!(leaving, Leaving::Done) {
-                    self.show = Show::Live;
-                    self.holed = !frame.holes.is_empty();
-                    self.reveal(&page, window);
-                    self.clear_picture_soon(cx);
-                } else if matches!(leaving, Leaving::No) {
-                    self.wait_for_fade(cx);
-                }
-            }
-        }
-        // 鼠标进了网页，GPUI 收不到移动，还以为它停在原处：悬停的样子、提示不会收走
-        match !window.is_window_hovered() && !area.contains(&mouse) {
-            true => page.pointer(),
-            false => None,
-        }
-    }
-
-    fn reveal(&self, page: &Page, window: &Window) {
-        if page.is_shown() {
-            return;
-        }
-        page.show();
-        // 藏着的窗口接不了焦点，露出来再给
-        if self.focus.is_focused(window) {
-            self.note(Note::FocusIn(Enter::Program));
-        }
-    }
-
-    fn take_picture(
-        &mut self,
-        page: &Page,
-        bounds: Bounds<Pixels>,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        let take = page.picture();
-        let holed = std::mem::take(&mut self.holed);
-        let task = cx.spawn_in(window, async move |this, cx| {
-            if holed {
-                cx.background_executor().timer(REFILL).await;
-            }
-            let image = cx.background_spawn(async move { take() }).await;
-            let _ = this.update(cx, |this, cx| {
-                this.drop_picture(cx);
-                this.clearing = None;
-                this.picture = image.map(|image| Picture {
-                    image: Arc::new(image),
-                    bounds,
-                });
-                this.show = Show::Still {
-                    leaving: Leaving::No,
-                };
-                cx.notify();
-            });
-        });
-        self.show = Show::Taking { _task: task };
-    }
-
-    fn wait_for_fade(&mut self, cx: &mut Context<Self>) {
-        let task = cx.spawn(async move |this, cx| {
-            cx.background_executor().timer(FADE).await;
-            let _ = this.update(cx, |this, cx| {
-                this.show = Show::Still {
-                    leaving: Leaving::Done,
-                };
-                cx.notify();
-            });
-        });
-        self.show = Show::Still {
-            leaving: Leaving::Waiting { _task: task },
-        };
-    }
-
-    fn clear_picture_soon(&mut self, cx: &mut Context<Self>) {
-        if self.picture.is_none() {
-            return;
-        }
-        self.clearing = Some(cx.spawn(async move |this, cx| {
-            cx.background_executor().timer(PICTURE_LINGERS).await;
-            let _ = this.update(cx, |this, cx| this.drop_picture(cx));
-        }));
-    }
-
-    fn drop_picture(&mut self, cx: &mut Context<Self>) {
-        if let Some(picture) = self.picture.take() {
-            self.spent.push(picture.image);
-            cx.notify();
-        }
-    }
-
     // ---------- 焦点、按键 ----------
 
     /// 设置里改过快捷键的，焦点再进来时就是新的。
@@ -779,12 +542,10 @@ impl WebView {
         match note {
             Note::Page(turn, _) if turn != self.turn => None,
             Note::Page(_, event) => self.page_said(event, window, cx),
-            Note::Gone if self.present.get() => None,
+            Note::Gone if self.stage.present() => None,
             Note::Gone => {
                 floating::unwatch(window.window_handle().window_id(), cx);
-                self.show = Show::Live;
-                self.holed = false;
-                self.drop_picture(cx);
+                self.stage.reset(cx);
                 self.rest(cx);
                 page.filter(|_| window.is_window_active()).map(After::Leave)
             }
@@ -1068,127 +829,39 @@ impl After {
     }
 }
 
-// ---------- 画面上的那一块 ----------
+impl Staged for WebView {
+    type Native = Page;
 
-struct Area(Entity<WebView>);
+    fn stage(&self) -> &Stage<Page> {
+        &self.stage
+    }
 
-/// 跟着元素走的记号：哪一帧里没有画这块区域，它就被丢掉，网页马上藏起来。
-struct Guard {
-    slot: Slot,
-    present: Rc<Cell<bool>>,
-    notes: UnboundedSender<Note>,
-}
+    fn stage_mut(&mut self) -> &mut Stage<Page> {
+        &mut self.stage
+    }
 
-impl Drop for Guard {
-    fn drop(&mut self) {
-        self.present.set(false);
-        if let Some(page) = &*self.slot.borrow() {
-            page.hide();
+    fn ready(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Option<Rc<Page>> {
+        if self.state == State::Idle && !support::available(cx) {
+            self.state = State::Unsupported;
+            cx.notify();
+            return None;
         }
-        let _ = self.notes.unbounded_send(Note::Gone);
-    }
-}
-
-impl IntoElement for Area {
-    type Element = Self;
-
-    fn into_element(self) -> Self {
-        self
-    }
-}
-
-impl Element for Area {
-    type RequestLayoutState = ();
-    type PrepaintState = Hitbox;
-
-    fn id(&self) -> Option<ElementId> {
-        Some("web-area".into())
-    }
-
-    fn source_location(&self) -> Option<&'static std::panic::Location<'static>> {
-        None
-    }
-
-    fn request_layout(
-        &mut self,
-        _: Option<&GlobalElementId>,
-        _: Option<&InspectorElementId>,
-        window: &mut Window,
-        cx: &mut App,
-    ) -> (LayoutId, ()) {
-        let style = Style {
-            size: Size::full(),
-            ..Default::default()
-        };
-        (window.request_layout(style, [], cx), ())
-    }
-
-    fn prepaint(
-        &mut self,
-        _: Option<&GlobalElementId>,
-        _: Option<&InspectorElementId>,
-        bounds: Bounds<Pixels>,
-        _: &mut (),
-        window: &mut Window,
-        cx: &mut App,
-    ) -> Hitbox {
-        floating::watch(window, cx);
-        // 鼠标归网页，底下的都收不到；问有没有盖住时也不用再往下找
-        window.insert_hitbox(bounds, HitboxBehavior::BlockMouse)
-    }
-
-    fn paint(
-        &mut self,
-        id: Option<&GlobalElementId>,
-        _: Option<&InspectorElementId>,
-        bounds: Bounds<Pixels>,
-        _: &mut (),
-        hitbox: &mut Hitbox,
-        window: &mut Window,
-        cx: &mut App,
-    ) {
-        let view = self.0.read(cx);
-        let (slot, present) = (view.slot.clone(), view.present.clone());
-        let (notes, corners) = (view.notes.clone(), view.corners);
-        // 洞的边上会露出一线，照浮层的样子配：不用网页的底色
-        let ground = cx.theme().background;
-        let picture = (view.picture.as_ref()).map(|it| (it.image.clone(), it.bounds));
-        if let Some(id) = id {
-            window.with_element_state(id, |guard: Option<Guard>, _| {
-                // 不能用 unwrap_or：多造出来的那个丢掉时会把网页藏了
-                let new = || Guard {
-                    slot,
-                    present,
-                    notes,
-                };
-                ((), guard.unwrap_or_else(new))
-            });
+        // 测试用的窗口没有句柄
+        let parent = win::hwnd(window)?;
+        if self.page().is_some_and(|page| !page.belongs_to(parent)) {
+            self.close(cx);
         }
-        window.paint_quad(fill(bounds, ground).corner_radii(corners));
-        if let Some((image, at)) = picture {
-            let at = Bounds::new(bounds.origin + at.origin, at.size);
-            if let Err(err) = window.paint_image(at, at, corners, image, 0, false) {
-                log::warn!("Could not render page snapshot: {err}");
-            }
+        if self.state == State::Idle {
+            self.open(parent, window, cx);
         }
-        let place = Place {
-            bounds,
-            mask: window.content_mask().bounds,
-            hitbox: hitbox.clone(),
-        };
-        let view = self.0.clone();
-        // 这一帧显示出来以后才摆：盖在上面的那些这时才都画完
-        window.defer(cx, move |window, cx| {
-            let moved = view.update(cx, |view, cx| view.settle(place, window, cx));
-            if let Some(position) = moved {
-                let moved = MouseMoveEvent {
-                    position,
-                    pressed_button: None,
-                    modifiers: window.modifiers(),
-                };
-                window.dispatch_event(PlatformInput::MouseMove(moved), cx);
-            }
-        });
+        self.wake();
+        self.page().filter(|_| self.state == State::Ready)
+    }
+
+    fn revealed(&self, window: &Window) {
+        if self.focus.is_focused(window) {
+            self.note(Note::FocusIn(Enter::Program));
+        }
     }
 }
 

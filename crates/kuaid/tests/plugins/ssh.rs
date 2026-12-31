@@ -105,6 +105,17 @@ fn 自己挑的端口被占走_换一个再试() {
     std::mem::drop(opened);
     home.wait("停了", || (!listening()).then_some(()));
 
+    // 没存过的临时开一条，到那台自己的端口（远程桌面用）；没有这台的说出来
+    let host = &home.json(&["ssh", "host", "show", "跳板"])["id"];
+    let ask = json!({ "id": "", "host": host, "port": 3389 }).to_string();
+    let opened = Opened::new(&home, &["api", "ssh.forward.open", &ask]);
+    let near = opened.next()["port"].as_u64().unwrap() as u16;
+    assert!(connects(near));
+    std::mem::drop(opened);
+    home.wait("临时的也停了", || (!connects(near)).then_some(()));
+    let ask = json!({ "id": "", "host": "没有这台", "port": 3389 }).to_string();
+    home.fails(&["api", "ssh.forward.open", &ask]);
+
     // 插件的连接方式经跳板机
     let (port, _passwords) = telnet_device();
     let near = format!("switch.inner:2323=127.0.0.1:{port}\n");

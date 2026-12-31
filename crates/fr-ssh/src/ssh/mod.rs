@@ -60,13 +60,17 @@ mod transfer;
 mod upload;
 pub(crate) mod ways;
 
-use files::{FilesEvent, FilesView};
+use files::FilesEvent;
+pub(crate) use files::FilesView;
 use form::{FormEvent, FormPage};
 use fr_core::store::Host;
 use fr_front::remote::{self, HostWay, Stored};
 pub(crate) use keys::{fallback as key_fallback, key_name, key_picker};
-use open::{Look, OpenView, busy_title, cover, dot_title, lost_bar, why};
-pub(crate) use route::{choices as route_choices, picker as route_picker};
+use open::{Look, OpenView, lost_bar};
+pub(crate) use open::{busy_title, cover, dot_title, why};
+pub(crate) use route::{
+    choices as route_choices, graph as route_graph, once as route_once, picker as route_picker,
+};
 use ways::usable;
 
 use crate::host_form::Mode;
@@ -89,6 +93,14 @@ const NARROW_INDENT: f32 = 22.;
 const GROUPS_SPRING: SpringConfig = SpringConfig::new(400., 40., 1.);
 /// 离开主机页后分组树再画这么久，让弹簧把它收完
 const GROUPS_LEAVE: std::time::Duration = std::time::Duration::from_millis(600);
+
+/// 要主窗口做的。
+pub enum SshEvent {
+    /// 打开这台主机（[`fr_core::store::Host::id`]）的桌面
+    Desk(String),
+}
+
+impl EventEmitter<SshEvent> for SshPage {}
 
 /// 右边显示着什么。
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -117,6 +129,14 @@ enum Mark {
     Lost,
     /// 够不着发起连接的那台电脑
     Offline,
+}
+
+/// 关掉文件时，改动没传回去的编辑副本在哪。
+pub(crate) fn tell_kept(kept: Vec<std::path::PathBuf>, window: &mut Window, cx: &mut App) {
+    for path in kept {
+        let text = tf!("修改未传回主机，副本保留在 {path}", path = path.display());
+        window.push_notification(Notification::warning(text).autohide(false), cx);
+    }
 }
 
 impl Mark {
@@ -394,6 +414,11 @@ impl SshPage {
             ending: Vec::new(),
             _subscriptions: subscriptions,
         }
+    }
+
+    /// 列着哪台电脑的主机。
+    pub fn home(&self) -> &str {
+        &self.home
     }
 
     /// 窗口换了主机：主机表、终端都换成它的。
@@ -834,10 +859,7 @@ impl SshPage {
             }
             live
         });
-        for path in kept {
-            let text = tf!("修改未传回主机，副本保留在 {path}", path = path.display());
-            window.push_notification(Notification::warning(text).autohide(false), cx);
-        }
+        tell_kept(kept, window, cx);
     }
 
     /// 右边显示这个终端，焦点进去。
@@ -1821,6 +1843,13 @@ impl SshPage {
             Look::Web => self.render_web_tools(host, cx),
             _ => Vec::new(),
         };
+        let desk = (server.filter(|server| self.has_desk(server, &host.way))).map(|server| {
+            let id = server.id.clone();
+            ui::head_button("ssh-head-desk", IconName::Monitor, false, cx)
+                .tooltip(|window, cx| ui::tip(tr("桌面"), window, cx))
+                .on_click(cx.listener(move |_, _, _, cx| cx.emit(SshEvent::Desk(id.clone()))))
+                .test_support()
+        });
         let detail = (self.look != Look::Files).then(|| {
             ui::head_button("ssh-term-detail", IconName::PanelRight, self.detail, cx)
                 .tooltip(|window, cx| ui::tip(tr("详情"), window, cx))
@@ -1869,6 +1898,7 @@ impl SshPage {
             .children(split)
             .children(snippets)
             .children(web)
+            .children(desk)
             .children(detail)
             .child(fr_ui::ui::more_tools(
                 "ssh-term-more",

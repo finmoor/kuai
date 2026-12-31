@@ -27,6 +27,8 @@ pub(super) struct BarFit {
     pub(super) pages: Gauge,
     /// 插件的这一组
     pub(super) group: Gauge,
+    /// 主机的连接
+    pub(super) links: Gauge,
     /// 能关的标签（设置、管理主机）
     pub(super) admin: Gauge,
     /// 右边的（更新小牌、设置）
@@ -198,7 +200,11 @@ impl Workspace {
             true => fit.admin.get().1 + 2.,
             false => 0.,
         };
-        bar + whole - left - admin - tail - SPARE
+        let links = match self.links.is_empty() {
+            true => 0.,
+            false => fit.links.get().1 + 2.,
+        };
+        bar + whole - left - links - admin - tail - SPARE
     }
 
     /// 更新小牌（带字的宽 `full`）放不放得下字：插件的页面都收进「…」还放不下的只留图标。

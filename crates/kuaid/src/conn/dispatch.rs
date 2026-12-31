@@ -1058,6 +1058,14 @@ pub(super) fn handle(
         }
         // 一直开着，隔几秒回一份：同上
         m::SYSTEM_WATCH => system_watch(shared, conn, request),
+        // 要连自己的远程桌面端口看一眼：同上
+        m::DESKTOP_INFO => {
+            let (shared, conn) = (shared.clone(), conn.clone());
+            spawn(move || {
+                let info = crate::desktop::info(&shared.facts.get());
+                conn.reply(id, serde_json::to_value(info).map_err(Into::into));
+            });
+        }
         m::SSH_LOAD => {
             let (shared, conn) = (shared.clone(), conn.clone());
             spawn(move || {

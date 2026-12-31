@@ -21,6 +21,7 @@
 //! 一下还有几个本机终端在运行，有就问一下。还有别的窗口开着时，关主窗口只是把它藏起来（`park`）。
 
 mod bar;
+mod links;
 mod open_path;
 mod plugin_tabs;
 mod repo_tabs;
@@ -34,6 +35,8 @@ use fr_core::i18n::{self, tr, trc};
 use fr_core::tf;
 use fr_git::repo::{RepoEvent, RepoView};
 use fr_git::repo_scan::RepoScan;
+use fr_ssh::link::{LinkLook, LinkTo};
+use fr_ssh::ssh::SshEvent;
 use fr_tasks::tasks::page::{TaskPage, TaskPageEvent};
 use fr_term::term_board::{Row as TermRow, Shown, TermBoard, TermId, Waiting};
 use fr_ui::app_state::AppState;
@@ -60,6 +63,7 @@ use gpui_kit::component::{
 use gpui_kit::prelude::*;
 use gpui_kit::*;
 
+use self::links::LinkTab;
 pub(crate) use self::plugin_tabs::{
     has_items, plugin_insert, plugin_items, plugin_open, plugin_place,
 };
@@ -114,6 +118,8 @@ enum Page {
     Ssh,
     /// 插件的页面（见 `plugin_page.rs`）；是哪一个在 [`Workspace::plugin_key`]
     Plugin,
+    /// 一台主机的连接（见 `workspace/links.rs`）；是哪一台在 [`Workspace::link_at`]
+    Link,
     /// `tabs` 里的第几个
     Repo(usize),
     /// Git、文件，但是没有仓库可看
@@ -135,6 +141,8 @@ enum Nav {
         key: String,
         item: String,
     },
+    /// 哪台主机的连接
+    Link(LinkTo),
     Repo(RepoEntry),
     Empty,
 }
@@ -147,8 +155,10 @@ struct Place {
 }
 
 /// 还回得去：工作区删了、主机移除了就回不去，后退、前进时跳过（提示里也不写）。
-fn reachable(tabs: &[RepoTab], app: &AppState, nav: &Nav) -> bool {
+fn reachable(tabs: &[RepoTab], links: &[LinkTab], app: &AppState, nav: &Nav) -> bool {
     match nav {
+        // 断开了、弹成窗口了的不回去
+        Nav::Link(to) => (links.iter()).any(|tab| tab.to == *to && tab.here().is_some()),
         Nav::Repo(entry) => {
             let known = entry.server.as_deref().is_none_or(|id| {
                 let direct = fr_ui::machines::split_relay(id).map_or(id, |(via, _)| via);
@@ -339,6 +349,9 @@ pub struct Workspace {
     plugin_key: String,
     /// 标题栏上插件的页面：哪台主机的、有哪些
     plugin_tabs: (String, Vec<fr_front::view::ViewTab>),
+    /// 主机的连接（标题栏上的标签），看着的是哪台的
+    links: Vec<LinkTab>,
+    link_at: Option<LinkTo>,
     /// 标题栏上量到的（插件的页面放不放得下）
     bar_fit: plugin_tabs::BarFit,
     settings_page: Entity<SettingsPage>,
@@ -448,6 +461,16 @@ impl Workspace {
         let group = app.read(cx).host_view(&host).group;
         let roll_sync = fr_ui::sync::HostSync::of(&app, fr_ui::machines::LOCAL, cx);
         let subscriptions = vec![
+            // 「远程」页的主机的桌面：和主机菜单里打开的一样，是标题栏上的一个标签
+            cx.subscribe_in(&ssh_page, window, |this, page, event, window, cx| match event {
+                SshEvent::Desk(id) => {
+                    let to = LinkTo::Ssh {
+                        home: page.read(cx).home().to_string(),
+                        id: id.clone(),
+                    };
+                    this.link_to(&to, Some(LinkLook::Desk), window, cx);
+                }
+            }),
             cx.subscribe_in(&load, window, |this, _, _: &ShowOverview, window, cx| {
                 this.open_host_section(crate::manager::Section::Overview, window, cx)
             }),
@@ -535,6 +558,7 @@ impl Workspace {
             cx.observe_in(&app, window, |this, _, window, cx| {
                 this.watch_tasks(window, cx);
                 this.leave_removed_host(window, cx);
+                this.prune_links(window, cx);
                 this.sync_title(window, cx);
                 this.drop_tabs_of_removed_servers(window, cx);
                 this.remap_duplicate_tabs(window, cx);
@@ -909,6 +933,8 @@ impl Workspace {
             plugin_page: None,
             plugin_key: String::new(),
             plugin_tabs: Default::default(),
+            links: Vec::new(),
+            link_at: None,
             bar_fit: Default::default(),
             settings_page,
             tabs: Vec::new(),
@@ -1181,6 +1207,7 @@ impl Workspace {
             save_draft(tab, cx);
         }
         self.tabs.clear();
+        self.drop_links();
         self.page = Page::Terms;
         self.page_changed(was, window, cx);
         self.persist(cx);
@@ -2013,6 +2040,7 @@ impl Workspace {
             Page::Terms => Nav::Terms,
             Page::Tasks => Nav::Tasks,
             Page::Ssh => Nav::Ssh,
+            Page::Link => self.link_at.clone().map_or(Nav::Terms, Nav::Link),
             Page::Plugin => {
                 let item = (self.plugin_page.as_ref())
                     .map_or(String::new(), |(page, _)| page.read(cx).item(cx));
@@ -2039,6 +2067,7 @@ impl Workspace {
                 let tab = tabs.into_iter().find(|tab| tab.key == *key);
                 tab.map_or(SharedString::default(), |tab| tab.name.into())
             }
+            Nav::Link(to) => to.name(app),
             Nav::Empty => "Git".into(),
             Nav::Repo(entry) => app.repo_name(entry),
         }
@@ -2067,7 +2096,9 @@ impl Workspace {
         }
         let app = self.app.read(cx);
         self.history
-            .peek(back, &here, |nav| reachable(&self.tabs, app, nav))
+            .peek(back, &here, |nav| {
+                reachable(&self.tabs, &self.links, app, nav)
+            })
             .map(|nav| self.nav_label(nav, cx))
     }
 
@@ -2102,10 +2133,10 @@ impl Workspace {
 
     fn travel(&mut self, back: bool, window: &mut Window, cx: &mut Context<Self>) {
         let here = self.here(cx);
-        let (tabs, app) = (&self.tabs, self.app.read(cx));
+        let (tabs, links, app) = (&self.tabs, &self.links, self.app.read(cx));
         let Some(nav) = self
             .history
-            .step(back, here, |nav| reachable(tabs, app, nav))
+            .step(back, here, |nav| reachable(tabs, links, app, nav))
         else {
             return;
         };
@@ -2137,6 +2168,7 @@ impl Workspace {
                         .update(cx, |overview, cx| overview.type_in(window, cx));
                 }
             }
+            Nav::Link(to) => self.show_link(&to, window, cx),
             Nav::Repo(entry) => self.open(entry, window, cx),
             Nav::Empty => self.show_page(Page::Empty, window, cx),
         }
@@ -2180,6 +2212,12 @@ impl Workspace {
         }
         if was == Some(Page::Tasks) {
             self.tasks_page.update(cx, |page, cx| page.hidden(cx));
+        }
+        // 全屏着的离开时先退出全屏
+        if was == Some(Page::Link)
+            && let Some(page) = self.link_page().cloned()
+        {
+            page.update(cx, |page, cx| page.set_full(false, window, cx));
         }
         if was == Some(Page::Ssh) {
             self.ssh_page.update(cx, |page, cx| page.hidden(cx));
@@ -3148,6 +3186,8 @@ impl Workspace {
             self.toggle_settings(window, cx);
         } else if self.page == Page::Servers {
             self.close_admin(window, cx);
+        } else if self.page == Page::Link {
+            self.close_link(window, cx);
         } else if let Some(tab) = self.active_repo() {
             tab.shown(cx).update(cx, |view, cx| {
                 view.close_active_file(window, cx);
@@ -3619,7 +3659,8 @@ impl Workspace {
             Page::Servers => Front::Servers,
             Page::Ssh => Front::Ssh,
             Page::Plugin => Front::Plugin(self.plugin_key.clone()),
-            Page::Terms | Page::Empty => Front::Terms,
+            // 连接不还原
+            Page::Terms | Page::Empty | Page::Link => Front::Terms,
             Page::Tasks => Front::Tasks,
             Page::Repo(_) => match (repos.first().cloned(), self.side(cx)) {
                 (Some(entry), Some(bar::Side::Files)) => Front::Files(entry),
@@ -3737,7 +3778,10 @@ impl Workspace {
         let app = self.app.read(cx);
         !self.showing_settings
             // 点「添加主机…」会切到主机页，点「远程」、按 Ctrl+Shift+H 会切到远程页，都不能再被欢迎页盖住
-            && !matches!(self.page, Page::Servers | Page::Ssh | Page::Plugin)
+            && !matches!(
+                self.page,
+                Page::Servers | Page::Ssh | Page::Plugin | Page::Link
+            )
             && !app.settings.welcome_skipped
             && app.settings.servers().is_empty()
             && self.tabs.is_empty()
@@ -4079,7 +4123,9 @@ fn stopped_note_key(id: &TermId) -> SharedString {
 
 impl Render for Workspace {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let title_bar = self.render_title_bar(window, cx).into_any_element();
+        // 桌面全屏时整个窗口都是它的
+        let full = self.link_full(cx);
+        let title_bar = (!full).then(|| self.render_title_bar(window, cx).into_any_element());
         self.sync_shown(window, cx);
         let theme = cx.theme();
         let (bg, fg) = (theme.background, theme.foreground);
@@ -4094,6 +4140,10 @@ impl Render for Workspace {
                 // 定时任务画在会话页里（右边那一块），见 `page_changed`
                 Page::Terms | Page::Tasks => self.overview.clone().into_any_element(),
                 Page::Ssh => self.ssh_page.clone().into_any_element(),
+                Page::Link => match self.link_page() {
+                    Some(page) => page.clone().into_any_element(),
+                    None => div().into_any_element(),
+                },
                 Page::Plugin => match &self.plugin_page {
                     Some((page, _)) if page.read(cx).has_view(cx) => {
                         page.clone().into_any_element()
@@ -4113,7 +4163,7 @@ impl Render for Workspace {
             && !self.showing_settings
             && matches!(self.page, Page::Repo(_) | Page::Empty))
         .then(|| self.render_repo_tabs(window, cx));
-        let conn = (!welcome).then(|| self.render_conn(cx)).flatten();
+        let conn = (!welcome && !full).then(|| self.render_conn(cx)).flatten();
         v_flex()
             .relative()
             .size_full()
@@ -4147,12 +4197,14 @@ impl Render for Workspace {
                 });
             })
             .child(ui::tooltip_guard())
-            .child(title_bar)
+            .children(title_bar)
             .children(repo_tabs)
             .children(conn)
             .child(div().flex_1().min_h_0().child(content))
             // 插件正做着的事：右下角的卡片
-            .child(fr_ui::plugin_work::cards(window, cx))
+            .when(!full, |page| {
+                page.child(fr_ui::plugin_work::cards(window, cx))
+            })
     }
 }
 

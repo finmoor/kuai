@@ -2108,6 +2108,13 @@ impl SshPage {
                         this.focus_scene(window, cx);
                     }))
             });
+        let desk = self.has_desk(host, &way).then(|| {
+            let id = host.id.clone();
+            act("ssh-detail-desk")
+                .icon(ui::icon_small(IconName::Monitor))
+                .label(tr("桌面"))
+                .on_click(cx.listener(move |_, _, _, cx| cx.emit(SshEvent::Desk(id.clone()))))
+        });
         let acts = lay::acts()
             .children(go_text.map(|text| {
                 let id = id.clone();
@@ -2120,6 +2127,7 @@ impl SshPage {
                         cx.listener(move |this, _, window, cx| this.connect_host(&id, window, cx)),
                     )
             }))
+            .children(desk)
             .children(files)
             .when(lack.is_none() && source.is_none(), |acts| {
                 let id = id.clone();

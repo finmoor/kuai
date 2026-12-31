@@ -51,7 +51,7 @@ impl Workspace {
                 true => Side::Files,
                 false => Side::Git,
             }),
-            Page::Servers | Page::Plugin => None,
+            Page::Servers | Page::Plugin | Page::Link => None,
         }
     }
 
@@ -115,7 +115,8 @@ impl Workspace {
     /// 要离开现在这台主机了：记下在哪一页。管理页不记（换主机时它跟着换成那台的），留着之前记的。
     fn leave_host(&mut self, cx: &App) {
         let nav = self.here(cx);
-        if nav == Nav::Servers {
+        // 连接不跟着主机换，也不记
+        if matches!(nav, Nav::Servers | Nav::Link(_)) {
             return;
         }
         let files = match &nav {
@@ -156,7 +157,7 @@ impl Workspace {
             Nav::Ssh => self.show_page(Page::Ssh, window, cx),
             // 还没连上时标签也没有：照样到这一页，连上了自己开
             Nav::Plugin { key, item, .. } => self.show_plugin(&key, Some(item), window, cx),
-            Nav::Terms | Nav::Servers => self.show_terms(window, cx),
+            Nav::Terms | Nav::Servers | Nav::Link(_) => self.show_terms(window, cx),
         }
     }
 
@@ -532,6 +533,7 @@ impl Workspace {
             ui::tip(text, window, cx)
         });
         let plugins = self.render_plugin_tabs(narrow, window, cx);
+        let links = self.render_links(narrow, cx);
         let (bar_gauge, tail_gauge, admin_gauge, pages_gauge) = {
             let this = cx.entity().downgrade();
             let fit = &self.bar_fit;
@@ -618,6 +620,7 @@ impl Workspace {
                                 .child(files)
                                 .child(ssh)
                                 .children(plugins)
+                                .children(links)
                                 .children(admin),
                         )
                     })
@@ -680,6 +683,7 @@ impl Workspace {
             .any(|row| row.host != self.host && row.waiting > 0)
             || asked.is_some();
         let current = self.host.clone();
+        let linked = self.linked_hosts(cx);
         let (app, load) = (self.app.clone(), self.load.clone());
         let menu_name = name.clone();
         let this = cx.entity().downgrade();
@@ -753,15 +757,17 @@ impl Workspace {
                             for row in group.rows.iter() {
                                 let (this, host) = (this.clone(), row.host.clone());
                                 let on = host == current;
-                                menu = menu.item(host_item(at, row, on, &app, &load).on_click(
-                                    move |_, window, cx| {
-                                        let host = host.clone();
-                                        this.update(cx, |this, cx| {
-                                            this.pick_host(host, window, cx)
-                                        })
+                                let go = row.linkable().then(|| Go {
+                                    live: linked.contains(&LinkTo::Machine(row.host.clone())),
+                                    this: this.clone(),
+                                    menu: cx.entity().downgrade(),
+                                });
+                                let item = host_item(at, row, on, &app, &load, go);
+                                menu = menu.item(item.on_click(move |_, window, cx| {
+                                    let host = host.clone();
+                                    this.update(cx, |this, cx| this.pick_host(host, window, cx))
                                         .ok();
-                                    },
-                                ));
+                                }));
                                 at += 1;
                             }
                         }
@@ -1249,6 +1255,11 @@ struct HostGroup {
 }
 
 impl HostRow {
+    /// 后面有没有「连接」：本机、停用的没有，插件自动列出的（WSL、容器）只有终端，会话页就能开，也没有。
+    fn linkable(&self) -> bool {
+        self.host != LOCAL && !self.faint && self.way.name.is_empty()
+    }
+
     /// 没连着的写什么，正在连的（真）还是没连上的（假）；连着的是 None。菜单开着的时候也会变，画的时候现问。
     fn down(&self, app: &AppState, cx: &App) -> Option<(SharedString, Option<bool>)> {
         use fr_ui::app_state::ConnStatus;
@@ -1320,12 +1331,48 @@ fn host_groups(app: &AppState, board: &TermBoard) -> Vec<HostGroup> {
 ///
 /// 菜单开着时 kuaid 会去量没连着的各台（[`HostLoad::ask_all`]），量着的不写「正在连接…」：没人叫它连，
 /// 关着机的那台会每次打开都写一遍。
+/// 主机菜单里那台后面的「连接」：Windows 的开桌面，别的开终端，在标题栏多一个标签（见 `links.rs`）。
+#[derive(Clone)]
+struct Go {
+    /// 已经打开了
+    live: bool,
+    this: WeakEntity<Workspace>,
+    menu: WeakEntity<PopupMenu>,
+}
+
+impl Go {
+    /// `windows`：那台是不是 Windows，没连过的不知道。
+    fn button(&self, at: usize, host: &str, windows: Option<bool>, cx: &App) -> impl IntoElement {
+        let look = windows.map(LinkLook::first);
+        let icon = look.unwrap_or(LinkLook::Term);
+        let tip = match icon {
+            LinkLook::Desk => tr("远程桌面"),
+            _ => tr("终端"),
+        };
+        let (go, host) = (self.clone(), host.to_string());
+        ui::icon_button(("host-link", at), icon.icon(), self.live, (24., 15.), cx)
+            .tooltip(move |window, cx| ui::tip(tip, window, cx))
+            .on_click(move |_, window, cx| {
+                // 不换到那台
+                cx.stop_propagation();
+                go.menu.update(cx, |_, cx| cx.emit(DismissEvent)).ok();
+                let (this, to) = (go.this.clone(), LinkTo::Machine(host.clone()));
+                window.defer(cx, move |window, cx| {
+                    this.update(cx, |this, cx| this.link_to(&to, look, window, cx))
+                        .ok();
+                });
+            })
+            .test_support()
+    }
+}
+
 fn host_item(
     at: usize,
     row: &HostRow,
     on: bool,
     app: &Entity<AppState>,
     load: &Entity<HostLoad>,
+    go: Option<Go>,
 ) -> PopupMenuItem {
     let (row, app, load) = (row.clone(), app.downgrade(), load.downgrade());
     PopupMenuItem::element(move |_, cx| {
@@ -1335,6 +1382,17 @@ fn host_item(
         let known = load.upgrade();
         let known = known.as_ref().and_then(|load| load.read(cx).at(&row.host));
         let info = known.and_then(|one| one.info.as_ref());
+        let go = go.as_ref().map(|go| {
+            let conn = app
+                .upgrade()
+                .and_then(|app| app.read(cx).live_conn(&row.host));
+            let windows = match (&conn, info) {
+                (Some(conn), _) => Some(conn.hello.os == "windows"),
+                (None, Some(info)) => Some(info.os.starts_with("Windows")),
+                (None, None) => None,
+            };
+            go.button(at, &row.host, windows, cx)
+        });
         let info = info.map(|info| fr_front::system::view(info, &row.name));
         let down = (app.upgrade()).and_then(|app| row.down(app.read(cx), cx));
         let up = down.is_none() || info.is_some();
@@ -1433,6 +1491,7 @@ fn host_item(
                             .child(small)
                     })),
             )
+            .children(go)
             .child(h_flex().flex_none().w(px(26.)).justify_center().child(mark))
             .when(!tip.is_empty(), |line| {
                 line.tooltip(move |window, cx| ui::menu_tip(tip.clone(), window, cx))
