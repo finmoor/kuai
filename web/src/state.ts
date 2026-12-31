@@ -1078,8 +1078,8 @@ export type Route =
 /** Git 页的几种主区：本地修改、所有提交、比较、文件历史、逐行追溯、合并冲突、找回提交、整理、子仓库、工作树、合并请求 */
 export type GitView = "changes" | "log" | "compare" | "file" | "blame" | "merge" | "recover" | "curate" | "subrepos" | "worktrees" | "requests";
 
-export type ManageSection = "overview" | "repos" | "presets" | "programs" | "mcp" | "skills" | "plugins" | "notify" | "forges" | "sync" | "interlink" | "conn" | "daemon" | "web" | "add";
-const MANAGE_SECTIONS: ManageSection[] = ["overview", "repos", "presets", "programs", "mcp", "skills", "plugins", "notify", "forges", "sync", "interlink", "conn", "daemon", "web", "add"];
+export type ManageSection = "overview" | "repos" | "presets" | "programs" | "mcp" | "skills" | "memory" | "plugins" | "notify" | "forges" | "sync" | "interlink" | "conn" | "daemon" | "web" | "add";
+const MANAGE_SECTIONS: ManageSection[] = ["overview", "repos", "presets", "programs", "mcp", "skills", "memory", "plugins", "notify", "forges", "sync", "interlink", "conn", "daemon", "web", "add"];
 
 export type SshView = "hosts" | "new" | "edit" | "forwards" | "snippets" | "keys" | "term" | "files" | "web";
 
@@ -1168,9 +1168,9 @@ export function parse(address: string): Route {
         repo: parts[1] === "repos" ? parts[2] : undefined,
         ...(parts[1] === "plugins" && (parts[2] === "store" || parts[2] === "installed") ? { view: parts[2], plugin: parts[3], source: new URLSearchParams(query).get("source") ?? undefined }
           : {}),
-        // `/manage/mcp/add`、`/manage/mcp/s/<编号>`；`/manage/skills/add`、`/manage/skills/s/<名称>`
+        // `/manage/mcp/add`、`/manage/mcp/s/<编号>`；`/manage/skills/add`、`/manage/skills/s/<名称>`；`/manage/memory/s/<项目>`
         ...((parts[1] === "mcp" || parts[1] === "skills") && parts[2] === "add" ? { view: "add" as const } : {}),
-        ...((parts[1] === "mcp" || parts[1] === "skills") && parts[2] === "s" ? { server: parts[3] } : {}),
+        ...((parts[1] === "mcp" || parts[1] === "skills" || parts[1] === "memory") && parts[2] === "s" ? { server: parts[3] } : {}),
       };
     case "ssh":
       // `/ssh/new?group=<分组>`、`/ssh/edit/<主机>`、`/ssh/t/<主机>/<n>`（`/files` 是它的文件，`/web` 是它的网页）

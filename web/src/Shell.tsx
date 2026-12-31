@@ -33,6 +33,7 @@ import { gitUrl, nameOf, pathOf } from "./gitState";
 import { activeOf, filesUrl } from "./filesState";
 import { SettingsPage, SettingsSide } from "./Settings";
 import { ManagePage, ManageSide, manageListing } from "./Manage";
+import { MemoryDialogs } from "./ManageMemory";
 import { tint } from "./marks";
 import { Quota } from "./Quota";
 import { SourceSettings } from "./RemoteSource";
@@ -213,6 +214,7 @@ export function Shell(props: { me: Me }) {
       <PluginDialogs />
       <ForgeDialogs />
       <SideDialogs />
+      <MemoryDialogs />
       <Modal />
       <PluginAsks />
       <PluginWorks />

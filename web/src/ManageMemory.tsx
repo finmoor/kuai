@@ -1,0 +1,1077 @@
+// 管理此主机 → 记忆（同电脑版 fr-app/src/memory_page.rs）：各项目的记忆、自动整理的设置；一个项目的各条，会话右侧栏点开
+// 的是同一个部件；开启、关闭、整理、结果、新建和编辑的对话框。写什么字都由核心定（`fr_front::memory`），这里只画、只调
+// 接口。记忆变了、整理有进展，主机都推一次（`sync_turn`），照着重读。
+import { signal } from "@preact/signals";
+import type { ComponentChildren } from "preact";
+import { useEffect, useRef, useState } from "preact/hooks";
+import type { FileView } from "./chat-types";
+import type { WriterModel, WriterProgram } from "./commitBox";
+import {
+  mem_book,
+  mem_found,
+  mem_home,
+  mem_kinds,
+  mem_note,
+  mem_ready,
+  mem_removal,
+  mem_save,
+  mem_seat,
+  mem_set,
+  mem_setup,
+  mem_side,
+  mem_sync_key,
+  mem_tidied,
+  mem_tidy_label,
+  mem_tidying,
+  mem_turning_off,
+  mem_turning_on,
+  writer_models,
+} from "./core/fr_web";
+import { Markdown } from "./ChatRows";
+import { ApiError } from "./conn";
+import { lang, t, tf } from "./i18n";
+import { Icon, Logo } from "./icons";
+import { Cell, CreateButton, FilterField, FormLine, MoreButton, PageHead, Strip } from "./lay";
+import { openDir } from "./openPath";
+import { ModelList, PickHead, PickRow, ProgramGrid } from "./pick";
+import { DiffFile } from "./PluginBlocks";
+import { Aside, Btn, Card, Drop, Line, List, ListRow, Nothing, PrefPage, Section } from "./prefs";
+import { call, can, core, generation, go, link, narrow, route, tick } from "./state";
+import { SyncButton, useSync, withAlso } from "./sync";
+import { autofocus, Cancel, confirm, Dialog, fail, type MenuEntry, Popup, reason, Switch } from "./ui";
+import { offsetAt } from "./zone";
+import "./manageMemory.css";
+
+// 下面几样同核心 `fr_front::memory` 里的（去掉名字前面的 Mem）
+interface Project {
+  key: string;
+  name: string;
+  dir: string;
+  on: boolean;
+  line: string;
+  full: string;
+  talks: string;
+  asked: string;
+  trouble: string;
+  run: string;
+  news: boolean;
+  tidy: boolean;
+  open: boolean;
+  turn: boolean;
+  ask: boolean;
+}
+interface Home {
+  rows: Project[];
+  filter: boolean;
+  busy: boolean;
+  pending: Pending[];
+}
+/** 还用不上记忆的程序；`ask` 同 MCP 页的那个确认框 */
+interface Pending {
+  id: string;
+  title: string;
+  note: string;
+  ask: Ask;
+}
+interface Pick {
+  value: number;
+  label: string;
+  on: boolean;
+}
+interface Setup {
+  auto: boolean;
+  every: string;
+  everys: Pick[];
+  floor: string;
+  floors: Pick[];
+  model: string;
+  follow: string;
+  follows: boolean;
+  programs: WriterProgram[];
+}
+interface By {
+  text: string;
+  logo: string;
+}
+interface Item {
+  name: string;
+  about: string;
+  by: By;
+  when: string;
+  mark: string;
+  warn: boolean;
+  pinned: boolean;
+  archived: boolean;
+}
+interface Group {
+  title: string;
+  items: Item[];
+}
+interface BookView {
+  project: Project;
+  note: string;
+  last: string;
+  full: string;
+  held: string;
+  holds: string[];
+  fresh: string;
+  live: number;
+  kept: number;
+  lives: Group[];
+  keeps: Group[];
+  edit: boolean;
+  tidied: boolean;
+  busy: boolean;
+  files: string;
+}
+interface Note {
+  name: string;
+  about: string;
+  kind: string;
+  code: string;
+  by: By;
+  when: string;
+  file: string;
+  quote: string;
+  text: string;
+  rev: string;
+}
+interface Draft {
+  name: string;
+  rev: string;
+  about: string;
+  code: string;
+  text: string;
+}
+interface Ask {
+  title: string;
+  body: string;
+  action: string;
+}
+interface Way {
+  code: string;
+  title: string;
+  note: string;
+}
+interface Step {
+  at: number;
+  tag: string;
+  about: string;
+  was: string;
+  why: string;
+  state: string;
+  undo: boolean;
+  accept: boolean;
+  view: FileView;
+}
+interface Tidied {
+  line: string;
+  left: string;
+  steps: Step[];
+  undo: boolean;
+}
+
+// 主机给的里面要直接看的几样，别的原样交给核心
+/** 一个项目（`Place`） */
+export interface Place {
+  key: string;
+  name: string;
+  dir: string;
+  on: boolean;
+  alone?: boolean;
+}
+interface RawBook {
+  place: Place;
+  items: { name: string; about: string; rev: string; archived: boolean; pinned: boolean }[];
+}
+interface RawShelf {
+  projects: Place[];
+  setup: object;
+}
+
+const read = <T,>(text: string) => JSON.parse(text) as T;
+const now = (): [number, number] => {
+  const at = Date.now();
+  return [at, offsetAt(at)];
+};
+
+// ---------- 主机上的 ----------
+
+/** 主机回的那一份（原样的 JSON）；没读到过是空的，读到之前留着上次的 */
+const raw = signal("");
+/** 没读到的原因 */
+const error = signal("");
+/** 一次性问答用哪家（`oneshot.get` 的回答）；没读到是空的 */
+const oneshot = signal("");
+/** 筛选框里写的 */
+const filter = signal("");
+
+/** 哪个项目：键，或者主机上的目录（会话开在的） */
+export type At = { key: string } | { dir: string };
+/** 从哪个会话点开的 */
+export interface From {
+  id: string;
+  title: string;
+}
+
+/** 开着的对话框 */
+type Open =
+  | { kind: "on"; place: Place }
+  | { kind: "tidy"; place: Place; from?: From }
+  | { kind: "result"; key: string }
+  | { kind: "edit"; key: string; note?: Note; done: (name: string) => void }
+  | null;
+const dialog = signal<Open>(null);
+
+function take(shelf: unknown): void {
+  raw.value = JSON.stringify(shelf);
+  error.value = "";
+}
+
+export function loadMemory(): Promise<void> {
+  if (link.value.phase !== "live" || !can("memory")) return Promise.resolve();
+  return call("memory.list").then(take, (err) => void (error.value = reason(err)));
+}
+
+/** 左栏写的：开着几个项目、几个的索引满了（写在点上）。 */
+export function memorySide(): { count: number; need: string } | null {
+  void lang.value;
+  return raw.value ? read(mem_side(raw.value)) : null;
+}
+
+/** 让主机做一件事，没成的说原因。回的是整份清单的 `shelf` 给真。 */
+async function send(method: string, params: object, shelf = true): Promise<boolean> {
+  try {
+    const got = await call(method, params);
+    if (shelf) take(got);
+    return true;
+  } catch (err) {
+    fail(reason(err));
+    void loadMemory();
+    return false;
+  }
+}
+
+const placeOf = (key: string) => (raw.value ? read<RawShelf>(raw.value).projects.find((one) => one.key === key) : undefined);
+const setupOf = () => (raw.value ? JSON.stringify(read<RawShelf>(raw.value).setup) : "");
+
+// ---------- 点了做什么 ----------
+
+const HOME = "/manage/memory";
+export const memoryUrl = (key: string) => `${HOME}/s/${encodeURIComponent(key)}`;
+
+const turning = (place: Place, on: boolean, how: string) => ({ key: place.key, dir: place.dir, on, take: how });
+
+/** 开启。Claude Code 已有的先问怎么处理；没有的直接开，`ask` 是照样先确认（右侧栏上点的）。 */
+export function turnOn(place: Place, ask: boolean): void {
+  const view = read<{ ways: Way[] }>(mem_turning_on(JSON.stringify(place)));
+  if (view.ways.length > 0 || ask) dialog.value = { kind: "on", place };
+  else void send("memory.switch", turning(place, true, "none"));
+}
+
+async function turnOff(place: Place): Promise<void> {
+  const ask = read<Ask>(mem_turning_off(JSON.stringify(place)));
+  if (await confirm(ask)) await send("memory.switch", turning(place, false, "none"));
+}
+
+/** 自动整理的一项，选程序、模型。先照改了的画。 */
+async function setUp(change: object): Promise<void> {
+  if (!raw.value) return;
+  const next = read<object>(mem_set(setupOf(), JSON.stringify(change)));
+  raw.value = JSON.stringify({ ...read<RawShelf>(raw.value), setup: next });
+  await send("memory.setup", next);
+}
+
+const cancel = () => void send("memory.cancel", {});
+
+/** 只认自己配置文件的程序：同意往里写，再读一遍清单。 */
+async function allow(one: Pending): Promise<void> {
+  if (!(await confirm({ title: one.ask.title, body: one.ask.body, action: one.ask.action }))) return;
+  if (await send("mcp.agree", { program: one.id, on: true }, false)) void loadMemory();
+}
+
+// ---------- 小件 ----------
+
+/** 谁写的：程序带图标。 */
+const Who = (props: { by: By }) => (
+  <span class="mem-by">
+    {props.by.logo && <Logo name={props.by.logo} />}
+    <span>{props.by.text}</span>
+  </span>
+);
+
+/** 几种办法里选一个，带着各自的后果。 */
+function Ways(props: { name: string; list: Way[]; now: string; disabled: boolean; onPick: (code: string) => void }) {
+  return (
+    <div class="mem-ways" role="radiogroup">
+      {props.list.map((one) => (
+        <label key={one.code}>
+          <input type="radio" name={props.name} checked={one.code === props.now} disabled={props.disabled} onChange={() => props.onPick(one.code)} />
+          <span>
+            <b>{one.title}</b>
+            <small>{one.note}</small>
+          </span>
+        </label>
+      ))}
+    </div>
+  );
+}
+
+type Models = { state: "loading" } | { state: "failed"; why: string } | { state: "ready"; rows: WriterModel[] };
+
+/** 整理用哪家程序、哪个模型：沿用一次性问答的，或者另选。选好存在主机上，自动、手动的都用它。 */
+function Writer(props: { off: boolean }) {
+  useEffect(() => {
+    if (!raw.value) void loadMemory();
+    call("oneshot.get", {}).then(
+      (got) => (oneshot.value = JSON.stringify(got)),
+      () => undefined,
+    );
+  }, [generation.value]);
+  const setup = setupOf();
+  const view = setup ? read<Setup>(mem_setup(setup, oneshot.value)) : null;
+  return (
+    <Popup
+      class="mpick"
+      button={(open, toggle) => (
+        <button type="button" class={`btn h24 pf-drop ${open ? "on" : ""}`} aria-label={t("使用的模型")} disabled={props.off || !view} onClick={toggle}>
+          <span class="tx">{view?.model ?? t("正在读取…")}</span>
+          <Icon name="down" />
+        </button>
+      )}
+    >
+      {(close) => view && <WriterPick view={view} onClose={close} />}
+    </Popup>
+  );
+}
+
+function WriterPick(props: { view: Setup; onClose: () => void }) {
+  const { view } = props;
+  const used = view.programs.find((one) => one.on);
+  const [models, setModels] = useState<Models>({ state: "loading" });
+  const [round, setRound] = useState(0);
+  useEffect(() => {
+    if (!used) return;
+    let gone = false;
+    setModels({ state: "loading" });
+    call("chat.caps", { agent: used.id, command: used.command, refresh: round > 0 }).then(
+      (caps) => !gone && setModels({ state: "ready", rows: read<WriterModel[]>(writer_models(JSON.stringify(caps), used.model)) }),
+      (err) => !gone && setModels({ state: "failed", why: reason(err) }),
+    );
+    return () => void (gone = true);
+  }, [used?.id, used?.command, round]);
+  const pick = (program: string, model: string, close: boolean) => {
+    void setUp({ program, model });
+    if (close) props.onClose();
+  };
+  return (
+    <>
+      <PickRow on={view.follows} onClick={() => pick("", "", true)}>
+        <span class="pline">
+          <span class="pn">{view.follow}</span>
+        </span>
+      </PickRow>
+      <ProgramGrid programs={view.programs} onPick={(id) => pick(id, "", false)} />
+      {used && <PickHead title={t("模型")} />}
+      {used && models.state === "loading" && <div class="pempty">{t("正在读取模型列表…")}</div>}
+      {used && models.state === "failed" && (
+        <div class="pempty">
+          {tf("模型列表读取失败：{err}", { err: models.why })}{" "}
+          <button class="lnk" onClick={() => setRound(round + 1)}>
+            {t("重试")}
+          </button>
+        </div>
+      )}
+      {used && models.state === "ready" && <ModelList key={used.id} models={models.rows} now={used.model} none={t("没有匹配的模型")} onPick={(model) => pick(used.id, model, true)} />}
+    </>
+  );
+}
+
+const waiting = () => error.value || (link.value.phase === "live" ? t("正在读取…") : t("主机未连接"));
+
+// ---------- 清单 ----------
+
+function ProjectRow(props: { row: Project; busy: boolean; off: boolean }) {
+  const { row, off } = props;
+  const place = placeOf(row.key);
+  /** 行里的按钮：不打开这一行 */
+  const alone = (run: () => void) => (event: MouseEvent) => {
+    event.stopPropagation();
+    run();
+  };
+  return (
+    <ListRow class="mem-row" onClick={row.open ? () => go(memoryUrl(row.key)) : undefined}>
+      <Icon name="folderGit" />
+      <span class="ly-words">
+        <b>
+          {row.name}
+          {row.dir && (
+            <small class="mono" title={row.dir}>
+              {row.dir}
+            </small>
+          )}
+        </b>
+        <small title={row.line}>{row.line}</small>
+        {row.trouble && (
+          <small class="warn" title={row.trouble}>
+            {row.trouble}
+          </small>
+        )}
+      </span>
+      {row.full && <Cell tone="warn">{row.full}</Cell>}
+      {row.asked && <Cell tone="warn">{row.asked}</Cell>}
+      {row.talks && <Cell>{row.talks}</Cell>}
+      {row.run && (
+        <Cell>
+          <i class="spin sm" />
+          {row.run}
+        </Cell>
+      )}
+      {row.run && (
+        <Btn disabled={off} onClick={alone(cancel)}>
+          {t("取消")}
+        </Btn>
+      )}
+      {row.news && (
+        <Btn disabled={off} onClick={alone(() => (dialog.value = { kind: "result", key: row.key }))}>
+          {t("查看结果")}
+        </Btn>
+      )}
+      {row.tidy && place && (
+        <Btn disabled={off || props.busy} onClick={alone(() => (dialog.value = { kind: "tidy", place }))}>
+          {mem_tidy_label()}
+        </Btn>
+      )}
+      <span onClick={(event) => event.stopPropagation()}>
+        <Switch small label={row.name} on={row.on} disabled={off || !row.turn} onChange={() => place && (row.on ? void turnOff(place) : turnOn(place, false))} />
+      </span>
+    </ListRow>
+  );
+}
+
+function ListPage(props: { off: boolean }) {
+  const { off } = props;
+  const page = raw.value ? read<Home>(mem_home(raw.value, filter.value)) : null;
+  return (
+    <PrefPage title={t("记忆")} note={t("同一项目中，各程序共用一份")} side={<SyncButton of="memory" />} back="/manage" wide class="mem">
+      {page && page.pending.length > 0 && (
+        <Section>
+          <Card>
+            {page.pending.map((one) => (
+              <Line key={one.id} title={one.title} note={one.note}>
+                <Btn disabled={off} onClick={() => void allow(one)}>
+                  {t("允许…")}
+                </Btn>
+              </Line>
+            ))}
+          </Card>
+        </Section>
+      )}
+      <Section>
+        <List>
+          {!page && <Nothing>{waiting()}</Nothing>}
+          {page && error.value && <Nothing>{error.value}</Nothing>}
+          {page?.filter && <FilterField class="mem-find" value={filter.value} placeholder={t("筛选项目")} onInput={(text) => (filter.value = text)} />}
+          {page?.rows.length === 0 && <Nothing>{page.filter ? t("没有匹配的项目") : t("暂无项目|仓库")}</Nothing>}
+          {page?.rows.map((row) => <ProjectRow key={row.key} row={row} busy={page.busy} off={off} />)}
+        </List>
+      </Section>
+      {page && <SetupSection off={off} />}
+      {page && <p class="pf-lead">{t("会话开始时只加载索引，正文在用到时读取。")}</p>}
+    </PrefPage>
+  );
+}
+
+function SetupSection(props: { off: boolean }) {
+  const { off } = props;
+  const view = read<Setup>(mem_setup(setupOf(), ""));
+  const picks = (list: Pick[], run: (value: number) => object) => () => list.map((one): MenuEntry => ({ text: one.label, on: one.on, run: () => void setUp(run(one.value)) }));
+  return (
+    <Section title={t("自动整理")}>
+      <Card>
+        <Line title={t("自动整理")} note={t("没有新会话时不运行")}>
+          <Switch small label={t("自动整理")} on={view.auto} disabled={off} onChange={(auto) => void setUp({ auto })} />
+        </Line>
+        {view.auto && (
+          <Line title={t("间隔")}>
+            <Drop label={t("间隔")} text={view.every} disabled={off} items={picks(view.everys, (every) => ({ every }))} />
+          </Line>
+        )}
+        {view.auto && (
+          <Line title={t("额度低于此值时跳过")}>
+            <Drop label={t("额度低于此值时跳过")} text={view.floor} disabled={off} items={picks(view.floors, (floor) => ({ floor }))} />
+          </Line>
+        )}
+        <Line title={t("使用的模型")} note={t("手动整理也使用此模型")}>
+          <Writer off={off} />
+        </Line>
+      </Card>
+    </Section>
+  );
+}
+
+// ---------- 一个项目 ----------
+
+/** 读到的一个项目：`raw` 是原样的 JSON。记忆变了、重连了自己重读。 */
+interface Book {
+  raw: string;
+  error: string;
+  load: () => Promise<void>;
+}
+
+export function useBook(at: At): Book {
+  const [got, setGot] = useState("");
+  const [bad, setBad] = useState("");
+  const round = useRef(0);
+  const live = link.value.phase === "live";
+  const turn = core()?.sync_turn() ?? 0;
+  void tick.value;
+  const load = async () => {
+    const mine = ++round.current;
+    try {
+      const book = JSON.stringify(await call("memory.book", at));
+      if (mine !== round.current) return;
+      setGot(book);
+      setBad("");
+    } catch (err) {
+      if (mine === round.current) setBad(reason(err));
+    }
+  };
+  const key = JSON.stringify(at);
+  useEffect(() => {
+    if (live) void load();
+  }, [key, live, generation.value, turn]);
+  useEffect(() => () => void round.current++, []);
+  return { raw: got, error: bad, load };
+}
+
+export const bookView = (book: string) => read<BookView>(mem_book(book, ...now()));
+/** 右侧栏那一行写的 */
+export const bookSeat = (book: string) => mem_seat(book);
+export const bookPlace = (book: string) => read<RawBook>(book).place;
+
+/** 停手多久（毫秒）才去搜 */
+const PAUSE = 250;
+
+/** 在这个项目里搜 `query`，连归档的一起；没在搜是空的。 */
+function useFound(at: At, query: string, book: string): { query: string; raw: string } | null {
+  const [found, setFound] = useState<{ query: string; raw: string } | null>(null);
+  const was = useRef("");
+  useEffect(() => {
+    if (!query) {
+      was.current = "";
+      return setFound(null);
+    }
+    let mine = true;
+    const wait = query === was.current ? 0 : PAUSE;
+    was.current = query;
+    const timer = window.setTimeout(() => {
+      call("memory.book", { ...at, query }).then(
+        (got) => mine && setFound({ query, raw: JSON.stringify(got) }),
+        (err) => mine && fail(reason(err)),
+      );
+    }, wait);
+    return () => {
+      mine = false;
+      window.clearTimeout(timer);
+    };
+  }, [JSON.stringify(at), query, book]);
+  return found;
+}
+
+/** 「⋯」里的几项。 */
+export function moreItems(book: string, close?: () => void): MenuEntry[] {
+  const view = bookView(book);
+  const place = bookPlace(book);
+  return [
+    ...(view.tidied ? [{ text: t("上次整理的结果"), run: () => void (dialog.value = { kind: "result", key: place.key }) }] : []),
+    ...(view.fresh ? [{ text: view.fresh, run: () => void send("memory.import", { key: place.key }) }] : []),
+    ...(view.files ? [{ text: t("在文件页中打开"), run: () => (close?.(), void openDir(view.files, true)) }] : []),
+    ...(place.on ? [{ sep: true as const }, { text: t("关闭记忆…"), run: () => void turnOff(place) }] : []),
+  ];
+}
+
+export const tidyBook = (book: string, from?: From) => (dialog.value = { kind: "tidy", place: bookPlace(book), from });
+
+/** 左边一列，右边是看着的那一条，上面是要留意的几句；管理页和会话里点开的共用。`onAdd`：「新建…」怎么开。 */
+export function Pane(props: { at: At; book: Book; from?: From; adding?: { current: () => void } }) {
+  const { at, book } = props;
+  const [kept, setKept] = useState(false);
+  const [query, setQuery] = useState("");
+  const [on, setOn] = useState("");
+  const [holds, setHolds] = useState(false);
+  const found = useFound(at, query.trim(), book.raw);
+  const off = link.value.phase !== "live";
+  const small = narrow.value;
+  if (!book.raw) return <p class="mem-said">{book.error || (off ? t("主机未连接") : t("正在读取…"))}</p>;
+  const view = bookView(book.raw);
+  const whole = read<RawBook>(book.raw);
+  const items = found ? read<Item[]>(mem_found(found.raw, ...now())) : (kept ? view.keeps : view.lives).flatMap((one) => one.items);
+  const groups: Group[] = found ? (items.length > 0 ? [{ title: "", items }] : []) : kept ? view.keeps : view.lives;
+  // 手机上先看列表，点了才看那一条
+  const item = items.find((one) => one.name === on) ?? (small ? undefined : items[0]);
+  const rev = [...(found ? read<RawBook>(found.raw).items : []), ...whole.items].find((one) => one.name === item?.name)?.rev ?? "";
+  const show = (name: string) => {
+    const target = whole.items.find((one) => one.name === name);
+    // 刚存的还没到清单里：在使用中的那一边
+    setKept(target?.archived ?? false);
+    setQuery("");
+    setOn(name);
+  };
+  const add = () => (dialog.value = { kind: "edit", key: whole.place.key, done: show });
+  if (props.adding) props.adding.current = add;
+  const { project } = view;
+  const news = project.news ? t("整理完成") : project.asked;
+  const tab = (now: boolean, text: string, count: number) => (
+    <button
+      class={!found && kept === now ? "on" : ""}
+      aria-pressed={!found && kept === now}
+      onClick={() => {
+        setKept(now);
+        setQuery("");
+      }}
+    >
+      {text} {count}
+    </button>
+  );
+  const none = found ? tf("未找到「{query}」", { query: found.query }) : kept ? t("暂无归档|记忆") : t("暂无记忆");
+  return (
+    <div class="mem-pane">
+      {book.error && <p class="mem-said bad">{book.error}</p>}
+      {!project.on && (
+        <Strip icon="info">
+          <span>{t("此项目未开启记忆，内容仅供查看。")}</span>
+          {project.turn && (
+            <Btn disabled={off} onClick={() => turnOn(whole.place, true)}>
+              {t("开启…")}
+            </Btn>
+          )}
+        </Strip>
+      )}
+      {project.run && (
+        <div class="ly-strip">
+          <i class="spin sm" />
+          <span>{project.run}</span>
+          <Btn disabled={off} onClick={cancel}>
+            {t("取消")}
+          </Btn>
+        </div>
+      )}
+      {view.full && (
+        <Strip icon="triangleAlert" tone="warn">
+          <span>{view.full}</span>
+          <Btn disabled={off || view.busy} onClick={() => tidyBook(book.raw, props.from)}>
+            {mem_tidy_label()}
+          </Btn>
+        </Strip>
+      )}
+      {project.trouble && (
+        <Strip icon="triangleAlert" tone="warn">
+          <span>{project.trouble}</span>
+        </Strip>
+      )}
+      {news && (
+        <Strip icon="sparkles">
+          <span>{news}</span>
+          <Btn disabled={off} onClick={() => (dialog.value = { kind: "result", key: project.key })}>
+            {t("查看结果")}
+          </Btn>
+        </Strip>
+      )}
+      {view.held && (
+        <Strip icon="shieldAlert" tone="warn">
+          <span>{view.held}</span>
+          <Btn onClick={() => setHolds(!holds)}>{holds ? t("收起") : t("查看")}</Btn>
+        </Strip>
+      )}
+      {view.held && holds && <p class="mem-holds">{view.holds.join("\n")}</p>}
+      <div class="mem-two">
+        {!(small && item) && (
+          <div class="mem-list">
+            <span class="seg">
+              {tab(false, t("使用中|记忆"), view.live)}
+              {tab(true, t("已归档"), view.kept)}
+            </span>
+            <FilterField search value={query} placeholder={t("搜索")} onInput={setQuery} />
+            <div class="mem-items">
+              {groups.map((group) => (
+                <div key={group.title}>
+                  {group.title && <h5>{group.title}</h5>}
+                  {group.items.map((one) => (
+                    <button key={one.name} type="button" class={one.name === item?.name ? "on" : ""} aria-current={one.name === item?.name} onClick={() => setOn(one.name)}>
+                      <b title={one.about}>{one.about}</b>
+                      <small>
+                        <Who by={one.by} />
+                        <span>· {one.when}</span>
+                        {one.mark && <i class={one.warn ? "warn" : ""}>{one.mark}</i>}
+                      </small>
+                    </button>
+                  ))}
+                </div>
+              ))}
+              {items.length === 0 && <p class="mem-said">{none}</p>}
+            </div>
+          </div>
+        )}
+        {item && <NoteView key={item.name} place={whole.place} item={item} rev={rev} edit={view.edit} off={off} onShow={show} names={whole.items.map((one) => one.name)} onBack={small ? () => setOn("") : undefined} />}
+      </div>
+    </div>
+  );
+}
+
+/** 看着的那一条：说明、谁记的、能做什么、原话、正文。 */
+function NoteView(props: { place: Place; item: Item; rev: string; edit: boolean; off: boolean; names: string[]; onShow: (name: string) => void; onBack?: () => void }) {
+  const { place, item, off } = props;
+  const [got, setGot] = useState<{ note?: string; error?: string } | null>(null);
+  const live = link.value.phase === "live";
+  useEffect(() => {
+    if (!live) return;
+    let mine = true;
+    call("memory.read", { key: place.key, name: item.name }).then(
+      (note) => mine && setGot({ note: JSON.stringify(note) }),
+      (err) => mine && setGot({ error: reason(err) }),
+    );
+    return () => void (mine = false);
+  }, [place.key, item.name, props.rev, live]);
+  const note = got?.note ? read<Note>(mem_note(got.note, ...now())) : null;
+  const act = (name: string) => () => void send("memory.change", { key: place.key, names: [item.name], act: name });
+  const remove = async () => {
+    const also = place.alone ? "" : withAlso(mem_sync_key(place.key, item.name));
+    const ask = read<Ask>(mem_removal(item.about, also));
+    if (await confirm({ ...ask, danger: true })) act("remove")();
+  };
+  /** 正文里指着别的记忆的链接：换过去；别的相对地址打不开，网址在新标签页开（链接自己带着） */
+  const follow = (event: MouseEvent) => {
+    const href = (event.target as Element).closest?.("a[href]")?.getAttribute("href") ?? "";
+    if (!href || /^[a-z][a-z0-9+.-]*:/i.test(href)) return;
+    event.preventDefault();
+    const name = href.replace(/^\.\//, "").replace(/[#?].*$/, "").replace(/\.md$/, "");
+    if (props.names.includes(name)) props.onShow(name);
+  };
+  return (
+    <div class="mem-note">
+      <h4>
+        {props.onBack && (
+          <button class="ib" title={t("返回")} onClick={props.onBack}>
+            <Icon name="left" />
+          </button>
+        )}
+        <span>{item.about}</span>
+      </h4>
+      {note && (
+        <p class="mem-meta">
+          <span>{note.kind}</span>
+          <Who by={note.by} />
+          <span>{note.when}</span>
+          <code>{note.file}</code>
+        </p>
+      )}
+      <div class="mem-acts">
+        {props.edit && (
+          <Btn disabled={off || !note} onClick={() => note && (dialog.value = { kind: "edit", key: place.key, note, done: props.onShow })}>
+            {t("编辑")}
+          </Btn>
+        )}
+        {props.edit && !item.archived && (
+          <Btn disabled={off} onClick={act(item.pinned ? "unpin" : "pin")}>
+            {item.pinned ? t("取消置顶") : t("置顶")}
+          </Btn>
+        )}
+        {props.edit && (
+          <Btn disabled={off} onClick={act(item.archived ? "restore" : "archive")}>
+            {item.archived ? t("取消归档|记忆") : t("归档")}
+          </Btn>
+        )}
+        <Btn disabled={off} onClick={() => void remove()}>
+          {t("删除")}
+        </Btn>
+      </div>
+      {got?.error && <p class="mem-said bad">{got.error}</p>}
+      {!got && <p class="mem-said">{live ? t("正在读取…") : t("主机未连接")}</p>}
+      {note?.quote && (
+        <blockquote>
+          <small>{t("原话")}</small>
+          {note.quote}
+        </blockquote>
+      )}
+      {note && (
+        <div class="mem-text" onClick={follow}>
+          <Markdown text={note.text} class="sm" />
+        </div>
+      )}
+    </div>
+  );
+}
+
+function OnePage(props: { project: string; off: boolean }) {
+  const { off } = props;
+  const at = { key: props.project };
+  const book = useBook(at);
+  const adding = useRef<() => void>(() => undefined);
+  const view = book.raw ? bookView(book.raw) : null;
+  const name = view?.project.name ?? placeOf(props.project)?.name ?? t("记忆");
+  return (
+    <div class="pf-page mem">
+      <PageHead title={name} note={view?.note} onBack={() => go(HOME)}>
+        {view?.last && <Cell class="mem-last">{view.last}</Cell>}
+        {view?.edit && (
+          <Aside disabled={off || view.busy || !view.project.tidy} onClick={() => tidyBook(book.raw)}>
+            {mem_tidy_label()}
+          </Aside>
+        )}
+        {view?.edit && <CreateButton text={t("新建…")} disabled={off} onClick={() => adding.current()} />}
+        {view && <MoreButton disabled={off} items={() => moreItems(book.raw)} />}
+      </PageHead>
+      <div class="mem-wrap">
+        <Pane at={at} book={book} adding={adding} />
+      </div>
+    </div>
+  );
+}
+
+// ---------- 对话框 ----------
+
+/** 下面一排：「取消」和主按钮。 */
+function Foot(props: { busy: boolean; label: string; disabled?: boolean; onSend: () => void; children?: ComponentChildren }) {
+  return (
+    <div class="dbtns">
+      {props.children}
+      <Cancel disabled={props.busy} />
+      <button class="btn pri" disabled={props.busy || props.disabled} onClick={props.onSend}>
+        {props.busy && <i class="spin" />}
+        {props.label}
+      </button>
+    </div>
+  );
+}
+
+function OnDialog(props: { place: Place; onClose: () => void }) {
+  const { place, onClose } = props;
+  const view = read<{ title: string; lead: string; ways: Way[] }>(mem_turning_on(JSON.stringify(place)));
+  const [how, setHow] = useState(view.ways[0]?.code ?? "none");
+  const [busy, setBusy] = useState(false);
+  const [bad, setBad] = useState("");
+  const run = async () => {
+    setBusy(true);
+    setBad("");
+    try {
+      take(await call("memory.switch", turning(place, true, how)));
+      onClose();
+    } catch (err) {
+      setBad(reason(err));
+      setBusy(false);
+    }
+  };
+  return (
+    <Dialog title={view.title} onClose={onClose} width={480} closable={!busy} class="mdlg mem-dlg">
+      <p class="mem-said">{view.lead}</p>
+      {view.ways.length > 0 && <Ways name="mem-take" list={view.ways} now={how} disabled={busy} onPick={setHow} />}
+      {bad && <p class="dbad">{bad}</p>}
+      <Foot busy={busy} label={t("开启")} onSend={() => void run()} />
+    </Dialog>
+  );
+}
+
+function TidyDialog(props: { place: Place; from?: From; onClose: () => void }) {
+  const { place, from, onClose } = props;
+  const [[at, offset]] = useState(now);
+  const view = read<{ title: string; scopes: Way[] }>(mem_tidying(JSON.stringify(place), from?.title, at, offset));
+  const [scope, setScope] = useState(view.scopes[0]?.code ?? "own");
+  const [busy, setBusy] = useState(false);
+  const [bad, setBad] = useState("");
+  const run = async () => {
+    setBusy(true);
+    setBad("");
+    try {
+      take(await call("memory.tidy", { key: place.key, scope: scope === "session" && from ? { session: from.id } : scope }));
+      onClose();
+    } catch (err) {
+      setBad(reason(err));
+      setBusy(false);
+    }
+  };
+  return (
+    <Dialog title={view.title} onClose={onClose} width={480} closable={!busy} class="mdlg mem-dlg">
+      <Ways name="mem-scope" list={view.scopes} now={scope} disabled={busy} onPick={setScope} />
+      <div class="mem-model">
+        <span>{t("使用的模型")}</span>
+        <Writer off={busy} />
+      </div>
+      {bad && <p class="dbad">{bad}</p>}
+      <Foot busy={busy} label={t("开始整理")} onSend={() => void run()} />
+    </Dialog>
+  );
+}
+
+function ResultDialog(props: { project: string; onClose: () => void }) {
+  const [got, setGot] = useState("");
+  const [open, setOpen] = useState<number[]>([]);
+  const [busy, setBusy] = useState(false);
+  const [bad, setBad] = useState("");
+  const ask = async (method: string, params: object) => {
+    setBusy(true);
+    setBad("");
+    try {
+      setGot(JSON.stringify(await call(method, { key: props.project, ...params })));
+    } catch (err) {
+      setBad(reason(err));
+    }
+    setBusy(false);
+  };
+  useEffect(() => void ask("memory.tidied", {}), []);
+  const view = got ? read<Tidied>(mem_tidied(got)) : null;
+  const undo = (steps: number[], accept: boolean) => void ask("memory.undo", { steps, accept });
+  return (
+    <Dialog title={t("整理结果")} onClose={props.onClose} width={680} class="mdlg mem-dlg">
+      <div class="mem-steps">
+        {!view && !bad && <p class="mem-said">{t("正在读取…")}</p>}
+        {view && <p class="mem-line">{view.line}</p>}
+        {view?.left && <p class="mem-said">{view.left}</p>}
+        {view?.steps.map((step) => {
+          const on = open.includes(step.at);
+          return (
+            <div key={step.at} class="mem-step">
+              <div>
+                <button type="button" aria-expanded={on} onClick={() => setOpen(on ? open.filter((one) => one !== step.at) : [...open, step.at])}>
+                  <Icon name={on ? "down" : "right"} />
+                  <i>{step.tag}</i>
+                  <span>
+                    {step.about}
+                    {step.was && <s>{step.was}</s>}
+                    {step.why && <small>{step.why}</small>}
+                  </span>
+                </button>
+                {step.state && <small>{step.state}</small>}
+                {step.undo && (
+                  <Btn disabled={busy} onClick={() => undo([step.at], false)}>
+                    {t("撤销")}
+                  </Btn>
+                )}
+                {step.accept && (
+                  <Btn disabled={busy} onClick={() => undo([step.at], true)}>
+                    {t("采用")}
+                  </Btn>
+                )}
+              </div>
+              {on && <DiffFile file={step.view} />}
+            </div>
+          );
+        })}
+      </div>
+      {bad && <p class="dbad">{bad}</p>}
+      <div class="dbtns">
+        <button class="btn ghost mem-left" disabled={busy || !view?.undo} onClick={() => undo([], false)}>
+          {t("全部撤销")}
+        </button>
+        <button class="btn pri" onClick={props.onClose}>
+          {t("完成")}
+        </button>
+      </div>
+    </Dialog>
+  );
+}
+
+const draftOf = (note: Note): Draft => ({ name: note.name, rev: note.rev, about: note.about, code: note.code, text: note.text });
+
+/** 新建、编辑一条。主机上的已经变了：不盖，写着的留着，由人选重新载入还是覆盖。 */
+function EditDialog(props: { project: string; note?: Note; onDone: (name: string) => void; onClose: () => void }) {
+  const { project } = props;
+  const [first, setFirst] = useState<Draft>(props.note ? draftOf(props.note) : { name: "", rev: "", about: "", code: "project", text: "" });
+  const [draft, setDraft] = useState(first);
+  const [busy, setBusy] = useState(false);
+  const [clash, setClash] = useState(false);
+  const [bad, setBad] = useState("");
+  const changed = JSON.stringify(draft) !== JSON.stringify(first);
+  const put = (part: Partial<Draft>) => setDraft((old) => ({ ...old, ...part }));
+  const save = async (rev = draft.rev) => {
+    if (busy) return;
+    setBusy(true);
+    setBad("");
+    setClash(false);
+    try {
+      const note = await call<{ name: string }>("memory.save", read<object>(mem_save(project, JSON.stringify({ ...draft, rev }))));
+      props.onClose();
+      props.onDone(note.name);
+    } catch (err) {
+      setClash(first.name !== "" && err instanceof ApiError && err.code === "conflict");
+      setBad(reason(err));
+      setBusy(false);
+    }
+  };
+  /** 主机上现在的那一条 */
+  const latest = async (use: (note: Note) => void) => {
+    try {
+      use(read<Note>(mem_note(JSON.stringify(await call("memory.read", { key: project, name: first.name })), ...now())));
+    } catch (err) {
+      setBad(reason(err));
+    }
+  };
+  const reload = () =>
+    latest((note) => {
+      setFirst(draftOf(note));
+      setDraft(draftOf(note));
+      setClash(false);
+      setBad("");
+    });
+  const kinds = read<{ code: string; label: string }[]>(mem_kinds());
+  return (
+    <Dialog title={first.name ? t("编辑记忆") : t("新建记忆")} onClose={props.onClose} width={640} closable={!busy} changed={changed} class="mdlg mem-dlg">
+      <FormLine label={t("说明")}>
+        <input class="field" ref={autofocus} aria-label={t("说明")} placeholder={t("一句话，显示在索引中")} value={draft.about} disabled={busy} onInput={(event) => put({ about: event.currentTarget.value })} />
+      </FormLine>
+      <FormLine label={t("分类")}>
+        <Drop label={t("分类")} text={kinds.find((one) => one.code === draft.code)?.label ?? ""} disabled={busy} items={() => kinds.map((one): MenuEntry => ({ text: one.label, on: one.code === draft.code, run: () => put({ code: one.code }) }))} />
+      </FormLine>
+      <FormLine label={t("内容|记忆")}>
+        <textarea class="field mem-area" aria-label={t("内容|记忆")} value={draft.text} disabled={busy} onInput={(event) => put({ text: event.currentTarget.value })} />
+      </FormLine>
+      {bad && <p class="dbad">{bad}</p>}
+      {clash && (
+        <p class="mem-clash">
+          <Btn onClick={() => void reload()}>{t("重新载入")}</Btn>
+          <Btn onClick={() => void latest((note) => void save(note.rev))}>{t("覆盖保存")}</Btn>
+        </p>
+      )}
+      <Foot busy={busy} label={t("保存")} disabled={!changed || !mem_ready(JSON.stringify(draft))} onSend={() => void save()} />
+    </Dialog>
+  );
+}
+
+/** 开着的对话框：管理页、会话页都用，挂在外壳上；去了别的页收掉。 */
+export function MemoryDialogs() {
+  const now = dialog.value;
+  const close = () => (dialog.value = null);
+  const { page } = route.value;
+  useEffect(() => close, [page]);
+  switch (now?.kind) {
+    case "on":
+      return <OnDialog place={now.place} onClose={close} />;
+    case "tidy":
+      return <TidyDialog place={now.place} from={now.from} onClose={close} />;
+    case "result":
+      return <ResultDialog project={now.key} onClose={close} />;
+    case "edit":
+      return <EditDialog project={now.key} note={now.note} onDone={now.done} onClose={close} />;
+    default:
+      return null;
+  }
+}
+
+export function MemorySection(props: { project?: string }) {
+  // 删除时写别的主机跟不跟着删
+  useSync();
+  void lang.value;
+  void tick.value;
+  const live = link.value.phase === "live";
+  // 回到这一页、重连上、记忆变了：再读一遍
+  const turn = core()?.sync_turn() ?? 0;
+  useEffect(() => {
+    void loadMemory();
+  }, [live, generation.value, turn]);
+  // 旧版主机没有这一页（换过来的、收藏的网址）
+  const none = live && !can("memory");
+  useEffect(() => {
+    if (none) go("/manage", true);
+  }, [none]);
+  return props.project ? <OnePage key={props.project} project={props.project} off={!live} /> : <ListPage off={!live} />;
+}

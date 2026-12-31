@@ -1,0 +1,85 @@
+/* 项目记忆（ManageMemory.tsx）：管理此主机 → 记忆，会话右侧栏点开的弹窗，几个对话框 */
+.mem .ly-words b { display: flex; align-items: baseline; gap: 8px; }
+.mem .ly-words b > small { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 400; }
+.mem .ly-words .mono { font-size: calc(12px * var(--k)); }
+.mem-row > svg { flex: none; width: 16px; height: 16px; color: var(--mute); }
+.gfilter.mem-find { margin: 8px 12px; }
+.mem-last { white-space: nowrap; }
+.mem-said { margin: 0; font-size: calc(13px * var(--k)); line-height: calc(20px * var(--k)); color: var(--mute); overflow-wrap: anywhere; }
+.mem-said.bad { color: var(--bad); }
+/* 一个项目：左边一列，右边是看着的那一条，各自滚 */
+.mem-wrap { flex: 1; min-height: 0; display: flex; padding: 6px 24px 20px; }
+.mem-pane { flex: 1; min-width: 0; min-height: 0; display: flex; flex-direction: column; gap: 10px; }
+.mem-holds { margin: 0; padding: 8px 14px; border-radius: 10px; background: var(--code); font: calc(12px * var(--k))/calc(19px * var(--k)) var(--mono); white-space: pre-wrap; overflow-wrap: anywhere; user-select: text; }
+.mem-two { flex: 1; min-height: 0; display: flex; gap: 18px; }
+.mem-list { flex: 0 0 300px; min-width: 0; display: flex; flex-direction: column; gap: 8px; padding-right: 14px; border-right: 1px solid var(--line); }
+.mem-list > .seg { align-self: flex-start; }
+.mem-items { flex: 1; min-height: 0; overflow-y: auto; }
+.mem-items h5 { margin: 10px 10px 4px; font-size: var(--s); font-weight: 400; color: var(--mute); }
+.mem-items button { display: block; width: 100%; padding: 7px 10px; border-radius: 8px; text-align: left; }
+.mem-items button:hover { background: var(--hov); }
+.mem-items button.on { background: var(--sel); }
+.mem-items b { display: block; font-size: calc(13px * var(--k)); line-height: calc(19px * var(--k)); font-weight: 400; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.mem-items small { display: flex; align-items: center; gap: 5px; font-size: var(--s); line-height: calc(18px * var(--k)); color: var(--mute); white-space: nowrap; }
+.mem-items small > i { margin-left: auto; font-style: normal; } .mem-items small > i.warn { color: var(--wait); }
+.mem-items .mem-said { padding: 10px; }
+.mem-by { min-width: 0; display: inline-flex; align-items: center; gap: 5px; }
+.mem-by > span { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+.mem-by svg { flex: none; width: 12px; height: 12px; }
+.mem-note { flex: 1; min-width: 0; overflow-y: auto; display: flex; flex-direction: column; gap: 10px; }
+.mem-note h4 { display: flex; align-items: flex-start; gap: 6px; margin: 0; font-size: calc(14.5px * var(--k)); line-height: calc(22px * var(--k)); font-weight: 600; overflow-wrap: anywhere; user-select: text; }
+.mem-note h4 > span { min-width: 0; }
+.mem-note h4 > .ib { flex: none; margin: -4px 0 0 -8px; }
+.mem-meta { display: flex; flex-wrap: wrap; align-items: center; gap: 2px 14px; margin: 0; font-size: calc(12.5px * var(--k)); color: var(--mute); }
+.mem-meta code { min-width: 0; font: calc(12px * var(--k)) var(--mono); overflow-wrap: anywhere; user-select: text; }
+.mem-acts { display: flex; flex-wrap: wrap; gap: 6px; }
+.mem-note blockquote { margin: 0; padding: 2px 0 2px 12px; border-left: 2px solid var(--line); font-size: calc(13px * var(--k)); line-height: calc(20px * var(--k)); white-space: pre-wrap; overflow-wrap: anywhere; user-select: text; }
+.mem-note blockquote small { display: block; font-size: var(--s); color: var(--mute); }
+.mem-text { user-select: text; }
+/* 会话右侧栏点开的 */
+.dlg.sdd.mind { width: 920px; height: 620px; }
+.sdd.mind .mem-list .seg { align-self: flex-start; }
+.sdd.mind .dbtns { align-items: center; }
+.sdd .sdn > span { flex: 1; min-width: 0; }
+.mem-left { margin-right: auto; background: none; }
+.mem-left:hover:not(:disabled) { background: var(--hov); }
+/* 对话框 */
+.dlg.mem-dlg { max-height: calc(100vh - 48px); display: flex; flex-direction: column; gap: 12px; }
+.mem-dlg h3 { flex: none; margin: 0; }
+.mem-dlg .dbtns { flex: none; margin-top: 2px; }
+.mem-ways { display: flex; flex-direction: column; gap: 2px; margin: 0 -10px; }
+.mem-ways label { display: flex; align-items: flex-start; gap: 10px; padding: 8px 10px; border-radius: 9px; cursor: pointer; }
+.mem-ways label:hover { background: var(--hov); }
+.mem-ways input { flex: none; margin: calc(4px * var(--k)) 0 0; }
+.mem-ways span { min-width: 0; display: flex; flex-direction: column; }
+.mem-ways b { font-size: calc(13.5px * var(--k)); line-height: calc(20px * var(--k)); font-weight: 400; }
+.mem-ways small { font-size: calc(12.5px * var(--k)); line-height: calc(18px * var(--k)); color: var(--mute); overflow-wrap: anywhere; }
+.mem-model { display: flex; align-items: center; gap: 12px; min-height: 32px; font-size: calc(13px * var(--k)); }
+.mem-model > span:first-child { flex: 1; min-width: 0; }
+.mem-area { width: 100%; min-height: 220px; padding: 10px 12px; resize: vertical; font: calc(12.5px * var(--k))/calc(19px * var(--k)) var(--mono); }
+.mem-clash { display: flex; gap: 6px; margin: 0; }
+/* 整理结果 */
+.mem-steps { min-height: 0; overflow-y: auto; display: flex; flex-direction: column; gap: 6px; margin: 0 -4px; padding: 0 4px; }
+.mem-line { margin: 0; font-size: calc(13.5px * var(--k)); line-height: calc(20px * var(--k)); overflow-wrap: anywhere; }
+.mem-step { display: flex; flex-direction: column; gap: 6px; padding: 8px 12px; border-radius: 10px; background: var(--field); box-shadow: var(--face); }
+.mem-step > div:first-child { display: flex; align-items: center; gap: 8px; }
+.mem-step > div:first-child > small { flex: none; max-width: 40%; font-size: var(--s); color: var(--mute); }
+.mem-step button[aria-expanded] { flex: 1; min-width: 0; display: flex; align-items: flex-start; gap: 8px; font-size: calc(13px * var(--k)); line-height: calc(20px * var(--k)); text-align: left; }
+.mem-step button[aria-expanded] > svg { flex: none; width: 14px; height: 14px; margin-top: calc(3px * var(--k)); color: var(--mute); }
+.mem-step button[aria-expanded] > i { flex: none; padding: 0 7px; border-radius: 6px; background: var(--hov); font-style: normal; font-size: var(--s); color: var(--mute); }
+.mem-step button[aria-expanded] > span { min-width: 0; overflow-wrap: anywhere; }
+.mem-step s { margin-left: 8px; color: var(--mute); }
+.mem-step button small { display: block; font-size: var(--s); line-height: calc(17px * var(--k)); color: var(--mute); }
+@media (max-width: 760px) {
+  .mem-wrap { padding: 2px 12px 12px; }
+  /* 名称、开关一行，个数、按钮在下面 */
+  .pf-row.mem-row { flex-wrap: wrap; row-gap: 6px; padding-block: 9px; }
+  .mem-row > .ly-words { flex: 1 1 calc(100% - 110px); }
+  .mem-row > :is(.ly-cell, .btn) { order: 1; }
+  .mem-row > .ly-cell { max-width: 100%; }
+  .mem-list { flex: 1; padding: 0; border: 0; }
+  .mem-items button { padding: 9px 10px; }
+  .dlg.sdd.mind { height: calc(100dvh - 20px); }
+  .mem-area { font-size: calc(16px * var(--k)); }
+  .mem-last { display: none; }
+}
