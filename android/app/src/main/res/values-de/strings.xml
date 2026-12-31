@@ -749,7 +749,6 @@
     <string name="mcp_check">Verbindung prüfen</string>
     <string name="mcp_own">In den Programmen konfiguriert</string>
     <string name="mcp_own_note">Bleiben wirksam und sind von den Schaltern oben nicht betroffen</string>
-    <string name="mcp_import_ellipsis">Importieren…</string>
     <string name="mcp_writes">Von Kuai geschriebene Konfigurationen</string>
     <string name="mcp_stop_writing">Schreiben beenden…</string>
     <string name="mcp_fill">Eingeben…</string>
@@ -758,6 +757,14 @@
     <string name="mcp_command">Befehl</string>
     <string name="mcp_url">URL</string>
     <string name="mcp_programs">Bei Start durch Kuai verwenden</string>
+    <string name="mcp_adopt_all">Alle in Kuai verwalten…</string>
+    <string name="mcp_adopt_result">Ergebnis</string>
+    <string name="mcp_back">Wieder in der ursprünglichen Konfiguration</string>
+    <string name="mcp_back_drop">Erneut entfernen</string>
+    <string name="mcp_back_stay">Stattdessen am Ort belassen</string>
+    <string name="mcp_stay">Am Ort belassen</string>
+    <string name="mcp_config">Konfiguration</string>
+    <string name="mcp_stay_note">Nur dieser Host. Änderungen werden automatisch übernommen</string>
     <string name="mcp_take">Nach Kuai verschieben…</string>
     <string name="mcp_range">Geltungsbereich</string>
     <string name="mcp_range_all">Alle Projekte</string>
@@ -783,12 +790,6 @@
     <string name="mcp_url_hint">Zum Beispiel https://mcp.example.com/mcp</string>
     <string name="mcp_env_hint">Zum Beispiel API_KEY</string>
     <string name="mcp_header_hint">Zum Beispiel Authorization</string>
-    <string name="mcp_import_title">Vorhandene Konfigurationen importieren</string>
-    <string name="mcp_import_result">Importergebnis</string>
-    <string name="mcp_copy_note">Das ursprüngliche Programm behält seine Konfiguration, andere Programme verwenden den Eintrag in Kuai</string>
-    <string name="mcp_move">Nach Kuai verschieben</string>
-    <string name="mcp_move_note">Wird gesichert und aus der ursprünglichen Konfiguration entfernt. Bei Start außerhalb von Kuai nicht verfügbar</string>
-    <string name="mcp_import_count">%1$d importieren</string>
     <string name="mcp_unused">Nicht verwendet von</string>
     <string name="mcp_by_plugin">Plugins</string>
     <string name="mcp_late">Änderungen werden nach einem Neustart der Sitzung wirksam</string>
@@ -806,11 +807,14 @@
     <string name="skill_sub">Werden von Kuai im Skill-Verzeichnis jedes Programms abgelegt</string>
     <string name="skill_none">Keine Skills</string>
     <string name="skill_own">In den Programmen vorhanden</string>
-    <string name="skill_adopt">In Kuai verwalten…</string>
     <string name="skill_cost">Verbrauch beim Sitzungsstart</string>
     <string name="skill_programs">Verwendet von</string>
     <string name="skill_contents">Inhalt</string>
     <string name="skill_open">Inhalt anzeigen</string>
+    <plurals name="skill_count">
+        <item quantity="one">%1$d Skill</item>
+        <item quantity="other">%1$d Skills</item>
+    </plurals>
     <string name="skill_changed">Lokal geändert</string>
     <string name="skill_changes">Änderungen anzeigen</string>
     <string name="skill_add">Skills hinzufügen</string>

@@ -719,7 +719,6 @@
     <string name="mcp_check">Check connection</string>
     <string name="mcp_own">Configured in each program</string>
     <string name="mcp_own_note">They keep working and are not affected by the switches above</string>
-    <string name="mcp_import_ellipsis">Import…</string>
     <string name="mcp_writes">Configurations written by Kuai</string>
     <string name="mcp_stop_writing">Stop writing…</string>
     <string name="mcp_fill">Enter…</string>
@@ -728,6 +727,14 @@
     <string name="mcp_command">Command</string>
     <string name="mcp_url">URL</string>
     <string name="mcp_programs">Use when started from Kuai</string>
+    <string name="mcp_adopt_all">Manage all in Kuai…</string>
+    <string name="mcp_adopt_result">Results</string>
+    <string name="mcp_back">Back in its original configuration</string>
+    <string name="mcp_back_drop">Remove again</string>
+    <string name="mcp_back_stay">Keep in place instead</string>
+    <string name="mcp_stay">Keep in place</string>
+    <string name="mcp_config">Config</string>
+    <string name="mcp_stay_note">This host only. Changes take effect automatically</string>
     <string name="mcp_take">Move to Kuai…</string>
     <string name="mcp_range">Scope</string>
     <string name="mcp_range_all">All projects</string>
@@ -753,12 +760,6 @@
     <string name="mcp_url_hint">For example, https://mcp.example.com/mcp</string>
     <string name="mcp_env_hint">For example, API_KEY</string>
     <string name="mcp_header_hint">For example, Authorization</string>
-    <string name="mcp_import_title">Import existing configurations</string>
-    <string name="mcp_import_result">Import results</string>
-    <string name="mcp_copy_note">The original program keeps its own configuration; other programs use the one in Kuai</string>
-    <string name="mcp_move">Move to Kuai</string>
-    <string name="mcp_move_note">Removed from the original configuration and backed up. Not available when the program is started outside Kuai</string>
-    <string name="mcp_import_count">Import %1$d</string>
     <string name="mcp_unused">Not used by</string>
     <string name="mcp_by_plugin">Plugin</string>
     <string name="mcp_late">Changes take effect after restarting the session</string>
@@ -776,11 +777,14 @@
     <string name="skill_sub">Placed by Kuai in each program\'s skills directory</string>
     <string name="skill_none">No skills</string>
     <string name="skill_own">In each program\'s directory</string>
-    <string name="skill_adopt">Manage in Kuai…</string>
     <string name="skill_cost">Tokens used at session start</string>
     <string name="skill_programs">Used by</string>
     <string name="skill_contents">Contents</string>
     <string name="skill_open">View contents</string>
+    <plurals name="skill_count">
+        <item quantity="one">%1$d skill</item>
+        <item quantity="other">%1$d skills</item>
+    </plurals>
     <string name="skill_changed">Modified locally</string>
     <string name="skill_changes">View changes</string>
     <string name="skill_add">Add skills</string>

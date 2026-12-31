@@ -235,7 +235,7 @@ private fun ColumnScope.DetailsBody(core: Core, host: String, id: String, info: 
         SectionLabel(stringResource(R.string.mcp_servers))
         if (about.late && live) LateLine(core, host, id, able = !info.busy) { turn++ }
         about.servers.forEach { one ->
-            RowItem(one.name, lead = { MarkTile(one.mark, 22.dp, 6.dp) }, onClick = { server = one.name }) { Tail(one.state, if (one.warn) p.wait else p.mute) }
+            RowItem(one.name, sub = one.from, lead = { MarkTile(one.mark, 22.dp, 6.dp) }, onClick = { server = one.name }) { Tail(one.state, if (one.warn) p.wait else p.mute) }
         }
     }
     if (changes != null && changes.files.isNotEmpty()) {

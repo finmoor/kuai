@@ -715,7 +715,6 @@
     <string name="mcp_check">检查连接</string>
     <string name="mcp_own">各程序自行配置</string>
     <string name="mcp_own_note">照常生效，不受以上开关控制</string>
-    <string name="mcp_import_ellipsis">导入…</string>
     <string name="mcp_writes">由 Kuai 写入的配置</string>
     <string name="mcp_stop_writing">停止写入…</string>
     <string name="mcp_fill">填写…</string>
@@ -724,6 +723,14 @@
     <string name="mcp_command">命令</string>
     <string name="mcp_url">网址</string>
     <string name="mcp_programs">由 Kuai 启动时使用</string>
+    <string name="mcp_adopt_all">全部由 Kuai 管理…</string>
+    <string name="mcp_adopt_result">接管结果</string>
+    <string name="mcp_back">原配置中再次出现</string>
+    <string name="mcp_back_drop">再次移除</string>
+    <string name="mcp_back_stay">改为留在原处</string>
+    <string name="mcp_stay">留在原处</string>
+    <string name="mcp_config">配置</string>
+    <string name="mcp_stay_note">仅此主机，改动自动生效</string>
     <string name="mcp_take">移到 Kuai…</string>
     <string name="mcp_range">使用范围</string>
     <string name="mcp_range_all">所有项目</string>
@@ -749,12 +756,6 @@
     <string name="mcp_url_hint">例如 https://mcp.example.com/mcp</string>
     <string name="mcp_env_hint">例如 API_KEY</string>
     <string name="mcp_header_hint">例如 Authorization</string>
-    <string name="mcp_import_title">导入已有的配置</string>
-    <string name="mcp_import_result">导入结果</string>
-    <string name="mcp_copy_note">原程序继续使用自身配置，其他程序使用 Kuai 中的</string>
-    <string name="mcp_move">移到 Kuai</string>
-    <string name="mcp_move_note">从原程序的配置中移除并备份，不经 Kuai 启动时无法使用</string>
-    <string name="mcp_import_count">导入 %1$d 个</string>
     <string name="mcp_unused">不使用的程序</string>
     <string name="mcp_by_plugin">插件</string>
     <string name="mcp_late">更改在重启会话后生效</string>
@@ -772,11 +773,13 @@
     <string name="skill_sub">由 Kuai 放入各程序的技能目录</string>
     <string name="skill_none">暂无技能</string>
     <string name="skill_own">各程序自有</string>
-    <string name="skill_adopt">由 Kuai 管理…</string>
     <string name="skill_cost">开始会话时占用</string>
     <string name="skill_programs">由哪些程序使用</string>
     <string name="skill_contents">内容</string>
     <string name="skill_open">查看内容</string>
+    <plurals name="skill_count">
+        <item quantity="other">%1$d 个技能</item>
+    </plurals>
     <string name="skill_changed">本地已修改</string>
     <string name="skill_changes">查看更改</string>
     <string name="skill_add">添加技能</string>

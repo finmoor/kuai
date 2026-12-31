@@ -1,5 +1,6 @@
 package io.github.finmoor.kuai.e2e
 
+import androidx.test.uiautomator.By
 import org.json.JSONArray
 import org.json.JSONObject
 import org.junit.After
@@ -21,6 +22,9 @@ class AgentTest : Flow() {
         tap(name)
     }
 
+    /** 添加页右上角的「来源」（来源那一排也叫这个名字）。 */
+    private fun toSources() = find(By.desc("来源").clickable(true), "来源").click()
+
     private fun shelf() = JSONObject(Host.kuai("api", "skills.list", "{}"))
 
     /** 由 Kuai 管理的技能里叫 `name` 的。 */
@@ -34,6 +38,12 @@ class AgentTest : Flow() {
         Host.kuai("repo", "add", "shop")
         Host.kuai("repo", "add", "tools")
         fun state() = JSONObject(Host.kuai("api", "memory.list", "{}"))
+        fun switch(on: Boolean) = Host.kuai("api", "memory.switch", JSONObject().put("on", on).toString())
+        // 有内容的项目才列出来
+        switch(true)
+        val note = JSONObject().put("dir", Host.place("code/shop")).put("about", "提交说明用英文").put("text", "提交说明一律用英文。")
+        Host.kuai("api", "memory.save", note.toString())
+        switch(false)
         hostPage("记忆")
         tap("使用记忆", 30)
         see("使用记忆？")
@@ -43,6 +53,7 @@ class AgentTest : Flow() {
         holds("总开关开了") { state().getBoolean("on") }
         downTo("shop")
         tap("shop")
+        see("提交说明用英文")
         tap("更多")
         tap("与其他项目共用…")
         see("与 shop 共用记忆")
@@ -63,9 +74,9 @@ class AgentTest : Flow() {
     @Test
     fun 添加来源_从里面添加技能_移除() {
         hostPage("技能")
-        tap("添加", 30)
+        tap("添加技能", 30)
         see("添加技能")
-        tap("来源")
+        toSources()
         // 头一次要读内置的几个
         see("skills.sh", 60)
         tap("添加来源")
@@ -76,12 +87,12 @@ class AgentTest : Flow() {
         see("添加技能")
         downTo("tidy-notes")
         tap("tidy-notes")
-        tap("添加", 30)
+        tap("安装", 30)
         holds("加上了", 40) { managed("tidy-notes") != null }
         // 还在添加页，那一行变成「已安装」
         see("添加技能")
         see("已安装")
-        tap("来源")
+        toSources()
         reads("2 个技能", 40)
         tap("kit")
         tap("移除…")
@@ -100,7 +111,7 @@ class AgentTest : Flow() {
         tap("greet")
         tap("由 Kuai 管理…")
         see("由 Kuai 管理 greet？")
-        see("留在原处")
+        tap("留在原处")
         tap("由 Kuai 管理")
         gone("由 Kuai 管理 greet？", 30)
         val row = until("由 Kuai 管理着", 30) { managed("greet") }

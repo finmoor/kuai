@@ -265,7 +265,7 @@ fun HostScreen(
         val shelf = call { core.canSkills(host.id) }.getOrDefault(false)
         skills = if (shelf) call { skillSide(core.skillsList(host.id)) }.getOrDefault(SkillSide(0u, "")) else null
         val minds = call { core.canMemory(host.id) }.getOrDefault(false)
-        memory = if (minds) call { memSide(core.memoryList(host.id)) }.getOrDefault(MemSide(0u, "")) else null
+        memory = if (minds) call { memSide(core.memoryList(host.id)) }.getOrDefault(MemSide(false, 0u, "")) else null
         sources = call { core.canSources(host.id) }.getOrDefault(false)
         code = call { core.interlink(host.id).code }.getOrDefault("")
     }

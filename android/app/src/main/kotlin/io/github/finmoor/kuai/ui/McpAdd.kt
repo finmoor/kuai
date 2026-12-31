@@ -30,11 +30,11 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import io.github.finmoor.kuai.R
-import io.github.finmoor.kuai.core.McpImported
+import io.github.finmoor.kuai.core.McpAdopted
 import io.github.finmoor.kuai.core.mcpAdd
+import io.github.finmoor.kuai.core.mcpAdopting
 import io.github.finmoor.kuai.core.mcpCheck
 import io.github.finmoor.kuai.core.mcpDraftNew
-import io.github.finmoor.kuai.core.mcpImport
 import io.github.finmoor.kuai.core.sourceService
 import io.github.finmoor.kuai.front.McpAllow
 import io.github.finmoor.kuai.front.McpChosen
@@ -47,7 +47,7 @@ import io.github.finmoor.kuai.front.McpVar
 import io.github.finmoor.kuai.front.Tool
 import kotlinx.coroutines.launch
 
-// MCP 服务怎么来的：添加（搜常用的和官方目录、粘贴）、填写的表单、导入各程序已有的、确认会话加的。清单在 Mcp.kt。
+// MCP 服务怎么来的：添加（搜常用的和各个来源、粘贴）、填写的表单、接管各程序自己配的、确认会话加的。清单在 Mcp.kt。
 
 /** 粘贴的几条里不要的、没加成的；输入框里的字变了重来。 */
 @Stable
@@ -278,20 +278,19 @@ internal fun McpForm(desk: McpDesk, first: McpDraft, live: Boolean, onBack: () -
     }
 }
 
-// ---------------- 导入 ----------------
+// ---------------- 接管 ----------------
 
-/** 导入各程序已有的：逐条选，复制还是移到 Kuai，做完逐条写结果。 */
+/** 由 Kuai 接管各程序自己配的：逐个选内容、留在原处还是移过来。[only] 是只接管这一行，空着是全部。有没做成的才列结果。 */
 @Composable
-internal fun McpImportPage(desk: McpDesk, live: Boolean, onBack: () -> Unit) {
+internal fun McpAdoptPage(desk: McpDesk, only: String, live: Boolean, onBack: () -> Unit) {
     BackHandler(onBack = onBack)
     val p = kuai
     val scope = rememberCoroutineScope()
     var chosen by remember { mutableStateOf<List<McpChosen>>(emptyList()) }
-    var move by remember { mutableStateOf(false) }
     var done by remember { mutableStateOf<List<McpTook>?>(null) }
     var busy by remember { mutableStateOf(false) }
     var error by remember { mutableStateOf<String?>(null) }
-    fun send(then: (List<McpTook>) -> Unit, block: () -> McpImported) {
+    fun send(then: (List<McpTook>) -> Unit, block: () -> McpAdopted) {
         if (busy) return
         busy = true
         error = null
@@ -306,7 +305,7 @@ internal fun McpImportPage(desk: McpDesk, live: Boolean, onBack: () -> Unit) {
     val results = done
     if (results != null) {
         Page(
-            head = { TopBar(stringResource(R.string.mcp_import_result), onBack, close = true) },
+            head = { TopBar(stringResource(R.string.mcp_adopt_result), onBack, close = true) },
             foot = { FootColumn(error = error) { Btn(stringResource(R.string.done), kind = Kind.MAIN, wide = true, enabled = !busy, onClick = onBack) } },
         ) { pad ->
             Rolling(pad) {
@@ -321,7 +320,7 @@ internal fun McpImportPage(desk: McpDesk, live: Boolean, onBack: () -> Unit) {
                     ) {
                         if (one.bad) TextLink(stringResource(R.string.retry), enabled = live && !busy) {
                             send({ got -> got.firstOrNull()?.let { done = results.toMutableList().apply { set(index, it) } } }) {
-                                desk.core.mcpImportRetry(desk.host, one.pick, move)
+                                desk.core.mcpAdoptRetry(desk.host, one.pick)
                             }
                         }
                     }
@@ -331,31 +330,37 @@ internal fun McpImportPage(desk: McpDesk, live: Boolean, onBack: () -> Unit) {
         return
     }
     val board = desk.board.orEmpty()
-    val view = remember(board, chosen, move) { mcpImport(board, chosen, move) }
-    fun set(group: McpGroup, on: Boolean = group.on, pick: UInt = group.pick) {
-        chosen = chosen.filter { it.key != group.key } + McpChosen(group.key, on, pick)
+    val view = remember(board, chosen, only) { mcpAdopting(board, only, chosen) }
+    fun set(group: McpGroup, on: Boolean = group.on, pick: UInt = group.pick, stay: Boolean = group.stay) {
+        chosen = chosen.filter { it.key != group.key } + McpChosen(group.key, on, pick, stay)
     }
     Page(
-        head = { TopBar(stringResource(R.string.mcp_import_title), onBack, close = true) },
+        head = { TopBar(view.title, onBack, close = true) },
         foot = {
             FootColumn(error = error) {
-                Btn(stringResource(R.string.mcp_import_count, view.count.toInt()), kind = Kind.MAIN, wide = true, enabled = live && view.count > 0u, busy = busy) {
-                    send({ done = it }) { desk.core.mcpImportPicked(desk.host, board, chosen, move) }
+                Btn(view.action, kind = Kind.MAIN, wide = true, enabled = live && view.count > 0u, busy = busy) {
+                    send({ list -> if (list.any { it.bad }) done = list else onBack() }) { desk.core.mcpAdopt(desk.host, board, only, chosen) }
                 }
             }
         },
     ) { pad ->
         Rolling(pad) {
             view.groups.forEach { group ->
-                val only = group.choices.singleOrNull()
-                RowItem(
-                    group.name,
-                    sub = listOf(group.note, only?.at.orEmpty(), only?.vars.orEmpty()).filled("\n"),
-                    subLines = 5,
-                    lead = { CheckMark(group.on) },
-                    onClick = { set(group, on = !group.on) },
-                )
-                if (only == null) {
+                val sole = group.choices.singleOrNull()
+                if (only.isEmpty()) {
+                    RowItem(
+                        group.name,
+                        sub = listOf(group.note, sole?.at.orEmpty(), sole?.vars.orEmpty()).filled("\n"),
+                        subLines = 5,
+                        lead = { CheckMark(group.on) },
+                        onClick = { set(group, on = !group.on) },
+                    )
+                } else if (sole != null) {
+                    Mono(listOf(sole.at, sole.vars).filled("\n"))
+                } else {
+                    Lead(group.note)
+                }
+                if (sole == null) {
                     // 内容不同的几种：选一种
                     group.choices.forEachIndexed { at, choice ->
                         PickLine(
@@ -368,10 +373,17 @@ internal fun McpImportPage(desk: McpDesk, live: Boolean, onBack: () -> Unit) {
                         ) { set(group, pick = at.toUInt()) }
                     }
                 }
+                if (!group.on) return@forEach
+                if (only.isEmpty()) {
+                    Segments(group.ways.map { it.title }, group.ways.indexOfFirst { it.stay == group.stay }, Modifier.padding(start = EDGE, end = EDGE, bottom = 8.dp), small = true) {
+                        set(group, stay = group.ways[it].stay)
+                    }
+                } else {
+                    MenuSep()
+                    group.ways.forEach { way -> PickLine(way.title, on = way.stay == group.stay, sub = way.note, subLines = 4) { set(group, stay = way.stay) } }
+                }
+                if (group.why.isNotEmpty()) Lead(group.why)
             }
-            MenuSep()
-            PickLine(stringResource(R.string.copy), on = !move, sub = stringResource(R.string.mcp_copy_note), subLines = 3) { move = false }
-            PickLine(stringResource(R.string.mcp_move), on = move, sub = stringResource(R.string.mcp_move_note), subLines = 3) { move = true }
             val lines = view.drops + view.keeps
             if (lines.isNotEmpty()) Lead(lines.joinToString("\n"), Modifier.padding(top = 10.dp))
             Spacer(Modifier.height(10.dp))

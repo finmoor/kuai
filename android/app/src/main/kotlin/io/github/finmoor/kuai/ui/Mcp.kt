@@ -28,12 +28,14 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import io.github.finmoor.kuai.R
 import io.github.finmoor.kuai.core.Core
+import io.github.finmoor.kuai.core.McpAdopted
 import io.github.finmoor.kuai.core.mcpAdd
 import io.github.finmoor.kuai.core.mcpAdded
 import io.github.finmoor.kuai.core.mcpAgree
 import io.github.finmoor.kuai.core.mcpAllow
 import io.github.finmoor.kuai.core.mcpCheckable
 import io.github.finmoor.kuai.core.mcpDraftEdit
+import io.github.finmoor.kuai.core.mcpDropping
 import io.github.finmoor.kuai.core.mcpOne
 import io.github.finmoor.kuai.core.mcpPage
 import io.github.finmoor.kuai.core.mcpRange
@@ -56,7 +58,7 @@ import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 
 // 主机页 →「MCP」（同电脑版「管理此主机」的那一页）：由 Kuai 启动的会话用的 MCP 服务。清单、单个服务在这里，添加、编辑、
-// 导入在 McpAdd.kt，登录在 McpLogin.kt。写什么字、点了是什么都由核心定（fr_front::mcp），这里只画、只调接口。
+// 接管各程序自己配的在 McpAdd.kt，登录在 McpLogin.kt。写什么字、点了是什么都由核心定（fr_front::mcp），这里只画、只调接口。
 
 /** 一个要确认的：[run] 是点了确认以后。 */
 internal class McpAsked(val ask: McpAsk, val danger: Boolean = false, val run: () -> Unit)
@@ -138,7 +140,7 @@ internal class McpDesk(val core: Core, val host: String, internal val scope: Cor
     fun flip(id: String, seat: McpSeat) = when (seat.look) {
         McpLook.ON, McpLook.OFF -> turn(id, seat.id, seat.look == McpLook.OFF)
         McpLook.AGREE -> agree(id, seat)
-        McpLook.OWN -> takeOver(id, seat)
+        McpLook.OWN -> takeOver(id, seat.id)
         McpLook.ABSENT, McpLook.UNSUPPORTED -> {}
     }
 
@@ -158,18 +160,28 @@ internal class McpDesk(val core: Core, val host: String, internal val scope: Cor
     }
 
     /** 程序自己配着同名的：移到 Kuai，之后照开关来。 */
-    private fun takeOver(id: String, seat: McpSeat) {
+    fun takeOver(id: String, program: String) {
         val seen = board.orEmpty()
-        val ask = mcpTakeover(seen, id, seat.id) ?: return
-        asked = McpAsked(ask) {
-            error = null
-            scope.launch {
-                order.withLock { call { core.mcpTakeOver(host, seen, id, seat.id) } }.fold({ got ->
-                    board = got.board
-                    val bad = got.done.filter { it.bad }
-                    if (bad.isNotEmpty()) error = bad.joinToString("\n") { listOf(it.text, it.backup).filled("\n") } else turnOn(id, seat.id)
-                }, { failed(it) })
-            }
+        val ask = mcpTakeover(seen, id, program) ?: return
+        asked = McpAsked(ask) { settle({ turnOn(id, program) }) { core.mcpTakeOver(host, seen, id, program) } }
+    }
+
+    /** 从各程序自己的配置里去掉一行。 */
+    fun drop(own: McpOwn) {
+        val seen = board.orEmpty()
+        val ask = mcpDropping(seen, own.key) ?: return
+        asked = McpAsked(ask, danger = true) { settle { core.mcpDrop(host, seen, own.key) } }
+    }
+
+    /** 做接管、移除，都成了接着 [then]；没成的写原因。 */
+    private fun settle(then: () -> Unit = {}, block: () -> McpAdopted) {
+        error = null
+        scope.launch {
+            order.withLock { call(block) }.fold({ got ->
+                board = got.board
+                val bad = got.done.filter { it.bad }
+                if (bad.isEmpty()) then() else error = bad.joinToString("\n") { listOf(it.text, it.backup).filled("\n") }
+            }, { failed(it) })
         }
     }
 
@@ -197,7 +209,7 @@ fun McpScreen(core: Core, host: String, live: Boolean, onPlugins: () -> Unit, on
     val scope = rememberCoroutineScope()
     val late = stringResource(R.string.mcp_login_late)
     val desk = remember(core, host) { McpDesk(core, host, scope, late) }
-    // 开着哪一页：空的是清单，`add`、它里面的 `add/sources`，`import`，`s/<编号>` 是单个服务
+    // 开着哪一页：空的是清单，`add`、它里面的 `add/sources`，`s/<编号>` 是单个服务
     var at by rememberSaveable { mutableStateOf("") }
     // 添加页的输入框里写着的：打开表单再回来还在。粘贴的可能带着密钥，不存进系统保管的界面状态
     var typed by remember { mutableStateOf("") }
@@ -206,6 +218,8 @@ fun McpScreen(core: Core, host: String, live: Boolean, onPlugins: () -> Unit, on
     var form by remember { mutableStateOf<McpDraft?>(null) }
     var allowing by remember { mutableStateOf<McpAllow?>(null) }
     var signing by remember { mutableStateOf<McpSignIn?>(null) }
+    // 正在接管各程序自己配的哪一行，空着是全部
+    var adopting by remember { mutableStateOf<String?>(null) }
     // 别的主机上改的同步过来：重读
     val turn = syncTurn(host)
     LaunchedEffect(desk, live, turn) { if (live) desk.load() }
@@ -225,7 +239,9 @@ fun McpScreen(core: Core, host: String, live: Boolean, onPlugins: () -> Unit, on
     }
     val draft = form
     val sign = signing
+    val own = adopting
     when {
+        own != null -> McpAdoptPage(desk, own, live) { adopting = null }
         sign != null -> McpLoginPage(sign, live) { signing = null }
         // 好几条里的一条填好了还留在添加页，加完剩下的
         draft != null -> McpForm(desk, draft, live, onBack = { form = null }) {
@@ -234,7 +250,6 @@ fun McpScreen(core: Core, host: String, live: Boolean, onPlugins: () -> Unit, on
         }
         at == "add" -> McpAddPage(desk, live, typed, { typed = it }, picks, shelf, onForm = { form = it }, onSources = { at = "add/sources" }, onDone = ::home, onBack = ::home)
         at == "add/sources" -> SourcesScreen(core, host, live) { at = "add" }
-        at == "import" -> McpImportPage(desk, live, onBack = ::home)
         at.startsWith("s/") -> McpOnePage(
             desk,
             at.removePrefix("s/"),
@@ -247,7 +262,7 @@ fun McpScreen(core: Core, host: String, live: Boolean, onPlugins: () -> Unit, on
         )
         else -> {
             BackHandler(onBack = onBack)
-            McpList(desk, live, ::act, scroll, onOpen = { at = it }, onBack)
+            McpList(desk, live, ::act, scroll, onOpen = { at = it }, onAdopt = { adopting = it }, onBack)
         }
     }
     allowing?.let { view -> McpAllowSheet(desk, view, live) { allowing = null } }
@@ -299,6 +314,7 @@ private fun McpList(
     act: (McpRow) -> Unit,
     scroll: ScrollState,
     onOpen: (String) -> Unit,
+    onAdopt: (String) -> Unit,
     onBack: () -> Unit,
 ) {
     val board = desk.board
@@ -327,13 +343,14 @@ private fun McpList(
                 SectionLabel(
                     stringResource(R.string.mcp_own),
                     note = page.own.size.toString(),
-                    trail = if (page.importable == 0u) null else ({ TextLink(stringResource(R.string.mcp_import_ellipsis), enabled = live) { onOpen("import") } }),
+                    trail = if (page.adoptable < 2u) null else ({ TextLink(stringResource(R.string.mcp_adopt_all), enabled = live) { onAdopt("") } }),
                 )
                 page.own.forEach { one ->
                     RowItem(one.name, sub = one.by, lead = { MarkTile(one.mark) }, beside = { McpChip(one.tag) }, onClick = { own = one })
                 }
                 Lead(stringResource(R.string.mcp_own_note))
             }
+            Lead(page.tail, Modifier.padding(top = 8.dp))
             if (page.writes.isNotEmpty()) {
                 SectionLabel(stringResource(R.string.mcp_writes))
                 page.writes.forEach { one ->
@@ -350,6 +367,15 @@ private fun McpList(
             SheetText(one.by)
             Mono(one.at)
             if (one.paths.isNotEmpty()) SheetText(one.paths, kuai.dim)
+            // Kuai 里已有同名的：并过去
+            if (one.adopt.isNotEmpty() && live) MenuRow(R.drawable.ic_wrench, one.adopt) {
+                own = null
+                if (one.twin.isEmpty()) onAdopt(one.key) else desk.takeOver(one.twin, one.program)
+            }
+            if (one.drop.isNotEmpty() && live) MenuRow(R.drawable.ic_trash, one.drop, danger = true) {
+                own = null
+                desk.drop(one)
+            }
         }
     }
 }
@@ -359,11 +385,15 @@ private fun McpList(
 private fun McpLine(desk: McpDesk, row: McpRow, live: Boolean, onAct: () -> Unit, onClick: () -> Unit) {
     RowItem(
         row.name,
-        sub = listOf(row.state.text, row.range).filled(),
-        subColor = toneColor(row.state.tone),
+        sub = listOf(if (row.back.isEmpty()) row.state.text else stringResource(R.string.mcp_back), row.range).filled(),
+        subColor = if (row.back.isEmpty()) toneColor(row.state.tone) else kuai.wait,
         subLead = if (row.state.tone == McpTone.BUSY) ({ Sticks(14.dp) }) else null,
         lead = { MarkTile(row.mark) },
-        beside = if (row.plugin.isEmpty()) null else ({ McpChip(stringResource(R.string.mcp_by_plugin)) }),
+        beside = when {
+            row.plugin.isNotEmpty() -> ({ McpChip(stringResource(R.string.mcp_by_plugin)) })
+            row.stay.isNotEmpty() -> ({ McpChip(stringResource(R.string.mcp_stay)) })
+            else -> null
+        },
         onClick = onClick,
     ) {
         if (row.asked) {
@@ -435,13 +465,21 @@ private fun McpOnePage(
                     if (text.isNotEmpty()) TextLink(text, enabled = live) { act(row) }
                 }
             }
+            if (row.back.isNotEmpty()) {
+                Notice(R.drawable.ic_triangle_alert, row.back, p.wait)
+                Btns(Modifier.padding(bottom = 10.dp)) {
+                    Btn(stringResource(R.string.mcp_back_drop), Modifier.weight(1f), enabled = live) { desk.change { desk.core.mcpMend(desk.host, id, false) } }
+                    Btn(stringResource(R.string.mcp_back_stay), Modifier.weight(1f), Kind.MAIN, enabled = live) { desk.change { desk.core.mcpMend(desk.host, id, true) } }
+                }
+            }
             SectionLabel(stringResource(R.string.connection), first = true)
+            if (row.stay.isNotEmpty()) Field(stringResource(R.string.mcp_config), row.stay, mono = true, note = stringResource(R.string.mcp_stay_note))
             when {
                 row.plugin.isNotEmpty() -> Field(stringResource(R.string.mcp_from), row.at)
                 else -> Field(stringResource(if (one.cmd) R.string.mcp_command else R.string.mcp_url), row.at, mono = true, note = one.transport.takeIf { it == "SSE" })
             }
             one.vars.forEach { value ->
-                val open = value.secret && mine && live
+                val open = value.secret && mine && live && row.stay.isEmpty()
                 RowItem(
                     value.name,
                     sub = value.shown,
@@ -474,7 +512,7 @@ private fun McpOnePage(
     if (one == null || row == null) return
     if (menu) {
         Sheet({ menu = false }, row.name) {
-            MenuRow(R.drawable.ic_pen, stringResource(R.string.edit_ellipsis)) {
+            if (row.stay.isEmpty()) MenuRow(R.drawable.ic_pen, stringResource(R.string.edit_ellipsis)) {
                 menu = false
                 onEdit(mcpDraftEdit(desk.board.orEmpty(), id))
             }

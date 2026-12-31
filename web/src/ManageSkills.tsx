@@ -1,16 +1,20 @@
-// 管理此主机 → 技能（同电脑版 fr-app/src/skill_page.rs）：由 Kuai 存一份、放进各程序目录的技能。清单、单个技能、添加三页，
-// 看内容、看更改、更新、确认的对话框。写什么字、点了是什么都由核心定（`fr_front::skills`），这里只画、只调接口。
+// 管理此主机 → 技能（同电脑版 fr-app/src/skill_page.rs）：内容只有一份，各程序目录里是指向它的链接。清单（按来源分组、各程序
+// 自有的）、单个技能、添加三页，看内容、看更改、更新、接管、停止管理、确认的对话框。写什么字、点了是什么都由核心定（`fr_front::skills`），这里只画、只调接口。
 import { signal } from "@preact/signals";
 import type { ComponentChildren } from "preact";
 import { useEffect, useRef, useState } from "preact/hooks";
 import type { FileView } from "./chat-types";
 import {
-  skill_adoption,
+  skill_adding,
+  skill_adopting,
   skill_allow,
+  skill_dropping,
   skill_found,
   skill_linked,
+  skill_mending,
   skill_one,
   skill_page,
+  skill_releasing,
   skill_removal,
   skill_side,
   skill_sources,
@@ -25,24 +29,24 @@ import { Markdown } from "./ChatRows";
 import { DirBrowser } from "./DirBrowser";
 import { lang, t, tf } from "./i18n";
 import { Icon, type Mark, ProgramIcon, Tile } from "./icons";
-import { Cell, CreateButton, FilterField, Strip } from "./lay";
+import { Cell, CreateButton, FilterField, MoreButton, Strip } from "./lay";
 import { PCheck } from "./ManagePresets";
 import { DiffFile } from "./PluginBlocks";
 import { Aside, Btn, Card, Line, List, ListRow, Name, Nothing, PrefPage, Section } from "./prefs";
 import { Shelf, type ShelfNow, type ShelfRow } from "./shelf";
 import { call, can, core, generation, go, link, tick } from "./state";
 import { SyncButton, useSync, withAlso } from "./sync";
-import { autofocus, Cancel, confirm, Dialog, fail, menu, reason, Switch } from "./ui";
+import { autofocus, Cancel, Check, confirm, Dialog, fail, menu, type MenuEntry, reason, Switch } from "./ui";
 import "./manageMcp.css";
 import "./manageSkills.css";
 
 // 下面几样同核心 `fr_front::skills` 里的（去掉名字前面的 Skill）
-type Act = "none" | "allow" | "update" | "changes";
+type Act = "none" | "allow" | "update" | "changes" | "mend";
 interface Seat {
   id: string;
   name: string;
   logo: string;
-  look: "on" | "off" | "shared" | "blocked" | "absent";
+  look: "on" | "off" | "shared" | "blocked" | "fixed" | "lost" | "absent";
   on: boolean;
   note: string;
   tip: string;
@@ -52,6 +56,9 @@ interface Row {
   mark: Mark;
   about: string;
   from: string;
+  tags: string[];
+  /** 「处理…」说的是哪家 */
+  program: string;
   asked: boolean;
   state: string;
   warn: boolean;
@@ -59,17 +66,60 @@ interface Row {
   label: string;
   seats: Seat[];
 }
+interface Group {
+  id: string;
+  title: string;
+  at: string;
+  icon: "folder" | "branch";
+  rows: Row[];
+  note: string;
+  joins: boolean;
+  auto: boolean;
+  /** `note` 是「1/2」：只开了几个 */
+  seats: Seat[];
+}
 interface Own {
+  paths: string[];
   name: string;
   mark: Mark;
   about: string;
-  path: string;
+  count: number;
+  at: string;
+  dead: boolean;
+  seats: { name: string; logo: string; on: boolean }[];
   by: string;
-  link: string;
-  movable: boolean;
+  adopt: string;
+  drop: string;
+}
+interface Way {
+  stay: boolean;
+  title: string;
+  note: string;
+}
+interface Adopt {
+  title: string;
+  at: string;
+  picks: { path: string; name: string; about: string }[];
+  ways: Way[];
+  auto: string;
+  action: string;
+}
+interface Mend {
+  title: string;
+  body: string;
+  leave: string;
+  back: string;
+}
+interface Release {
+  title: string;
+  body: string;
+  keep: string;
+  action: string;
+  names: string[];
 }
 interface Page {
   rows: Row[];
+  groups: Group[];
   own: Own[];
   cost: string;
 }
@@ -154,6 +204,10 @@ type Open =
   | { kind: "text"; title: string; ask: object; file: string }
   | { kind: "changes"; name: string }
   | { kind: "allow"; name: string }
+  | { kind: "mend"; name: string; program: string }
+  | { kind: "own"; own: Own }
+  | { kind: "adopt"; own: Own }
+  | { kind: "release"; source: string }
   | { kind: "update"; name: string; changed: string[]; findings: string }
   | null;
 const dialog = signal<Open>(null);
@@ -206,7 +260,38 @@ async function check(names: string[]): Promise<void> {
   checking.value = false;
 }
 
-const flip = (name: string, seat: Seat) => change("skills.switch", { name, program: seat.id, on: !seat.on });
+/** 点不动的：没装，内容就在它的目录里。 */
+const stuck = (seat: Seat) => seat.look === "absent" || seat.look === "fixed";
+
+/** 点了一家的图标、开关；链接被人动过的先问怎么办。 */
+function flip(name: string, seat: Seat): void {
+  if (seat.look === "lost") dialog.value = { kind: "mend", name, program: seat.id };
+  else void change("skills.switch", { name, program: seat.id, on: !seat.on });
+}
+
+/** 整组开、关一家：有没开的先都开。 */
+async function flipAll(group: Group, seat: Seat): Promise<void> {
+  const on = !seat.on || seat.note !== "";
+  for (const row of group.rows) {
+    const one = row.seats.find((it) => it.id === seat.id);
+    if (!one || one.on === on || stuck(one)) continue;
+    if (!(await change("skills.switch", { name: row.name, program: seat.id, on }))) return;
+  }
+}
+
+/** 来源里新增的技能自动加入、不再自动加入。 */
+async function joins(group: Group): Promise<void> {
+  await call("source.set", { url: group.id, auto: !group.auto }).catch((err) => fail(reason(err)));
+  void loadSkills();
+}
+
+/** 看过了：不再标「新增」。 */
+function seen(): void {
+  if (!raw.value || link.value.phase !== "live") return;
+  type Raw = { skills: { skill: { name: string; fresh?: boolean } }[] };
+  const names = read<Raw>(raw.value).skills.filter((row) => row.skill.fresh);
+  if (names.length > 0) void call("skills.seen", { names: names.map((row) => row.skill.name) }).then(take, () => undefined);
+}
 
 async function remove(name: string): Promise<void> {
   const ask = read<Ask | null>(skill_removal(raw.value, name, withAlso(skill_sync_key(name))));
@@ -214,9 +299,10 @@ async function remove(name: string): Promise<void> {
   if (ask && (await confirm({ ...ask, danger: true }))) await change("skills.remove", { name });
 }
 
-async function adopt(path: string): Promise<void> {
-  const ask = read<Ask | null>(skill_adoption(raw.value, path));
-  if (ask && (await confirm(ask))) await change("skills.adopt", { path });
+/** 去掉各程序自有的一行；链接失效的不用问。 */
+async function drop(own: Own): Promise<void> {
+  const ask = own.dead ? null : read<Ask | null>(skill_dropping(raw.value, own.paths));
+  if (own.dead || (ask && (await confirm({ ...ask, danger: true })))) await change("skills.drop", { paths: own.paths });
 }
 
 /** 更新一个。改过的先选哪些换成新的；没改过的直接更新，有要留意的几处再问。 */
@@ -243,6 +329,7 @@ let left = 0;
 
 function act(row: Row): void {
   if (row.act === "allow" || row.act === "changes") dialog.value = { kind: row.act, name: row.name };
+  else if (row.act === "mend") dialog.value = { kind: "mend", name: row.name, program: row.program };
   else if (row.act === "update") void update(row.name);
 }
 
@@ -268,20 +355,20 @@ function ActButton(props: { row: Row; off: boolean }) {
   );
 }
 
-/** 各家程序的图标，点一下开、关。 */
-function Seats(props: { row: Row; off: boolean }) {
+/** 各家程序的图标，点一下开、关。`all`：整组的，只开了几个的淡一些。 */
+function Seats(props: { seats: Seat[]; off: boolean; all?: boolean; onFlip: (seat: Seat) => void }) {
   return (
     <span class="mcp-seats" onClick={(event) => event.stopPropagation()}>
-      {props.row.seats.map((seat) => (
+      {props.seats.map((seat) => (
         <button
           key={seat.id}
           type="button"
-          class={seat.look}
+          class={`${seat.look} ${props.all && seat.note ? "some" : ""}`}
           aria-pressed={seat.on}
           aria-label={seat.tip}
           title={seat.tip}
-          disabled={props.off || seat.look === "absent"}
-          onClick={() => void flip(props.row.name, seat)}
+          disabled={props.off || stuck(seat)}
+          onClick={() => props.onFlip(seat)}
         >
           <ProgramIcon icon={seat.logo} />
         </button>
@@ -291,11 +378,16 @@ function Seats(props: { row: Row; off: boolean }) {
 }
 
 /** 一行里的名称、从哪来，下面是说明。 */
-function Named(props: { name: string; from?: string; about: string }) {
+function Named(props: { name: string; tags?: string[]; from?: string; about: string }) {
   return (
     <span class="ly-words">
       <b>
         {props.name}
+        {props.tags?.map((tag) => (
+          <i key={tag} class="plg-chip">
+            {tag}
+          </i>
+        ))}
         {props.from && (
           <small class="mcp-by" title={props.from}>
             {props.from}
@@ -420,9 +512,124 @@ const waiting = () => error.value || (link.value.phase === "live" ? t("正在读
 
 // ---------- 清单 ----------
 
+/** 清单的一行；`inside`：在来源的那一组里，不再写从哪来。 */
+function SkillLine(props: { row: Row; off: boolean; inside?: boolean }) {
+  const { row, off } = props;
+  return (
+    <ListRow class="mcp-row" onClick={() => go(pageOf(row.name))}>
+      <Tile mark={row.mark} />
+      <Named name={row.name} tags={row.tags} from={props.inside ? "" : row.from} about={row.about} />
+      {row.state && (
+        <Cell tone={row.warn ? "warn" : undefined} class="mcp-st">
+          <span title={row.state}>{row.state}</span>
+        </Cell>
+      )}
+      <ActButton row={row} off={off} />
+      {!row.asked && <Seats seats={row.seats} off={off} onFlip={(seat) => flip(row.name, seat)} />}
+    </ListRow>
+  );
+}
+
+/** 从同一个来源加的几个：组头是来源，整组的菜单和开关。 */
+function GroupPart(props: { group: Group; off: boolean }) {
+  const { group, off } = props;
+  const items = (): MenuEntry[] => {
+    const release = read<Release | null>(skill_releasing(raw.value, group.id, ""));
+    return [
+      ...(group.joins ? [{ text: t("自动加入新增的技能"), on: group.auto, run: () => void joins(group) }, { sep: true as const }] : []),
+      ...(release ? [{ text: `${release.action}…`, danger: true, run: () => void (dialog.value = { kind: "release", source: group.id }) }] : []),
+    ];
+  };
+  return (
+    <section class="pf-sec">
+      <div class="skl-gh">
+        <Icon name={group.icon} />
+        <span class="ly-words">
+          <b>
+            {group.title}
+            <small class="mcp-by">{group.rows.length}</small>
+          </b>
+          {group.at && (
+            <small class="mono" title={group.at}>
+              {group.at}
+            </small>
+          )}
+        </span>
+        {group.note && <Cell>{group.note}</Cell>}
+        <MoreButton disabled={off} items={items} />
+        <Seats seats={group.seats} off={off} all onFlip={(seat) => void flipAll(group, seat)} />
+      </div>
+      <List>
+        {group.rows.map((row) => (
+          <SkillLine key={row.name} row={row} off={off} inside />
+        ))}
+      </List>
+    </section>
+  );
+}
+
+/** 各程序自有的一行：一个，或者链接到同一个文件夹的几个。失效的只能移除。 */
+function OwnLine(props: { own: Own; off: boolean }) {
+  const { own, off } = props;
+  const look = () => void (dialog.value = { kind: "own", own });
+  const items = (): MenuEntry[] => [
+    { text: t("查看内容"), run: look },
+    ...(own.drop ? [{ sep: true as const }, { text: own.drop, danger: true, run: () => void drop(own) }] : []),
+  ];
+  return (
+    <ListRow class="mcp-row" onClick={own.dead ? undefined : look}>
+      {own.count > 0 ? (
+        <span class="tile plain" aria-hidden="true">
+          <Icon name="folder" class="line" />
+        </span>
+      ) : (
+        <Tile mark={own.mark} />
+      )}
+      <span class="ly-words">
+        <b>
+          {own.name}
+          {own.count > 0 && <small class="mcp-by">{tf("{n} 个技能", { n: own.count })}</small>}
+        </b>
+        {own.about && <small title={own.about}>{own.about}</small>}
+        <small class={`mono ${own.dead ? "bad" : ""}`} title={own.at}>
+          {own.at}
+        </small>
+      </span>
+      {!own.dead && (
+        <span class="mcp-seats still" title={own.by} role="img" aria-label={own.by}>
+          {own.seats.map((seat) => (
+            <i key={seat.name} class={seat.on ? "on" : "absent"}>
+              <ProgramIcon icon={seat.logo} />
+            </i>
+          ))}
+        </span>
+      )}
+      {(own.adopt || own.dead) && (
+        <Btn
+          disabled={off}
+          onClick={(event) => {
+            event.stopPropagation();
+            if (own.dead) void drop(own);
+            else dialog.value = { kind: "adopt", own };
+          }}
+        >
+          {own.dead ? own.drop : own.adopt}
+        </Btn>
+      )}
+      {!own.dead && (
+        <span onClick={(event) => event.stopPropagation()}>
+          <MoreButton disabled={off} items={items} />
+        </span>
+      )}
+    </ListRow>
+  );
+}
+
 function ListPage(props: { off: boolean }) {
   const { off } = props;
   const page = raw.value ? read<Page>(skill_page(raw.value)) : null;
+  // 自动加入的看过一次就不再标「新增」
+  useEffect(() => () => seen(), []);
   const side = (
     <>
       <SyncButton of="skills" />
@@ -432,55 +639,25 @@ function ListPage(props: { off: boolean }) {
       <CreateButton text={t("添加…")} disabled={off || !page} onClick={() => go(`${HOME}/add`)} />
     </>
   );
+  const none = page?.rows.length === 0 && page.groups.length === 0;
   return (
     <PrefPage title={t("技能")} note={t("由 Kuai 放入各程序的技能目录")} side={side} back="/manage" wide class="mcp skl">
-      <Section>
-        <List>
-          {!page && <Nothing>{waiting()}</Nothing>}
-          {page && error.value && <Nothing>{error.value}</Nothing>}
-          {page?.rows.length === 0 && <Nothing>{t("暂无技能")}</Nothing>}
-          {page?.rows.map((row) => (
-            <ListRow key={row.name} class="mcp-row" onClick={() => go(pageOf(row.name))}>
-              <Tile mark={row.mark} />
-              <Named name={row.name} from={row.from} about={row.about} />
-              {row.state && (
-                <Cell tone={row.warn ? "warn" : undefined} class="mcp-st">
-                  <span title={row.state}>{row.state}</span>
-                </Cell>
-              )}
-              <ActButton row={row} off={off} />
-              {!row.asked && <Seats row={row} off={off} />}
-            </ListRow>
-          ))}
-        </List>
-      </Section>
-      {page && page.own.length > 0 && (
-        <Section title={t("各程序自有")} count={page.own.length}>
+      {(!page || error.value || none || page.rows.length > 0) && (
+        <Section>
           <List>
-            {page.own.map((one) => (
-              <ListRow key={one.path} class="mcp-row">
-                <Tile mark={one.mark} />
-                <span class="ly-words">
-                  <b>{one.name}</b>
-                  {one.about && <small title={one.about}>{one.about}</small>}
-                  <small class="mono" title={one.path}>
-                    {one.path}
-                  </small>
-                  {one.link && (
-                    <small class="mono" title={one.link}>
-                      {one.link}
-                    </small>
-                  )}
-                </span>
-                <Cell class="mcp-st">
-                  <span title={one.by}>{one.by}</span>
-                </Cell>
-                {one.movable && (
-                  <Btn disabled={off} onClick={() => void adopt(one.path)}>
-                    {t("由 Kuai 管理…")}
-                  </Btn>
-                )}
-              </ListRow>
+            {!page && <Nothing>{waiting()}</Nothing>}
+            {page && error.value && <Nothing>{error.value}</Nothing>}
+            {none && <Nothing>{t("暂无技能")}</Nothing>}
+            {page?.rows.map((row) => <SkillLine key={row.name} row={row} off={off} />)}
+          </List>
+        </Section>
+      )}
+      {page?.groups.map((group) => <GroupPart key={group.id} group={group} off={off} />)}
+      {page && page.own.length > 0 && (
+        <Section title={t("各程序自有")} count={page.own.length} note={t("照常生效，不受以上开关控制")}>
+          <List>
+            {page.own.map((own) => (
+              <OwnLine key={own.paths[0]} own={own} off={off} />
             ))}
           </List>
         </Section>
@@ -530,7 +707,7 @@ function OnePage(props: { name: string; off: boolean }) {
         </button>
       )}
       {one.removable && (
-        <button class="ib" title={t("更多")} disabled={off} onClick={(event) => menu(event.currentTarget, [{ text: t("删除…"), danger: true, run: () => void remove(name) }], { end: true, min: 140 })}>
+        <button class="ib" title={t("更多")} disabled={off} onClick={(event) => menu(event.currentTarget, [{ text: `${read<Ask>(skill_removal(raw.value, name, "")).action}…`, danger: true, run: () => void remove(name) }], { end: true, min: 140 })}>
           <Icon name="more" />
         </button>
       )}
@@ -546,6 +723,14 @@ function OnePage(props: { name: string; off: boolean }) {
           </Strip>
         </div>
       ))}
+      {row.act === "mend" && (
+        <div class="mcp-strip">
+          <Strip icon="triangleAlert" tone="warn">
+            <span>{row.state}</span>
+            <ActButton row={row} off={off} />
+          </Strip>
+        </div>
+      )}
       {row.about && <p class="pf-lead">{row.about}</p>}
       <Section>
         <Card>
@@ -579,7 +764,7 @@ function OnePage(props: { name: string; off: boolean }) {
                 <ProgramIcon icon={seat.logo} class={`agi ${seat.look}`} />
                 <Name title={seat.name} note={seat.note} />
                 <div class="pf-ctl">
-                  <Switch small label={seat.name} on={seat.on} disabled={off || seat.look === "absent"} onChange={() => void flip(name, seat)} />
+                  <Switch small label={seat.name} on={seat.on} disabled={off || stuck(seat)} onChange={() => flip(name, seat)} />
                 </div>
               </div>
             ))}
@@ -654,6 +839,9 @@ function PickPage(props: { source: string; fetched: string; off: boolean; onBack
     // 只有一个的直接选中
     return list.length === 1 && !list[0].bad ? [list[0].name] : [];
   });
+  // 主机上的文件夹里的：留在原处，还是拷一份
+  const [ways] = useState(() => read<Way[]>(skill_adding(props.source)));
+  const [stay, setStay] = useState(ways[0]?.stay ?? false);
   const [busy, setBusy] = useState(false);
   const [bad, setBad] = useState("");
   const view = read<Pick>(skill_found(fetched, picked));
@@ -665,7 +853,7 @@ function PickPage(props: { source: string; fetched: string; off: boolean; onBack
     setBusy(true);
     setBad("");
     try {
-      take(await call("skills.add", { key, names: picked, anyway: view.anyway }));
+      take(await call("skills.add", { key, names: picked, anyway: view.anyway, stay }));
     } catch (err) {
       setBad(reason(err));
       setBusy(false);
@@ -722,6 +910,11 @@ function PickPage(props: { source: string; fetched: string; off: boolean; onBack
         </List>
         {view.note && <p class="pf-lead after">{view.note}</p>}
       </Section>
+      {ways.length > 0 && (
+        <Section title={t("位置")}>
+          <Ways ways={ways} stay={stay} disabled={off} onPick={setStay} />
+        </Section>
+      )}
     </PrefPage>
   );
 }
@@ -873,6 +1066,182 @@ function TextDialog(props: { title: string; ask: object; file: string; onClose: 
   );
 }
 
+/** 放哪：留在原处，还是移到 Kuai。只有一种的写一句说明。 */
+export function Ways(props: { ways: Way[]; stay: boolean; disabled?: boolean; onPick: (stay: boolean) => void }) {
+  const { ways, stay } = props;
+  if (ways.length === 1) return <p class="skl-said">{ways[0].note}</p>;
+  return (
+    <div class="dopts" role="radiogroup">
+      {ways.map((way) => (
+        <button key={way.title} type="button" role="radio" aria-checked={way.stay === stay} class={`dopt ${way.stay === stay ? "on" : ""}`} disabled={props.disabled} onClick={() => props.onPick(way.stay)}>
+          <i class="radio" />
+          <span>
+            <b>{way.title}</b>
+            <small>{way.note}</small>
+          </span>
+        </button>
+      ))}
+    </div>
+  );
+}
+
+/** 各程序自有的：看内容。几个的先列出来。 */
+function OwnDialog(props: { own: Own; onClose: () => void }) {
+  const { own } = props;
+  const [list] = useState(() => (own.count > 0 ? (read<Adopt | null>(skill_adopting(raw.value, own.paths))?.picks ?? []) : []));
+  const [at, setAt] = useState(own.count > 0 ? "" : own.paths[0]);
+  const [file, setFile] = useState("");
+  const one = list.find((it) => it.path === at);
+  return (
+    <Dialog title={one?.name ?? own.name} onClose={props.onClose} width={820} class="mdlg mcp-dlg skl-dlg">
+      <div class="skl-roll">
+        {at ? (
+          <Reader key={at} ask={{ path: at }} file={file} onFile={setFile} />
+        ) : (
+          <List>
+            {list.map((it) => (
+              <ListRow key={it.path} class="mcp-row" onClick={() => (setFile(""), setAt(it.path))}>
+                <Named name={it.name} about={it.about} />
+                <Icon name="right" />
+              </ListRow>
+            ))}
+          </List>
+        )}
+      </div>
+      <div class="dbtns">
+        {one && (
+          <button class="btn ghost mcp-left" onClick={() => setAt("")}>
+            {t("返回")}
+          </button>
+        )}
+        <button class="btn" onClick={props.onClose}>
+          {t("关闭")}
+        </button>
+        {own.adopt && (
+          <button class="btn pri" onClick={() => (dialog.value = { kind: "adopt", own })}>
+            {own.adopt}
+          </button>
+        )}
+      </div>
+    </Dialog>
+  );
+}
+
+/** 由 Kuai 接管：选哪几个，留在原处还是移过来，以后新增的加不加。 */
+function AdoptDialog(props: { own: Own; onClose: () => void }) {
+  const [view] = useState(() => read<Adopt | null>(skill_adopting(raw.value, props.own.paths)));
+  const [picked, setPicked] = useState(() => view?.picks.map((one) => one.path) ?? []);
+  const [stay, setStay] = useState(view?.ways[0]?.stay ?? true);
+  const [auto, setAuto] = useState(true);
+  const [busy, setBusy] = useState(false);
+  const [bad, setBad] = useState("");
+  useEffect(() => {
+    if (!view) props.onClose();
+  }, []);
+  if (!view) return null;
+  const many = view.picks.length > 0;
+  const full = picked.length === view.picks.length;
+  const run = async () => {
+    setBusy(true);
+    setBad("");
+    try {
+      take(await call("skills.adopt", { paths: many ? picked : props.own.paths, stay, auto: view.auto !== "" && stay && full && auto }));
+    } catch (err) {
+      setBad(reason(err));
+      setBusy(false);
+      return;
+    }
+    props.onClose();
+  };
+  return (
+    <Dialog title={view.title} onClose={props.onClose} width={540} closable={!busy} class="mdlg skl-dlg">
+      <div class="skl-roll">
+        <p class="skl-said skl-at">{view.at}</p>
+        {many && (
+          <div class="skl-picks">
+            {view.picks.map((one) => (
+              <div key={one.path} title={one.about}>
+                <PCheck label={one.name} on={picked.includes(one.path)} disabled={busy} onChange={(on) => setPicked((all) => (on ? [...all, one.path] : all.filter((path) => path !== one.path)))} />
+                <small>{one.about}</small>
+              </div>
+            ))}
+          </div>
+        )}
+        <Ways ways={view.ways} stay={stay} disabled={busy} onPick={setStay} />
+        {view.auto && stay && <PCheck label={view.auto} on={auto && full} disabled={busy || !full} onChange={setAuto} />}
+      </div>
+      {bad && <p class="dbad">{bad}</p>}
+      <div class="dbtns">
+        <Cancel disabled={busy} />
+        <button class="btn pri" disabled={busy || (many && picked.length === 0)} onClick={() => void run()}>
+          {busy && <i class="spin" />}
+          {view.action}
+        </button>
+      </div>
+    </Dialog>
+  );
+}
+
+/** 整个来源的停止管理、删除。 */
+function ReleaseDialog(props: { source: string; onClose: () => void }) {
+  const [view] = useState(() => {
+    const names = read<Release | null>(skill_releasing(raw.value, props.source, ""))?.names ?? [];
+    return names.length > 0 ? read<Release>(skill_releasing(raw.value, props.source, withAlso(skill_sync_key(names[0])))) : null;
+  });
+  const [keep, setKeep] = useState(false);
+  const [busy, setBusy] = useState(false);
+  useEffect(() => {
+    if (!view) props.onClose();
+  }, []);
+  if (!view) return null;
+  const run = async () => {
+    setBusy(true);
+    await change("skills.remove", { names: view.names, keep });
+    props.onClose();
+  };
+  return (
+    <Dialog title={view.title} onClose={props.onClose} width={440} closable={!busy}>
+      {view.body && <p class="dbody">{view.body}</p>}
+      {view.keep && <Check label={view.keep} on={keep} onChange={setKeep} />}
+      <div class="dbtns">
+        <Cancel disabled={busy} />
+        <button class="btn dgr" disabled={busy} onClick={() => void run()}>
+          {busy && <i class="spin" />}
+          {view.action}
+        </button>
+      </div>
+    </Dialog>
+  );
+}
+
+/** 放好的链接被人动过：恢复，还是保持现状。 */
+function MendDialog(props: { name: string; program: string; onClose: () => void }) {
+  const [view] = useState(() => read<Mend | null>(skill_mending(raw.value, props.name, props.program)));
+  const [busy, setBusy] = useState(false);
+  useEffect(() => {
+    if (!view) props.onClose();
+  }, []);
+  if (!view) return null;
+  const run = async (back: boolean) => {
+    setBusy(true);
+    await change("skills.mend", { name: props.name, program: props.program, back });
+    props.onClose();
+  };
+  return (
+    <Dialog title={view.title} onClose={props.onClose} width={420} closable={!busy}>
+      <p class="dbody">{view.body}</p>
+      <div class="dbtns">
+        <button class="btn" disabled={busy} onClick={() => void run(false)}>
+          {view.leave}
+        </button>
+        <button class="btn pri" disabled={busy} onClick={() => void run(true)}>
+          {view.back}
+        </button>
+      </div>
+    </Dialog>
+  );
+}
+
 /** 本地改了什么。 */
 function ChangesDialog(props: { name: string; onClose: () => void }) {
   const [changed] = useState(() => oneOf(props.name)?.changed ?? []);
@@ -1004,6 +1373,14 @@ function Dialogs() {
       return <UpdateDialog name={now.name} changed={now.changed} findings={now.findings} onClose={close} />;
     case "allow":
       return <AllowDialog name={now.name} onClose={close} />;
+    case "mend":
+      return <MendDialog name={now.name} program={now.program} onClose={close} />;
+    case "own":
+      return <OwnDialog own={now.own} onClose={close} />;
+    case "adopt":
+      return <AdoptDialog own={now.own} onClose={close} />;
+    case "release":
+      return <ReleaseDialog source={now.source} onClose={close} />;
     default:
       return null;
   }

@@ -111,7 +111,8 @@ export function Shelf(props: {
   const [picked, setPicked] = useState("");
   // 问到的，照「词、来源」记着：换了词的旧回答用不上，换回来不用再问
   const [all, setAll] = useState<Record<string, Got>>({});
-  const flying = useRef(new Set<string>());
+  // 问过了的：回来了还没画出来时也不再问
+  const asked = useRef(new Set<string>());
   const live = link.value.phase === "live";
   const keyOf = (url: string) => `${query}\n${url}`;
   const list = sources.value;
@@ -119,15 +120,17 @@ export function Shelf(props: {
 
   const send = async (ask: Ask, refresh: boolean) => {
     const key = keyOf(ask.url);
-    if (flying.current.has(key)) return;
-    flying.current.add(key);
+    if (asked.current.has(key) && !refresh) return;
+    asked.current.add(key);
     const items = await call<Got["items"]>("source.items", { ...ask, refresh }).catch((err) => ({ error: reason(err) }));
-    flying.current.delete(key);
     setAll((old) => ({ ...old, [key]: { url: ask.url, items } }));
   };
   useEffect(() => void loadSources(), [live, generation.value]);
   // 断开时没问成的，连上再问
-  useEffect(() => setAll((old) => Object.fromEntries(Object.entries(old).filter(([, one]) => !one.items.error))), [generation.value]);
+  useEffect(() => {
+    for (const key of Object.keys(all)) if (all[key].items.error) asked.current.delete(key);
+    setAll((old) => Object.fromEntries(Object.entries(old).filter(([, one]) => !one.items.error)));
+  }, [generation.value]);
   useEffect(() => {
     if (live) for (const ask of asks) if (!all[keyOf(ask.url)]) void send(ask, false);
   });

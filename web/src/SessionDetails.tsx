@@ -370,7 +370,8 @@ function Details(props: { row: SessionRow }) {
             <Line
               key={one.name}
               mark={one.mark}
-              title={one.warn ? `${one.name}\n${one.state}` : one.name}
+              note={one.from}
+              title={[one.name, one.from, one.warn && one.state].filter(Boolean).join("\n")}
               end={one.warn ? <span class="warn">{one.state}</span> : one.state}
               run={awake ? () => (sideDialog.value = { kind: "server", id, name: one.name }) : undefined}
             >

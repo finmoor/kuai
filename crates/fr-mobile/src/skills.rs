@@ -162,15 +162,16 @@ impl Core {
         self.skills(&host, method::ADD, json!(ask))
     }
 
-    /// 看一个文件，空着是正文。`fetched` 不空的是看没装的。
+    /// 看一个文件，空着是正文。`fetched` 不空的是看没装的，`path` 不空的是看各程序自有的。
     pub fn skills_read(
         &self,
         host: String,
         fetched: String,
         name: String,
+        path: String,
         file: String,
     ) -> Result<SkillText, CoreError> {
-        let mut ask = json!({ "name": name, "file": file });
+        let mut ask = json!({ "name": name, "path": path, "file": file });
         if let Ok(fetched) = serde_json::from_str::<Fetched>(&fetched) {
             ask["key"] = json!(fetched.key);
         }

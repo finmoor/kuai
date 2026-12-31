@@ -735,7 +735,6 @@
     <string name="mcp_check">檢查連線</string>
     <string name="mcp_own">各程式自行設定</string>
     <string name="mcp_own_note">照常生效，不受以上開關控制</string>
-    <string name="mcp_import_ellipsis">匯入…</string>
     <string name="mcp_writes">由 Kuai 寫入的設定</string>
     <string name="mcp_stop_writing">停止寫入…</string>
     <string name="mcp_fill">填寫…</string>
@@ -744,6 +743,14 @@
     <string name="mcp_command">命令</string>
     <string name="mcp_url">網址</string>
     <string name="mcp_programs">由 Kuai 啟動時使用</string>
+    <string name="mcp_adopt_all">全部由 Kuai 管理…</string>
+    <string name="mcp_adopt_result">接管結果</string>
+    <string name="mcp_back">原設定中再次出現</string>
+    <string name="mcp_back_drop">再次移除</string>
+    <string name="mcp_back_stay">改為留在原處</string>
+    <string name="mcp_stay">留在原處</string>
+    <string name="mcp_config">配置</string>
+    <string name="mcp_stay_note">僅此主機，改動自動生效</string>
     <string name="mcp_take">移到 Kuai…</string>
     <string name="mcp_range">使用範圍</string>
     <string name="mcp_range_all">所有專案</string>
@@ -769,12 +776,6 @@
     <string name="mcp_url_hint">例如 https://mcp.example.com/mcp</string>
     <string name="mcp_env_hint">例如 API_KEY</string>
     <string name="mcp_header_hint">例如 Authorization</string>
-    <string name="mcp_import_title">匯入既有的設定</string>
-    <string name="mcp_import_result">匯入結果</string>
-    <string name="mcp_copy_note">原程式繼續使用自身設定，其他程式使用 Kuai 中的</string>
-    <string name="mcp_move">移到 Kuai</string>
-    <string name="mcp_move_note">從原程式的設定中移除並備份，不經 Kuai 啟動時無法使用</string>
-    <string name="mcp_import_count">匯入 %1$d 個</string>
     <string name="mcp_unused">不使用的程式</string>
     <string name="mcp_by_plugin">外掛</string>
     <string name="mcp_late">變更在重啟工作階段後生效</string>
@@ -792,11 +793,13 @@
     <string name="skill_sub">由 Kuai 放入各程式的技能目錄</string>
     <string name="skill_none">暫無技能</string>
     <string name="skill_own">各程式自有</string>
-    <string name="skill_adopt">由 Kuai 管理…</string>
     <string name="skill_cost">開始工作階段時佔用</string>
     <string name="skill_programs">由哪些程式使用</string>
     <string name="skill_contents">內容</string>
     <string name="skill_open">檢視內容</string>
+    <plurals name="skill_count">
+        <item quantity="other">%1$d 個技能</item>
+    </plurals>
     <string name="skill_changed">本機已修改</string>
     <string name="skill_changes">檢視變更</string>
     <string name="skill_add">新增技能</string>

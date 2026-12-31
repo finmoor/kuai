@@ -272,7 +272,7 @@ private fun rememberReading(desk: SkillDesk, peek: SkillPeek, file: String, live
     val read = remember(peek, file) { Reading() }
     LaunchedEffect(read, live) {
         if (!live || read.text != null) return@LaunchedEffect
-        call { desk.core.skillsRead(desk.host, peek.fetched, peek.name, file) }.fold({
+        call { desk.core.skillsRead(desk.host, peek.fetched, peek.name, peek.path, file) }.fold({
             read.text = it
             read.error = null
         }, { read.error = it.reason() })
