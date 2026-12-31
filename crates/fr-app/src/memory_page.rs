@@ -120,7 +120,7 @@ impl Host {
     }
 
     /// 这台主机上的目录 `dir`，在文件页中打开。
-    fn open_files(&self, dir: &str, cx: &mut App) {
+    pub(crate) fn open_files(&self, dir: &str, cx: &mut App) {
         let entry = RepoEntry {
             server: (self.key != fr_ui::machines::LOCAL).then(|| self.key.clone()),
             path: dir.to_string(),

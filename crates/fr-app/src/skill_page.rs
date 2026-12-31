@@ -10,6 +10,7 @@ use fr_channel::Connection;
 use fr_core::i18n::{tr, trc};
 use fr_core::ledger::Class;
 use fr_core::skills::{Shelf, Switch as Turn, method};
+use fr_core::tf;
 use fr_front::skills::{
     self, SkillAct, SkillAsk, SkillLook, SkillOne, SkillOwn, SkillRow, SkillSeat, SkillSide,
 };
@@ -61,6 +62,8 @@ pub struct SkillsPage {
     checking: bool,
     /// 正在更新哪几个
     updating: Vec<String>,
+    /// 离开这一页几次了：全部更新到一半走开的，不再弹框
+    went: usize,
     /// 读和改一个一个来：后点的不会先到
     order: Rc<Mutex<()>>,
     /// 有一次读排着，还没开始
@@ -84,6 +87,7 @@ impl SkillsPage {
             error: None,
             checking: false,
             updating: Vec::new(),
+            went: 0,
             order: Rc::default(),
             queued: false,
             seen: None,
@@ -115,6 +119,7 @@ impl SkillsPage {
 
     /// 离开这一页：标着「新增」的看过了，不再标。
     pub fn left(&mut self, cx: &mut Context<Self>) {
+        self.went += 1;
         let rows = self.shelf.iter().flat_map(|shelf| &shelf.skills);
         let names: Vec<String> = rows
             .filter(|row| row.skill.fresh)
@@ -525,10 +530,19 @@ impl SkillsPage {
     fn render_list(&mut self, off: bool, cx: &mut Context<Self>) -> Div {
         let page = self.shelf.as_ref().map(skills::page);
         let sync = fr_ui::sync::pill(&self.app, &self.key, Class::Skills, cx);
+        let newer = page.as_ref().map_or(0, |page| page.newer);
+        let all = (newer > 1).then(|| {
+            let busy = !self.updating.is_empty();
+            lay::aside("skill-update-all", tf!("全部更新 {n}", n = newer))
+                .loading(busy)
+                .disabled(off || busy)
+                .on_click(cx.listener(|this, _, window, cx| this.update_all(window, cx)))
+        });
         let buttons = h_flex()
             .flex_none()
             .gap(px(6.))
             .children(sync)
+            .children(all)
             .child(
                 lay::aside("skill-check", tr("检查更新"))
                     .loading(self.checking)

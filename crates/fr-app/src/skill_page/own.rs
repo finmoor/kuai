@@ -14,6 +14,7 @@ use gpui_kit::component::dialog::DialogFooter;
 use super::reader::Reader;
 use super::*;
 use crate::mcp_page::{bad_line, menu_item, rolling};
+use crate::memory_page::Host;
 use crate::ways::ways;
 
 /// 点不动的：没装，内容就在它的目录里。
@@ -166,6 +167,8 @@ impl SkillsPage {
         let release = release.map(|one| format!("{}…", one.action));
         let (page, url) = (cx.entity().downgrade(), group.id.clone());
         let (joins, auto) = (group.joins, group.auto);
+        // 文件夹的完整路径；仓库的空着
+        let (host, dir) = (Host::new(self.app.clone(), &self.key), group.at.clone());
         lay::more(("skill-group-more", nth))
             .disabled(off)
             .dropdown_menu_with_anchor(Anchor::TopRight, move |menu, _, _| {
@@ -178,6 +181,12 @@ impl SkillsPage {
                                 .ok();
                         })
                 };
+                let files = (!dir.is_empty()).then(|| {
+                    let (host, dir) = (host.clone(), dir.clone());
+                    let text = tr("在文件页中打开");
+                    menu_item("skill-group-files", text, false)
+                        .on_click(move |_, _, cx| host.open_files(&dir, cx))
+                });
                 let release = release.clone().map(|text| {
                     let (page, url) = (page.clone(), url.clone());
                     menu_item("skill-group-release", text, true).on_click(move |_, window, cx| {
@@ -187,7 +196,8 @@ impl SkillsPage {
                 });
                 menu.min_w(px(180.))
                     .when(joins, |menu| menu.item(join))
-                    .when(joins && release.is_some(), |menu| menu.separator())
+                    .when_some(files, |menu, files| menu.item(files))
+                    .when(release.is_some(), |menu| menu.separator())
                     .when_some(release, |menu, release| menu.item(release))
             })
     }
