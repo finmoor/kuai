@@ -925,7 +925,9 @@ test("会话那篇的例子：认对话、读记录、找字、问一句，盯�
   const one = stand(["-e", source], { env: { HOME: home, USERPROFILE: home, PATH: [bin, process.env.PATH].join(path.delimiter) } });
   await one.hello();
   const answer = await one.call("oneshot", { ctx: { cwd: home }, prompt: "写\n两行", model: "m1" });
-  assert.equal(answer.result.text, "--print --no-session --no-tools --model m1 | 写\n两行");
+  assert.equal(answer.result.text, "--print --no-session --no-tools --effort low --model m1 | 写\n两行");
+  const deep = await one.call("oneshot", { ctx: { cwd: home }, prompt: "写", effort: "high" });
+  assert.equal(deep.result.text, "--print --no-session --no-tools --effort high | 写");
   assert.equal((await one.call("oneshot", { ctx: { cwd: home }, prompt: "login" })).error.code, require(SDK).codes.LOGIN);
   const at = { session: "t1", run: 1, bind: 1, serve: 1 };
   assert.deepEqual((await one.call("session.open", { at, group: "session", started: Date.now() - 1000 })).result, {});
