@@ -11,8 +11,8 @@
 .mem-wrap { flex: 1; min-height: 0; display: flex; padding: 6px 24px 20px; }
 .mem-pane { flex: 1; min-width: 0; min-height: 0; display: flex; flex-direction: column; gap: 10px; }
 .mem-holds { margin: 0; padding: 8px 14px; border-radius: 10px; background: var(--code); font: calc(12px * var(--k))/calc(19px * var(--k)) var(--mono); white-space: pre-wrap; overflow-wrap: anywhere; user-select: text; }
-.mem-two { flex: 1; min-height: 0; display: flex; gap: 18px; }
-.mem-list { flex: 0 0 300px; min-width: 0; display: flex; flex-direction: column; gap: 8px; padding-right: 14px; border-right: 1px solid var(--line); }
+.mem-two { flex: 1; min-height: 0; display: flex; gap: 14px; }
+.mem-list { flex: 0 0 300px; min-width: 0; display: flex; flex-direction: column; gap: 8px; }
 .mem-list > .seg { align-self: flex-start; }
 .mem-items { flex: 1; min-height: 0; overflow-y: auto; }
 .mem-items h5 { margin: 10px 10px 4px; font-size: var(--s); font-weight: 400; color: var(--mute); }
@@ -26,7 +26,7 @@
 .mem-by { min-width: 0; display: inline-flex; align-items: center; gap: 5px; }
 .mem-by > span { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
 .mem-by svg { flex: none; width: 12px; height: 12px; }
-.mem-note { flex: 1; min-width: 0; overflow-y: auto; display: flex; flex-direction: column; gap: 10px; }
+.mem-two > .mem-note { gap: 10px; padding: 18px 24px 24px; overflow-y: auto; }
 .mem-note h4 { display: flex; align-items: flex-start; gap: 6px; margin: 0; font-size: calc(14.5px * var(--k)); line-height: calc(22px * var(--k)); font-weight: 600; overflow-wrap: anywhere; user-select: text; }
 .mem-note h4 > span { min-width: 0; }
 .mem-note h4 > .ib { flex: none; margin: -4px 0 0 -8px; }
@@ -77,7 +77,8 @@
   .mem-row > .ly-words { flex: 1 1 calc(100% - 110px); }
   .mem-row > :is(.ly-cell, .btn) { order: 1; }
   .mem-row > .ly-cell { max-width: 100%; }
-  .mem-list { flex: 1; padding: 0; border: 0; }
+  .mem-list { flex: 1; }
+  .mem-two > .mem-note { padding: 0; border-radius: 0; background: none; box-shadow: none; }
   .mem-items button { padding: 9px 10px; }
   .dlg.sdd.mind { height: calc(100dvh - 20px); }
   .mem-area { font-size: calc(16px * var(--k)); }

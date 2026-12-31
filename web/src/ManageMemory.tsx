@@ -749,7 +749,7 @@ function NoteView(props: { place: Place; item: Item; rev: string; edit: boolean;
     if (props.names.includes(name)) props.onShow(name);
   };
   return (
-    <div class="mem-note">
+    <div class="mem-note ly-sheet">
       <h4>
         {props.onBack && (
           <button class="ib" title={t("返回")} onClick={props.onBack}>
