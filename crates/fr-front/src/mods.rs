@@ -10,6 +10,8 @@ use fr_core::i18n::tr;
 use fr_core::mods::{Node, Place, Span, Usage};
 use serde::Serialize;
 
+use crate::marks::{Mark, mark};
+
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
 #[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
 pub struct ModTree {
@@ -389,8 +391,7 @@ pub struct RuleRow {
 #[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
 pub struct ServerRow {
     pub name: String,
-    /// 图标画它的头一个字
-    pub mark: String,
+    pub mark: Mark,
     /// 「26 个工具」「未连接」；没带上的是原因；不知道是空的
     pub state: String,
     /// 没带上：`state` 用警告色
@@ -418,9 +419,7 @@ pub fn about(about: &About) -> AboutView {
         servers: (about.servers.iter())
             .map(|server| ServerRow {
                 name: server.name.clone(),
-                mark: (server.name.rsplit(' ').next().unwrap_or_default().chars())
-                    .find(|c| c.is_alphanumeric())
-                    .map_or("M".into(), |c| c.to_uppercase().collect()),
+                mark: mark(server.name.rsplit(' ').next().unwrap_or_default()),
                 state: server.state(),
                 warn: !server.off && !server.why.is_empty(),
                 from: match (server.kuai, server.from.as_str()) {

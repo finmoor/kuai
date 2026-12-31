@@ -26,7 +26,7 @@ const VERSION_WAIT: Duration = Duration::from_secs(20);
 /// 问一句最多等多久：比 kuaid 的时限（5 分钟）早一点，好说得出原因
 const ANSWER_WAIT: Duration = Duration::from_secs(290);
 /// 问一句时关掉的：会话、工具、MCP、扩展、技能、模板、主题、说明文件、项目里的设置
-const BARE: [&str; 14] = [
+const BARE: [&str; 12] = [
     "-p",
     "--no-session",
     "--no-tools",
@@ -37,8 +37,6 @@ const BARE: [&str; 14] = [
     "--no-themes",
     "--no-context-files",
     "--no-approve",
-    "--thinking",
-    "low",
     "--system-prompt",
     "You answer a single request. Reply with the answer only.",
 ];
@@ -142,6 +140,11 @@ fn run(ctx: &Ctx, args: &[String], input: String, wait: Duration) -> Reply<Outpu
 /// 问一句、答一句。提示词从标准输入给。
 pub fn oneshot(ask: OneshotAsk) -> Reply<Oneshot> {
     let mut args: Vec<String> = BARE.map(String::from).into();
+    let effort = match EFFORTS.contains(&ask.effort.as_str()) {
+        true => ask.effort,
+        false => "low".to_string(),
+    };
+    args.extend(["--thinking".to_string(), effort]);
     if !ask.model.is_empty() {
         args.extend(["--model".to_string(), ask.model]);
     }

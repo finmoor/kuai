@@ -1206,6 +1206,16 @@ pub fn hue_of(color: &str) -> Option<u32> {
     whole.then(|| u32::from_str_radix(hex, 16).ok()).flatten()
 }
 
+/// 标志 `logo` 的官方彩色版。用户给预设挑了颜色的不用它，照单色的形状填那种颜色；没有彩色版的（本来就是一种颜色、
+/// 黑白的）是 None。
+pub fn logo_art(logo: &str) -> Option<&'static str> {
+    match logo {
+        "openai" => Some(include_str!("../assets/art/openai.svg")),
+        "antigravity" => Some(include_str!("../assets/art/antigravity.svg")),
+        _ => None,
+    }
+}
+
 /// 插件带来的程序的标志 `logo`（[`Spec::logo`]）的 SVG；程序表里的、没有主机报过的是 None。
 pub fn logo_svg(logo: &str) -> Option<&'static str> {
     let registry = registry();

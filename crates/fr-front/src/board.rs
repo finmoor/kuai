@@ -28,6 +28,7 @@ use fr_core::term_status;
 use fr_core::tf;
 
 use crate::chat::AskView;
+use crate::pick::{self, LOOSE, PickItem};
 use crate::runner::{RunnerMark, Runners};
 use crate::tasks::{RunTerm, TaskView};
 
@@ -308,30 +309,21 @@ pub struct SpaceView {
     pub count: u32,
 }
 
-/// [`SpaceView::key`]：未加入工作区
-const LOOSE: &str = "-";
-
-/// 列哪几组：空着的工作区不列，没有未加入的也不列；一个能列的工作区都没有时不分组，是空的。
+/// 列哪几组（[`pick::groups`]）；只算主机的仓库列表里的。
 pub fn spaces_of(store: &Store, repos: &[RepoView]) -> Vec<SpaceView> {
-    let listed: Vec<&RepoView> = repos.iter().filter(|repo| repo.listed).collect();
-    let space = |key: &str, name: &str| SpaceView {
-        key: key.to_string(),
-        name: name.to_string(),
-        count: (listed.iter())
-            .filter(|repo| key.is_empty() || repo.spaces.iter().any(|one| one == key))
-            .count() as u32,
-    };
-    let mine: Vec<SpaceView> = (store.workspaces.iter())
-        .map(|ws| space(&ws.id, &ws.name))
-        .filter(|space| space.count > 0)
+    let items: Vec<PickItem> = (repos.iter().filter(|repo| repo.listed))
+        .map(|repo| PickItem {
+            groups: (repo.spaces.iter())
+                .filter(|key| *key != LOOSE)
+                .cloned()
+                .collect(),
+            ..PickItem::default()
+        })
         .collect();
-    if mine.is_empty() {
-        return mine;
-    }
-    let loose = space(LOOSE, tr("未加入工作区"));
-    (std::iter::once(space("", tr("全部"))).chain(mine))
-        .chain((loose.count > 0).then_some(loose))
-        .collect()
+    let named: Vec<(String, String)> = (store.workspaces.iter())
+        .map(|ws| (ws.id.clone(), ws.name.clone()))
+        .collect();
+    pick::groups(&named, &items)
 }
 
 #[derive(Default)]

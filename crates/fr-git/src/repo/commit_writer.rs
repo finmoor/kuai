@@ -237,7 +237,11 @@ impl RepoView {
         };
         (self.writer.picked).insert(program.clone(), model.clone());
         let before = self.writer.used().map(|used| used.id);
-        let set = conn.oneshot_set(&Choice { program, model });
+        let set = conn.oneshot_set(&Choice {
+            program,
+            model,
+            ..Choice::default()
+        });
         self.writer.read = Some(cx.spawn_in(window, async move |this, cx| {
             let got = set.await;
             this.update_in(cx, |this, window, cx| match got {

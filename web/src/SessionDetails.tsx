@@ -368,7 +368,7 @@ function Details(props: { row: SessionRow }) {
           {about.servers.map((one) => (
             <Line
               key={one.name}
-              mark={one.mark}
+              mark={one.mark.letter}
               title={one.warn ? `${one.name}\n${one.state}` : one.name}
               end={one.warn ? <span class="warn">{one.state}</span> : one.state}
               run={awake ? () => (sideDialog.value = { kind: "server", id, name: one.name }) : undefined}

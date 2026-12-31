@@ -1018,7 +1018,8 @@ impl Agent for OpenCode {
     fn oneshot(&self, ask: OneshotAsk) -> Reply<Oneshot> {
         let mut body = json!({ "prompt": ask.prompt });
         if !ask.model.is_empty() {
-            body["model"] = model_ref(&ask.model)?;
+            // 没有这一档的模型它不管，照默认的想
+            body["model"] = with_effort(model_ref(&ask.model)?, &ask.effort);
         }
         // 服务刚起来时模型、登录还没加载完：先说没有模型，接着拿错的登录去问。出错的隔一会儿再问。不去等
         // `/api/model` 有东西：它另外加载主目录的配置，MCP 服务又多起一份

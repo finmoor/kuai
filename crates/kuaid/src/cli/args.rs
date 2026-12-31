@@ -806,10 +806,14 @@ pub enum OneshotCmd {
     Status,
     #[command(about = tr("指定程序和模型"))]
     Set {
-        #[arg(value_name = trc("参数名", "程序"), help = tr("claude、codex、opencode 等"))]
+        #[arg(value_name = trc("参数名", "程序"), help = tr("claude、codex、opencode 等，或预设的编号、名称"))]
         program: String,
         #[arg(long, value_name = trc("参数名", "模型"), help = tr("省略时使用程序的默认模型；可用的见 kuai models"))]
         model: Option<String>,
+        #[arg(long, value_name = trc("参数名", "深度"), help = tr("思考深度，省略时为 low"))]
+        effort: Option<String>,
+        #[arg(long, value_name = trc("参数名", "速度"), help = tr("速度档；可用的见 kuai models，default 为标准"))]
+        tier: Option<String>,
     },
     #[command(about = tr("取消指定，优先使用默认预设中的程序"))]
     Clear,

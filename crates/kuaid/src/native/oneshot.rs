@@ -75,53 +75,78 @@ pub(super) fn installed(command: &str, path: Option<&str>) -> bool {
 impl Native {
     /// 做得了一次性问答的插件带的程序，先后照程序表。
     fn oneshot_programs(&self) -> impl Iterator<Item = Program> {
-        Program::all().filter(|program| {
-            (self.0.plugins.pick(program.id, Group::Session, None)).is_some_and(|manifest| {
-                manifest.does(Group::Session, "oneshot", None, Os::here()) == By::Plugin
-            })
-        })
+        Program::all().filter(|program| self.does(*program, Group::Session, "oneshot"))
     }
 
-    /// `oneshot.get`。
+    fn does(&self, program: Program, group: Group, feature: &str) -> bool {
+        (self.0.plugins.pick(program.id, group, None))
+            .is_some_and(|manifest| manifest.does(group, feature, None, Os::here()) != By::None)
+    }
+
+    /// `oneshot.get`。`presets` 照先后（默认的在头一个）。
     pub fn oneshot_setting(&self, presets: &[Preset]) -> Setting {
         let path = running::search_path();
-        let programs: Vec<(Program, String, bool)> = (self.oneshot_programs())
-            .map(|program| {
-                let command = command_of(program, presets);
-                let there = installed(&command, path.as_deref());
-                (program, command, there)
+        let row = |program: Program, preset: Option<&Preset>| {
+            let command = preset.map_or(program.bin().to_string(), Preset::run);
+            // 有这家的插件、只是它不支持的才列出来写明；没有插件的（认不出、停用了）不列
+            let known = (self.0.plugins).pick(program.id, Group::Session, None);
+            known.map(|_| Able {
+                program: program.id.into(),
+                preset: preset.map_or(String::new(), |one| one.id.clone()),
+                name: preset.map_or(program.name.to_string(), |one| one.name.clone()),
+                icon: preset.map_or(String::new(), |one| one.icon.clone()),
+                hue: preset.and_then(|one| one.hue),
+                why: match self.does(program, Group::Session, "oneshot") {
+                    true => String::new(),
+                    false => tf!("{program} 不支持一次性问答", program = program.name),
+                },
+                tiers: self.does(program, Group::Screen, "option:tier"),
+                installed: installed(&command, path.as_deref()),
+                command,
             })
-            .collect();
-        let ready = |program: Program| programs.iter().any(|one| one.0 == program && one.2);
-        let chosen = self.0.oneshots.chosen.locked().get().clone();
-        let first = || {
-            (presets.iter().filter(|preset| preset.shown))
-                .filter_map(Preset::program)
-                .find(|program| ready(*program))
-                .or_else(|| programs.iter().find(|one| one.2).map(|one| one.0))
-                .map(|program| Choice {
-                    program: program.id.into(),
-                    ..Choice::default()
-                })
         };
-        Setting {
-            using: chosen.clone().or_else(first),
-            chosen,
-            programs: (programs.into_iter())
-                .map(|(program, command, installed)| Able {
-                    program: program.id.into(),
-                    installed,
-                    command,
-                })
-                .collect(),
+        // 在运行环境里运行的不列：一次性问答在主机上起程序
+        let own = |preset: &&Preset| preset.shown && preset.runner.is_none();
+        let mut programs: Vec<Able> = (presets.iter().filter(own))
+            .filter_map(|preset| row(preset.program()?, Some(preset)))
+            .collect();
+        for program in self.oneshot_programs() {
+            if !programs.iter().any(|one| one.program == program.id) {
+                let hidden = presets.iter().find(|one| one.program() == Some(program));
+                programs.extend(row(program, hidden.filter(|one| one.runner.is_none())));
+            }
         }
+        let mut setting = Setting {
+            programs,
+            ..Setting::default()
+        };
+        // 预设改过、删了的，换成现在的那一个
+        let chosen = self.0.oneshots.chosen.locked().get().clone();
+        setting.chosen = chosen.map(|choice| Choice {
+            preset: (setting.seat(&choice)).map_or(String::new(), |one| one.preset.clone()),
+            ..choice
+        });
+        let first = || {
+            let ready = setting.programs.iter().find(|one| one.ready())?;
+            Some(Choice {
+                program: ready.program.clone(),
+                preset: ready.preset.clone(),
+                ..Choice::default()
+            })
+        };
+        setting.using = setting.chosen.clone().or_else(first);
+        setting
     }
 
     /// `oneshot.set`：程序空着是不指定了。
     pub fn oneshot_set(&self, choice: Choice) -> Result<()> {
+        let trim = |text: String| text.trim().to_string();
         let choice = Choice {
-            program: choice.program.trim().into(),
-            model: choice.model.trim().into(),
+            program: trim(choice.program),
+            preset: trim(choice.preset),
+            model: trim(choice.model),
+            effort: trim(choice.effort),
+            tier: trim(choice.tier),
         };
         if !choice.program.is_empty() {
             self.oneshot_program(&choice.program)?;
@@ -150,9 +175,10 @@ impl Native {
         using: Option<Choice>,
         presets: &[Preset],
     ) -> Result<(String, Choice)> {
-        let using = match using {
+        let setting = self.oneshot_setting(presets);
+        let using = match using.or_else(|| setting.using.clone()) {
             Some(using) => using,
-            None => (self.oneshot_setting(presets).using).ok_or_else(|| {
+            None => {
                 let names: Vec<&str> = self.oneshot_programs().map(|one| one.name).collect();
                 let text = match names.is_empty() {
                     true => tr("没有可用的程序").to_string(),
@@ -161,22 +187,18 @@ impl Native {
                         programs = names.join(tr("、"))
                     ),
                 };
-                failed(Why::Program, text)
-            })?,
+                return Err(failed(Why::Program, text));
+            }
         };
         let program = self.oneshot_program(&using.program)?;
         let name = program.name;
-        let command = command_of(program, presets);
-        if !installed(&command, running::search_path().as_deref()) {
-            return Err(failed(
-                Why::Program,
-                tf!("{program} 未安装", program = name),
-            ));
-        }
+        let seat = setting.seat(&using).filter(|one| one.installed);
+        let seat =
+            seat.ok_or_else(|| failed(Why::Program, tf!("{program} 未安装", program = name)))?;
         // 在一个空目录里问：项目的说明、配置都读不到
         let cwd = crate::dirs::kuai_root().join("run").join("ask");
         std::fs::create_dir_all(&cwd)?;
-        let mut ctx = probe_ctx(program, &command);
+        let mut ctx = probe_ctx(program, &seat.command);
         ctx.cwd = cwd.to_string_lossy().into_owned();
         for (var, dir) in super::search::inherited(program) {
             ctx.env.entry(var).or_insert(dir);
@@ -185,10 +207,19 @@ impl Native {
             ctx,
             prompt: prompt.into(),
             model: using.model.clone(),
+            effort: using.effort.clone(),
+            tier: match seat.tiers {
+                true => using.tier.clone(),
+                false => String::new(),
+            },
         };
         let answer: Oneshot = (self.session_plugin(program.id)?)
             .call("oneshot", &ask)
             .map_err(|err| explain(name, &err))?;
+        let using = Choice {
+            preset: seat.preset.clone(),
+            ..using
+        };
         Ok((answer.text, using))
     }
 }

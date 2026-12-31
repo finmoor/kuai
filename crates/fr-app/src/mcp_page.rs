@@ -10,6 +10,7 @@ use fr_channel::Connection;
 use fr_core::i18n::{tr, trc};
 use fr_core::ledger::Class;
 use fr_core::mcp::{Agree, Board, Check, Imported, Range, Switch as Turn, method};
+use fr_front::marks::Mark;
 use fr_front::mcp::{
     self, McpAct, McpAsk, McpLook, McpOne, McpOwn, McpRange, McpRow, McpSeat, McpSide, McpState,
     McpTone, McpVar,
@@ -1214,7 +1215,7 @@ fn back(cx: &mut Context<McpPage>) -> Button {
 }
 
 /// 名称的头一个字，画成方块。
-pub(crate) fn tile(mark: &str, look: Look) -> Div {
+pub(crate) fn tile(mark: &Mark, look: Look) -> Div {
     div()
         .flex_none()
         .size(px(28.))
@@ -1226,7 +1227,7 @@ pub(crate) fn tile(mark: &str, look: Look) -> Div {
         .text_size(ui::text_px(13.))
         .font_weight(FontWeight::SEMIBOLD)
         .text_color(look.muted)
-        .child(mark.to_string())
+        .child(mark.letter.clone())
 }
 
 /// 名称后面的小牌：「插件」「仅 mochi-web」。

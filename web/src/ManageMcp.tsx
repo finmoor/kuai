@@ -32,7 +32,7 @@ import {
 } from "./core/fr_web";
 import { Disconnected, type Conn } from "./conn";
 import { lang, t, tf } from "./i18n";
-import { Icon, Logo } from "./icons";
+import { Icon, Logo, type Mark } from "./icons";
 import { Cell, CreateButton, FilterField, FormLine, FormNote, Strip } from "./lay";
 import { PCheck } from "./ManagePresets";
 import { Aside, Btn, Card, Free, Line, List, ListRow, Name, Nothing, PrefPage, RefreshButton, Section, Words } from "./prefs";
@@ -63,7 +63,7 @@ interface Seat {
 interface Row {
   id: string;
   name: string;
-  mark: string;
+  mark: Mark;
   at: string;
   plugin: string;
   asked: boolean;
@@ -104,7 +104,7 @@ interface Range {
 }
 interface Entry {
   name: string;
-  mark: string;
+  mark: Mark;
   transport: string;
   at: string;
   vars: Var[];
@@ -123,7 +123,7 @@ interface Add {
 }
 interface Listed {
   name: string;
-  mark: string;
+  mark: Mark;
   publisher: string;
   about: string;
   at: string;
@@ -171,7 +171,7 @@ interface Import {
   groups: {
     key: string;
     name: string;
-    mark: string;
+    mark: Mark;
     on: boolean;
     pick: number;
     note: string;
@@ -434,9 +434,9 @@ async function logout(id: string): Promise<void> {
 
 // ---------- 小件 ----------
 
-const Tile = (props: { text: string }) => (
+const Tile = (props: { mark: Mark }) => (
   <span class="mcp-tile" aria-hidden="true">
-    {props.text}
+    {props.mark.letter}
   </span>
 );
 
@@ -523,7 +523,7 @@ function ServerRow(props: { row: Row; off: boolean }) {
   const { row, off } = props;
   return (
     <ListRow class="mcp-row" onClick={() => go(pageOf(row.id))}>
-      <Tile text={row.mark} />
+      <Tile mark={row.mark} />
       <Words
         title={
           <>
@@ -579,7 +579,7 @@ function ListPage(props: { off: boolean }) {
           <List>
             {page.own.map((one, at) => (
               <ListRow key={at} class="mcp-row">
-                <Tile text={one.mark} />
+                <Tile mark={one.mark} />
                 <Words
                   title={
                     <>
@@ -889,7 +889,7 @@ function Pasted(props: { entries: Entry[]; off: boolean }) {
                 onChange={(want) => setSkipped((all) => (want ? all.filter((one) => one !== index) : [...all, index]))}
               />
             )}
-            <Tile text={entry.mark} />
+            <Tile mark={entry.mark} />
             <EntryWords entry={entry} bad={failed[index]} />
             {entry.has ? (
               <Cell>{t("已添加")}</Cell>
@@ -964,7 +964,7 @@ function Market(props: { query: string; off: boolean }) {
         {found.got && list.length === 0 && <Nothing>{t("没有匹配的服务")}</Nothing>}
         {list.map((one, index) => (
           <ListRow key={one.publisher} class="mcp-row tall">
-            <Tile text={one.mark} />
+            <Tile mark={one.mark} />
             <span class="mcp-entry">
               <b>
                 {one.name}
@@ -1036,7 +1036,7 @@ function AddPage(props: { off: boolean }) {
           <div class="mcp-cards">
             {view.common.map((one) => (
               <div key={one.name} class="mcp-card">
-                <Tile text={one.mark} />
+                <Tile mark={one.mark} />
                 <span class="ly-words" title={[one.about, one.need].filter(Boolean).join("\n")}>
                   <b>{one.name}</b>
                   <small>{one.about}</small>

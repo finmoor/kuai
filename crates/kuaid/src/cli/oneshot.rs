@@ -1,7 +1,7 @@
 //! `kuai oneshot`：一次性问答用哪家程序；`kuai repo message`：照要提交的改动写提交说明。
 
 use anyhow::Result;
-use fr_core::i18n::tr;
+use fr_core::i18n::{tr, trc};
 use fr_core::oneshot::{self as api, Choice, Message, MessageAsk, Setting};
 use fr_core::program::Program;
 use fr_core::protocol::ApiError;
@@ -16,10 +16,18 @@ pub fn oneshot(ctx: &Ctx, cmd: OneshotCmd) -> Result<()> {
     let mut client = Client::connect(true)?;
     let setting: Setting = match cmd {
         OneshotCmd::Status => client.call_as(api::GET, json!({}))?,
-        OneshotCmd::Set { program, model } => {
+        OneshotCmd::Set {
+            program,
+            model,
+            effort,
+            tier,
+        } => {
+            let setting: Setting = client.call_as(api::GET, json!({}))?;
             let choice = Choice {
-                program,
                 model: model.unwrap_or_default(),
+                effort: effort.unwrap_or_default(),
+                tier: tier.unwrap_or_default(),
+                ..named(&setting, program)?
             };
             client.call_as(api::SET, json!(choice))?
         }
@@ -29,16 +37,26 @@ pub fn oneshot(ctx: &Ctx, cmd: OneshotCmd) -> Result<()> {
         return out::json(&setting);
     }
     if ctx.quiet {
-        return out::ids(setting.programs.iter().map(|one| one.program.as_str()));
+        return out::ids(
+            setting
+                .programs
+                .iter()
+                .map(|one| match one.preset.as_str() {
+                    "" => one.program.as_str(),
+                    preset => preset,
+                }),
+        );
     }
     if setting.programs.is_empty() {
         errln!("{}", tr("没有可用的程序"));
         return Ok(());
     }
     let mut table = Table::new(&[tr("程序"), tr("名称"), tr("状态"), tr("模型")]);
+    let seat = setting.using.as_ref().and_then(|using| setting.seat(using));
     for one in &setting.programs {
-        let using = (setting.using.as_ref()).filter(|using| using.program == one.program);
+        let using = (setting.using.as_ref()).filter(|_| seat == Some(one));
         let state = match (using, one.installed) {
+            _ if !one.why.is_empty() => tr("不支持"),
             (_, false) => tr("未安装"),
             (Some(_), _) if setting.chosen.is_some() => tr("使用中"),
             (Some(_), _) => tr("使用中（自动）"),
@@ -46,15 +64,43 @@ pub fn oneshot(ctx: &Ctx, cmd: OneshotCmd) -> Result<()> {
         };
         table.row(vec![
             one.program.clone(),
-            name_of(&one.program),
+            one.name.clone(),
             state.into(),
-            using.map_or(String::new(), |using| match using.model.as_str() {
-                "" => tr("默认").to_string(),
-                model => model.to_string(),
+            using.map_or(String::new(), |using| {
+                let model = match using.model.as_str() {
+                    "" => tr("默认"),
+                    model => model,
+                };
+                let effort = match using.effort.as_str() {
+                    "" => api::EFFORT,
+                    effort => effort,
+                };
+                format!("{model} · {}", fr_core::task_text::effort(effort))
             }),
         ]);
     }
     table.print()
+}
+
+/// 写的是哪一个：程序的编号，或者一个预设的编号、名称。认不出的照写的交给主机，由它说不支持。
+fn named(setting: &Setting, query: String) -> Result<Choice> {
+    if Program::by_id(&query).is_some_and(|program| program != Program::OTHER) {
+        return Ok(Choice {
+            program: query,
+            ..Choice::default()
+        });
+    }
+    let presets: Vec<_> = (setting.programs.iter())
+        .filter(|one| !one.preset.is_empty())
+        .collect();
+    let one = out::resolve(&presets, &query, trc("对象", "预设"), |one| {
+        (&one.preset, &one.name)
+    })?;
+    Ok(Choice {
+        program: one.program.clone(),
+        preset: one.preset.clone(),
+        ..Choice::default()
+    })
 }
 
 fn name_of(program: &str) -> String {
@@ -74,17 +120,15 @@ pub fn message(
         // 只写了模型：还是现在用的那家
         (None, Some(model)) => {
             let setting: Setting = client.call_as(api::GET, json!({}))?;
-            let program = setting.using.map(|using| using.program);
-            Some(Choice {
-                program: program.unwrap_or_default(),
-                model,
-            })
-            .filter(|using| !using.program.is_empty())
+            setting.using.map(|using| Choice { model, ..using })
         }
-        (Some(program), model) => Some(Choice {
-            program,
-            model: model.unwrap_or_default(),
-        }),
+        (Some(program), model) => {
+            let setting: Setting = client.call_as(api::GET, json!({}))?;
+            Some(Choice {
+                model: model.unwrap_or_default(),
+                ..named(&setting, program)?
+            })
+        }
     };
     let ask = MessageAsk { repo, amend, using };
     let made: Message = client

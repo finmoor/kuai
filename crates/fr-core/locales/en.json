@@ -7175,5 +7175,13 @@
   "重试运行后失败的步骤，并继续后面的步骤": "Retry the failed step after a run, then continue with the rest",
   "新版需要 {program}，此主机上未找到，已保留当前版本": "The new version needs {program}, which was not found on this host. The current version was kept",
   "已比较的部分无变化，文件的其他部分已更改": "No changes in the part compared, but the rest of the file has changed",
-  "显示的内容无变化，文件已更改（可能是公式、格式或图片）": "No changes in what is shown, but the file has changed (possibly formulas, formatting or images)"
+  "显示的内容无变化，文件已更改（可能是公式、格式或图片）": "No changes in what is shown, but the file has changed (possibly formulas, formatting or images)",
+  "此模型不支持": "Not supported by this model",
+  "搜索，或输入模型名称": "Search or enter a model name",
+  "自行填写": "Custom",
+  "使用「{model}」": "Use “{model}”",
+  "{program} 不支持": "Not supported by {program}",
+  "{name} · 本周额度已用 {used}%": "{name} · {used}% of weekly quota used",
+  "思考深度，省略时为 low": "Reasoning effort; defaults to low",
+  "claude、codex、opencode 等，或预设的编号、名称": "claude, codex, opencode and so on, or a preset ID or name"
 }

@@ -32,8 +32,7 @@ const ARGS: [&str; 9] = [
 ];
 /// 关掉的：工具、子代理、插件和应用带来的 MCP、钩子、记忆、项目的说明，跑完时通知的程序。认不得的
 /// 键 Codex 不管，各个版本都能带
-const OFF: [&str; 20] = [
-    "model_reasoning_effort=low",
+const OFF: [&str; 19] = [
     "features.shell_tool=false",
     "features.unified_exec=false",
     "features.view_image=false",
@@ -55,13 +54,21 @@ const OFF: [&str; 20] = [
     "notify=[]",
 ];
 
-fn args(model: &str, servers: &BTreeSet<String>) -> Vec<String> {
+fn args(ask: &OneshotAsk, servers: &BTreeSet<String>) -> Vec<String> {
     let mut args: Vec<String> = ARGS.map(String::from).to_vec();
-    if !model.is_empty() {
-        args.extend(["--model".into(), model.to_string()]);
+    if !ask.model.is_empty() {
+        args.extend(["--model".into(), ask.model.clone()]);
     }
+    let effort = match ask.effort.as_str() {
+        "" => "low",
+        effort => effort,
+    };
+    let tier = (!ask.tier.is_empty()).then(|| format!("service_tier={}", ask.tier));
+    let own = [format!("model_reasoning_effort={effort}")]
+        .into_iter()
+        .chain(tier);
     let servers = (servers.iter()).map(|name| format!("mcp_servers.{name}.enabled=false"));
-    for one in OFF.map(String::from).into_iter().chain(servers) {
+    for one in OFF.map(String::from).into_iter().chain(own).chain(servers) {
         args.extend(["-c".into(), one]);
     }
     // 提示词从标准输入读
@@ -108,7 +115,7 @@ pub fn ask(ask: &OneshotAsk) -> Reply<Oneshot> {
     let servers = servers(&files(&config::dir(&ask.ctx)));
     let mut lines = Lines::start(&Launch {
         ctx: &ask.ctx,
-        args: &args(&ask.model, &servers),
+        args: &args(ask, &servers),
         drop_env: &[],
         env: &[],
     })
@@ -198,12 +205,24 @@ mod tests {
         let broken = write("broken.toml", "[mcp_servers");
         let found = servers(&[own, host, broken, dir.join("none.toml")]);
         assert_eq!(found, ["docs", "web_1"].map(String::from).into());
-        let args = args("gpt", &found);
+        let ask = |effort: &str, tier: &str| OneshotAsk {
+            model: "gpt".into(),
+            effort: effort.into(),
+            tier: tier.into(),
+            ..OneshotAsk::default()
+        };
+        let deep = args(&ask("high", "priority"), &found);
+        for one in ["model_reasoning_effort=high", "service_tier=priority"] {
+            assert!(deep.windows(2).any(|pair| pair == ["-c", one]), "{one}");
+        }
+        let args = args(&ask("", ""), &found);
+        assert!(!args.iter().any(|arg| arg.starts_with("service_tier")));
         assert_eq!(
             (args[0].as_str(), args.last().unwrap().as_str()),
             ("exec", "-")
         );
         for one in [
+            "model_reasoning_effort=low",
             "mcp_servers.docs.enabled=false",
             "mcp_servers.web_1.enabled=false",
         ] {

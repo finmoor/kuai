@@ -23,7 +23,7 @@ import {
 } from "./core/fr_web";
 import { Markdown } from "./ChatRows";
 import { lang, t, tf } from "./i18n";
-import { Icon, Logo } from "./icons";
+import { Icon, Logo, type Mark } from "./icons";
 import { Cell, CreateButton, FilterField, Strip } from "./lay";
 import { PCheck } from "./ManagePresets";
 import { DiffFile } from "./PluginBlocks";
@@ -47,7 +47,7 @@ interface Seat {
 }
 interface Row {
   name: string;
-  mark: string;
+  mark: Mark;
   about: string;
   from: string;
   asked: boolean;
@@ -59,7 +59,7 @@ interface Row {
 }
 interface Own {
   name: string;
-  mark: string;
+  mark: Mark;
   about: string;
   path: string;
   by: string;
@@ -123,7 +123,7 @@ interface Update {
 }
 interface Found {
   name: string;
-  mark: string;
+  mark: Mark;
   about: string;
   size: string;
   bad: string;
@@ -138,7 +138,7 @@ interface Pick {
 }
 interface Listed {
   name: string;
-  mark: string;
+  mark: Mark;
   source: string;
   installs: string;
   has: boolean;
@@ -250,9 +250,9 @@ function act(row: Row): void {
 
 // ---------- 小件 ----------
 
-const Tile = (props: { text: string }) => (
+const Tile = (props: { mark: Mark }) => (
   <span class="mcp-tile" aria-hidden="true">
-    {props.text}
+    {props.mark.letter}
   </span>
 );
 
@@ -449,7 +449,7 @@ function ListPage(props: { off: boolean }) {
           {page?.rows.length === 0 && <Nothing>{t("暂无技能")}</Nothing>}
           {page?.rows.map((row) => (
             <ListRow key={row.name} class="mcp-row" onClick={() => go(pageOf(row.name))}>
-              <Tile text={row.mark} />
+              <Tile mark={row.mark} />
               <Named name={row.name} from={row.from} about={row.about} />
               {row.state && (
                 <Cell tone={row.warn ? "warn" : undefined} class="mcp-st">
@@ -467,7 +467,7 @@ function ListPage(props: { off: boolean }) {
           <List>
             {page.own.map((one) => (
               <ListRow key={one.path} class="mcp-row">
-                <Tile text={one.mark} />
+                <Tile mark={one.mark} />
                 <span class="ly-words">
                   <b>{one.name}</b>
                   {one.about && <small title={one.about}>{one.about}</small>}
@@ -674,7 +674,7 @@ function Market(props: { query: string; on: Fetching }) {
         {found.got && list.length === 0 && <Nothing>{t("没有匹配的技能")}</Nothing>}
         {list.map((one) => (
           <ListRow key={idOf(one.source, one.name)} class="mcp-row">
-            <Tile text={one.mark} />
+            <Tile mark={one.mark} />
             <Named name={one.name} about={one.source} />
             <Cell>{one.installs}</Cell>
             {one.has ? (
@@ -750,7 +750,7 @@ function PickPage(props: { source: string; fetched: string; off: boolean; onBack
                   onChange={(on) => setPicked((all) => (on ? [...all, one.name] : all.filter((name) => name !== one.name)))}
                 />
               )}
-              <Tile text={one.mark} />
+              <Tile mark={one.mark} />
               <span class="mcp-entry">
                 <b>
                   {one.name}
@@ -848,7 +848,7 @@ function AddPage(props: { off: boolean }) {
           <List>
             {read<{ source: string; by: string; mark: string }[]>(skill_sources()).map((one) => (
               <ListRow key={one.source} class="mcp-row">
-                <Tile text={one.mark} />
+                <Tile mark={one.mark} />
                 <Named name={one.by} about={one.source} />
                 <FetchButton on={on} source={one.source}>
                   {t("查看")}

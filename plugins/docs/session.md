@@ -496,7 +496,7 @@ bins = ["pi"]
     "argv": ["pi"], "command": "pi", "env": {"PI_CODING_AGENT_DIR": "/home/me/.pi-work"}, "user": {"root": false}
   },
   "prompt": "Write the commit message for the changes below. …",
-  "model": "openai/gpt-6-mini"
+  "model": "openai/gpt-6-mini", "effort": "medium"
 }}
 {"jsonrpc": "2.0", "id": 19, "result": {"text": "登录失败时重试 2 次"}}
 ```
@@ -504,7 +504,8 @@ bins = ["pi"]
 - 起一次程序的非交互模式，在 `ctx.cwd` 里（一个空目录）。会话不存盘，工具、MCP、扩展、钩子、说明文件都关掉：只要一段文字，别的只会变慢、多花额度，还可能动到正在用的 MCP 服务。
 - 程序有常驻的后台服务的，问完不要把它带走：别的会话可能正用着。
 - `prompt` 有几十 KB，从标准输入给：命令行里放不下，同一台主机上的别人也看得见。
-- `model` 不写用程序自己的默认；写法同 `caps` 给的 `id`。思考深度用低的。
+- `model` 不写用程序自己的默认；写法同 `caps` 给的 `id`。
+- `effort` 是 `caps` 里的一档思考深度，不写用低的；模型没有这一档的照程序的默认，不要报错。`tier` 是速度档，清单里有 `option:tier` 的才会给，不写用程序设置里的。
 - 没登录回 `-32004`，用量到上限回 `-32015`，用户看到的话由 kuaid 写；别的错写程序的原话。
 
 ### `handoff.path`
@@ -697,8 +698,8 @@ serve(
       return search(ask, files, reader, ({ id }) => ({ ref: { program: ask.ctxs[0].program, conversation: id }, title: id }));
     },
 
-    async oneshot({ ctx, prompt, model }, { signal }) {
-      const args = ["--print", "--no-session", "--no-tools", ...(model ? ["--model", model] : [])];
+    async oneshot({ ctx, prompt, model, effort }, { signal }) {
+      const args = ["--print", "--no-session", "--no-tools", "--effort", effort || "low", ...(model ? ["--model", model] : [])];
       const { code, stdout, stderr } = await run("aide", args, { signal, timeout: 290_000, cwd: ctx.cwd, input: prompt });
       if (code !== 0) throw fail(stderr.trim(), { code: /not logged in/i.test(stderr) ? codes.LOGIN : codes.OTHER });
       return { text: stdout.trim() };

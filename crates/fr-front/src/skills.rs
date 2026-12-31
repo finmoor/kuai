@@ -14,6 +14,7 @@ use fr_core::tf;
 use serde::{Deserialize, Serialize};
 
 use crate::chat::{FileView, file_diff};
+use crate::marks::{Mark, mark};
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize)]
 #[cfg_attr(feature = "uniffi", derive(uniffi::Enum))]
@@ -63,7 +64,7 @@ pub enum SkillAct {
 #[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
 pub struct SkillRow {
     pub name: String,
-    pub mark: String,
+    pub mark: Mark,
     pub about: String,
     /// 从哪来：「内置」「anthropics/skills」「D:/skills/pdf」
     pub from: String,
@@ -84,7 +85,7 @@ pub struct SkillRow {
 #[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
 pub struct SkillOwn {
     pub name: String,
-    pub mark: String,
+    pub mark: Mark,
     pub about: String,
     pub path: String,
     /// 「Claude Code、OpenCode 可用」
@@ -113,11 +114,6 @@ pub struct SkillSide {
     pub count: u32,
     /// 「2 个需要处理」；空着的不画点
     pub need: String,
-}
-
-fn mark(name: &str) -> String {
-    let first = name.trim().chars().next().unwrap_or('?');
-    first.to_uppercase().collect()
 }
 
 fn program_name(shelf: &Shelf, id: &str) -> String {
@@ -687,7 +683,7 @@ pub struct SkillFinding {
 #[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
 pub struct SkillFound {
     pub name: String,
-    pub mark: String,
+    pub mark: Mark,
     pub about: String,
     /// 「12 个文件 · 34 KB」
     pub size: String,
@@ -761,7 +757,7 @@ pub fn found(fetched: &Fetched, picked: &[String]) -> SkillPick {
 #[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
 pub struct SkillListed {
     pub name: String,
-    pub mark: String,
+    pub mark: Mark,
     pub source: String,
     /// 「26 万次安装」
     pub installs: String,
@@ -795,7 +791,7 @@ pub struct SkillSource {
     /// 交给 `skills.fetch`
     pub source: String,
     pub by: String,
-    pub mark: String,
+    pub mark: Mark,
 }
 
 pub fn sources() -> Vec<SkillSource> {

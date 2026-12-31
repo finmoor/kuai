@@ -170,7 +170,7 @@ kuai repo list | add <目录>… | remove <仓库>… | rename <仓库> [<名称
 kuai repo status [<仓库>…]                       # 分支、改动数、与上游相差的提交数
 kuai repo fetch [<仓库>…] [--prune] | pull [<仓库>…]   # 省略仓库时为名单中的全部
 kuai repo message [<仓库>] [--amend]             # 请 AI 程序根据已暂存的改动写提交说明，只输出、不提交，占用其额度
-kuai oneshot status | set <程序> [--model <模型>] | clear   # 写提交说明用的程序
+kuai oneshot status | set <程序或预设> [--model <模型>] [--effort <深度>] [--tier <速度>] | clear   # 写提交说明、整理记忆用的程序
 kuai workspace list | show <工作区> | add <名称> | rename <工作区> <名称> | delete <工作区>…
 kuai workspace add-repo <工作区> <目录>… | remove-repo <工作区> <仓库>…   # --server <主机>：其他主机上的仓库
 kuai preset list | show <预设> | add | set <预设> | delete <预设>…

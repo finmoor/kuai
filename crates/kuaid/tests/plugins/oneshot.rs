@@ -11,7 +11,7 @@ const path = require("node:path");
 const file = (name) => path.join(__dirname, name);
 const say = (value) => console.log(JSON.stringify(value));
 const prompt = fs.readFileSync(0, "utf8");
-fs.writeFileSync(file("asked.json"), JSON.stringify({ args: process.argv.slice(2), prompt, cwd: process.cwd() }));
+fs.writeFileSync(file("asked.json"), JSON.stringify({ args: process.argv.slice(2), prompt, cwd: process.cwd(), dir: process.env.CLAUDE_CONFIG_DIR }));
 const mode = fs.existsSync(file("mode")) ? fs.readFileSync(file("mode"), "utf8") : "OK";
 const claude = __dirname.endsWith("claude");
 const result = (text, wrong) => say({ type: "result", subtype: "success", is_error: Boolean(wrong), result: text });
@@ -199,7 +199,10 @@ fn 写提交说明() {
     let made = home.json(&["repo", "message", &root]);
     assert_eq!(
         (&made["cut"], &made["using"]),
-        (&json!(true), &json!({ "program": "claude" }))
+        (
+            &json!(true),
+            &json!({ "program": "claude", "preset": desk.preset("claude") })
+        )
     );
     let prompt = desk.asked("claude")["prompt"].as_str().unwrap().to_string();
     assert!(prompt.len() < 80 << 10, "{}", prompt.len());
@@ -258,34 +261,60 @@ fn 一次性问答_各家() {
 
     // 没指定的：排在最前面的预设
     let setting = home.json(&["oneshot", "status"]);
-    assert_eq!(setting["using"], json!({ "program": "claude" }));
+    let claude = desk.preset("claude");
+    let codex = desk.preset("codex");
+    assert_eq!(
+        setting["using"],
+        json!({ "program": "claude", "preset": claude })
+    );
     assert_eq!(setting["chosen"], Value::Null);
     // 起它的命令照各自的预设
     let presets = home.json(&["preset", "list"]);
-    let able = |id: &str| {
-        let own = |one: &&Value| one["name"] == id;
+    let command = |id: &str| {
+        let own = |one: &&Value| one["id"] == id;
         let preset = presets["items"].as_array().unwrap().iter().find(own);
-        let command = preset.map_or(json!(id), |one| one["command"].clone());
-        json!({ "program": id, "installed": true, "command": command })
+        preset.unwrap()["command"].clone()
     };
+    let rows: Vec<Value> = (setting["programs"].as_array().unwrap().iter())
+        .map(|one| {
+            json!([
+                one["program"],
+                one["preset"],
+                one["installed"],
+                one["command"]
+            ])
+        })
+        .collect();
+    // 隐藏了的预设也用得上：这家没有别的
     assert_eq!(
-        setting["programs"],
-        json!([able("claude"), able("codex"), able("opencode"), able("pi")])
+        json!(rows),
+        json!([
+            ["claude", claude, true, command(&claude)],
+            ["codex", codex, true, command(&codex)],
+            ["opencode", "opencode", true, command("opencode")],
+            ["pi", "pi", true, command("pi")],
+        ])
     );
+    // 能换速度的只有 Codex
+    let tiers = |at: usize| setting["programs"][at]["tiers"].clone();
+    assert_eq!((tiers(0), tiers(1)), (Value::Null, json!(true)));
     assert!(home.kuai(&["oneshot", "status"]).contains("使用中（自动）"));
     // 设了默认预设的先用它
     home.kuai(&["preset", "default", &desk.preset("codex")]);
     let using = &home.json(&["oneshot", "status"])["using"];
-    assert_eq!(using, &json!({ "program": "codex" }));
+    assert_eq!(using, &json!({ "program": "codex", "preset": codex }));
     home.kuai(&["preset", "default", "--none"]);
 
     desk.mode("codex", "codex 写的");
-    home.kuai(&["oneshot", "set", "codex", "--model", "gpt-5"]);
+    let more = ["--effort", "high", "--tier", "priority"];
+    home.kuai(&[&["oneshot", "set", "codex", "--model", "gpt-5"][..], &more].concat());
     assert_eq!(desk.message(&[]), "codex 写的");
     let asked = desk.asked("codex");
     for args in [
         &["exec", "--json", "--ephemeral"][..],
         &["--model", "gpt-5"],
+        &["-c", "model_reasoning_effort=high"],
+        &["-c", "service_tier=priority"],
         &["-c", "mcp_servers.docs.enabled=false"],
         &["-c", "features.hooks=false"],
         &["-"],
@@ -305,7 +334,24 @@ fn 一次性问答_各家() {
     // 重起以后还在
     home.stop();
     let chosen = &home.json(&["oneshot", "status"])["chosen"];
-    assert_eq!(chosen, &json!({ "program": "codex", "model": "gpt-5" }));
+    let kept = json!({ "program": "codex", "preset": codex, "model": "gpt-5", "effort": "high", "tier": "priority" });
+    assert_eq!(chosen, &kept);
+    // 同一个程序的另一个预设：用它的命令、它的账号；删了以后换回这家排在前面的
+    let work = desk.home.dir.join("work").to_string_lossy().into_owned();
+    let run = command(&claude).as_str().unwrap().to_string();
+    let add = ["preset", "add", "--name", "claude 工作", "--command", &run];
+    home.kuai(&[&add[..], &["--home", &work]].concat());
+    home.kuai(&["oneshot", "set", "claude 工作"]);
+    let second = desk.preset("claude 工作");
+    let using = &home.json(&["oneshot", "status"])["using"];
+    assert_eq!(using, &json!({ "program": "claude", "preset": second }));
+    desk.mode("claude", "工作账号写的");
+    assert_eq!(desk.message(&[]), "工作账号写的");
+    assert_eq!(desk.asked("claude")["dir"], json!(work));
+    home.kuai(&["preset", "remove", &second, "--yes"]);
+    let using = &home.json(&["oneshot", "status"])["using"];
+    assert_eq!(using, &json!({ "program": "claude", "preset": claude }));
+    home.kuai(&["oneshot", "set", "codex"]);
 
     // 没登录、到了上限，各家说法不一样
     for (program, mode, text, why) in [

@@ -18,6 +18,7 @@ use serde::{Deserialize, Serialize};
 use crate::chat::{FileView, file_diff};
 use crate::mcp::{self, McpAsk};
 use crate::message::{self, WriterProgram};
+use crate::pick::{self, AiNow, AiSeat};
 use crate::skills::hunks;
 use crate::sync::Clock;
 
@@ -264,6 +265,9 @@ pub struct MemSetup {
     pub follows: bool,
     /// 做得了的几家；沿用着时哪家都没选着
     pub programs: Vec<MemWriter>,
+    /// 选模型的部件（[`crate::pick`]）列的、选着的：沿用着时照沿用的那个写
+    pub seats: Vec<AiSeat>,
+    pub now: AiNow,
 }
 
 /// 选程序的一行。
@@ -321,7 +325,7 @@ pub fn setup(setup: &Setup, setting: Option<&Setting>) -> MemSetup {
         (Some(_), None) => tr("没有可用的程序").to_string(),
         (_, usual) => joined([
             tr("沿用一次性问答").into(),
-            usual.map_or(String::new(), message::choice_text),
+            usual.map_or(String::new(), |usual| pick::choice_text(setting, usual)),
         ]),
     };
     let programs = setting.map(|setting| {
@@ -347,7 +351,7 @@ pub fn setup(setup: &Setup, setting: Option<&Setting>) -> MemSetup {
         floor: floor_text(setup.floor.into()),
         floors: picks(&[0, 20, 30, 50], setup.floor.into(), floor_text),
         model: match &setup.model {
-            Some(choice) => message::choice_text(choice),
+            Some(choice) => pick::choice_text(setting, choice),
             None => follow.clone(),
         },
         follow,
@@ -355,6 +359,10 @@ pub fn setup(setup: &Setup, setting: Option<&Setting>) -> MemSetup {
         programs: (programs.unwrap_or_default().into_iter())
             .map(writer)
             .collect(),
+        seats: setting.map_or(Vec::new(), |setting| pick::oneshot_seats(setting, |_| None)),
+        now: setting.map_or(AiNow::default(), |setting| {
+            pick::oneshot_now(setting, setup.model.as_ref().or(usual))
+        }),
     }
 }
 
@@ -368,7 +376,11 @@ pub struct MemSet {
     pub floor: Option<u32>,
     /// 改用的程序；空的是沿用一次性问答
     pub program: Option<String>,
+    /// 哪个预设（[`AiSeat::id`]）
+    pub seat: String,
     pub model: String,
+    pub effort: String,
+    pub tier: String,
 }
 
 pub fn set(setup: &Setup, change: &MemSet) -> Setup {
@@ -383,7 +395,10 @@ pub fn set(setup: &Setup, change: &MemSet) -> Setup {
             Some("") => None,
             Some(program) => Some(Choice {
                 program: program.into(),
+                preset: pick::preset_of(&change.seat).into(),
                 model: change.model.clone(),
+                effort: change.effort.clone(),
+                tier: change.tier.clone(),
             }),
         },
     }
@@ -1056,11 +1071,13 @@ mod tests {
             using: Some(Choice {
                 program: "claude".into(),
                 model: "haiku".into(),
+                ..Choice::default()
             }),
             programs: vec![Able {
                 program: "codex".into(),
                 installed: true,
                 command: "codex".into(),
+                ..Able::default()
             }],
         };
         let now = Setup::default();
@@ -1080,12 +1097,16 @@ mod tests {
             &MemSet {
                 every: Some(12),
                 program: Some("codex".into()),
+                seat: "@codex".into(),
+                effort: "high".into(),
                 ..MemSet::default()
             },
         );
         assert_eq!((next.floor, next.auto), (30, false), "没说的不动");
         let view = setup(&next, Some(&setting));
-        assert_eq!((&*view.model, &*view.every), ("Codex", "每 12 小时"));
+        assert_eq!((&*view.model, &*view.every), ("Codex · 高", "每 12 小时"));
+        assert_eq!((&*view.now.seat, &*view.now.effort), ("@codex", "high"));
+        assert_eq!(next.model.clone().unwrap_or_default().preset, "");
         assert!(!view.follows && view.programs[0].on && view.everys.len() == 5);
         let back = MemSet {
             program: Some(String::new()),

@@ -18,7 +18,7 @@ const WAIT: Duration = Duration::from_secs(290);
 /// 换掉平时的系统提示词：那份讲怎么用工具改代码，用不上
 const SYSTEM: &str = "You answer a single request. Reply with the answer only.";
 
-fn args(model: &str) -> Vec<String> {
+fn args(model: &str, effort: &str) -> Vec<String> {
     let mut args: Vec<String> = [
         "-p",
         "--output-format",
@@ -29,13 +29,13 @@ fn args(model: &str) -> Vec<String> {
         "--no-chrome",
         "--tools",
         "",
-        "--effort",
-        "low",
         "--system-prompt",
         SYSTEM,
     ]
     .map(String::from)
     .to_vec();
+    let effort = if effort.is_empty() { "low" } else { effort };
+    args.extend(["--effort".into(), effort.to_string()]);
     if !model.is_empty() {
         args.extend(["--model".into(), model.to_string()]);
     }
@@ -46,7 +46,7 @@ fn args(model: &str) -> Vec<String> {
 pub fn ask(ask: &OneshotAsk) -> Reply<Oneshot> {
     let mut lines = Lines::start(&Launch {
         ctx: &ask.ctx,
-        args: &args(&ask.model),
+        args: &args(&ask.model, &ask.effort),
         drop_env: &probe::DROP_ENV,
         env: &probe::env(&ask.ctx),
     })
@@ -104,7 +104,7 @@ mod tests {
 
     #[test]
     fn 参数里没有提示词_工具和_mcp_都关着() {
-        let args = args("haiku");
+        let args = args("haiku", "");
         let at = |name: &str| args.iter().position(|arg| arg == name);
         assert_eq!(args[at("--tools").unwrap() + 1], "");
         assert_eq!(args[at("--model").unwrap() + 1], "haiku");
@@ -115,7 +115,10 @@ mod tests {
         ] {
             assert!(at(name).is_some(), "{name}");
         }
-        assert!(!super::args("").contains(&"--model".to_string()));
+        assert_eq!(args[at("--effort").unwrap() + 1], "low");
+        let plain = super::args("", "high");
+        assert!(!plain.contains(&"--model".to_string()));
+        assert!(plain.windows(2).any(|pair| pair == ["--effort", "high"]));
     }
 
     #[test]

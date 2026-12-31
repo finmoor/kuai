@@ -3,11 +3,13 @@
 
 use fr_core::agent::{Caps, Model};
 use fr_core::i18n::tr;
-use fr_core::oneshot::{Choice, Message, Setting, Why};
+use fr_core::oneshot::{Message, Setting, Why};
 use fr_core::program::Program;
 use fr_core::protocol::{ApiError, ErrorCode};
 use fr_core::tf;
 use serde::{Deserialize, Serialize};
+
+use crate::pick;
 
 /// 一个仓库的说明写到哪了。
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -104,14 +106,6 @@ fn name_of(program: &str) -> &str {
     Program::by_id(program).map_or(program, |one| one.name)
 }
 
-pub(crate) fn choice_text(choice: &Choice) -> String {
-    let name = name_of(&choice.program);
-    match choice.model.is_empty() {
-        true => name.to_string(),
-        false => format!("{name} · {}", choice.model),
-    }
-}
-
 impl Writing {
     /// 写好了。`was`：说明框里原来的字。
     pub fn done(message: Message, was: &str) -> Writing {
@@ -186,7 +180,12 @@ pub fn look(setting: Option<&Setting>, writing: &Writing, text: &str, ready: boo
         _ if busy => tr("正在生成提交说明").to_string(),
         _ if !ready => tr("没有已暂存的改动").to_string(),
         (None, _) => tr("生成提交说明").to_string(),
-        (Some(_), Some(using)) => tf!("生成提交说明（{using}）", using = choice_text(using)),
+        (Some(_), Some(using)) => {
+            tf!(
+                "生成提交说明（{using}）",
+                using = pick::choice_text(setting, using)
+            )
+        }
         (Some(setting), None) => {
             let names: Vec<&str> = (setting.programs.iter())
                 .map(|one| name_of(&one.program))
@@ -263,7 +262,7 @@ pub fn models(caps: &Caps, picked: &str) -> Vec<WriterModel> {
 
 #[cfg(test)]
 mod tests {
-    use fr_core::oneshot::Able;
+    use fr_core::oneshot::{Able, Choice};
     use serde_json::json;
 
     use super::*;
@@ -273,12 +272,14 @@ mod tests {
             program: program.into(),
             installed,
             command: program.into(),
+            ..Able::default()
         };
         Setting {
             chosen: None,
             using: Some(Choice {
                 program: "claude".into(),
                 model: "haiku".into(),
+                ..Choice::default()
             }),
             programs: vec![
                 able("claude", true),

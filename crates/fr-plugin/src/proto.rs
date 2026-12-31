@@ -644,6 +644,12 @@ pub struct OneshotAsk {
     /// 空的用程序自己的默认
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub model: String,
+    /// 思考深度（`caps` 里的一档）；空的用低的
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub effort: String,
+    /// 速度档（`caps` 里的）；空的用程序设置里的。没有 `option:tier` 的不会给
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub tier: String,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]

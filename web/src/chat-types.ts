@@ -1,4 +1,5 @@
 // 核心（crates/fr-web/src/chat.rs）给的对话数据的样子。
+import type { Mark } from "./icons";
 
 export type StepIcon =
   | "file_text"
@@ -355,8 +356,7 @@ export interface RuleRow {
 
 export interface ServerRow {
   name: string;
-  /** 图标画它的头一个字 */
-  mark: string;
+  mark: Mark;
   state: string;
   /** 没带上：`state` 是原因，用警告色 */
   warn: boolean;

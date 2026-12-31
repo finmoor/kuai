@@ -43,6 +43,7 @@ import io.github.finmoor.kuai.core.mcpOne
 import io.github.finmoor.kuai.core.mcpPage
 import io.github.finmoor.kuai.core.mcpRange
 import io.github.finmoor.kuai.core.mcpTakeover
+import io.github.finmoor.kuai.front.Mark
 import io.github.finmoor.kuai.front.McpAct
 import io.github.finmoor.kuai.front.McpAllow
 import io.github.finmoor.kuai.front.McpAsk
@@ -272,10 +273,10 @@ fun McpScreen(core: Core, host: String, live: Boolean, onPlugins: () -> Unit, on
 
 /** 名称的头一个字，画成方块。 */
 @Composable
-internal fun McpTile(mark: String) {
+internal fun McpTile(mark: Mark) {
     val p = kuai
     Box(Modifier.size(30.dp).background(p.f2, RoundedCornerShape(9.dp)), contentAlignment = Alignment.Center) {
-        Text(mark, color = p.mute, fontSize = 14.sp, fontWeight = FontWeight.SemiBold, maxLines = 1)
+        Text(mark.letter, color = p.mute, fontSize = 14.sp, fontWeight = FontWeight.SemiBold, maxLines = 1)
     }
 }
 

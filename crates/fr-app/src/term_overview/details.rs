@@ -479,7 +479,7 @@ impl TermOverview {
                         .justify_center()
                         .text_size(ui::text_px(11.))
                         .text_color(muted)
-                        .child(server.mark.clone()),
+                        .child(server.mark.letter.clone()),
                 )
                 .child(ui::clipped(("details-mcp-name", at), server.name.clone()).flex_1())
                 .child(match server.warn {

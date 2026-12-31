@@ -25,11 +25,8 @@ impl Real {
         let shared = self.0.upgrade()?;
         let presets = shared.presets();
         let setting = shared.native.oneshot_setting(&presets);
-        let using = using.or(setting.using)?;
-        let able = setting.programs.into_iter();
-        let command = (able.into_iter())
-            .find(|one| one.program == using.program)?
-            .command;
+        let using = using.or_else(|| setting.using.clone())?;
+        let command = setting.seat(&using)?.command.clone();
         Some((Program::by_id(&using.program)?, command))
     }
 }

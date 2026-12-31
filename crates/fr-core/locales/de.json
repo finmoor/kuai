@@ -7175,5 +7175,13 @@
   "重试运行后失败的步骤，并继续后面的步骤": "Den nach der Ausführung fehlgeschlagenen Schritt wiederholen und fortfahren",
   "新版需要 {program}，此主机上未找到，已保留当前版本": "Die neue Version benötigt {program}, das auf diesem Host nicht gefunden wurde. Die aktuelle Version bleibt",
   "已比较的部分无变化，文件的其他部分已更改": "Im verglichenen Teil keine Änderungen, der Rest der Datei wurde geändert",
-  "显示的内容无变化，文件已更改（可能是公式、格式或图片）": "Keine sichtbaren Änderungen, aber die Datei wurde geändert (möglicherweise Formeln, Formatierung oder Bilder)"
+  "显示的内容无变化，文件已更改（可能是公式、格式或图片）": "Keine sichtbaren Änderungen, aber die Datei wurde geändert (möglicherweise Formeln, Formatierung oder Bilder)",
+  "此模型不支持": "Von diesem Modell nicht unterstützt",
+  "搜索，或输入模型名称": "Suchen oder Modellnamen eingeben",
+  "自行填写": "Benutzerdefiniert",
+  "使用「{model}」": "„{model}“ verwenden",
+  "{program} 不支持": "Von {program} nicht unterstützt",
+  "{name} · 本周额度已用 {used}%": "{name} · {used} % des Wochenkontingents verbraucht",
+  "思考深度，省略时为 low": "Denkaufwand; Standard ist low",
+  "claude、codex、opencode 等，或预设的编号、名称": "claude, codex, opencode usw. oder ID bzw. Name einer Voreinstellung"
 }

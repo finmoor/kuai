@@ -156,7 +156,7 @@ internal class MemDesk(val core: Core, val host: String, private val scope: Coro
 }
 
 internal fun memSet(auto: Boolean? = null, every: UInt? = null, floor: UInt? = null, program: String? = null, model: String = "") =
-    MemSet(auto, every, floor, program, model)
+    MemSet(auto, every, floor, program, "", model, "", "")
 
 /** 看着一个项目的样子：看过一条、看过结果回来还在。 */
 @Stable

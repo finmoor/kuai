@@ -18,6 +18,7 @@ use fr_core::project;
 use fr_core::tf;
 use serde::{Deserialize, Serialize};
 
+use crate::marks::{Mark, mark};
 use crate::sync::Clock;
 
 /// 密钥不显示，写这个
@@ -111,7 +112,7 @@ pub struct McpRow {
     pub id: String,
     pub name: String,
     /// 名称的头一个字，画成方块
-    pub mark: String,
+    pub mark: Mark,
     /// 命令或网址；插件带来的写由谁提供
     pub at: String,
     /// 由这个插件提供：只有开关和「管理插件」
@@ -131,7 +132,7 @@ pub struct McpRow {
 #[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
 pub struct McpOwn {
     pub name: String,
-    pub mark: String,
+    pub mark: Mark,
     pub at: String,
     /// 「由 Claude Code、Codex 配置」
     pub by: String,
@@ -169,11 +170,6 @@ pub struct McpSide {
     pub count: u32,
     /// 「2 个需要处理」；空着的不画点
     pub need: String,
-}
-
-fn mark(name: &str) -> String {
-    let first = name.trim().chars().next().unwrap_or('?');
-    first.to_uppercase().collect()
 }
 
 /// 两个名称给程序看时是不是同一个。
@@ -682,7 +678,7 @@ pub fn range(board: &Board, only: Option<&[String]>) -> McpRange {
 #[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
 pub struct McpEntry {
     pub name: String,
-    pub mark: String,
+    pub mark: Mark,
     pub transport: String,
     pub at: String,
     pub vars: Vec<McpVar>,
@@ -703,7 +699,7 @@ pub struct McpEntry {
 #[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
 pub struct McpCommon {
     pub name: String,
-    pub mark: String,
+    pub mark: Mark,
     pub about: String,
     /// 「需要登录」「需要密钥」
     pub need: String,
@@ -1165,7 +1161,7 @@ pub struct McpImport {
 pub struct McpGroup {
     pub key: String,
     pub name: String,
-    pub mark: String,
+    pub mark: Mark,
     pub on: bool,
     pub pick: u32,
     /// 「Claude Code、Codex」；内容不同的写要选
@@ -1617,7 +1613,7 @@ pub fn login_client(board: &Board, id: &str, client: &str, secret: &str) -> Opti
 #[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
 pub struct McpListed {
     pub name: String,
-    pub mark: String,
+    pub mark: Mark,
     /// 谁发布的：目录里的全名 `io.github.me/thing`
     pub publisher: String,
     pub about: String,

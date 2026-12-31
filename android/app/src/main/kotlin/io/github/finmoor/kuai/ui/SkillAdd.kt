@@ -34,6 +34,7 @@ import io.github.finmoor.kuai.core.skillOne
 import io.github.finmoor.kuai.core.skillSources
 import io.github.finmoor.kuai.core.skillTyped
 import io.github.finmoor.kuai.core.skillUpdating
+import io.github.finmoor.kuai.front.Mark
 import io.github.finmoor.kuai.front.SkillAllow
 import io.github.finmoor.kuai.front.SkillFinding
 import io.github.finmoor.kuai.front.SkillFound
@@ -123,7 +124,7 @@ internal fun SkillAddPage(desk: SkillDesk, adding: SkillAdding, live: Boolean, o
             ErrorLine(adding.error)
             /** 一行：点了取来看 */
             @Composable
-            fun line(title: String, sub: String, mark: String, source: String, only: String, has: Boolean) {
+            fun line(title: String, sub: String, mark: Mark, source: String, only: String, has: Boolean) {
                 val go = if (has || !live || busy != null) null else ({ fetch(source, only) })
                 RowItem(title, sub = sub, subLines = 2, lead = { McpTile(mark) }, onClick = go) {
                     when {
