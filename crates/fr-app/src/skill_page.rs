@@ -15,6 +15,7 @@ use fr_front::skills::{
 };
 use fr_ui::app_state::AppState;
 use fr_ui::lay::{self, Look};
+use fr_ui::logo::{logo, tile};
 use fr_ui::{prefs, ui};
 use futures::lock::Mutex;
 use gpui_kit::assets::IconName;
@@ -29,7 +30,7 @@ use gpui_kit::*;
 use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
 
-use crate::mcp_page::{code_text, counted, tile};
+use crate::mcp_page::{code_text, counted};
 
 mod add;
 mod dialogs;
@@ -357,7 +358,7 @@ impl SkillsPage {
     /// 各家程序的图标，点一下开、关。
     fn seats(&self, at: usize, row: &SkillRow, off: bool, cx: &mut Context<Self>) -> Stateful<Div> {
         let theme = cx.theme();
-        let (fg, hover) = (theme.foreground, theme.list_hover);
+        let hover = theme.list_hover;
         let (link, warning) = (theme.link, theme.warning);
         let seats = row.seats.iter().map(|seat| {
             let shade = match seat.look {
@@ -374,7 +375,8 @@ impl SkillsPage {
             };
             let tip = SharedString::from(seat.tip.clone());
             let (name, own) = (row.name.clone(), seat.clone());
-            let icon = fr_ui::presets::icon(&seat.logo).size(px(15.));
+            // 没给用的去掉颜色
+            let icon = logo(seat.logo.clone(), None, 15.).plain(shade < 1.);
             div()
                 .id(SharedString::from(format!("skill-seat-{at}-{}", seat.id)))
                 .test_support()
@@ -387,7 +389,7 @@ impl SkillsPage {
                 .size(px(28.))
                 .rounded(px(7.))
                 .opacity(shade)
-                .child(icon.text_color(fg))
+                .child(icon)
                 .children(dot.map(|color| {
                     let dot = div().absolute().right(px(3.)).top(px(3.)).bg(color);
                     dot.size(px(5.)).rounded_full()
@@ -454,7 +456,7 @@ impl SkillsPage {
             .aria_label(row.name.clone())
             .cursor_pointer()
             .on_click(cx.listener(move |this, _, _, cx| this.show(&name, cx)))
-            .child(tile(&row.mark, look))
+            .child(tile(&row.mark, 28., cx))
             .child(named(
                 ("skill-name", at),
                 &row.name,
@@ -561,7 +563,7 @@ impl SkillsPage {
                 prefs::list_row(("skill-own", at), cx)
                     .test_support()
                     .aria_label(one.name.clone())
-                    .child(tile(&one.mark, look))
+                    .child(tile(&one.mark, 28., cx))
                     .child(words)
                     .child(by)
                     .children(adopt)
@@ -707,7 +709,6 @@ impl SkillsPage {
 
     /// 各家程序一行，右边开关。
     fn render_seats(&self, row: &SkillRow, off: bool, cx: &mut Context<Self>) -> Div {
-        let fg = cx.theme().foreground;
         let rows: Vec<AnyElement> = (row.seats.iter().enumerate())
             .map(|(at, seat)| {
                 let (name, own) = (row.name.clone(), seat.clone());
@@ -719,11 +720,11 @@ impl SkillsPage {
                     .on_click(cx.listener(move |this, _: &bool, window, cx| {
                         this.flip(&name, &own, window, cx)
                     }));
-                let icon = fr_ui::presets::icon(&seat.logo).size(px(16.)).flex_none();
+                let icon = logo(seat.logo.clone(), None, 16.).plain(!seat.on);
                 let left = h_flex()
                     .min_w_0()
                     .gap(px(12.))
-                    .child(icon.text_color(fg))
+                    .child(div().when(!seat.on, |el| el.opacity(0.5)).child(icon))
                     .child(prefs::name(
                         seat.name.clone().into(),
                         Some(seat.note.clone().into()),

@@ -14,7 +14,6 @@
 
 mod aside;
 pub mod attach;
-pub mod caps;
 mod composer;
 mod context;
 mod find;
@@ -35,6 +34,7 @@ mod strip;
 
 use std::collections::{HashMap, HashSet};
 use std::hash::{DefaultHasher, Hash, Hasher};
+use std::rc::Rc;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -49,12 +49,14 @@ use fr_core::talk_search::ReadAsk;
 use fr_core::tf;
 use futures::StreamExt as _;
 use gpui_kit::component::WindowExt as _;
-use gpui_kit::component::input::{InputEvent, InputState, TextareaState};
+use gpui_kit::component::input::{InputEvent, TextareaState};
 use gpui_kit::*;
 use serde_json::Value;
 
 use attach::{Draft, Drafts};
+use fr_front::pick::{AiKept, AiNow};
 use fr_term::term_board::TermId;
+use fr_ui::ai_pick::{AiEvent, AiPick};
 use fr_ui::images::KeptImage;
 use fr_ui::settings::RepoEntry;
 
@@ -84,8 +86,11 @@ pub enum ChatEvent {
         at: Option<(u32, u32)>,
         dir: bool,
     },
-    /// 额度用完时输入框上方的「转交」里选了预设（编号）：会话页开新会话接手
-    HandOff { preset: String },
+    /// 转交给预设 `preset`（编号）：会话页开新会话接手。`picks`：选模型的弹层里选好的模型、思考深度、速度
+    HandOff {
+        preset: String,
+        picks: Option<AiNow>,
+    },
     /// 「切换到终端」
     ShowTerminal,
     /// 点了别的会话的会话号（来信的卡片、在等的回复）
@@ -508,7 +513,10 @@ pub struct ChatView {
     /// 点了「立即发送」，还没回来
     pushing: bool,
     /// 模型弹层里的搜索框（模型多时才有）
-    model_query: Entity<InputState>,
+    /// 选模型的弹层
+    ai: Entity<AiPick>,
+    /// 所在的页能转交：新开的会话各预设上次选的模型
+    hands_off: Option<Rc<dyn Fn(&App) -> AiKept>>,
     /// 刚点了复制的那一轮（复制按钮的 key），和到时把它换回去的
     copied: Option<String>,
     copy_task: Option<Task<()>>,
@@ -758,7 +766,7 @@ impl ChatView {
         })
         .detach();
         let focus = cx.focus_handle();
-        let model_query = cx.new(|cx| InputState::new(window, cx).placeholder(tr("搜索模型")));
+        let ai = cx.new(|cx| AiPick::new("chat-model-pick", window, cx));
         let mut subscriptions = vec![
             cx.observe(&input, |this, _, cx| this.keep_draft(cx)),
             cx.observe(&drafts, |this, _, cx| this.keep_draft(cx)),
@@ -772,11 +780,7 @@ impl ChatView {
                     this.focus_input(window, cx)
                 }
             }),
-            cx.subscribe(&model_query, |_, _, event: &InputEvent, cx| {
-                if matches!(event, InputEvent::Change) {
-                    cx.notify();
-                }
-            }),
+            cx.subscribe(&ai, |this, _, event: &AiEvent, cx| this.ai_event(event, cx)),
             cx.subscribe_in(&input, window, |this, _, event: &InputEvent, window, cx| {
                 match event {
                     InputEvent::PressEnter { shift: false, .. } => this.submit(window, cx),
@@ -853,7 +857,8 @@ impl ChatView {
             notice,
             notice_swap,
             pushing: false,
-            model_query,
+            ai,
+            hands_off: None,
             copied: None,
             copy_task: None,
             pictures: HashMap::new(),
@@ -886,6 +891,11 @@ impl ChatView {
         }
         view.sync_list();
         view
+    }
+
+    /// 所在的页能转交这个会话；`kept` 给出新开的会话各预设上次选的模型。
+    pub fn hands_off(&mut self, kept: impl Fn(&App) -> AiKept + 'static) {
+        self.hands_off = Some(Rc::new(kept));
     }
 
     /// 刚开的，`text`、`shots` 是写的第一句话、附的图：主机的那份到以前先照它们画，不写「正在读取」。

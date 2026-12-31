@@ -10,7 +10,6 @@
 //! Kuai 加在最后。切回自动按预设和选项重新拼，写过的不留；换预设不动写好的命令。
 
 mod content;
-mod models;
 mod rules;
 mod steps;
 mod timing;
@@ -20,7 +19,7 @@ use std::collections::{BTreeMap, HashMap};
 use std::rc::Rc;
 
 use fr_core::i18n::tr;
-use fr_core::program::{Models as ModelSource, Program};
+use fr_core::program::Program;
 use fr_core::protocol::CAP_TASK_ZONE;
 use fr_core::runners::Picked;
 use fr_core::schedule::{Date, Schedule, Time};
@@ -32,6 +31,7 @@ use fr_core::tf;
 use fr_front::runner::{RunnerLook, Runs, Spot, reach, untouched};
 use fr_front::task_edit::{Filling, Kit, RulesDraft};
 use fr_front::task_merge;
+use fr_ui::ai_pick::AiPick;
 use fr_ui::app_state::AppState;
 use fr_ui::kinds::Lacks;
 use fr_ui::leave::{self, Leave};
@@ -39,6 +39,7 @@ use fr_ui::machines::LOCAL;
 use fr_ui::mapping::Notice;
 use fr_ui::plugin_form::Layout;
 use fr_ui::presets::{self, Preset};
+use fr_ui::repo_pick::RepoPick;
 use fr_ui::runner::{self, RunnerEvent, RunnerField};
 use fr_ui::settings::RepoEntry;
 use fr_ui::ui::Faces as _;
@@ -61,8 +62,6 @@ use self::rules::RulesForm;
 use self::steps::Fill;
 use super::trigger::{Edited, TriggerField};
 use super::{Models, TrustKey, text};
-
-pub use fr_core::task_text::claude_aliases;
 
 /// 对话框的宽和最高
 const WIDTH: f32 = 920.;
@@ -373,11 +372,15 @@ pub(crate) struct TaskEditor {
     /// 运行命令的那一种写的命令
     line: Entity<TextareaState>,
     prompt: Entity<TextareaState>,
+    /// 选预设、模型和选仓库的弹层
+    ai: Entity<AiPick>,
+    repos: Entity<RepoPick>,
     /// 选的预设（编辑时预设已经删了的，是任务里存的那一份）
     preset: PresetRef,
     /// 选着的预设就是这台主机上现有的：在「管理预设」里改了它，回来跟着换
     preset_known: bool,
-    model: Entity<InputState>,
+    /// 空的是按程序设置
+    model: String,
     /// 「将运行」切到了「自定义」：运行 `command` 里写的，模型、思考深度、需要确认时不加进命令
     custom: bool,
     command: Entity<InputState>,
@@ -421,12 +424,6 @@ pub(crate) struct TaskEditor {
     kept_dir: Option<String>,
     /// 程序还没信任所选的仓库时，「保存时信任此目录」勾没勾
     trust_on_save: bool,
-    /// 模型的列表开着
-    models_open: bool,
-    /// 模型列表里的搜索框
-    model_query: Entity<InputState>,
-    /// 模型输入框的宽（画的时候量的）：列表和输入框一样宽
-    model_width: Rc<Cell<Pixels>>,
     /// 上次去问的信任、读的模型列表：变了再问
     looked: Option<(Option<TrustKey>, Option<ModelsAt>)>,
     _subscriptions: Vec<Subscription>,
@@ -443,6 +440,7 @@ struct Shape {
     job: String,
     jobs: Filling,
     preset: PresetRef,
+    model: String,
     effort: String,
     confirm: Confirm,
     kind: Kind,
@@ -616,7 +614,6 @@ impl TaskEditor {
         });
         let name = field(&name_text, tr("例如 每日提交评审"), window, cx);
         let prompt = area(&prompt, window, cx);
-        let model = field(&base.model, tr("留空使用程序设置"), window, cx);
         // 命令是自定义的任务：编辑、复制时接着是自定义，输入框里是存的命令
         let command = match base.custom {
             true => base.launch.command.as_str(),
@@ -643,7 +640,7 @@ impl TaskEditor {
         let line = area(line, window, cx);
         let rules = RulesForm::new(RulesDraft::from(&base.rules), window, cx);
         let mut subscriptions = Vec::new();
-        for state in [&name, &model, &time, &date, &cron, &command]
+        for state in [&name, &time, &date, &cron, &command]
             .into_iter()
             .chain(rules.fields())
         {
@@ -674,21 +671,10 @@ impl TaskEditor {
                 }
             }),
         );
-        // 模型列表里的搜索：边打边筛，回车选第一个
-        let model_query = field("", tr("搜索模型"), window, cx);
-        subscriptions.push(cx.subscribe_in(
-            &model_query,
-            window,
-            |this: &mut Self, _, event: &InputEvent, window, cx| match event {
-                InputEvent::Change => cx.notify(),
-                InputEvent::PressEnter { .. } => {
-                    if let Some(first) = this.listed_models(cx).into_iter().next() {
-                        this.pick_model(first.id, window, cx);
-                    }
-                }
-                _ => {}
-            },
-        ));
+        let ai = cx.new(|cx| AiPick::new("task-ai-pick", window, cx));
+        subscriptions.push(cx.subscribe(&ai, Self::ai_event));
+        let repos = cx.new(|cx| RepoPick::new("task-repo-pick", window, cx));
+        subscriptions.push(cx.subscribe(&repos, Self::repo_event));
         let trigger = cx.new(|_| TriggerField::new(app.clone(), base.on.clone()));
         subscriptions.push(
             cx.subscribe(&trigger, |this: &mut Self, _, _: &Edited, cx| {
@@ -739,9 +725,11 @@ impl TaskEditor {
             jobs: BTreeMap::new(),
             line,
             prompt,
+            ai,
+            repos,
             preset,
             preset_known: false,
-            model,
+            model: base.model,
             custom: base.custom,
             command,
             effort: base.effort,
@@ -770,9 +758,6 @@ impl TaskEditor {
             start: None,
             kept_dir,
             trust_on_save,
-            models_open: false,
-            model_query,
-            model_width: Rc::new(Cell::new(px(0.))),
             looked: None,
             _subscriptions: subscriptions,
         };
@@ -827,7 +812,6 @@ impl TaskEditor {
         let preset = &self.preset;
         self.preset_known =
             (choices(&self.machine, cx).iter()).any(|one| preset_ref(one) == *preset);
-        self.models_open = false;
         let left = Left {
             editor: cx.entity(),
             fresh: true,
@@ -878,38 +862,18 @@ impl TaskEditor {
         Program::with_args_on(&self.on, &self.preset.command)
     }
 
-    /// 模型列表从哪来（[`Program::model_list`]）。
-    fn model_source(&self) -> Option<ModelSource> {
-        self.program().and_then(Program::model_list)
-    }
-
-    /// 列表按提供方分组（[`ModelSource::by_provider`]）。
-    fn by_provider(&self) -> bool {
-        self.model_source().is_some_and(ModelSource::by_provider)
-    }
-
-    fn model_text(&self, cx: &App) -> String {
-        self.model.read(cx).value().trim().to_string()
-    }
-
     /// 思考深度能不能选：认得出程序；OpenCode 要先选模型；Antigravity CLI 的模型名里带了档位的不能
     /// 再选（[`Program::effort_in_model`]）。
-    fn effort_usable(&self, cx: &App) -> bool {
-        let model = self.model_text(cx);
+    fn effort_usable(&self) -> bool {
+        let model = &self.model;
         match self.program() {
             None => false,
             Some(program) => {
                 (!program.effort_needs_model() || !model.is_empty())
-                    && program.effort_in_model(&model).is_none()
+                    && program.effort_in_model(model).is_none()
                     && program.term_effort()
             }
         }
-    }
-
-    /// 模型名里带着的思考深度（Antigravity CLI 的 `gemini-4-hydrogen-high` 这种）。
-    fn effort_in_model(&self, cx: &App) -> Option<&'static str> {
-        self.program()
-            .and_then(|program| program.effort_in_model(&self.model_text(cx)))
     }
 
     /// 所选主机连着：问信任、列主机上的模型要它。
@@ -1093,12 +1057,12 @@ impl TaskEditor {
 
     /// 按预设和选项拼出来的命令。
     fn composed(&self, cx: &App) -> task::Launch {
-        let effort = match self.effort_usable(cx) {
+        let effort = match self.effort_usable() {
             true => self.effort.as_str(),
             false => "",
         };
         let model = match self.program() {
-            Some(_) => self.model_text(cx),
+            Some(_) => self.model.clone(),
             None => String::new(),
         };
         task::compose(
@@ -1172,10 +1136,10 @@ impl TaskEditor {
             .runner_picked(cx)
             .map_err(|err| Page::Content.miss(err))?;
         let model = match self.program() {
-            Some(_) if ai => self.model_text(cx),
+            Some(_) if ai => self.model.clone(),
             _ => String::new(),
         };
-        let effort = match ai && self.effort_usable(cx) {
+        let effort = match ai && self.effort_usable() {
             true => self.effort.clone(),
             false => String::new(),
         };
@@ -1344,7 +1308,7 @@ impl TaskEditor {
         let steps = |list: &[Fill]| list.iter().map(|fill| fill.one.clone()).collect();
         Shape {
             repo: self.repo.clone(),
-            texts: [&self.name, &self.model, &self.time, &self.date, &self.cron]
+            texts: [&self.name, &self.time, &self.date, &self.cron]
                 .map(text)
                 .to_vec(),
             prompt: self.prompt.read(cx).value().to_string(),
@@ -1354,6 +1318,7 @@ impl TaskEditor {
             job: self.job.clone(),
             jobs: self.job_now(),
             preset: self.preset.clone(),
+            model: self.model.clone(),
             effort: self.effort.clone(),
             confirm: self.confirm,
             kind: self.kind,
@@ -1683,7 +1648,7 @@ impl Render for TaskEditor {
         self.sync_forms(&kit, window, cx);
         let narrow = window.viewport_size().width < px(NARROW);
         let rows = match self.page {
-            Page::Content => self.render_content(&kit, narrow, cx),
+            Page::Content => self.render_content(&kit, narrow, window, cx),
             Page::Time => self.render_timing(cx),
             Page::Steps => self.render_steps(&kit, cx),
             Page::Rules => self.render_rules(cx),

@@ -504,7 +504,7 @@ impl TermOverview {
                         }
                     }
                 }
-                NewSessionEvent::PickRepo => this.pick_composer_repo(window, cx),
+                NewSessionEvent::PickDir => this.pick_composer_dir(window, cx),
                 NewSessionEvent::Cancel => {
                     this.close_composer(cx);
                     this.focus.focus(window, cx);
@@ -574,27 +574,7 @@ impl TermOverview {
         }
     }
 
-    /// 新建会话页上点了仓库：弹选仓库的框（可按工作区筛，第一行「不选仓库」）。
-    pub(super) fn pick_composer_repo(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let (app, host) = (self.app.clone(), self.host.clone());
-        let picker = cx.new(|cx| QuickOpen::new(app, host, window, cx));
-        cx.subscribe_in(&picker, window, |this, _, event: &Picked, window, cx| {
-            window.close_dialog(cx);
-            if let Some(composer) = &this.composer {
-                composer.update(cx, |page, cx| page.set_repo(event.0.clone(), cx));
-                composer.focus_handle(cx).focus(window, cx);
-            }
-        })
-        .detach();
-        cx.subscribe_in(&picker, window, |this, _, _: &PickDir, window, cx| {
-            window.close_dialog(cx);
-            this.pick_composer_dir(window, cx);
-        })
-        .detach();
-        show_picker(picker, tr("选择仓库").into(), window, cx);
-    }
-
-    /// 选仓库的框里点了「其他目录…」：选这台主机上的一个目录（不必是仓库），会话开在里面。本机用
+    /// 新建会话页选仓库的弹层里点了「其他目录…」：选这台主机上的一个目录（不必是仓库），会话开在里面。本机用
     /// 系统的选文件夹框，远程主机用目录浏览框。
     pub(super) fn pick_composer_dir(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let host = self.host.clone();

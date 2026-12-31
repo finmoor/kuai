@@ -4,6 +4,7 @@
 use std::rc::Rc;
 
 use fr_core::i18n::tr;
+use fr_core::preset::Preset;
 use fr_core::tf;
 use fr_ui::presets;
 use gpui_kit::component::menu::{PopupMenu, PopupMenuItem};
@@ -23,11 +24,16 @@ pub struct Choice {
 }
 
 /// 主机 `machine` 上能接手的预设：能开成对话的、没隐藏的，按排的先后。
-pub fn choices(machine: &str, cx: &App) -> Vec<Choice> {
+pub fn takers(machine: &str, cx: &App) -> Vec<Preset> {
     let host = presets::machine_id(machine, cx);
     (presets::all(machine, cx).into_iter())
         .filter(|preset| preset.shown)
         .filter(|preset| preset.chat_program(&host).is_some())
+        .collect()
+}
+
+pub fn choices(machine: &str, cx: &App) -> Vec<Choice> {
+    (takers(machine, cx).into_iter())
         .map(|preset| Choice {
             used: fr_ui::quota_state::weekly_used(machine, &preset.name, cx)
                 .map(|used| tf!("{window}额度已用 {n}%", window = tr("本周"), n = used)),
@@ -47,15 +53,14 @@ pub fn menu(menu: PopupMenu, choices: &[Choice], pick: Pick, cx: &App) -> PopupM
     let muted = cx.theme().muted_foreground;
     let mut menu = menu.min_w(px(280.)).label(tr("在新会话中继续"));
     for choice in choices {
-        let icon = choice.icon.clone();
-        let color = presets::color(&icon, choice.hue, cx);
+        let logo = fr_ui::logo::logo(choice.icon.clone(), choice.hue, 14.);
         let (name, used) = (choice.name.clone(), choice.used.clone());
         let (pick, id) = (pick.clone(), choice.id.clone());
         menu = menu.item(
             PopupMenuItem::element(move |_, _| {
                 h_flex()
                     .gap(px(8.))
-                    .child(presets::icon(&icon).size(px(14.)).text_color(color))
+                    .child(logo.clone())
                     .child(div().flex_1().child(name.clone()))
                     .children(
                         used.clone()

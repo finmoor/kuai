@@ -13,6 +13,7 @@ use fr_front::find::{TalkFind, drawn};
 use fr_ui::find_bar::{FindAct, FindLook, find_bar};
 use fr_ui::ui;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
+use gpui_kit::component::input::InputState;
 use gpui_kit::component::text::{RangeHighlight, RenderedText, TextViewState};
 use gpui_kit::component::{ActiveTheme as _, Sizable as _};
 use gpui_kit::prelude::*;

@@ -7183,5 +7183,13 @@
   "{program} 不支持": "Von {program} nicht unterstützt",
   "{name} · 本周额度已用 {used}%": "{name} · {used} % des Wochenkontingents verbraucht",
   "思考深度，省略时为 low": "Denkaufwand; Standard ist low",
-  "claude、codex、opencode 等，或预设的编号、名称": "claude, codex, opencode usw. oder ID bzw. Name einer Voreinstellung"
+  "claude、codex、opencode 等，或预设的编号、名称": "claude, codex, opencode usw. oder ID bzw. Name einer Voreinstellung",
+  "新会话读取此对话后继续，原会话保留。": "Die neue Sitzung liest diese Unterhaltung und setzt sie fort. Die ursprüngliche Sitzung bleibt erhalten.",
+  "转交给 {name}": "An {name} übergeben",
+  "未选择项目": "Keine Projekte ausgewählt",
+  "选择项目…": "Projekte auswählen…",
+  "选择项目": "Projekte auswählen",
+  "{n} 个项目": "{n} {n|Projekt|Projekte}",
+  "已选 {n}/{total}": "{n}/{total} ausgewählt",
+  "移除 {name}": "{name} entfernen"
 }

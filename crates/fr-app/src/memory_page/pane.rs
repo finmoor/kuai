@@ -522,7 +522,7 @@ impl Pane {
                     .gap(px(6.))
                     .text_size(ui::text_px(12.))
                     .text_color(muted)
-                    .child(by(&item.by, cx))
+                    .child(by(&item.by))
                     .child(div().flex_none().child(format!("· {}", item.when)))
                     .child(div().flex_1())
                     .children(mark),
@@ -638,7 +638,7 @@ impl Pane {
         let title = lay::title("mem-note-about", note.about.clone());
         let meta = lay::meta(look)
             .child(note.kind.clone())
-            .child(by(&note.by, cx))
+            .child(by(&note.by))
             .child(note.when.clone())
             .child(
                 div()
@@ -746,13 +746,8 @@ impl Pane {
 }
 
 /// 谁写的：程序带图标。
-fn by(by: &MemBy, cx: &App) -> Div {
-    let logo = (!by.logo.is_empty()).then(|| {
-        fr_ui::presets::icon(&by.logo)
-            .size(px(13.))
-            .flex_none()
-            .text_color(fr_ui::presets::color(&by.logo, None, cx))
-    });
+fn by(by: &MemBy) -> Div {
+    let logo = (!by.logo.is_empty()).then(|| fr_ui::logo::logo(by.logo.clone(), None, 13.));
     h_flex()
         .min_w_0()
         .gap(px(5.))

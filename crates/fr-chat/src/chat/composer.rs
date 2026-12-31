@@ -13,14 +13,18 @@ use std::rc::Rc;
 use fr_core::agent::{AskKind, Body, Choice, ChoiceKind, Model, Set};
 use fr_core::agent_view::{PickShape, dismisses, pick_label, pick_shape};
 use fr_core::i18n::{tr, trc};
+use fr_core::preset::Preset;
+use fr_core::program::Program;
 use fr_core::tf;
+use fr_front::pick::{AiNow, AiSeat, AiSource};
+use fr_ui::ai_pick::{AiEvent, AiGive, AiPick, AiRead};
 use fr_ui::ui::Faces as _;
-use fr_ui::{fonts, ui};
+use fr_ui::{fonts, presets, ui};
 use gpui_kit::assets::IconName;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
-use gpui_kit::component::input::{Enter as InputEnter, Textarea};
+use gpui_kit::component::input::Textarea;
 use gpui_kit::component::menu::{DropdownMenu as _, PopupMenuItem};
-use gpui_kit::component::popover::{Popover, PopoverState};
+use gpui_kit::component::popover::Popover;
 use gpui_kit::component::{ActiveTheme as _, Disableable as _, Icon, Sizable as _, h_flex, v_flex};
 use gpui_kit::prelude::*;
 use gpui_kit::*;
@@ -38,8 +42,28 @@ const ASK_QUESTIONS_HIGH: f32 = 360.;
 /// 额度用到这么多（百分比）时在输入框上方提示
 pub(super) const USAGE_WARN: u8 = 75;
 
-/// 弹层里点了一项以后对对话页做的事。
-type Pick = Rc<dyn Fn(&mut ChatView, &mut Window, &mut Context<ChatView>)>;
+/// 开这个会话的预设删了、认不出来时，它在弹层第一排的编号
+const OWN: &str = "@talk";
+
+/// 会话是从 `all` 里的哪个预设开的：名字、命令对得上的；手动运行的算程序的头一个预设。`agent` 是对着的程序。
+fn opened_by<'a>(
+    all: &'a [Preset],
+    agent: Program,
+    start: Option<&presets::Start>,
+) -> Option<&'a Preset> {
+    let same = |preset: &&Preset| preset.program() == Some(agent);
+    let first = || all.iter().find(same);
+    let Some(start) = start else {
+        return first();
+    };
+    (all.iter().filter(same))
+        .find(|preset| preset.name == start.name)
+        .or_else(|| all.iter().find(|preset| preset.run() == start.command))
+        .or_else(|| {
+            let typed = start.name == fr_core::preset::program_of(&start.command);
+            typed.then(first).flatten()
+        })
+}
 
 impl ChatView {
     /// 输入框的占位字跟着状态换：等确认、等回答、干活、休眠、闲着。
@@ -325,7 +349,7 @@ impl ChatView {
             ))
             // 子任务的对话里没有：换的都是主对话的
             .when(self.sub.is_empty(), |el| {
-                el.child(self.model_trigger(off, cx))
+                el.child(self.model_trigger(off, window, cx))
             })
             .children(self.mode_chip(off, cx))
             .children(noted)
@@ -501,8 +525,11 @@ impl ChatView {
                     let choices = super::handoff::choices(&self.id.machine, cx);
                     let view = cx.entity().downgrade();
                     let pick: super::handoff::Pick = Rc::new(move |preset, _, cx| {
-                        view.update(cx, |_, cx| cx.emit(super::ChatEvent::HandOff { preset }))
-                            .ok();
+                        let event = super::ChatEvent::HandOff {
+                            preset,
+                            picks: None,
+                        };
+                        view.update(cx, |_, cx| cx.emit(event)).ok();
                     });
                     Button::new("chat-usage-handoff")
                         .ghost()
@@ -577,9 +604,14 @@ impl ChatView {
         )
     }
 
-    /// 模型和思考深度的按钮：「Opus 5.5 · 高」，不是标准速度时后面一个闪电。点开是 [`model_picker`]。
+    /// 模型按钮：「Opus 5.5 · 高」，不是标准速度时后面一个闪电。点开是选模型的弹层，里面点另一家是转交。
     /// `off`：现在换不了，只写着。
-    fn model_trigger(&mut self, off: bool, cx: &mut Context<Self>) -> AnyElement {
+    fn model_trigger(
+        &mut self,
+        off: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
         let effort = self.current_effort();
         let efforts = self
             .current_model()
@@ -589,39 +621,123 @@ impl ChatView {
             true => format!("{} · {}", self.model_name(), picker::effort_label(&effort)),
             false => self.model_name(),
         };
+        let (seats, own) = self.seats(cx);
+        let mark = (seats.iter().find(|seat| seat.id == own))
+            .map(|seat| fr_ui::logo::seat(seat, 14.).into_any_element());
         let content = h_flex()
             .min_w_0()
             .gap(px(6.))
-            .child(picker::agent_icon(self.state.info.agent, 14., cx))
+            .children(mark)
             .child(div().min_w_0().truncate().child(name))
             .children(picker::tier_mark(&tier, cx));
         let trigger = Trigger::new("chat-model", content.into_any_element()).muted();
-        if off || (self.state.caps.models.is_empty() && self.state.caps.modes.is_empty()) {
+        if off || (self.state.caps.models.is_empty() && seats.len() < 2) {
             return trigger.off().into_any_element();
         }
-        let view = cx.entity().downgrade();
-        // 模型多时有搜索框：打开就能打字，关上时清空
-        let search = self.state.caps.models.len() > picker::SEARCH_FROM;
-        let query = self.model_query.clone();
-        Popover::new("chat-model-pick")
-            .anchor(Anchor::BottomLeft)
-            .p_0()
-            .when(search, |popover| {
-                popover.track_focus(&self.model_query.focus_handle(cx))
+        let info = &self.state.info;
+        let give = AiGive {
+            seats,
+            now: AiNow {
+                seat: own.clone(),
+                model: match self.current_model() {
+                    Some(model) => model.id.clone(),
+                    None => info.model.clone(),
+                },
+                effort: info.effort.clone(),
+                tier: info.tier.clone(),
+            },
+            hand_off: true,
+            kept: self.hands_off.as_ref().map(|kept| kept(cx)),
+            note: self.running().then(|| tr("下一次请求起生效").into()),
+            ..AiGive::default()
+        };
+        // 没开着的不用读：按钮上的字照这个会话写
+        let live = self.ai.read(cx).is_open().then(|| AiSource::Caps {
+            caps: Box::new(self.state.caps.clone()),
+            live: true,
+        });
+        let (conn, machine) = (self.conn.clone(), self.id.machine.clone());
+        self.ai.update(cx, |ai, cx| {
+            ai.give(give, |seat| match &live {
+                None => AiRead::Loading,
+                Some(live) if seat.id == own => AiRead::Ready(live.clone()),
+                Some(_) => fr_ui::caps::read(Some(&conn), &machine, seat, cx),
             })
-            .on_open_change(move |open, window, cx| {
-                if !*open {
-                    query.update(cx, |state, cx| state.set_value("", window, cx));
-                }
-            })
-            // 名字太长时省略，不挤后面的
-            .trigger_style(StyleRefinement::default().min_w_0())
-            .trigger(trigger)
-            .content(move |_, window, cx| {
-                let popover = cx.entity();
-                model_picker(&view, &popover, window, cx)
-            })
-            .into_any_element()
+        });
+        // 名字太长时省略，不挤后面的
+        AiPick::popover(&self.ai, trigger, |drop| drop, window, cx).into_any_element()
+    }
+
+    /// 弹层第一排：开这个会话的预设（编号另外给），能转交的后面还有别的。
+    fn seats(&self, cx: &App) -> (Vec<AiSeat>, String) {
+        let machine = &self.id.machine;
+        let (all, agent) = (presets::all(machine, cx), self.agent());
+        let board = cx.try_global::<fr_term::term_board::BoardHandle>();
+        let start = board.and_then(|board| board.0.read(cx).start_of(&self.id));
+        let own = opened_by(&all, agent, start);
+        let mut listed = match self.hands_off.is_some()
+            && !self.archived
+            && !self.state.items.is_empty()
+            && self.conn.can(fr_core::protocol::CAP_HANDOFF)
+        {
+            true => super::handoff::takers(machine, cx),
+            false => Vec::new(),
+        };
+        if let Some(own) = own.filter(|own| !listed.iter().any(|one| one.id == own.id)) {
+            listed.insert(0, own.clone());
+        }
+        let used = |preset: &Preset| fr_ui::quota_state::weekly_used(machine, &preset.name, cx);
+        let mut seats = fr_front::pick::seats(&listed, used, true, false);
+        if let Some(own) = own {
+            return (seats, own.id.clone());
+        }
+        // 开它的预设删了
+        let (name, icon, hue) = match start {
+            Some(start) => (start.name.clone(), start.icon.as_str(), start.hue),
+            None => (agent.label().to_string(), "", None),
+        };
+        let icon = agent
+            .logo
+            .unwrap_or(if icon.is_empty() { "bot" } else { icon });
+        seats.insert(
+            0,
+            AiSeat {
+                id: OWN.into(),
+                program: agent.id.into(),
+                tip: name.clone(),
+                name,
+                icon: icon.into(),
+                color: fr_front::board::icon_color(icon, hue),
+                ..AiSeat::default()
+            },
+        );
+        (seats, OWN.into())
+    }
+
+    /// 弹层里点了什么。
+    pub(super) fn ai_event(&mut self, event: &AiEvent, cx: &mut Context<Self>) {
+        match event {
+            AiEvent::Set(next) => {
+                let now = self.ai.read(cx).now();
+                let new = |next: &String, now: &String| (next != now).then(|| next.clone());
+                let set = Set {
+                    model: new(&next.model, &now.model),
+                    effort: new(&next.effort, &now.effort),
+                    tier: new(&next.tier, &now.tier),
+                    ..Set::default()
+                };
+                self.set(set, cx);
+            }
+            AiEvent::HandOff(picks) => cx.emit(super::ChatEvent::HandOff {
+                preset: picks.seat.clone(),
+                picks: Some(picks.clone()),
+            }),
+            AiEvent::Reload(seat) => {
+                fr_ui::caps::reload(Some(&self.conn), &self.id.machine, seat, cx)
+            }
+            AiEvent::Open(_) | AiEvent::Follow => {}
+        }
+        cx.notify();
     }
 
     // ---------- 确认、提问 ----------
@@ -1379,160 +1495,6 @@ pub fn reset_label(at: u64) -> String {
             time
         ),
     }
-}
-
-/// 模型和思考深度的弹层：模型（多时上面有搜索框），下面是思考深度（档位随模型）和速度。模式在旁边
-/// 自己的按钮里。
-fn model_picker(
-    view: &WeakEntity<ChatView>,
-    popover: &Entity<PopoverState>,
-    _: &mut Window,
-    cx: &mut App,
-) -> AnyElement {
-    let Some(entity) = view.upgrade() else {
-        return div().into_any_element();
-    };
-    let this = entity.read(cx);
-    let models = this.state.caps.models.clone();
-    let current = this.current_model().cloned();
-    let current_id = current
-        .as_ref()
-        .map(|model| model.id.clone())
-        .unwrap_or_else(|| this.state.info.model.clone());
-    let effort = this.current_effort();
-    let tier = this.current_tier().unwrap_or_default();
-    let busy = this.running();
-    let query_state = this.model_query.clone();
-    let search = models.len() > picker::SEARCH_FROM;
-    let query = match search {
-        true => query_state.read(cx).value().trim().to_string(),
-        false => String::new(),
-    };
-    let muted = cx.theme().muted_foreground;
-    // 点了以后照做、关掉弹层
-    let act = {
-        let (view, popover) = (view.clone(), popover.downgrade());
-        Rc::new(move |action: Pick, window: &mut Window, cx: &mut App| {
-            popover
-                .update(cx, |popover, cx| popover.dismiss(window, cx))
-                .ok();
-            view.update(cx, |this, cx| action(this, window, cx)).ok();
-        })
-    };
-    let pick = |action: Pick| {
-        let act = act.clone();
-        move |_: &ClickEvent, window: &mut Window, cx: &mut App| act(action.clone(), window, cx)
-    };
-    let pick_model = |id: String| -> Pick {
-        Rc::new(move |this, _, cx| {
-            let set = Set {
-                model: Some(id.clone()),
-                ..Default::default()
-            };
-            this.set(set, cx)
-        })
-    };
-    let mut model_list = v_flex()
-        .id("chat-pick-models")
-        .max_h(picker::list_high(search))
-        .overflow_y_scroll();
-    let shown: Vec<(usize, &Model)> = models
-        .iter()
-        .enumerate()
-        .filter(|(_, model)| picker::model_hit(&query, &model.id, &model.name, &model.detail))
-        .collect();
-    if models.is_empty() {
-        model_list = model_list.child(picker::empty(tr("无模型可选"), cx));
-    } else if shown.is_empty() {
-        model_list = model_list.child(picker::empty(tr("没有匹配的模型"), cx));
-    }
-    for &(index, model) in &shown {
-        let on = model.id == current_id;
-        model_list = model_list.child(
-            picker::row(("chat-pick-model", index), true, on, cx)
-                .child(picker::model_line(
-                    model.label().to_string(),
-                    &model.detail,
-                    search,
-                    cx,
-                ))
-                .when(on, |el| el.child(picker::check(cx)))
-                .on_click(pick(pick_model(model.id.clone()))),
-        );
-    }
-    // 搜索框里按 Enter：选第一个（输入框先处理按键动作，在捕获阶段截下）
-    let first = shown.first().map(|(_, model)| model.id.clone());
-    let enter = {
-        let act = act.clone();
-        move |_: &InputEnter, window: &mut Window, cx: &mut App| {
-            if let Some(id) = &first {
-                cx.stop_propagation();
-                act(pick_model(id.clone()), window, cx);
-            }
-        }
-    };
-    let levels = current
-        .as_ref()
-        .map(fr_ui::presets::effort_levels)
-        .unwrap_or_default();
-    let efforts = (!levels.is_empty()).then(|| {
-        let act = act.clone();
-        let on_pick: picker::PickEffort = Rc::new(move |value, window, cx| {
-            act(
-                Rc::new(move |this: &mut ChatView, _, cx| {
-                    let set = Set {
-                        effort: Some(value.clone()),
-                        ..Default::default()
-                    };
-                    this.set(set, cx)
-                }),
-                window,
-                cx,
-            )
-        });
-        picker::effort_section("chat", &levels, &effort, on_pick, cx)
-    });
-    let tiers = picker::tier_rows(&models, current.as_ref());
-    let speeds = (!tiers.is_empty()).then(|| {
-        let act = act.clone();
-        let on_pick = Rc::new(move |id: String, window: &mut Window, cx: &mut App| {
-            act(
-                Rc::new(
-                    move |this: &mut ChatView, _: &mut Window, cx: &mut Context<ChatView>| {
-                        let set = Set {
-                            tier: Some(id.clone()),
-                            ..Default::default()
-                        };
-                        this.set(set, cx)
-                    },
-                ),
-                window,
-                cx,
-            )
-        });
-        picker::tier_section("chat", &tiers, &tier, on_pick, cx)
-    });
-    // 在干活时：底下一行说换了从下一次请求起生效
-    let foot = busy.then(|| {
-        div()
-            .px(px(10.))
-            .pt(px(4.))
-            .pb(px(6.))
-            .text_size(fonts::chat_px(12.))
-            .text_color(muted)
-            .child(tr("下一次请求起生效"))
-    });
-    v_flex()
-        .w(px(300.))
-        .p(px(5.))
-        .when(search, |el| el.capture_action(enter))
-        .child(picker::section_head(tr("模型"), cx))
-        .when(search, |el| el.child(picker::search_box(&query_state, cx)))
-        .child(model_list)
-        .children(efforts)
-        .children(speeds)
-        .children(foot)
-        .into_any_element()
 }
 
 #[cfg(test)]

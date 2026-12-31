@@ -812,7 +812,7 @@ impl Workspace {
         let (app, host) = (self.app.clone(), self.host.clone());
         let name = app.read(cx).workspace_name(&key);
         let into = key.clone();
-        let picker = cx.new(|cx| QuickOpen::new(app, host, window, cx).adding_to(into));
+        let picker = cx.new(|cx| QuickOpen::new(app, host, into, window, cx));
         cx.subscribe_in(
             &picker,
             window,

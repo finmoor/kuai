@@ -10,15 +10,18 @@ use fr_channel::Connection;
 use fr_core::i18n::{tr, trc};
 use fr_core::ledger::Class;
 use fr_core::mcp::{Agree, Board, Check, Imported, Range, Switch as Turn, method};
-use fr_front::marks::Mark;
 use fr_front::mcp::{
     self, McpAct, McpAsk, McpLook, McpOne, McpOwn, McpRange, McpRow, McpSeat, McpSide, McpState,
     McpTone, McpVar,
 };
+use fr_front::pick::PickItem;
 use fr_front::sync::Clock;
 use fr_ui::app_state::AppState;
 use fr_ui::hooks::{self, PluginPlace};
 use fr_ui::lay::{self, Look};
+use fr_ui::logo::{logo, tile};
+use fr_ui::machines::own_entry;
+use fr_ui::repo_pick::{self, Dropped, Names, RepoEvent, RepoGive, RepoPick};
 use fr_ui::{prefs, ui};
 use futures::lock::Mutex;
 use gpui_kit::assets::IconName;
@@ -83,8 +86,14 @@ struct Ranging {
     turn: usize,
     /// 换回「所有项目」以前选着的：再换回来照旧
     last: Vec<String>,
-    /// 项目多时的筛选框
-    find: Option<(Entity<InputState>, Subscription)>,
+    /// 选项目的对话框，和选好的小牌
+    pick: Option<Choosing>,
+}
+
+struct Choosing {
+    pick: Entity<RepoPick>,
+    names: Entity<Names>,
+    _heard: [Subscription; 2],
 }
 
 /// 点不动的几种：没装、不支持；用着自己的、又移不走的。
@@ -522,7 +531,7 @@ impl McpPage {
     /// 各家程序的图标，点一下开、关。
     fn seats(&self, at: usize, row: &McpRow, off: bool, cx: &mut Context<Self>) -> Stateful<Div> {
         let theme = cx.theme();
-        let (fg, hover, dot) = (theme.foreground, theme.list_hover, theme.link);
+        let (hover, dot) = (theme.list_hover, theme.link);
         let seats =
             row.seats.iter().map(|seat| {
                 let shade = match seat.look {
@@ -532,7 +541,8 @@ impl McpPage {
                 };
                 let tip = SharedString::from(seat.tip.clone());
                 let (id, own) = (row.id.clone(), seat.clone());
-                let icon = fr_ui::presets::icon(&seat.logo).size(px(15.));
+                // 没给用的去掉颜色
+                let icon = logo(seat.logo.clone(), None, 15.).plain(shade < 1.);
                 div()
                     .id(SharedString::from(format!("mcp-seat-{at}-{}", seat.id)))
                     .test_support()
@@ -545,7 +555,7 @@ impl McpPage {
                     .size(px(28.))
                     .rounded(px(7.))
                     .opacity(shade)
-                    .child(icon.text_color(fg))
+                    .child(icon)
                     .when(seat.look == McpLook::Own, |cell| {
                         let dot = div().absolute().right(px(3.)).top(px(3.)).bg(dot);
                         cell.child(dot.size(px(5.)).rounded_full())
@@ -594,7 +604,7 @@ impl McpPage {
             .aria_label(row.name.clone())
             .cursor_pointer()
             .on_click(cx.listener(move |this, _, _, cx| this.show(&id, cx)))
-            .child(tile(&row.mark, look))
+            .child(tile(&row.mark, 28., cx))
             .child(named(
                 ("mcp-name", at),
                 &row.name,
@@ -696,7 +706,7 @@ impl McpPage {
                 prefs::list_row(("mcp-own", at), cx)
                     .test_support()
                     .aria_label(one.name.clone())
-                    .child(tile(&one.mark, look))
+                    .child(tile(&one.mark, 28., cx))
                     .child(named(
                         ("mcp-own-name", at),
                         &one.name,
@@ -952,7 +962,6 @@ impl McpPage {
 
     /// 各家程序一行，右边开关；用着自己的能移到 Kuai。
     fn render_seats(&self, row: &McpRow, off: bool, cx: &mut Context<Self>) -> Div {
-        let fg = cx.theme().foreground;
         let rows: Vec<AnyElement> = (row.seats.iter().enumerate())
             .map(|(at, seat)| {
                 let (id, own) = (row.id.clone(), seat.clone());
@@ -982,11 +991,12 @@ impl McpPage {
                         )
                     }
                 };
-                let icon = fr_ui::presets::icon(&seat.logo).size(px(16.)).flex_none();
+                let used = seat.on || seat.look == McpLook::Own;
+                let icon = logo(seat.logo.clone(), None, 16.).plain(!used);
                 let left = h_flex()
                     .min_w_0()
                     .gap(px(12.))
-                    .child(icon.text_color(fg))
+                    .child(div().when(!used, |el| el.opacity(0.5)).child(icon))
                     .child(prefs::name(
                         seat.name.clone().into(),
                         Some(seat.note.clone().into()),
@@ -1016,15 +1026,6 @@ impl McpPage {
             None => saved.clone(),
         };
         let range = mcp::range(board, only.as_deref());
-        if range.some && range.many && self.ranging.find.is_none() {
-            let find = cx.new(|cx| InputState::new(window, cx).placeholder(tr("筛选项目")));
-            let heard = cx.subscribe(&find, |_, _, event: &InputEvent, cx| {
-                if matches!(event, InputEvent::Change) {
-                    cx.notify();
-                }
-            });
-            self.ranging.find = Some((find, heard));
-        }
         let ways = [false, true].map(|some| {
             let label = match some {
                 true => tr("仅所选项目"),
@@ -1071,83 +1072,114 @@ impl McpPage {
         let line = prefs::line_of(left, ui::segs(cx).children(ways));
         let mut rows = vec![line.into_any_element()];
         if range.some {
-            rows.extend(self.render_projects(id, only.unwrap_or_default(), range, off, cx));
+            rows.push(self.render_projects(id, &range, off, window, cx));
         }
         prefs::card(rows, cx)
     }
 
-    /// 「仅所选项目」下面的：筛选框（项目多时），一个项目一行。
+    /// 「仅所选项目」下面的：选好的几个，点叉去掉；「选择项目…」开对话框。
     fn render_projects(
-        &self,
+        &mut self,
         id: &str,
-        only: Vec<String>,
-        range: McpRange,
+        range: &McpRange,
         off: bool,
+        window: &mut Window,
         cx: &mut Context<Self>,
-    ) -> Vec<AnyElement> {
-        let look = Look::of(cx);
-        let find = (self.ranging.find.as_ref()).filter(|_| range.many);
-        let wanted = find.map_or(String::new(), |(find, _)| {
-            find.read(cx).value().trim().to_lowercase()
-        });
-        let mut rows: Vec<AnyElement> = (find.iter())
-            .map(|(find, _)| prefs::free(ui::filter_field(find, cx)).into_any_element())
-            .collect();
-        let had = rows.len();
-        let hit = |text: &str| text.to_lowercase().contains(&wanted);
-        let shown = (range.projects.into_iter().enumerate())
-            .filter(|(_, one)| hit(&one.name) || hit(&one.place));
-        rows.extend(shown.map(|(at, one)| {
-            let live = !off && !one.last;
-            let next: Vec<String> = match one.on {
-                true => only
-                    .iter()
-                    .filter(|key| **key != one.key)
-                    .cloned()
-                    .collect(),
-                false => only.iter().cloned().chain([one.key.clone()]).collect(),
-            };
-            let id = id.to_string();
-            let small = ui::clipped(("mcp-place", at), one.place.clone());
-            h_flex()
-                .id(("mcp-project", at))
-                .test_support()
-                .aria_label(one.name.clone())
-                .aria_selected(one.on)
-                .w_full()
-                .min_h(px(40.))
-                .px(px(16.))
-                .py(px(6.))
-                .gap(px(11.))
-                .child(ui::check_box(("mcp-tick", at), Some(one.on), live, cx))
-                .child(
-                    ui::clipped(("mcp-project-name", at), one.name.clone())
-                        .flex_shrink(1.)
-                        .text_size(ui::text_px(13.5)),
-                )
-                .child(
-                    small
-                        .flex_1()
-                        .text_size(ui::text_px(12.5))
-                        .text_color(look.muted),
-                )
-                .when(live, |row| {
-                    row.cursor_pointer()
-                        .hover(|s| s.bg(look.hover))
-                        .on_click(cx.listener(move |this, _, window, cx| {
-                            this.set_range(&id, Some(next.clone()), window, cx)
-                        }))
-                })
-                .into_any_element()
-        }));
-        if rows.len() == had {
-            let text = match wanted.is_empty() {
-                true => trc("仓库", "暂无项目"),
-                false => tr("没有匹配的项目"),
-            };
-            rows.push(prefs::nothing(text, cx));
+    ) -> AnyElement {
+        if self.ranging.pick.is_none() {
+            self.ranging.pick = Some(self.choosing(id, window, cx));
         }
-        rows
+        let Some(Choosing { pick, names, .. }) = &self.ranging.pick else {
+            return div().into_any_element();
+        };
+        let chosen = (range.projects.iter().filter(|one| one.on))
+            .map(|one| (one.key.clone(), one.name.clone()))
+            .collect();
+        names.update(cx, |names, _| names.give(chosen, off));
+        let (pick, page, own) = (pick.clone(), cx.entity(), id.to_string());
+        let button = prefs::button("mcp-pick", tr("选择项目…"))
+            .flex_none()
+            .disabled(off)
+            .on_click(move |_, window, cx| {
+                let (page, own) = (page.clone(), own.clone());
+                let give = move |cx: &mut App| page.read(cx).give_projects(&own, cx);
+                RepoPick::dialog(&pick, tr("选择项目"), give, window, cx);
+            });
+        let row = h_flex()
+            .w_full()
+            .min_h(px(50.))
+            .pl(px(16.))
+            .pr(px(14.))
+            .py(px(10.))
+            .gap(px(12.))
+            .child(div().flex_1().min_w_0().child(names.clone()))
+            .child(button);
+        row.into_any_element()
+    }
+
+    fn choosing(&self, id: &str, window: &mut Window, cx: &mut Context<Self>) -> Choosing {
+        let pick = cx.new(|cx| RepoPick::new("mcp-projects", window, cx));
+        let names = cx.new(|_| Names::new(tr("未选择项目"), true));
+        let (own, dropped) = (id.to_string(), id.to_string());
+        let _heard = [
+            cx.subscribe_in(
+                &pick,
+                window,
+                move |this, _, event: &RepoEvent, window, cx| {
+                    if let RepoEvent::Set(only) = event {
+                        this.set_range(&own, Some(only.clone()), window, cx);
+                    }
+                },
+            ),
+            cx.subscribe_in(&names, window, move |this, _, Dropped(key), window, cx| {
+                let mut only = this.only_now(&dropped).unwrap_or_default();
+                only.retain(|one| one != key);
+                this.set_range(&dropped, Some(only), window, cx);
+            }),
+        ];
+        Choosing {
+            pick,
+            names,
+            _heard,
+        }
+    }
+
+    /// 服务 `id` 现在的使用范围：刚改了、主机还没回的照刚改的。
+    fn only_now(&self, id: &str) -> Option<Vec<String>> {
+        if let Some((_, now)) = &self.ranging.now {
+            return now.clone();
+        }
+        let one = mcp::one(self.board.as_ref()?, id, &self.checking, clock())?;
+        one.only
+    }
+
+    /// 对话框里列的：这台主机上的项目，照工作区分。
+    fn give_projects(&self, id: &str, cx: &App) -> RepoGive {
+        let Some(board) = &self.board else {
+            return RepoGive::default();
+        };
+        let only = self.only_now(id).unwrap_or_default();
+        let app = self.app.read(cx);
+        let windows = app.machine(&self.key).is_some_and(|own| own.windows);
+        let items = mcp::range(board, Some(&only)).projects.into_iter();
+        let items = items.map(|one| PickItem {
+            groups: match one.dir.is_empty() {
+                true => Vec::new(),
+                false => {
+                    let entry = own_entry(&self.key, windows, &one.dir);
+                    repo_pick::spaces_of(app, &self.key, &entry)
+                }
+            },
+            id: one.key,
+            name: one.name,
+            note: one.place,
+        });
+        RepoGive {
+            items: items.collect(),
+            named: repo_pick::spaces(app, &self.key),
+            chosen: only,
+            ..RepoGive::default()
+        }
     }
 
     /// 换「所有项目」「仅所选项目」；`saved` 是主机上存着的。
@@ -1212,22 +1244,6 @@ fn back(cx: &mut Context<McpPage>) -> Button {
         .icon(ui::icon(IconName::ArrowLeft))
         .tooltip(tr("返回"))
         .on_click(cx.listener(|this, _, _, cx| this.home(cx)))
-}
-
-/// 名称的头一个字，画成方块。
-pub(crate) fn tile(mark: &Mark, look: Look) -> Div {
-    div()
-        .flex_none()
-        .size(px(28.))
-        .rounded(px(8.))
-        .flex()
-        .items_center()
-        .justify_center()
-        .bg(look.chip)
-        .text_size(ui::text_px(13.))
-        .font_weight(FontWeight::SEMIBOLD)
-        .text_color(look.muted)
-        .child(mark.letter.clone())
 }
 
 /// 名称后面的小牌：「插件」「仅 mochi-web」。

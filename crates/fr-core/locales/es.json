@@ -7183,5 +7183,13 @@
   "{program} 不支持": "No compatible con {program}",
   "{name} · 本周额度已用 {used}%": "{name} · {used} % de la cuota semanal usada",
   "思考深度，省略时为 low": "Esfuerzo de razonamiento; por defecto, low",
-  "claude、codex、opencode 等，或预设的编号、名称": "claude, codex, opencode, etc., o el ID o nombre de un preajuste"
+  "claude、codex、opencode 等，或预设的编号、名称": "claude, codex, opencode, etc., o el ID o nombre de un preajuste",
+  "新会话读取此对话后继续，原会话保留。": "La nueva sesión lee esta conversación y la continúa. La sesión original se conserva.",
+  "转交给 {name}": "Transferir a {name}",
+  "未选择项目": "No se ha seleccionado ningún proyecto",
+  "选择项目…": "Seleccionar proyectos…",
+  "选择项目": "Seleccionar proyectos",
+  "{n} 个项目": "{n} {n|proyecto|proyectos}",
+  "已选 {n}/{total}": "{n}/{total} seleccionados",
+  "移除 {name}": "Quitar {name}"
 }

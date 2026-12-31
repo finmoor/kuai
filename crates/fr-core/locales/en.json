@@ -7183,5 +7183,13 @@
   "{program} 不支持": "Not supported by {program}",
   "{name} · 本周额度已用 {used}%": "{name} · {used}% of weekly quota used",
   "思考深度，省略时为 low": "Reasoning effort; defaults to low",
-  "claude、codex、opencode 等，或预设的编号、名称": "claude, codex, opencode and so on, or a preset ID or name"
+  "claude、codex、opencode 等，或预设的编号、名称": "claude, codex, opencode and so on, or a preset ID or name",
+  "新会话读取此对话后继续，原会话保留。": "The new session reads this conversation and continues it. The original session is kept.",
+  "转交给 {name}": "Hand off to {name}",
+  "未选择项目": "No projects selected",
+  "选择项目…": "Select projects…",
+  "选择项目": "Select projects",
+  "{n} 个项目": "{n} {n|project|projects}",
+  "已选 {n}/{total}": "{n}/{total} selected",
+  "移除 {name}": "Remove {name}"
 }

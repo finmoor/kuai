@@ -77,8 +77,6 @@ use gpui_kit::component::{
 use gpui_kit::prelude::*;
 use gpui_kit::*;
 
-use crate::workspace::{PickDir, Picked, QuickOpen, show_picker};
-
 mod about;
 pub(crate) mod archive;
 mod chat;

@@ -1,43 +1,44 @@
 //! 新建会话页（会话页左边的「新建」；原型见 `docs/design/visual-refresh/` 的新建页）。
 //!
-//! 从上到下：预设、仓库或目录、位置、运行环境，都直接摆着选；最下面是首条消息，能贴图、拖文件，模型、
-//! 思考深度和模式在输入框底下。都记住上次选的（按主机记在 `HostView::form`）。顶栏右边
-//! 选开成「对话」还是「终端」：打开时照设置「AI 会话默认显示」，换了只管这一次。
+//! 从上到下：仓库或目录、位置、运行环境，都直接摆着选；最下面是首条消息，能贴图、拖文件，预设（最后一个是只开
+//! 终端）、模型、思考深度在输入框底下的弹层里（[`AiPick`]），旁边是模式。都记住上次选的（按主机记在
+//! `HostView::form`）。顶栏右边选开成「对话」还是「终端」：打开时照设置「AI 会话默认显示」，换了只管这一次。
 //!
 //! - 对话：Claude、Codex、OpenCode 由主机上的 kuaid 直接驱动（见 [`fr_chat::chat`]）。模型、
 //!   思考深度列主机上的程序报的（`chat.caps`），首条消息和附件一起交给程序。别的程序只能开终端。
 //! - 终端：照预设开终端。命令照定时任务的拼法（`fr_core::task::compose`），模型、思考深度是命令的
 //!   参数；写了首条消息的交给 kuaid 输入（`TermOpen::launch`），附件的路径接在后面。
 
+use std::collections::HashMap;
 use std::rc::Rc;
 
 use fr_chat::chat::attach::{self, Draft, Drafts};
-use fr_chat::chat::caps::{self as chat_caps, CapsState};
 use fr_chat::chat::kept;
 use fr_chat::chat::menu::{self, MenuHost, TokenMenu};
 use fr_chat::chat::picker::{self, Trigger};
-use fr_core::agent::{Caps, Model};
+use fr_core::agent::Caps;
 use fr_core::i18n::{tr, trc};
 use fr_core::program::Program;
 use fr_core::protocol::TermLaunch;
 use fr_core::runners::Picked;
-use fr_core::task::{self, Confirm, EFFORTS};
+use fr_core::task::{self, Confirm};
 use fr_core::tf;
+use fr_front::pick::{AiKept, AiNow, AiRule, AiSource, seats};
 use fr_tasks::tasks::Models;
+use fr_ui::ai_pick::{AiEvent, AiGive, AiPick, AiRead};
 use fr_ui::app_state::AppState;
+use fr_ui::caps::{self as chat_caps, CapsState};
 use fr_ui::enlarge::Enlarge;
 use fr_ui::images::KeptImage;
 use fr_ui::plugin_form::Layout;
-use fr_ui::presets::effort_levels;
 use fr_ui::presets::{self, Preset, Start};
-use fr_ui::runner::RunnerField;
-use fr_ui::settings::{RepoEntry, SessionShow, WsPick};
+use fr_ui::repo_pick::RepoPick;
+use fr_ui::runner::{self, RunnerField};
+use fr_ui::settings::{RepoEntry, SessionForm, SessionShow};
 use fr_ui::ui::Faces as _;
 use fr_ui::{fonts, ui};
 use gpui_kit::assets::IconName;
-use gpui_kit::component::input::{
-    Enter as InputEnter, InputEvent, InputState, Textarea, TextareaState,
-};
+use gpui_kit::component::input::{InputEvent, InputState, Textarea, TextareaState};
 use gpui_kit::component::popover::Popover;
 use gpui_kit::component::{ActiveTheme as _, Icon, h_flex, v_flex};
 use gpui_kit::prelude::*;
@@ -69,19 +70,41 @@ enum Part {
     Message,
 }
 
-/// 对话会话交给程序的模型、思考深度（见 [`NewSession::chat_used`]）：记着的模型 `model` 不在主机报的
-/// 列表里的发空的（程序的默认）；思考深度只发显示的模型（记着的，不然是默认的）有的一档。
-fn chat_choice(caps: &Caps, model: &str, effort: &str) -> (String, String) {
-    let shown = caps
-        .model(model)
-        .or_else(|| caps.models.iter().find(|model| model.default))
-        .or_else(|| caps.models.first());
-    let effort = match shown.is_some_and(|shown| effort_levels(shown).iter().any(|e| e == effort)) {
-        true => effort.to_string(),
-        false => String::new(),
-    };
-    let model = (caps.model(model)).map(|model| model.id.clone());
-    (model.unwrap_or_default(), effort)
+/// 一个预设上次选的：开成终端的、开成对话的模型，对话的模式。
+#[derive(Clone, Default)]
+struct Kept {
+    term: AiNow,
+    talk: AiNow,
+    mode: String,
+}
+
+impl Kept {
+    fn of(form: &SessionForm, preset: &str) -> Self {
+        let own = |map: &std::collections::BTreeMap<String, (String, String)>| {
+            map.get(preset).cloned().unwrap_or_default()
+        };
+        let one = |(model, effort): (String, String), tier: String| AiNow {
+            seat: preset.to_string(),
+            model,
+            effort,
+            tier,
+        };
+        let tier = form.chat_tiers.get(preset).cloned().unwrap_or_default();
+        Self {
+            term: one(own(&form.models), String::new()),
+            talk: one(own(&form.chat_models), tier),
+            mode: form.chat_modes.get(preset).cloned().unwrap_or_default(),
+        }
+    }
+}
+
+/// 开对话会话各预设上次选的：转交时照它填。
+pub fn kept_talks(form: &SessionForm) -> AiKept {
+    let ids = form.chat_models.keys().chain(form.chat_tiers.keys());
+    AiKept(
+        ids.map(|id| (id.clone(), Kept::of(form, id).talk))
+            .collect(),
+    )
 }
 
 /// 对话会话交给程序的模式：记着的 `mode` 程序有才发，别的发空的，用程序没选时的那种。`caps` 还没读到的照
@@ -171,8 +194,8 @@ pub struct ChatBegin {
 
 pub enum NewSessionEvent {
     Begin(Box<Begin>),
-    /// 要选仓库：请会话页弹选仓库的框
-    PickRepo,
+    /// 要选一个目录（不必是仓库）：请会话页弹选目录的框
+    PickDir,
     /// Esc：回到会话
     Cancel,
 }
@@ -192,18 +215,15 @@ pub struct NewSession {
     /// 想开成对话（左下角选的）：选的程序只能开终端时照样开终端
     chat: bool,
     /// 终端：命令里的模型、思考深度
-    model: String,
-    effort: String,
+    term: AiNow,
     /// 对话：程序报的模型、思考深度、速度档编号；空着是程序的默认
-    chat_model: String,
-    chat_effort: String,
-    chat_tier: String,
+    talk: AiNow,
     /// 对话：选的权限模式；空着是程序没选模式时用的
     chat_mode: String,
-    /// 弹层里模型栏的搜索框（模型多时才有）
-    model_query: Entity<InputState>,
-    /// 弹层里换了程序、模型列表还没读到：读到后有搜索框就把焦点给它（弹层关了作罢）
-    search_focus: bool,
+    /// 在这一页换来换去的各预设选过什么；没在这里的照上次开会话时选的
+    kept: HashMap<String, Kept>,
+    /// 选预设、模型的弹层
+    ai: Entity<AiPick>,
     /// 这一页打开后问过能力的（主机、程序、命令），见 [`Self::sync_caps`]
     caps_asked: Vec<(String, Program, String)>,
     /// 上次去读模型列表时问的是哪个程序的（变了才再读）
@@ -214,8 +234,8 @@ pub struct NewSession {
     look_of: Option<LookOf>,
     /// 在「其他…」里选的仓库、目录：换选别的以后卡片还摆着
     picked: Option<RepoEntry>,
-    /// 照哪一组列仓库
-    space: WsPick,
+    /// 选仓库的弹层
+    repos: Entity<RepoPick>,
     /// 在哪里工作（见 `session_place.rs`）
     spot: Spot,
     /// 新工作树的分支名、没填时用的默认名、从哪个提交开
@@ -297,23 +317,9 @@ impl NewSession {
                 })
                 .map(|preset| preset.id),
         };
-        let remembered = |map: &std::collections::BTreeMap<String, (String, String)>| {
-            preset
-                .as_ref()
-                .and_then(|id| map.get(id).cloned())
-                .unwrap_or_default()
-        };
-        let (model, effort) = remembered(&form.models);
-        let (chat_model, chat_effort) = remembered(&form.chat_models);
-        let chat_tier = preset
-            .as_ref()
-            .and_then(|id| form.chat_tiers.get(id).cloned())
-            .unwrap_or_default();
-        let chat_mode = preset
-            .as_ref()
-            .and_then(|id| form.chat_modes.get(id).cloned())
-            .unwrap_or_default();
-        let model_query = cx.new(|cx| InputState::new(window, cx).placeholder(tr("搜索模型")));
+        let own = Kept::of(&form, preset.as_deref().unwrap_or_default());
+        let ai = cx.new(|cx| AiPick::new("new-pick", window, cx));
+        let repos = cx.new(|cx| RepoPick::new("new-repo-pick", window, cx));
         let branch_default = place::default_branch();
         let branch = place::branch_input(&branch_default, window, cx);
         let focus = cx.focus_handle();
@@ -330,11 +336,8 @@ impl NewSession {
                 cx.on_release(|this, cx| {
                     kept::leave_new(&this.host, this.me, cx);
                 }),
-                cx.subscribe(&model_query, |_, _, event: &InputEvent, cx| {
-                    if matches!(event, InputEvent::Change) {
-                        cx.notify();
-                    }
-                }),
+                cx.subscribe(&ai, Self::ai_event),
+                cx.subscribe(&repos, Self::repo_event),
                 // 分支名改了：下面写的位置跟着变
                 cx.subscribe(&branch, |_, _, event: &InputEvent, cx| {
                     if matches!(event, InputEvent::Change) {
@@ -359,7 +362,6 @@ impl NewSession {
                     this.focus_input(window, cx)
                 }),
             ];
-        let space = scope::space_for(app.read(cx), &host, repo.as_ref(), &form.space);
         let chat = app.read(cx).settings.session_show == SessionShow::Chat;
         let mut this = Self {
             me: cx.entity_id(),
@@ -371,21 +373,18 @@ impl NewSession {
             repo,
             preset,
             chat,
-            model,
-            effort,
-            chat_model,
-            chat_effort,
-            chat_tier,
-            chat_mode,
-            model_query,
-            search_focus: false,
+            term: own.term,
+            talk: own.talk,
+            chat_mode: own.mode,
+            kept: HashMap::new(),
+            ai,
             caps_asked: Vec::new(),
             looked: None,
             placeholder: None,
             menu: TokenMenu::default(),
             look_of: None,
             picked: None,
-            space,
+            repos,
             spot: Spot::Here,
             branch,
             branch_default,
@@ -446,30 +445,6 @@ impl NewSession {
     pub fn set_repo(&mut self, entry: RepoEntry, cx: &mut Context<Self>) {
         self.picked = (!entry.path.is_empty()).then(|| entry.clone());
         self.choose_repo(entry, cx);
-        let app = self.app.read(cx);
-        self.space = scope::space_for(app, &self.host, self.repo.as_ref(), &self.space);
-    }
-
-    /// 换一组仓库列：选着的不在里面的换成其中第一个（最近用过的），临时会话照旧。
-    fn choose_space(&mut self, space: WsPick, cx: &mut Context<Self>) {
-        self.space = space.clone();
-        self.picked = None;
-        let app = self.app.read(cx);
-        let kept =
-            (self.repo.as_ref()).is_none_or(|repo| scope::in_group(app, &self.host, repo, &space));
-        if !kept {
-            let first = self.listed(cx).into_iter().next();
-            let none = RepoEntry {
-                server: None,
-                path: String::new(),
-            };
-            self.choose_repo(first.unwrap_or(none), cx);
-        }
-        let host = self.host.clone();
-        self.app.update(cx, |app, cx| {
-            app.edit_host_view(&host, cx, |view| view.form.space = space)
-        });
-        cx.notify();
     }
 
     /// 换成这个仓库、目录；空路径是临时会话。
@@ -582,31 +557,124 @@ impl NewSession {
             all.into_iter().find(|preset| preset.id == *id)
         });
         self.keep_runner(next.as_ref(), cx);
+        if let Some(was) = self.preset.take() {
+            let was_picked = Kept {
+                term: self.term.clone(),
+                talk: self.talk.clone(),
+                mode: self.chat_mode.clone(),
+            };
+            self.kept.insert(was, was_picked);
+        }
         self.preset = id;
         self.menu.hide();
         // 换了程序再读一次模型列表（上次失败的也借此重试）
         self.looked = None;
-        // 各个程序记各自上次选的模型、思考深度
-        let form = self.app.read(cx).host_view(&self.host).form;
-        let remembered = |map: &std::collections::BTreeMap<String, (String, String)>| {
-            self.preset
-                .as_ref()
-                .and_then(|id| map.get(id).cloned())
-                .unwrap_or_default()
-        };
-        (self.model, self.effort) = remembered(&form.models);
-        (self.chat_model, self.chat_effort) = remembered(&form.chat_models);
-        self.chat_tier = self
-            .preset
-            .as_ref()
-            .and_then(|id| form.chat_tiers.get(id).cloned())
-            .unwrap_or_default();
-        self.chat_mode = self
-            .preset
-            .as_ref()
-            .and_then(|id| form.chat_modes.get(id).cloned())
-            .unwrap_or_default();
+        // 各个预设记各自上次选的模型、思考深度、模式
+        let id = self.preset.clone().unwrap_or_default();
+        let own = (self.kept.get(&id).cloned()).unwrap_or_else(|| {
+            let form = self.app.read(cx).host_view(&self.host).form;
+            Kept::of(&form, &id)
+        });
+        (self.term, self.talk, self.chat_mode) = (own.term, own.talk, own.mode);
         cx.notify();
+    }
+
+    // ---------- 预设、模型 ----------
+
+    /// 弹层里点了什么。
+    fn ai_event(&mut self, _: Entity<AiPick>, event: &AiEvent, cx: &mut Context<Self>) {
+        match event {
+            AiEvent::Set(next) => {
+                let seat = (!next.seat.is_empty()).then(|| next.seat.clone());
+                if seat != self.preset {
+                    // 上次选的由这一页记着：终端、对话各一份
+                    self.pick_preset(seat, cx);
+                } else if self.chat_on(cx) {
+                    self.talk = next.clone();
+                } else {
+                    self.term = next.clone();
+                }
+            }
+            AiEvent::Reload(_) if self.chat_on(cx) => self.reload_caps(cx),
+            AiEvent::Reload(_) => self.read_models(true, cx),
+            AiEvent::Open(_) | AiEvent::HandOff(_) | AiEvent::Follow => {}
+        }
+        cx.notify();
+    }
+
+    /// 画之前交给弹层：列哪几个预设、选着的、模型读到哪了。
+    fn give_ai(&mut self, cx: &mut Context<Self>) {
+        let target = self.target();
+        let chat = self.chat_on(cx);
+        let now = self.chosen(cx).map(|preset| preset.id);
+        let list: Vec<Preset> = (presets::all(&target, cx).into_iter())
+            .filter(|preset| preset.shown || Some(&preset.id) == now.as_ref())
+            .collect();
+        let used = |preset: &Preset| fr_ui::quota_state::weekly_used(&target, &preset.name, cx);
+        let mut seats = seats(&list, used, chat, true);
+        let marks = runner::on_host(self.app.read(cx), &target).runners;
+        for (seat, preset) in seats.iter_mut().zip(&list) {
+            // 选着运行环境时，命令放不进去的不能选
+            if let Some(why) = self.bound(preset, cx) {
+                seat.why = why.to_string();
+            }
+            if let Some(mark) = marks.mark(preset.runner.as_ref()) {
+                seat.tip = format!("{} · {}", seat.tip, mark.tip);
+            }
+        }
+        let give = AiGive {
+            seats,
+            now: AiNow {
+                seat: now.unwrap_or_default(),
+                ..if chat { &self.talk } else { &self.term }.clone()
+            },
+            rule: AiRule {
+                usual: true,
+                ..AiRule::default()
+            },
+            reload: Some(tr("重新读取，不使用缓存").into()),
+            ..AiGive::default()
+        };
+        let read = match chat {
+            true => match self.caps(cx) {
+                Some(CapsState::Ready(caps)) => AiRead::Ready(AiSource::Caps {
+                    caps: Box::new(caps),
+                    live: false,
+                }),
+                Some(CapsState::Failed(why)) => AiRead::Failed(why),
+                _ => AiRead::Loading,
+            },
+            false => self.term_models(cx),
+        };
+        self.ai.update(cx, |ai, _| ai.give(give, |_| read.clone()));
+    }
+
+    /// 开成终端时的模型：命令的参数。Claude Code 是内置的别名，别的读主机上的。
+    fn term_models(&self, cx: &App) -> AiRead {
+        let none = AiRead::Ready(AiSource::None);
+        let Some(preset) = self.chosen(cx).filter(|_| self.takes_model(cx)) else {
+            return none;
+        };
+        let Some(program) = Program::with_args_on(&self.on(cx), &preset.run()) else {
+            return none;
+        };
+        let id = program.id.to_string();
+        let known = AiRead::Ready(AiSource::Known {
+            program: id.clone(),
+        });
+        if !program.lists_models() {
+            return known;
+        }
+        let app = self.app.read(cx);
+        match app.task_models(&self.target(), program, &preset.run()) {
+            Some(Models::Ready(list) | Models::Refreshing(list)) => AiRead::Ready(AiSource::List {
+                program: id,
+                list: list.clone(),
+            }),
+            Some(Models::Loading) => AiRead::Loading,
+            Some(Models::Failed(why)) => AiRead::Failed(why.clone()),
+            None => known,
+        }
     }
 
     fn set_chat(&mut self, chat: bool, window: &mut Window, cx: &mut Context<Self>) {
@@ -663,41 +731,6 @@ impl NewSession {
         chat_caps::load(conn, &target, agent, &command, true, cx);
     }
 
-    /// 对话会话现在选的模型：选过的（还在列表里），不然是程序的默认。
-    fn chat_model_in<'a>(&self, caps: &'a Caps) -> Option<&'a Model> {
-        caps.model(&self.chat_model)
-            .or_else(|| caps.models.iter().find(|model| model.default))
-            .or_else(|| caps.models.first())
-    }
-
-    /// 对话会话现在选的思考深度：选过的（这个模型有这一档），不然是默认（空的）。
-    fn chat_effort_in(&self, model: &Model) -> String {
-        match effort_levels(model).contains(&self.chat_effort) {
-            true => self.chat_effort.clone(),
-            false => String::new(),
-        }
-    }
-
-    fn pick_chat_model(&mut self, id: String, cx: &mut Context<Self>) {
-        self.chat_model = id;
-        cx.notify();
-    }
-
-    fn pick_chat_effort(&mut self, level: String, cx: &mut Context<Self>) {
-        self.chat_effort = level;
-        cx.notify();
-    }
-
-    /// 对话会话的速度档（模型有速度档时）：选过的（这个模型有这一档），不然是程序设置里的，都没有是标准。
-    fn chat_tier_in(&self, model: &Model, caps: &Caps) -> String {
-        picker::tier_in(model, &self.chat_tier, &caps.tier)
-    }
-
-    fn pick_chat_tier(&mut self, tier: String, cx: &mut Context<Self>) {
-        self.chat_tier = tier;
-        cx.notify();
-    }
-
     /// 对话会话现在的模式：选过的（程序有这一种），不然是没选时用的；空的照预设的命令，说不出是哪种。
     fn chat_mode_in(&self, caps: &Caps) -> String {
         match caps.modes.iter().any(|mode| mode.id == self.chat_mode) {
@@ -719,35 +752,13 @@ impl NewSession {
         cx.notify();
     }
 
-    /// 交给程序的模型、思考深度，和弹层显示的一致：记着的模型已不在列表里的不发（用程序的默认），思考
-    /// 深度只发显示的那个模型有的一档。模型列表还没读到时照记着的发。
-    fn chat_used(&self, cx: &App) -> (String, String) {
-        match self.caps(cx) {
-            Some(CapsState::Ready(caps)) => chat_choice(&caps, &self.chat_model, &self.chat_effort),
-            _ => (self.chat_model.clone(), self.chat_effort.clone()),
-        }
-    }
-
-    /// 交给程序的速度档：选过、这个模型也有的；别的空着，用程序设置里的。
-    fn chat_tier_used(&self, cx: &App) -> String {
-        let Some(CapsState::Ready(caps)) = self.caps(cx) else {
-            return self.chat_tier.clone();
-        };
-        let has = self.chat_model_in(&caps).is_some_and(|model| {
-            picker::tier_choices(model)
-                .iter()
-                .any(|tier| tier.id == self.chat_tier)
-        });
-        match has {
-            true => self.chat_tier.clone(),
-            false => String::new(),
-        }
-    }
-
     // ---------- 开始 ----------
 
     /// 回车、点发送键。
     fn begin(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        // 交给程序的和按钮上写的一致
+        self.give_ai(cx);
+        let now = self.ai.read(cx).now().clone();
         let preset = self.chosen(cx);
         let Ok(runner) = self.runner_picked(preset.as_ref(), window, cx) else {
             return;
@@ -761,20 +772,17 @@ impl NewSession {
             false => Vec::new(),
         };
         let chat = match (self.chat_on(cx), self.agent(cx), &preset) {
-            (true, Some(agent), Some(preset)) => {
-                let (model, effort) = self.chat_used(cx);
-                Some(ChatBegin {
-                    agent,
-                    command: preset.chat_command(),
-                    // 总是写明：主机按命令找预设，两个预设的命令一样时会认错
-                    runner: Some(runner.clone().unwrap_or_else(Picked::none)),
-                    model,
-                    effort,
-                    tier: self.chat_tier_used(cx),
-                    mode: self.chat_mode_used(cx),
-                    text: text.clone(),
-                })
-            }
+            (true, Some(agent), Some(preset)) => Some(ChatBegin {
+                agent,
+                command: preset.chat_command(),
+                // 总是写明：主机按命令找预设，两个预设的命令一样时会认错
+                runner: Some(runner.clone().unwrap_or_else(Picked::none)),
+                model: now.model.clone(),
+                effort: now.effort.clone(),
+                tier: now.tier.clone(),
+                mode: self.chat_mode_used(cx),
+                text: text.clone(),
+            }),
             _ => None,
         };
         let (start, first) = match (&chat, &preset) {
@@ -782,7 +790,7 @@ impl NewSession {
             (None, Some(preset)) => {
                 let program = Program::with_args_on(&self.on(cx), &preset.run());
                 let (model, effort) = match self.takes_model(cx) {
-                    true => (self.model.as_str(), self.effort_used(cx)),
+                    true => (now.model.as_str(), self.effort_used(&now, cx)),
                     false => ("", ""),
                 };
                 let launch =
@@ -828,9 +836,9 @@ impl NewSession {
             .as_ref()
             .is_some_and(|entry| scope::candidates(self.app.read(cx), &self.host).contains(entry));
         let (repo, id) = (self.repo.clone(), self.preset.clone());
-        let models = (self.model.clone(), self.effort.clone());
-        let chat_models = (self.chat_model.clone(), self.chat_effort.clone());
-        let chat_tier = self.chat_tier.clone();
+        let models = (self.term.model.clone(), self.term.effort.clone());
+        let chat_models = (self.talk.model.clone(), self.talk.effort.clone());
+        let chat_tier = self.talk.tier.clone();
         let chat_mode = self.chat_mode.clone();
         let boxes = self.runner.read(cx).boxes();
         let remember = |map: &mut std::collections::BTreeMap<String, (String, String)>,
@@ -877,68 +885,33 @@ impl NewSession {
     }
 
     /// 终端：命令里带的思考深度。模型名里已经带了档位的（Antigravity CLI）不另加。
-    fn effort_used(&self, cx: &App) -> &str {
+    fn effort_used<'a>(&self, now: &'a AiNow, cx: &App) -> &'a str {
         let in_model = self
             .program(cx)
-            .and_then(|program| program.effort_in_model(&self.model));
+            .and_then(|program| program.effort_in_model(&now.model));
         let flag = self.program(cx).is_none_or(Program::term_effort);
         match in_model {
             Some(_) => "",
             None if !flag => "",
-            None => &self.effort,
-        }
-    }
-
-    /// 终端能选的模型：(填进命令的名字, 显示的名字)，和列表上方的一句（读取中、失败）。Claude Code
-    /// 是内置的别名，别的读主机上的。
-    fn model_choices(&self, cx: &App) -> (Vec<(String, String)>, Option<SharedString>) {
-        let Some(preset) = self.chosen(cx) else {
-            return (Vec::new(), None);
-        };
-        match Program::with_args_on(&self.on(cx), &preset.run()) {
-            Some(program) if !program.lists_models() => (
-                fr_tasks::tasks::editor::claude_aliases()
-                    .iter()
-                    .map(|(id, name, _)| (id.to_string(), name.to_string()))
-                    .collect(),
-                None,
-            ),
-            Some(program) => {
-                match self
-                    .app
-                    .read(cx)
-                    .task_models(&self.target(), program, &preset.run())
-                {
-                    Some(Models::Ready(list) | Models::Refreshing(list)) => (
-                        list.models
-                            .iter()
-                            .map(|m| (m.id.clone(), m.name.clone()))
-                            .collect(),
-                        None,
-                    ),
-                    Some(Models::Loading) => (Vec::new(), Some(tr("正在读取模型列表…").into())),
-                    Some(Models::Failed(err)) => (
-                        Vec::new(),
-                        Some(tf!("模型列表读取失败：{err}", err = err.as_str()).into()),
-                    ),
-                    None => (Vec::new(), None),
-                }
-            }
-            None => (Vec::new(), None),
+            None => &now.effort,
         }
     }
 
     /// 终端：去主机上读模型列表，选的程序变了才读。画的时候看，推到这一轮之后去做。
     fn sync_models(&mut self, cx: &mut Context<Self>) {
-        if self.chat_on(cx) {
-            return;
+        if !self.chat_on(cx) {
+            self.read_models(false, cx);
         }
+    }
+
+    /// `again`：读过了也再读一次，不用主机上存着的。
+    fn read_models(&mut self, again: bool, cx: &mut Context<Self>) {
         let now = self.chosen(cx).and_then(|preset| {
             let program = Program::with_args_on(&self.on(cx), &preset.run());
             let program = program.filter(|p| p.lists_models())?;
             Some((program, preset.command))
         });
-        if self.looked == now || !self.takes_model(cx) {
+        if (self.looked == now && !again) || !self.takes_model(cx) {
             return;
         }
         let (app, host) = (self.app.clone(), self.target());
@@ -954,7 +927,7 @@ impl NewSession {
                         app.task_models(&host, program, &command),
                         Some(Models::Failed(_))
                     );
-                    app.load_task_models(&host, program, &command, failed, cx)
+                    app.load_task_models(&host, program, &command, failed || again, cx)
                 });
             }
         });
@@ -1069,83 +1042,24 @@ impl NewSession {
         ui::segs(cx).child(chat).child(terminal).into_any_element()
     }
 
-    /// 输入框底下的模型按钮：图标、模型、思考深度，不是标准速度时加个闪电。点开选模型、思考深度、
-    /// 速度。只开 shell、程序不能指定模型的没有。
-    fn render_pick(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
-        let muted = cx.theme().muted_foreground;
-        let preset = self.chosen(cx)?;
-        let unset = || tr("默认模型").to_string();
-        let (icon, name, effort, tier) = match self.chat_on(cx) {
-            true => {
-                let agent = self.agent(cx).unwrap_or_default();
-                let icon = picker::chat_icon(agent, &preset.icon, preset.hue, 14., cx);
-                match self.caps(cx) {
-                    Some(CapsState::Ready(caps)) => match self.chat_model_in(&caps) {
-                        Some(model) => {
-                            let tier = match model.tiers.is_empty() {
-                                true => String::new(),
-                                false => self.chat_tier_in(model, &caps),
-                            };
-                            let effort = self.chat_effort_in(model);
-                            (icon, model.label().to_string(), effort, tier)
-                        }
-                        None => (icon, unset(), String::new(), String::new()),
-                    },
-                    _ => (icon, unset(), String::new(), String::new()),
-                }
-            }
-            false => {
-                if !self.takes_model(cx) {
-                    return None;
-                }
-                let icon = presets::icon(&preset.icon)
-                    .size(px(14.))
-                    .text_color(presets::color(&preset.icon, preset.hue, cx));
-                let name = match self.model.is_empty() {
-                    true => unset(),
-                    false => self.model.clone(),
-                };
-                let effort = self.effort_used(cx).to_string();
-                (icon, name, effort, String::new())
-            }
-        };
+    /// 输入框底下的按钮：标志、模型、思考深度，不是标准速度时加个闪电；只开终端的写「终端」。点开选预设、模型、
+    /// 思考深度、速度。
+    fn render_pick(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+        self.give_ai(cx);
+        let ai = self.ai.read(cx);
+        let (short, full) = ai.words();
+        let tier = ai.look().tier;
+        let mark = ai.seat().map(|seat| fr_ui::logo::seat(seat, 14.));
         let content = h_flex()
             .min_w_0()
             .gap(px(6.))
-            .child(icon.flex_none())
-            .child(div().min_w_0().truncate().child(name))
-            .when(!effort.is_empty(), |el| {
-                let effort = picker::effort_label(&effort);
-                el.child(div().flex_none().text_color(muted).child(effort))
-            })
+            .children(mark)
+            .child(div().min_w_0().truncate().child(short))
             .children(picker::tier_mark(&tier, cx));
-        let view = cx.entity().downgrade();
-        // 模型多时有搜索框：打开就能打字，关上时清空
-        let search = self.model_rows(cx) > picker::SEARCH_FROM;
-        let (query, closed) = (self.model_query.clone(), view.clone());
-        Some(
-            Popover::new("new-pick")
-                .anchor(Anchor::BottomLeft)
-                .p_0()
-                .when(search, |popover| {
-                    popover.track_focus(&self.model_query.focus_handle(cx))
-                })
-                .on_open_change(move |open, window, cx| {
-                    let open = *open;
-                    if !open {
-                        query.update(cx, |state, cx| state.set_value("", window, cx));
-                    }
-                    // 列表还在读：读到后有搜索框就把焦点给它（见 `render`）
-                    closed
-                        .update(cx, |this, _| this.search_focus = open && !search)
-                        .ok();
-                })
-                // 名字太长时省略，发送按钮不被挤出去
-                .trigger_style(StyleRefinement::default().min_w_0())
-                .trigger(Trigger::new("new-pick-button", content.into_any_element()))
-                .content(move |_, _, cx| model_picker(&view, cx))
-                .into_any_element(),
-        )
+        // 名字太长时省略，发送按钮不被挤出去
+        let trigger =
+            Trigger::new("new-pick-button", content.into_any_element()).named(full.into());
+        AiPick::popover(&self.ai, trigger, |drop| drop, window, cx).into_any_element()
     }
 
     /// 对话的模式按钮（程序能切两种以上时，同对话页输入框旁的）：点开选模式。
@@ -1194,26 +1108,6 @@ impl NewSession {
                 })
                 .into_any_element(),
         )
-    }
-
-    /// 模型栏现在列着几个模型（够多时有搜索框）。
-    fn model_rows(&self, cx: &App) -> usize {
-        match self.chat_on(cx) {
-            true => match self.caps(cx) {
-                Some(CapsState::Ready(caps)) => caps.models.len(),
-                _ => 0,
-            },
-            false if self.takes_model(cx) => self.model_choices(cx).0.len(),
-            false => 0,
-        }
-    }
-
-    /// 模型栏的搜索框里写的（没有搜索框时是空的：不筛）。
-    fn model_filter(&self, cx: &App) -> String {
-        match self.model_rows(cx) > picker::SEARCH_FROM {
-            true => self.model_query.read(cx).value().trim().to_string(),
-            false => String::new(),
-        }
     }
 
     /// 首条消息：输入框和它底下的按钮。写不了首条消息时（只开 shell）写一句会怎样。
@@ -1326,7 +1220,7 @@ impl NewSession {
                     .pt(px(2.))
                     .pb(px(8.))
                     .children(add)
-                    .children(self.render_pick(cx))
+                    .child(self.render_pick(window, cx))
                     .children(self.render_mode_pick(cx))
                     .child(div().flex_1())
                     .child(send),
@@ -1379,14 +1273,6 @@ impl Render for NewSession {
         self.sync_models(cx);
         self.sync_caps(cx);
         self.sync_placeholder(window, cx);
-        // 弹层里换的程序读到了模型列表、有了搜索框：焦点给它
-        if self.search_focus && self.model_rows(cx) > picker::SEARCH_FROM {
-            self.search_focus = false;
-            cx.defer_in(window, |this, window, cx| {
-                this.model_query
-                    .update(cx, |state, cx| state.focus(window, cx))
-            });
-        }
         self.sync_trees(cx);
         let message = self.render_message(window, cx);
         let zoom = self.zoom.clone().map(|image| {
@@ -1414,22 +1300,17 @@ impl Render for NewSession {
                     .child(tr("新建会话")),
             )
             .child(self.render_mode(cx));
-        let under = |head: AnyElement, body: AnyElement| {
+        let part = |title: &'static str, body: AnyElement, cx: &App| {
             v_flex()
                 .flex_none()
                 .w_full()
                 .max_w(px(COLUMN + 48.))
                 .px(px(24.))
-                .child(head)
+                .child(parts::head(title, cx))
                 .child(body)
         };
-        let part = |title: &'static str, body: AnyElement, cx: &App| {
-            under(parts::head(title, cx).into_any_element(), body)
-        };
-        let mut list = vec![
-            (None, part(tr("预设"), self.render_presets(cx), cx)),
-            (None, under(self.repos_head(cx), self.render_repos(cx))),
-        ];
+        let repos = self.render_repos(window, cx);
+        let mut list = vec![(None, part(tr("仓库或目录"), repos, cx))];
         if let Some(places) = self.render_places(cx) {
             list.push((None, part(tr("位置"), places, cx)));
         }
@@ -1483,275 +1364,26 @@ impl Render for NewSession {
     }
 }
 
-/// 选模型、思考深度、速度的弹层，选了不关：常几样一起选。
-fn model_picker(view: &WeakEntity<NewSession>, cx: &mut App) -> AnyElement {
-    let Some(entity) = view.upgrade() else {
-        return div().into_any_element();
-    };
-    let this = entity.read(cx);
-    let chat_on = this.chat_on(cx);
-    let Sections {
-        models,
-        efforts,
-        first,
-    } = match chat_on {
-        true => chat_sections(view, this, cx),
-        false => terminal_sections(view, this, cx),
-    };
-    let search = this.model_rows(cx) > picker::SEARCH_FROM;
-    // 搜索框里按 Enter：选第一个（输入框先处理按键动作，在捕获阶段截下）
-    let enter = {
-        let view = view.clone();
-        move |_: &InputEnter, _: &mut Window, cx: &mut App| {
-            let Some(id) = first.clone() else {
-                return;
-            };
-            cx.stop_propagation();
-            view.update(cx, |this, cx| match chat_on {
-                true => this.pick_chat_model(id, cx),
-                false => {
-                    this.model = id;
-                    cx.notify();
-                }
-            })
-            .ok();
-        }
-    };
-    v_flex()
-        .w(px(300.))
-        .p(px(5.))
-        .when(search, |el| el.capture_action(enter))
-        .child(picker::section_head(tr("模型"), cx))
-        .when(search, |el| {
-            el.child(picker::search_box(&this.model_query, cx))
-        })
-        .child(
-            v_flex()
-                .id("new-pick-models")
-                .max_h(picker::list_high(search))
-                .overflow_y_scroll()
-                .children(models),
-        )
-        .children(efforts)
-        .into_any_element()
-}
-
-/// 弹层里的几节。
-struct Sections {
-    /// 模型的各行
-    models: Vec<AnyElement>,
-    /// 思考深度、速度
-    efforts: Vec<AnyElement>,
-    /// 搜索框里按 Enter 时选的那个模型（筛出来的第一个）
-    first: Option<String>,
-}
-
-impl Sections {
-    /// 只写一句（没有模型可选、正在读）。
-    fn says(text: impl Into<SharedString>, cx: &App) -> Self {
-        Self {
-            models: vec![picker::empty(text, cx).into_any_element()],
-            efforts: Vec::new(),
-            first: None,
-        }
-    }
-}
-
-/// 对话会话的模型、思考深度和速度：主机上的程序报的。
-fn chat_sections(view: &WeakEntity<NewSession>, this: &NewSession, cx: &App) -> Sections {
-    let caps = match this.caps(cx) {
-        Some(CapsState::Ready(caps)) => caps,
-        Some(CapsState::Failed(err)) => {
-            let mut says = Sections::says(tf!("模型列表读取失败：{err}", err), cx);
-            let view = view.clone();
-            let reload = ui::link_text("new-caps-reload", tr("重新读取"), cx)
-                .px(px(10.))
-                .pb(px(7.))
-                .text_size(fonts::chat_px(13.))
-                .on_click(move |_, _, cx| {
-                    view.update(cx, |this, cx| this.reload_caps(cx)).ok();
-                });
-            says.models.push(reload.into_any_element());
-            return says;
-        }
-        // 正在问，或者还没连上主机
-        _ => return Sections::says(tr("正在读取模型列表…"), cx),
-    };
-    if caps.models.is_empty() {
-        return Sections::says(tr("无模型可选"), cx);
-    }
-    let current = this.chat_model_in(&caps).cloned();
-    let query = this.model_filter(cx);
-    let many = caps.models.len() > picker::SEARCH_FROM;
-    let shown: Vec<(usize, &Model)> = caps
-        .models
-        .iter()
-        .enumerate()
-        .filter(|(_, model)| picker::model_hit(&query, &model.id, &model.name, &model.detail))
-        .collect();
-    let mut sections = match shown.is_empty() {
-        true => Sections::says(tr("没有匹配的模型"), cx),
-        false => Sections {
-            models: Vec::new(),
-            efforts: Vec::new(),
-            first: shown.first().map(|(_, model)| model.id.clone()),
-        },
-    };
-    for &(index, model) in &shown {
-        let on = current.as_ref().is_some_and(|now| now.id == model.id);
-        let (id, view) = (model.id.clone(), view.clone());
-        let name = model.label().to_string();
-        let row = picker::row(("new-pick-model", index), true, on, cx)
-            .child(picker::model_line(name, &model.detail, many, cx))
-            .when(on, |el| el.child(picker::check(cx)))
-            .on_click(move |_, _, cx| {
-                let id = id.clone();
-                view.update(cx, |this, cx| this.pick_chat_model(id, cx))
-                    .ok();
-            });
-        sections.models.push(row.into_any_element());
-    }
-    let levels = current.as_ref().map(effort_levels).unwrap_or_default();
-    if let Some(model) = current.as_ref().filter(|_| !levels.is_empty()) {
-        let view = view.clone();
-        let on_pick: picker::PickEffort = Rc::new(move |level, _, cx| {
-            view.update(cx, |this, cx| this.pick_chat_effort(level, cx))
-                .ok();
-        });
-        let now = this.chat_effort_in(model);
-        let effort = picker::effort_section("new", &levels, &now, on_pick, cx);
-        sections.efforts.push(effort.into_any_element());
-    }
-    let tiers = picker::tier_rows(&caps.models, current.as_ref());
-    if !tiers.is_empty() {
-        let now = current
-            .as_ref()
-            .map(|model| this.chat_tier_in(model, &caps))
-            .unwrap_or_default();
-        let view = view.clone();
-        let on_pick = Rc::new(move |id: String, _: &mut Window, cx: &mut App| {
-            view.update(cx, |this, cx| this.pick_chat_tier(id, cx)).ok();
-        });
-        let speed = picker::tier_section("new", &tiers, &now, on_pick, cx);
-        sections.efforts.push(speed.into_any_element());
-    }
-    sections
-}
-
-/// 终端的模型、思考深度：命令的参数（Claude Code 是别名，别的读主机上的）。
-fn terminal_sections(view: &WeakEntity<NewSession>, this: &NewSession, cx: &App) -> Sections {
-    let (choices, note) = this.model_choices(cx);
-    let query = this.model_filter(cx);
-    let all = choices.len();
-    let choices: Vec<(String, String)> = choices
-        .into_iter()
-        .filter(|(id, name)| picker::model_hit(&query, id, name, ""))
-        .collect();
-    let mut sections = Sections {
-        models: Vec::new(),
-        efforts: Vec::new(),
-        first: choices.first().map(|(id, _)| id.clone()),
-    };
-    let now = this.model.clone();
-    let pick_model = |model: String| {
-        let view = view.clone();
-        move |_: &ClickEvent, _: &mut Window, cx: &mut App| {
-            let model = model.clone();
-            view.update(cx, |this, cx| {
-                this.model = model;
-                cx.notify();
-            })
-            .ok();
-        }
-    };
-    // 搜索时只列对得上的
-    let filtering = !query.is_empty();
-    if !filtering {
-        let row = picker::row("new-pick-model-default", true, now.is_empty(), cx)
-            .child(tr("默认"))
-            .when(now.is_empty(), |el| el.child(picker::check(cx)))
-            .on_click(pick_model(String::new()));
-        sections.models.push(row.into_any_element());
-    } else if choices.is_empty() && all > 0 {
-        let none = picker::empty(tr("没有匹配的模型"), cx);
-        sections.models.push(none.into_any_element());
-    }
-    // 上次选的不在列表里（列表还没读到、主机上没有了）：照样列出来，看得出选的是它
-    let mut rows = choices;
-    if !filtering && !now.is_empty() && !rows.iter().any(|(id, _)| *id == now) {
-        rows.insert(0, (now.clone(), String::new()));
-    }
-    for (index, (id, name)) in rows.into_iter().enumerate() {
-        let on = id == now;
-        let detail = match name == id {
-            true => String::new(),
-            false => name,
-        };
-        let row = picker::row(("new-pick-model", index), true, on, cx)
-            .child(picker::model_line(id.clone(), &detail, true, cx))
-            .when(on, |el| el.child(picker::check(cx)))
-            .on_click(pick_model(id));
-        sections.models.push(row.into_any_element());
-    }
-    if let Some(note) = note {
-        let note = picker::empty(note, cx);
-        sections.models.push(note.into_any_element());
-    }
-    let program = this.program(cx);
-    let in_model = program.and_then(|program| program.effort_in_model(&this.model));
-    let effort = match (in_model, program.filter(|program| !program.term_effort())) {
-        (Some(_), _) => picker::empty(tr("模型名称已含思考深度。"), cx),
-        (None, Some(program)) => {
-            let note = tf!("{program} 不支持指定思考深度。", program = program.name);
-            picker::empty(note, cx)
-        }
-        (None, None) => {
-            let view = view.clone();
-            let on_pick: picker::PickEffort = Rc::new(move |level, _, cx| {
-                view.update(cx, |this, cx| {
-                    this.effort = level;
-                    cx.notify();
-                })
-                .ok();
-            });
-            let levels: Vec<String> = (std::iter::once("").chain(EFFORTS))
-                .map(str::to_string)
-                .collect();
-            picker::effort_section("new", &levels, &this.effort, on_pick, cx)
-        }
-    };
-    sections.efforts.push(effort.into_any_element());
-    sections
-}
-
 #[cfg(test)]
 mod tests {
     use fr_ui::settings::{RepoEntry, SessionForm};
 
-    use super::{chat_choice, merge_prompt, mode_choice, restore_entry, restore_path};
+    use super::{kept_talks, merge_prompt, mode_choice, restore_entry, restore_path};
 
     #[test]
-    fn 对话会话发的模型和思考深度跟显示的一致() {
-        use fr_core::agent::{Caps, Model};
-        let model = |id: &str, efforts: &[&str], default: bool| Model {
-            id: id.into(),
-            efforts: efforts.iter().map(|e| e.to_string()).collect(),
-            default,
-            ..Default::default()
-        };
-        let caps = Caps {
-            models: vec![
-                model("a", &["low", "high"], true),
-                model("b", &["low"], false),
-            ],
-            ..Default::default()
-        };
-        let pair = |model: &str, effort: &str| chat_choice(&caps, model, effort);
-        assert_eq!(pair("b", "low"), ("b".into(), "low".into()));
-        // 记着的模型下架了：显示默认的 a，不发旧名字；思考深度照 a 的
-        assert_eq!(pair("gone", "high"), (String::new(), "high".into()));
-        // 这个模型没有这一档：不发
-        assert_eq!(pair("b", "high"), ("b".into(), String::new()));
+    fn 转交照新建页各预设上次选的() {
+        let mut form = SessionForm::default();
+        let pair = ("opus".to_string(), "high".to_string());
+        form.chat_models.insert("claude".into(), pair);
+        form.chat_tiers.insert("codex".into(), "priority".into());
+        let kept = kept_talks(&form).0;
+        let claude = &kept["claude"];
+        assert_eq!(
+            (&*claude.seat, &*claude.model, &*claude.effort),
+            ("claude", "opus", "high")
+        );
+        assert_eq!(kept["codex"].tier, "priority");
+        assert_eq!(kept.len(), 2);
     }
 
     #[test]

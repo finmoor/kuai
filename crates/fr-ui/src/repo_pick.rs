@@ -5,7 +5,7 @@ use std::collections::HashMap;
 use std::rc::Rc;
 use std::time::{Duration, Instant};
 
-use fr_core::i18n::tr;
+use fr_core::i18n::{tr, trc};
 use fr_core::tf;
 use fr_front::deck;
 use fr_front::pick::{PickItem, flip_all, groups, shown, tally};
@@ -384,7 +384,7 @@ impl RepoPick {
         }
         let text = match tally.on {
             0 => tf!("{n} 个项目", n = tally.total),
-            on => tf!("已选 {on}/{total}", on, total = tally.total),
+            n => tf!("已选 {n}/{total}", n, total = tally.total),
         };
         let whole = tally.total > 0 && tally.on == tally.total;
         let state = match (whole, tally.on) {
@@ -622,7 +622,7 @@ impl Render for RepoPick {
 
         let typed = self.typed(cx);
         let empty = (list.is_empty() && !bare).then(|| match typed.is_empty() {
-            true => tr("没有项目").to_string(),
+            true => trc("仓库", "暂无项目").to_string(),
             false => tf!("未找到「{query}」", query = typed),
         });
         let muted = cx.theme().muted_foreground;

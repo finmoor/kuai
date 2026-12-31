@@ -1,22 +1,28 @@
-//! 「运行内容」一页：叫什么、在哪运行、运行什么。AI 程序的选预设、模型、写提示词；命令写几行；插件带来的照它声明的填。
+//! 「运行内容」一页：叫什么、在哪运行、运行什么。AI 程序的选预设、模型（[`AiPick`]）、写提示词；命令写几行；插件带
+//! 来的照它声明的填。
 
 use fr_core::i18n::{tr, trc};
-use fr_core::program::Program;
 use fr_core::steps;
-use fr_core::task::{self, Confirm, EFFORTS, PromptVia};
+use fr_core::task::{self, Confirm, PromptVia};
 use fr_core::tf;
+use fr_front::pick::{AiNow, AiRule, AiSeat, AiSource, seats};
 use fr_front::task_edit::{KindChoice, Kit};
+use fr_ui::ai_pick::{AiEvent, AiGive, AiPick, AiRead};
 use fr_ui::machines::LOCAL;
+use fr_ui::repo_pick::{self, RepoEvent, RepoGive, RepoPick};
+use fr_ui::settings::RepoEntry;
 use fr_ui::ui::Faces as _;
-use fr_ui::{fonts, kinds, presets, ui};
+use fr_ui::{fonts, kinds, ui};
 use gpui_kit::assets::IconName;
 use gpui_kit::component::checkbox::Checkbox;
-use gpui_kit::component::menu::{DropdownMenu as _, PopupMenuItem};
 use gpui_kit::component::{ActiveTheme as _, Sizable as _, button::Button, h_flex, v_flex};
 use gpui_kit::prelude::*;
 use gpui_kit::*;
 
-use super::{Page, TaskEditor, choices, fixed, preset_ref, text};
+use super::{Models, Page, TaskEditor, choices, fixed, preset_ref, text};
+
+/// 任务用的预设删了：它在弹层第一排的编号
+const GONE: &str = "@gone";
 
 impl TaskEditor {
     /// 「将运行」在「自动」和「自定义」之间切。切到自定义时输入框里先放拼好的命令（每次都重新放：
@@ -72,9 +78,7 @@ impl TaskEditor {
             Some(program) => (program.logo.unwrap_or("prompt").to_string(), None),
             None => (self.preset.icon.clone(), self.preset.hue),
         };
-        (presets::icon(&icon).size(px(size)).flex_none())
-            .text_color(presets::color(&icon, hue, cx))
-            .into_any_element()
+        fr_ui::logo::logo(icon, hue, size).into_any_element()
     }
 
     /// 选的仓库叫什么；没选是空的。
@@ -107,6 +111,7 @@ impl TaskEditor {
         &mut self,
         kit: &Kit,
         narrow: bool,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Vec<AnyElement> {
         let name = v_flex()
@@ -120,7 +125,7 @@ impl TaskEditor {
             );
         let mut rows = vec![fixed(two(
             name.into_any_element(),
-            self.render_place(cx),
+            self.render_place(window, cx),
             narrow,
         ))];
         rows.extend(self.render_trust(cx).map(fixed));
@@ -129,13 +134,8 @@ impl TaskEditor {
         let kind = (kit.jobs(&self.job).into_iter()).find(|one| one.key == self.job);
         match kind {
             _ if self.job.is_empty() => {
-                rows.push(fixed(self.render_presets(cx)));
-                let right = v_flex()
-                    .gap(px(14.))
-                    .child(self.render_effort(cx))
-                    .child(self.render_confirm(cx));
-                let model = self.render_model(cx);
-                rows.push(fixed(two(model, right.into_any_element(), narrow)));
+                let ai = self.render_ai(window, cx);
+                rows.push(fixed(two(ai, self.render_confirm(cx), narrow)));
                 rows.push(self.render_prompt(cx));
                 rows.push(fixed(self.render_command(cx)));
             }
@@ -151,8 +151,7 @@ impl TaskEditor {
     }
 
     /// 在哪运行：主机是窗口定的，这里只写出来；仓库可以不选。
-    fn render_place(&self, cx: &mut Context<Self>) -> AnyElement {
-        let this = cx.entity().downgrade();
+    fn render_place(&self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let muted = cx.theme().muted_foreground;
         let app = self.app.read(cx);
         let host = app.machine_name(&self.machine).to_string();
@@ -170,63 +169,18 @@ impl TaskEditor {
             .child(ui::icon_small(glyph).flex_none())
             .child(div().min_w_0().truncate().child(host.clone()))
             .tooltip(|window, cx| ui::tip(tr("任务由此主机保存和运行"), window, cx));
-        let items: Vec<(String, String)> = (self.repos(cx).iter())
-            .map(|entry| (entry.path.clone(), app.repo_name(entry).to_string()))
-            .collect();
         let label = match &self.repo {
             None => tr("不选仓库").to_string(),
             Some(_) => self.repo_name(cx),
         };
-        let now = self.repo.clone();
-        let button = ui::field_button(Button::new("task-repo"), cx)
+        let give = self.give_repos(cx);
+        self.repos.update(cx, |pick, _| pick.give(give));
+        let trigger = ui::field_button(Button::new("task-repo"), cx)
             .small()
             .min_w(px(96.))
             .label(label)
-            .dropdown_caret(true)
-            .dropdown_menu(move |mut menu, _, _| {
-                // 第一项「不选仓库」：在任务自己的目录里运行
-                let pick = this.clone();
-                menu = menu.item(
-                    PopupMenuItem::element(move |_, _| {
-                        h_flex().gap(px(10.)).child(tr("不选仓库")).child(
-                            div()
-                                .text_xs()
-                                .text_color(muted)
-                                .child(tr("在任务目录中运行")),
-                        )
-                    })
-                    .checked(now.is_none())
-                    .on_click(move |_, _, cx| {
-                        pick.update(cx, |this, cx| {
-                            this.repo = None;
-                            // 没有仓库就没有工作树可建
-                            this.before.retain(|fill| fill.one.key != steps::WORKTREE);
-                            this.miss = None;
-                            cx.notify();
-                        })
-                        .ok();
-                    }),
-                );
-                if !items.is_empty() {
-                    menu = menu.separator();
-                }
-                for (path, label) in items.clone() {
-                    let pick = this.clone();
-                    let checked = now.as_deref() == Some(path.as_str());
-                    menu = menu.item(PopupMenuItem::new(label).checked(checked).on_click(
-                        move |_, _, cx| {
-                            let path = path.clone();
-                            pick.update(cx, |this, cx| {
-                                this.repo = Some(path);
-                                this.miss = None;
-                                cx.notify();
-                            })
-                            .ok();
-                        },
-                    ));
-                }
-                ui::long_menu(menu, items.len(), 360.)
-            });
+            .dropdown_caret(true);
+        let button = RepoPick::popover(&self.repos, trigger, |drop| drop, window, cx);
         let note = (self.repo.is_none() && self.host_live(cx)).then(|| {
             let dir = text::task_dir(&self.dir_name(cx));
             let line = tf!(
@@ -239,14 +193,65 @@ impl TaskEditor {
         v_flex()
             .gap(px(6.))
             .child(Self::label(tr("位置"), cx))
-            .child(
-                h_flex()
-                    .gap(px(6.))
-                    .child(shown)
-                    .child(div().min_w_0().child(button)),
-            )
+            .child(h_flex().gap(px(6.)).child(shown).child(button))
             .children(note)
             .into_any_element()
+    }
+
+    /// 任务存的仓库；不在列表里的照路径认。
+    fn repo_entry(&self, known: &[RepoEntry], cx: &App) -> Option<RepoEntry> {
+        let path = self.repo.as_ref()?;
+        let known = known.iter().find(|entry| entry.path == *path).cloned();
+        Some(known.unwrap_or_else(|| {
+            let windows = (self.app.read(cx).machine(&self.machine)).is_some_and(|one| one.windows);
+            fr_ui::machines::own_entry(&self.machine, windows, path)
+        }))
+    }
+
+    /// 弹层里列哪些仓库；没开着的不算。
+    fn give_repos(&self, cx: &App) -> RepoGive {
+        let mut known = self.repos(cx);
+        let now = self.repo_entry(&known, cx);
+        let chosen = now.iter().map(repo_pick::id_of).collect();
+        // 编辑的任务用的仓库已从列表移除：照样列着
+        if let Some(now) = now.filter(|now| !known.contains(now)) {
+            known.insert(0, now);
+        }
+        let (named, items) = match self.repos.read(cx).is_open() {
+            true => repo_pick::of_repos(self.app.read(cx), &self.machine, &known),
+            false => Default::default(),
+        };
+        RepoGive {
+            items,
+            named,
+            chosen,
+            one: true,
+            // 在任务自己的目录里运行
+            none: Some(tr("不选仓库").into()),
+            ..RepoGive::default()
+        }
+    }
+
+    pub(super) fn repo_event(
+        &mut self,
+        _: Entity<RepoPick>,
+        event: &RepoEvent,
+        cx: &mut Context<Self>,
+    ) {
+        if let RepoEvent::Set(chosen) = event {
+            let mut known = self.repos(cx);
+            known.extend(self.repo_entry(&known, cx));
+            let one = known
+                .into_iter()
+                .find(|entry| chosen.first() == Some(&repo_pick::id_of(entry)));
+            self.repo = one.map(|entry| entry.path);
+            if self.repo.is_none() {
+                // 没有仓库就没有工作树可建
+                self.before.retain(|fill| fill.one.key != steps::WORKTREE);
+            }
+            self.miss = None;
+        }
+        cx.notify();
     }
 
     /// 选了仓库、程序还没信任它：提示，「保存时信任此目录」。
@@ -429,49 +434,132 @@ impl TaskEditor {
             .into_any_element()
     }
 
-    fn render_presets(&self, cx: &mut Context<Self>) -> AnyElement {
-        let all = choices(&self.machine, cx);
-        let mut chips: Vec<AnyElement> = all
-            .iter()
-            .enumerate()
-            .map(|(ix, preset)| {
-                let on = preset.id == self.preset.id;
-                let picked = preset_ref(preset);
-                let icon = presets::icon(&preset.icon)
-                    .size(px(14.))
-                    .text_color(presets::color(&preset.icon, preset.hue, cx))
-                    .into_any_element();
-                Self::icon_chip(("task-preset", ix), Some(icon), preset.name.clone(), on, cx)
-                    .on_click(cx.listener(move |this, _, window, cx| {
-                        // 换到另一个程序：模型是各家自己的名字（Claude Code 的 sonnet 给 Antigravity CLI
-                        // 不认），悄悄清掉，不另外提示；同一种写法的
-                        // （Claude Code 和自己加的 Claude）留着
-                        let changed =
-                            Program::with_args_on(&this.on, &picked.command) != this.program();
-                        if changed && !this.model_text(cx).is_empty() {
-                            this.model
-                                .update(cx, |state, cx| state.set_value("", window, cx));
-                        }
-                        this.preset = picked.clone();
-                        this.miss = None;
-                        cx.notify();
-                    }))
-                    .into_any_element()
-            })
-            .collect();
-        // 编辑时任务用的预设已经删了：照样列出来、选中
-        if !self.preset.name.is_empty() && !all.iter().any(|p| p.id == self.preset.id) {
-            chips.push(
-                Self::icon_chip("task-preset-gone", None, self.preset.name.clone(), true, cx)
-                    .tooltip(|window, cx| ui::tip(tr("预设已删除，任务保留原命令"), window, cx))
-                    .into_any_element(),
-            );
+    /// 选的预设在弹层第一排的编号。
+    fn seat(&self, all: &[fr_core::preset::Preset]) -> String {
+        match all.iter().any(|one| one.id == self.preset.id) {
+            true => self.preset.id.clone(),
+            false if self.preset.name.is_empty() => String::new(),
+            false => GONE.to_string(),
         }
+    }
+
+    /// 模型读到哪了。命令是自定义的不选模型；没读到时先列着常用的，列表外的照样能填。
+    fn ai_read(&self, cx: &App) -> AiRead {
+        let Some(program) = self.program().filter(|_| !self.custom) else {
+            return AiRead::Ready(AiSource::None);
+        };
+        let id = program.id.to_string();
+        let known = AiSource::Known {
+            program: id.clone(),
+        };
+        if !program.lists_models() || !self.host_live(cx) {
+            return AiRead::Ready(known);
+        }
+        let app = self.app.read(cx);
+        match app.task_models(&self.machine, program, &self.preset.command) {
+            None | Some(Models::Loading) => AiRead::Meanwhile(known, None),
+            Some(Models::Failed(why)) => AiRead::Meanwhile(known, Some(why.clone())),
+            Some(Models::Ready(list) | Models::Refreshing(list)) => AiRead::Ready(AiSource::List {
+                program: id,
+                list: list.clone(),
+            }),
+        }
+    }
+
+    /// 画之前交给弹层。
+    fn give_ai(&self, cx: &mut Context<Self>) {
+        let all: Vec<_> = (choices(&self.machine, cx).into_iter())
+            .filter(|one| one.shown || one.id == self.preset.id)
+            .collect();
+        let used = |preset: &fr_core::preset::Preset| {
+            fr_ui::quota_state::weekly_used(&self.machine, &preset.name, cx)
+        };
+        let mut seats = seats(&all, used, false, false);
+        let seat = self.seat(&all);
+        // 编辑时任务用的预设已经删了：照样列出来、选中
+        if seat == GONE {
+            let program = self.program();
+            seats.push(AiSeat {
+                id: seat.clone(),
+                program: program.map_or(String::new(), |program| program.id.into()),
+                name: self.preset.name.clone(),
+                icon: self.preset.icon.clone(),
+                color: fr_front::board::icon_color(&self.preset.icon, self.preset.hue),
+                command: self.preset.command.clone(),
+                tip: tr("预设已删除，任务保留原命令").into(),
+                ..AiSeat::default()
+            });
+        }
+        let give = AiGive {
+            seats,
+            now: AiNow {
+                seat,
+                model: self.model.clone(),
+                effort: self.effort.clone(),
+                ..AiNow::default()
+            },
+            rule: AiRule {
+                usual: true,
+                custom: true,
+                ..AiRule::default()
+            },
+            reload: (self.models_at()).map(|_| tr("重新读取，不使用缓存").into()),
+            ..AiGive::default()
+        };
+        let read = self.ai_read(cx);
+        self.ai.update(cx, |ai, _| ai.give(give, |_| read.clone()));
+    }
+
+    /// 弹层里点了什么。
+    pub(super) fn ai_event(&mut self, _: Entity<AiPick>, event: &AiEvent, cx: &mut Context<Self>) {
+        match event {
+            AiEvent::Set(next) => {
+                if next.seat != GONE
+                    && let Some(preset) =
+                        (choices(&self.machine, cx).iter()).find(|one| one.id == next.seat)
+                {
+                    self.preset = preset_ref(preset);
+                }
+                (self.model, self.effort) = (next.model.clone(), next.effort.clone());
+                self.miss = None;
+            }
+            AiEvent::Reload(_) => {
+                if let Some((machine, program, command)) = self.models_at() {
+                    let app = self.app.clone();
+                    app.update(cx, |app, cx| {
+                        app.load_task_models(&machine, program, &command, true, cx)
+                    });
+                }
+            }
+            AiEvent::Open(_) | AiEvent::HandOff(_) | AiEvent::Follow => {}
+        }
+        cx.notify();
+    }
+
+    /// 预设、模型、思考深度：一个按钮，点开选。
+    fn render_ai(&self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+        self.give_ai(cx);
+        let program = self.program();
+        let trigger = self.ai.read(cx).button("task-ai", None, cx).w_full();
+        let button = AiPick::popover(&self.ai, trigger, |drop| drop.fill(), window, cx);
+        // 填错了的模型名（保存时 `model::check` 也拦）
+        let problem =
+            task::model_problem(&self.model).filter(|_| program.is_some() && !self.custom);
+        let note: Option<String> = match program {
+            _ if self.custom => Some(tr("模型、思考深度及确认方式以自定义命令为准。").into()),
+            None => Some(tr("无法识别预设程序。请在预设命令中指定模型和思考深度。").into()),
+            Some(program) if !program.term_model() && !self.model.is_empty() => Some(tf!(
+                "指定模型时使用 {command}，完成即退出，输出保留在终端。",
+                command = format!("{} run", program.bin())
+            )),
+            _ => None,
+        };
+        let danger = cx.theme().danger;
         v_flex()
             .gap(px(6.))
             .child(
                 h_flex()
-                    .child(Self::label(tr("终端预设"), cx))
+                    .child(Self::label(tr("模型"), cx))
                     .child(div().flex_1())
                     .child(
                         ui::link_text("task-manage-presets", tr("管理预设…"), cx)
@@ -484,47 +572,9 @@ impl TaskEditor {
                             })),
                     ),
             )
-            .child(h_flex().flex_wrap().gap(px(6.)).children(chips))
-            .into_any_element()
-    }
-
-    fn render_effort(&self, cx: &mut Context<Self>) -> AnyElement {
-        let usable = self.effort_usable(cx) && !self.custom;
-        let items: Vec<(String, String)> = std::iter::once(String::new())
-            .chain(EFFORTS.iter().map(|e| e.to_string()))
-            .map(|e| (e.clone(), text::effort(&e)))
-            .collect();
-        // 自定义时照样显示选的那一档（切回自动还是它），只是灰着；模型名里带了档位的，灰着显示那一档
-        let in_model = self.effort_in_model(cx);
-        let current = match (in_model, self.effort_usable(cx)) {
-            (Some(effort), _) => effort.to_string(),
-            (None, true) => self.effort.clone(),
-            (None, false) => String::new(),
-        };
-        let tip: Option<String> = match self.program() {
-            _ if self.custom => Some(tr("模型、思考深度及确认方式以自定义命令为准。").to_string()),
-            _ if in_model.is_some() => Some(tr("模型名称已含思考深度。").to_string()),
-            Some(program) if program.term_model() && !program.term_effort() => Some(tf!(
-                "{program} 不支持指定思考深度。",
-                program = program.name
-            )),
-            Some(program) if program.effort_needs_model() && !usable => {
-                Some(tf!("请先选择 {program} 模型。", program = program.name))
-            }
-            _ => None,
-        };
-        v_flex()
-            .gap(px(6.))
-            .child(Self::label(tr("思考深度"), cx))
-            .child(h_flex().child(Self::segmented(
-                "task-effort",
-                items,
-                &current,
-                !usable,
-                cx,
-                |this, value, _, _| this.effort = value,
-            )))
-            .children(tip.map(|tip| Self::note(tip, cx)))
+            .child(button)
+            .children(problem.map(|problem| Self::note(problem, cx).text_color(danger)))
+            .children(note.map(|note| Self::note(note, cx)))
             .into_any_element()
     }
 
