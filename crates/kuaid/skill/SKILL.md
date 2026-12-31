@@ -322,8 +322,25 @@ kuai tray status | enable | disable                          # 在 Windows 通�
 kuai sleep status | enable [--after <分钟>] | disable        # 休眠闲置的 AI 会话（跑着 AI 程序的终端；输入时接着原来的会话）；用户要求才改
 kuai daemon start | stop | restart | upgrade
 kuai daemon password status | set [--stdin] | clear          # Windows 主机：无人登录时常驻进程用的 Windows 密码；用户要求才改
-kuai skill list | install <目录>… | install --preset <预设> | uninstall <目录>… | show   # 本技能装在哪
 ```
+
+## 技能
+
+安装一次，Kuai 把它放进各程序读取的技能目录；从 Git 安装的在多台主机之间自动同步。
+
+```sh
+kuai skill list --json                        # 技能、哪些程序在用，和各程序目录中自有的
+kuai skill add <来源> [--skill <名称>]         # 来源：GitHub 的 所有者/仓库、Git 地址、主机上的目录；有多个技能时不写 --skill 只列出
+kuai skill search <关键词> --json              # 在 skills.sh 中搜索；没有把握的先让用户挑
+kuai skill show [<名称>]                      # 输出内容；不写名称输出本技能
+kuai skill on|off <名称> <程序>               # 程序：claude、codex、opencode、agy、pi；用户要求才改
+kuai skill update [<名称>…]                   # 用户要求才执行
+kuai skill remove <名称>
+kuai skill install|uninstall <目录>…          # 本技能装到上述程序以外的技能目录
+```
+
+- 用户要求才添加。在由 Kuai 启动的会话里添加的，要等用户在 Kuai 中允许才生效，告诉用户去「管理此主机 › 技能」。
+- 输出中有「需要留意」的内容（下载并运行程序、读取凭据、删除文件）时停下，告诉用户，不自行加 `--anyway`。
 
 ## MCP 服务
 
