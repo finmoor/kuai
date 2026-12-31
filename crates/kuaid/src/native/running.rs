@@ -799,19 +799,10 @@ fn external(manifest: &Manifest, dir: &Path, start: &Start) -> Result<Command, R
             manifest.name
         ))
     })?;
-    let inside = dir.join(first);
-    let is_python = matches!(first.as_str(), "python3" | "python");
-    let found = (start.path.as_deref()).and_then(|path| match is_python {
-        true => python(path, first),
-        false => find_in(path, first),
-    });
-    let mut command = match (inside.is_file(), found) {
-        (true, _) => Command::new(inside),
-        (false, Some(found)) => Command::new(found),
-        (false, None) => Command::new(first),
-    };
+    let found = program(first, dir, start.path.as_deref());
+    let mut command = Command::new(found.unwrap_or_else(|| first.into()));
     command.args(rest).current_dir(dir);
-    if is_python {
+    if is_python(first) {
         // 编译的缓存不写进插件的目录：文件变了就要重新确认。Windows 上读写文件也用 UTF-8；写出来的马上到
         for name in ["PYTHONDONTWRITEBYTECODE", "PYTHONUTF8", "PYTHONUNBUFFERED"] {
             command.env(name, "1");
@@ -827,6 +818,28 @@ fn external(manifest: &Manifest, dir: &Path, start: &Start) -> Result<Command, R
     }
     command.envs(env);
     Ok(command)
+}
+
+fn is_python(name: &str) -> bool {
+    matches!(name, "python3" | "python")
+}
+
+/// 清单里写的程序 `name` 在哪：插件自己的目录 `dir` 里的在前，再照 `path` 找。
+fn program(name: &str, dir: &Path, path: Option<&str>) -> Option<PathBuf> {
+    let inside = dir.join(name);
+    if inside.is_file() {
+        return Some(inside);
+    }
+    match is_python(name) {
+        true => python(path?, name),
+        false => find_in(path?, name),
+    }
+}
+
+/// `dir` 里的插件要用、这台主机上找不到的程序。不知道照哪个 PATH 找的不判断。
+pub fn lacks<'a>(manifest: &'a Manifest, dir: &Path) -> Option<&'a str> {
+    let (first, path) = (manifest.run.first()?, search_path()?);
+    program(first, dir, Some(&path)).is_none().then_some(first)
 }
 
 /// 告诉它数据放哪、`kuai` 命令在哪、照哪个 PATH 找程序。
