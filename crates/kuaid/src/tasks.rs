@@ -2556,9 +2556,18 @@ fn in_shell(task: &Task, line: &Line) -> Vec<String> {
         Some(program) => program.clone(),
         None => crate::term::default_shell(),
     };
-    std::iter::once(program)
-        .chain(shell_kind(&task.shell).run_args(line.text()))
-        .collect()
+    let line = until_broken(&program, line.text());
+    let args = shell_kind(&task.shell).run_args(&line);
+    std::iter::once(program).chain(args).collect()
+}
+
+/// 精简系统的 `sh`（dash、ash）带着 `-i` 运行一行，按 Ctrl+C 停下的是那一行，自己回到提示符：这次运行就一直不算
+/// 完。让它也跟着退出；程序自己处理了 Ctrl+C 的照它的退出码。别的 shell 本来就这样，照原样。
+fn until_broken(program: &str, line: &str) -> String {
+    match program.rsplit('/').next().unwrap_or_default() {
+        "sh" | "dash" | "ash" => format!("trap 'exit 130' INT; {line}"),
+        _ => line.to_string(),
+    }
 }
 
 /// 直接运行命令的（[`Task::direct`]）：开哪个 shell、带什么参数；哪次启动（[`crate::carry::Carried::key`]），

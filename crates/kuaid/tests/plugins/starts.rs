@@ -36,15 +36,18 @@ pub(super) struct Starts {
 
 impl Starts {
     pub(super) fn new() -> Option<Starts> {
-        let home = Home::new()?;
+        Home::new().map(Starts::at)
+    }
+
+    pub(super) fn at(home: Home) -> Starts {
         let command = rules::claude(&home);
         let code = home.dir.join("code");
         std::fs::create_dir_all(&code).unwrap();
-        Some(Starts {
+        Starts {
             command,
             code: code.to_string_lossy().into_owned(),
             home,
-        })
+        }
     }
 
     /// 加一个运行 `command` 的预设，叫「替身」。

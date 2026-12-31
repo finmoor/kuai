@@ -133,9 +133,10 @@ require("./kuai.js").serve({
     );
     std::thread::sleep(Duration::from_secs(1));
     assert!(work.ran("job").is_empty());
-    // 开出来以后取消不了：结束会话
+    // 已经运行完的取消不了
     let id = work.start("慢");
     ran(&work, "job", 1);
+    work.done(&id);
     let cancel = json!({ "run": id }).to_string();
     home.fails(&["api", "task.cancel", &cancel]);
 }

@@ -36,9 +36,11 @@ fn config(home: &Home, term: &str) -> Value {
 
 #[test]
 fn 插件带来的_会话里能用_关了停用了就没有() {
-    let Some(one) = starts::Starts::new() else {
-        return;
-    };
+    let Some(mut home) = Home::new() else { return };
+    // 装着 Claude Code：没装的不放技能
+    script(&home, "node");
+    bin_first(&mut home);
+    let one = starts::Starts::at(home);
     let home = &one.home;
     home.write("docs/发布.md", "# 部署步骤\n先打标签\n");
     home.add("team-kit");

@@ -6,6 +6,7 @@ use super::*;
 fn 把消息记到项目记忆_写明是哪个插件_没开的记不了() {
     let Some(pi) = Pi::new() else { return };
     let home = &pi.home;
+    git(Path::new(&pi.code), &["init", "-q"]);
     home.add("remember");
     let term = pi.open("记", json!({}));
     let cwd = home.json(&["session", "show", &term])["cwd"].clone();

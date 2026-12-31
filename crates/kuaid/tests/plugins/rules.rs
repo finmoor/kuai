@@ -194,8 +194,17 @@ fn 等人回答有时限_到了结束这次_照规则重试() {
     });
     assert_eq!(waiting["asked"], "运行 make deploy");
     assert!(home.kuai(&["task", "runs"]).contains("等待回答 · "));
+    // 等着什么，一路怎么变的：对不上时打出来
+    let seen = std::cell::RefCell::new(Vec::<String>::new());
     let runs = home.wait("两次都超时", || {
         let runs = work.runs();
+        for run in &runs {
+            let now = format!("{} {} {}", run["id"], run["asked"], run["end"]);
+            let mut seen = seen.borrow_mut();
+            if !seen.contains(&now) {
+                seen.push(now);
+            }
+        }
         (runs.len() == 2 && runs.iter().all(|run| run["end"] == "timeout")).then_some(runs)
     });
     let (again, first) = (&runs[0], &runs[1]);
@@ -205,7 +214,7 @@ fn 等人回答有时限_到了结束这次_照规则重试() {
     );
     for run in [first, again] {
         assert!(!run["ended"].is_null() && run["deadline"].is_null() && run["retry"].is_null());
-        assert_eq!(run["asked"], "运行 make deploy");
+        assert_eq!(run["asked"], "运行 make deploy", "{:#?}", seen.borrow());
         assert_eq!(run["reason"], "等待确认超过 6 秒");
     }
     // 次数用完了，不再跑

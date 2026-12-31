@@ -47,6 +47,7 @@
 - Retry a step that failed after a scheduled task ran, such as opening a pull request, without running the task again. It continues in the same worktree and branch.
 - A scheduled run you stop yourself, with End or Ctrl+C, is now shown as Stopped instead of failed. It is not retried and sends no failure notification.
 - New commands: `kuai task stop` and `kuai task redo`.
+- Fixed a scheduled command staying in progress forever after Ctrl+C on Linux hosts where the shell is `sh`, `dash` or `ash`.
 - A one-time task now follows the "previous run still in progress" setting, so it no longer starts a second copy next to a run you started by hand.
 - Comparing two versions of an Excel or SQLite file now says when the file has changed even though the cells shown are the same, for example when only a formula changed.
 - Updating a plugin keeps the current version when the new one needs a program that is not on the host.
