@@ -35,6 +35,7 @@
 - The Memory page tells you when Antigravity cannot use memory yet, and asks before writing to its settings file.
 - Project memory syncs between your hosts.
 - New command: `kuai memory`.
+- Plugins can read and write project memory once you allow it. The new Remember plugin saves a message from a chat.
 - Android: View and edit project memory from the host page or a session's details, tidy it up and undo changes.
 - Android: Install, update, turn on or off and delete skills from the host page, and read their files.
 - Android: Add, import, edit and check MCP servers from the host page, sign in to them in the phone's browser, and search the official registry.
@@ -52,6 +53,9 @@
 - An MCP server in the official registry that offers both a URL and a local package is listed once for each.
 - Fixed a newly added repository not appearing under Selected projects while an MCP server or skill was open.
 - Android: Stop a scheduled run from its page.
+- Android: Unsent text, images and files in a chat are kept when the system closes Kuai in the background.
+- Android: Fixed a new confirmation being shown as minutes old in notifications.
+- Android: Fixed keyboards capitalizing or correcting addresses, commands and names as you type them.
 - The title bar now always shows the time in your time zone, and adds the host's time when the two differ.
 
 ## 3.5.0
