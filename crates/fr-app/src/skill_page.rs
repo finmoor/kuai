@@ -1,5 +1,5 @@
-//! 「管理此主机 → 技能」（同网页 `ManageSkills.tsx`）：由 Kuai 存一份、放进各程序目录的技能。清单、单个技能在这里，
-//! 添加页在 `add`，看内容的在 `reader`，确认、更改、更新的对话框在 `dialogs`。
+//! 「管理此主机 → 技能」（同网页 `ManageSkills.tsx`）：内容只有一份，各程序目录里是指向它的链接。清单、单个技能在这里，
+//! 按来源分的组、各程序自有的和接管在 `own`，添加页在 `add`，看内容的在 `reader`，确认、更改、更新的对话框在 `dialogs`。
 //!
 //! 写什么字、点了是什么都由 [`fr_front::skills`] 定，这里只画、只调接口：改动都回改完以后的整份 [`Shelf`]，整个换掉。
 
@@ -30,10 +30,11 @@ use gpui_kit::*;
 use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
 
-use crate::mcp_page::{code_text, counted};
+use crate::mcp_page::{chip, code_text, counted};
 
 mod add;
 mod dialogs;
+mod own;
 mod reader;
 
 use reader::Reader;
@@ -112,6 +113,29 @@ impl SkillsPage {
         cx.notify();
     }
 
+    /// 离开这一页：标着「新增」的看过了，不再标。
+    pub fn left(&mut self, cx: &mut Context<Self>) {
+        let rows = self.shelf.iter().flat_map(|shelf| &shelf.skills);
+        let names: Vec<String> = rows
+            .filter(|row| row.skill.fresh)
+            .map(|row| row.skill.name.clone())
+            .collect();
+        if names.is_empty() || !self.live(cx) {
+            return;
+        }
+        let ask = self.call::<Shelf>(method::SEEN, json!({ "names": names }), cx);
+        cx.spawn(async move |this, cx| {
+            if let Ok(shelf) = ask.await {
+                this.update(cx, |this, cx| {
+                    this.put(shelf);
+                    cx.notify();
+                })
+                .ok();
+            }
+        })
+        .detach();
+    }
+
     fn show(&mut self, name: &str, cx: &mut Context<Self>) {
         self.at = At::One(name.to_string());
         self.reader = None;
@@ -185,7 +209,14 @@ impl SkillsPage {
             let conn = conn.ok_or_else(|| tr("主机未连接").to_string())?;
             let ordered = matches!(
                 method,
-                method::ADD | method::SWITCH | method::ALLOW | method::REMOVE | method::ADOPT
+                method::ADD
+                    | method::SWITCH
+                    | method::ALLOW
+                    | method::REMOVE
+                    | method::ADOPT
+                    | method::DROP
+                    | method::MEND
+                    | method::SEEN
             );
             let _one = match ordered {
                 true => Some(order.lock().await),
@@ -289,7 +320,11 @@ impl SkillsPage {
         );
     }
 
+    /// 点了一家的图标、开关；链接被人动过的先问怎么办。
     fn flip(&mut self, name: &str, seat: &SkillSeat, window: &mut Window, cx: &mut Context<Self>) {
+        if seat.look == SkillLook::Lost {
+            return self.mend_dialog(name, &seat.id, window, cx);
+        }
         let ask = json!(Turn {
             name: name.to_string(),
             program: seat.id.clone(),
@@ -309,22 +344,15 @@ impl SkillsPage {
         self.ask(ask, true, method::REMOVE, params, window, cx);
     }
 
-    fn adopt(&mut self, path: &str, window: &mut Window, cx: &mut Context<Self>) {
-        let shelf = self.shelf.as_ref();
-        let Some(ask) = shelf.and_then(|shelf| skills::adoption(shelf, path)) else {
-            return;
-        };
-        let params = json!({ "path": path });
-        self.ask(ask, false, method::ADOPT, params, window, cx);
-    }
-
     /// 状态旁边的按钮。
-    fn act(&mut self, name: &str, act: SkillAct, window: &mut Window, cx: &mut Context<Self>) {
-        match act {
+    fn act(&mut self, row: &SkillRow, window: &mut Window, cx: &mut Context<Self>) {
+        let name = &row.name;
+        match row.act {
             SkillAct::None => {}
             SkillAct::Allow => self.allow_dialog(name, window, cx),
             SkillAct::Update => self.update_one(name, window, cx),
             SkillAct::Changes => self.changes_dialog(name, window, cx),
+            SkillAct::Mend => self.mend_dialog(name, &row.program, window, cx),
         }
     }
 
@@ -340,45 +368,54 @@ impl SkillsPage {
         if row.act == SkillAct::None {
             return None;
         }
-        let (name, act) = (row.name.clone(), row.act);
-        let busy = self.updating.contains(&name);
+        let busy = self.updating.contains(&row.name);
+        let own = row.clone();
         Some(
             prefs::button(("skill-act", at), row.label.clone())
-                .when(act == SkillAct::Allow, |button| button.primary())
+                .when(row.act == SkillAct::Allow, |button| button.primary())
                 .flex_none()
                 .loading(busy)
                 .disabled(off || busy)
                 .on_click(cx.listener(move |this, _, window, cx| {
                     cx.stop_propagation();
-                    this.act(&name, act, window, cx);
+                    this.act(&own, window, cx);
                 })),
         )
     }
 
-    /// 各家程序的图标，点一下开、关。
-    fn seats(&self, at: usize, row: &SkillRow, off: bool, cx: &mut Context<Self>) -> Stateful<Div> {
+    /// 各家程序的图标，点一下是 `flip`。`all`：整组的，只开了几个的淡一些。
+    fn seats(
+        &self,
+        id: String,
+        seats: &[SkillSeat],
+        all: bool,
+        off: bool,
+        cx: &mut Context<Self>,
+        flip: impl Fn(&mut Self, &SkillSeat, &mut Window, &mut Context<Self>) + Clone + 'static,
+    ) -> Stateful<Div> {
         let theme = cx.theme();
         let hover = theme.list_hover;
         let (link, warning) = (theme.link, theme.warning);
-        let seats = row.seats.iter().map(|seat| {
+        let cells = seats.iter().map(|seat| {
             let shade = match seat.look {
-                SkillLook::On | SkillLook::Blocked => 1.,
-                SkillLook::Shared => 0.6,
+                SkillLook::On if all && !seat.note.is_empty() => 0.55,
+                SkillLook::On | SkillLook::Blocked | SkillLook::Fixed => 1.,
+                SkillLook::Shared | SkillLook::Lost => 0.6,
                 SkillLook::Off => 0.24,
                 SkillLook::Absent => 0.1,
             };
             // 开关说的和实际不一样的，角上一个点
             let dot = match seat.look {
                 SkillLook::Shared => Some(link),
-                SkillLook::Blocked => Some(warning),
+                SkillLook::Blocked | SkillLook::Lost => Some(warning),
                 _ => None,
             };
             let tip = SharedString::from(seat.tip.clone());
-            let (name, own) = (row.name.clone(), seat.clone());
+            let (flip, own) = (flip.clone(), seat.clone());
             // 没给用的去掉颜色
-            let icon = logo(seat.logo.clone(), None, 15.).plain(shade < 1.);
+            let icon = logo(seat.logo.clone(), None, 15.).plain(!seat.on);
             div()
-                .id(SharedString::from(format!("skill-seat-{at}-{}", seat.id)))
+                .id(SharedString::from(format!("{id}-{}", seat.id)))
                 .test_support()
                 .aria_label(tip.clone())
                 .aria_selected(seat.on)
@@ -395,22 +432,22 @@ impl SkillsPage {
                     dot.size(px(5.)).rounded_full()
                 }))
                 .tooltip(move |window, cx| ui::tip(tip.clone(), window, cx))
-                .when(!off && seat.look != SkillLook::Absent, |cell| {
+                .when(!off && !own::stuck(seat), |cell| {
                     cell.cursor_pointer()
                         .hover(|s| s.bg(hover).opacity(shade.max(0.7)))
-                        .on_click(cx.listener(move |this, _, window, cx| {
-                            this.flip(&name, &own, window, cx)
-                        }))
+                        .on_click(
+                            cx.listener(move |this, _, window, cx| flip(this, &own, window, cx)),
+                        )
                 })
         });
-        let seats: Vec<_> = seats.collect();
+        let cells: Vec<_> = cells.collect();
         h_flex()
-            .id(("skill-seats", at))
+            .id(SharedString::from(id.clone()))
             .flex_none()
             .gap(px(2.))
             // 点在图标之间、点不动的图标上：不打开这一行
             .on_click(|_, _, cx| cx.stop_propagation())
-            .children(seats)
+            .children(cells)
     }
 
     // ---------- 清单 ----------
@@ -425,17 +462,31 @@ impl SkillsPage {
         prefs::nothing(text, cx)
     }
 
+    /// `inside`：在来源的那一组里，不再写从哪来。
     fn skill_row(
         &self,
         at: usize,
         row: &SkillRow,
+        inside: bool,
         off: bool,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let look = Look::of(cx);
         let name = row.name.clone();
         let act = self.act_button(at, row, off, cx);
-        let seats = (!row.asked).then(|| self.seats(at, row, off, cx));
+        let seats = (!row.asked).then(|| {
+            let name = name.clone();
+            let id = format!("skill-seat-{at}");
+            self.seats(
+                id,
+                &row.seats,
+                false,
+                off,
+                cx,
+                move |this, seat, window, cx| this.flip(&name, seat, window, cx),
+            )
+        });
+        let from = if inside { "" } else { row.from.as_str() };
         let color = if row.warn { look.warning } else { look.muted };
         let state = (!row.state.is_empty()).then(|| {
             lay::cell(look)
@@ -460,7 +511,8 @@ impl SkillsPage {
             .child(named(
                 ("skill-name", at),
                 &row.name,
-                &row.from,
+                &row.tags,
+                from,
                 &row.about,
                 look,
             ))
@@ -498,15 +550,22 @@ impl SkillsPage {
             None => rows.push(self.waiting(off, cx)),
             Some(page) => {
                 rows.extend((self.error.iter()).map(|why| prefs::nothing(why.clone(), cx)));
-                if page.rows.is_empty() {
+                if page.rows.is_empty() && page.groups.is_empty() {
                     rows.push(prefs::nothing(tr("暂无技能"), cx));
                 }
                 let all = page.rows.iter().enumerate();
-                rows.extend(all.map(|(at, row)| self.skill_row(at, row, off, cx)));
+                rows.extend(all.map(|(at, row)| self.skill_row(at, row, false, off, cx)));
             }
         }
-        parts.push(prefs::section(None, prefs::list(rows, cx), cx).into_any_element());
+        if !rows.is_empty() {
+            parts.push(prefs::section(None, prefs::list(rows, cx), cx).into_any_element());
+        }
         if let Some(page) = page {
+            let mut first = page.rows.len();
+            for (nth, group) in page.groups.iter().enumerate() {
+                parts.push(self.render_group((nth, first), group, off, cx));
+                first += group.rows.len();
+            }
             if !page.own.is_empty() {
                 parts.push(self.render_own(&page.own, off, cx));
             }
@@ -521,61 +580,6 @@ impl SkillsPage {
             }
         }
         prefs::page("host-skills", head, prefs::WIDE, None, parts)
-    }
-
-    /// 各程序目录里、不归 Kuai 管的：只看，能收进来。
-    fn render_own(&self, own: &[SkillOwn], off: bool, cx: &mut Context<Self>) -> AnyElement {
-        let look = Look::of(cx);
-        let rows: Vec<AnyElement> = (own.iter().enumerate())
-            .map(|(at, one)| {
-                let small = |id: &'static str, text: &str, mono: bool| {
-                    (!text.is_empty()).then(|| {
-                        ui::clipped((id, at), text.to_string())
-                            .text_size(ui::text_px(12.))
-                            .text_color(look.muted)
-                            .when(mono, |el| el.font_family(fr_ui::fonts::mono()))
-                    })
-                };
-                let words = v_flex()
-                    .flex_1()
-                    .min_w_0()
-                    .child(
-                        ui::clipped(("skill-own-name", at), one.name.clone())
-                            .text_size(ui::text_px(13.5)),
-                    )
-                    .children(small("skill-own-about", &one.about, false))
-                    .children(small("skill-own-path", &one.path, true))
-                    .children(small("skill-own-link", &one.link, true));
-                let by = lay::cell(look).flex_shrink(1.).max_w(px(260.)).child(
-                    ui::clipped(("skill-own-by", at), one.by.clone())
-                        .min_w_0()
-                        .flex_shrink(1.),
-                );
-                let path = one.path.clone();
-                let adopt = one.movable.then(|| {
-                    prefs::button(("skill-adopt", at), tr("由 Kuai 管理…"))
-                        .flex_none()
-                        .disabled(off)
-                        .on_click(
-                            cx.listener(move |this, _, window, cx| this.adopt(&path, window, cx)),
-                        )
-                });
-                prefs::list_row(("skill-own", at), cx)
-                    .test_support()
-                    .aria_label(one.name.clone())
-                    .child(tile(&one.mark, 28., cx))
-                    .child(words)
-                    .child(by)
-                    .children(adopt)
-                    .into_any_element()
-            })
-            .collect();
-        v_flex()
-            .w_full()
-            .mb(px(18.))
-            .child(counted(tr("各程序自有"), own.len(), cx))
-            .child(prefs::list(rows, cx))
-            .into_any_element()
     }
 
     // ---------- 单个技能 ----------
@@ -640,6 +644,19 @@ impl SkillsPage {
                     .children(act.flatten())
                     .into_any_element(),
             );
+        }
+        if row.act == SkillAct::Mend {
+            let text = div()
+                .id("skill-lost")
+                .test_support()
+                .aria_label(row.state.clone())
+                .flex_1()
+                .min_w_0()
+                .whitespace_normal()
+                .child(row.state.clone());
+            let strip = lay::strip(IconName::TriangleAlert, look.warning, cx).mb(px(16.));
+            let act = self.act_button(0, row, off, cx);
+            parts.push(strip.child(text).children(act).into_any_element());
         }
         if !row.about.is_empty() {
             parts.push(prefs::lead(row.about.clone(), cx).into_any_element());
@@ -716,7 +733,7 @@ impl SkillsPage {
                     .small()
                     .accessibility_label(seat.name.clone())
                     .checked(seat.on)
-                    .disabled(off || seat.look == SkillLook::Absent)
+                    .disabled(off || own::stuck(seat))
                     .on_click(cx.listener(move |this, _: &bool, window, cx| {
                         this.flip(&name, &own, window, cx)
                     }));
@@ -736,25 +753,22 @@ impl SkillsPage {
         prefs::card(rows, cx)
     }
 
-    /// 「⋯」：删除。
+    /// 「⋯」：删除，留在原处的是停止管理。
     fn more(&self, name: &str, off: bool, cx: &mut Context<Self>) -> AnyElement {
         let (page, name) = (cx.entity().downgrade(), name.to_string());
-        Button::new("skill-more")
-            .ghost()
-            .small()
-            .size(px(30.))
-            .rounded(px(8.))
-            .icon(ui::icon(IconName::Ellipsis))
-            .tooltip(tr("更多"))
+        let shelf = self.shelf.as_ref();
+        let ask = shelf.and_then(|shelf| skills::removal(shelf, &name, ""));
+        let text = SharedString::from(ask.map_or(String::new(), |ask| ask.action + "…"));
+        lay::more("skill-more")
             .disabled(off)
             .dropdown_menu_with_anchor(Anchor::TopRight, move |menu, _, _| {
-                let (page, name) = (page.clone(), name.clone());
+                let (page, name, text) = (page.clone(), name.clone(), text.clone());
                 let remove = PopupMenuItem::element(move |_, cx| {
                     div()
                         .id("skill-remove")
                         .test_support()
                         .text_color(cx.theme().danger)
-                        .child(tr("删除…"))
+                        .child(text.clone())
                 });
                 menu.min_w(px(130.))
                     .item(remove.on_click(move |_, window, cx| {
@@ -796,8 +810,15 @@ fn back(
         .on_click(cx.listener(move |this, _, _, cx| go(this, cx)))
 }
 
-/// 一行里的名称、从哪来，下面是说明。
-fn named((id, at): (&'static str, usize), name: &str, from: &str, about: &str, look: Look) -> Div {
+/// 一行里的名称、小标、从哪来，下面是说明。
+fn named(
+    (id, at): (&'static str, usize),
+    name: &str,
+    tags: &[String],
+    from: &str,
+    about: &str,
+    look: Look,
+) -> Div {
     let below = |part: &str| ElementId::NamedInteger(format!("{id}-{part}").into(), at as u64);
     v_flex()
         .flex_1()
@@ -811,6 +832,7 @@ fn named((id, at): (&'static str, usize), name: &str, from: &str, about: &str, l
                         .flex_shrink(1.)
                         .text_size(ui::text_px(13.5)),
                 )
+                .children(tags.iter().map(|tag| chip(tag.clone(), look)))
                 .child(
                     ui::clipped(below("from"), from.to_string())
                         .flex_shrink(2.)

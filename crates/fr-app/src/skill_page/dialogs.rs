@@ -307,7 +307,7 @@ impl SkillsPage {
     }
 }
 
-fn close_button() -> Button {
+pub(super) fn close_button() -> Button {
     Button::new("skill-close")
         .secondary()
         .label(tr("关闭"))

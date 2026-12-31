@@ -458,7 +458,7 @@ impl TermOverview {
         if about.servers.is_empty() {
             return None;
         }
-        let warning = cx.theme().warning;
+        let (warning, muted) = (cx.theme().warning, cx.theme().muted_foreground);
         let late = about.late.then(|| self.late_strip(row, cx));
         let rows = about.servers.iter().enumerate().map(|(at, server)| {
             let name = server.name.clone();
@@ -466,7 +466,15 @@ impl TermOverview {
                 .test_support()
                 .aria_label(server.name.clone())
                 .child(fr_ui::logo::tile(&server.mark, 18., cx).mx(px(-1.5)))
-                .child(ui::clipped(("details-mcp-name", at), server.name.clone()).flex_1())
+                .child(ui::clipped(("details-mcp-name", at), server.name.clone()).flex_shrink(1.))
+                // 从哪来，放不下时先截它
+                .child(
+                    ui::clipped(("details-mcp-from", at), server.from.clone())
+                        .flex_1()
+                        .flex_shrink(4.)
+                        .text_size(ui::text_px(12.))
+                        .text_color(muted),
+                )
                 .child(match server.warn {
                     false => Item::end(server.state.clone(), cx).into_any_element(),
                     // 没带上的原因可能很长：最多占一半多，点开看全文

@@ -1,19 +1,18 @@
-//! MCP 页的几个对话框：添加和编辑一个（[`FormDialog`]），导入各程序已有的（[`ImportDialog`]），确认会话里加的
+//! MCP 页的几个对话框：添加和编辑一个（[`FormDialog`]），接管各程序自己配的（[`AdoptDialog`]），确认会话里加的
 //! （[`AllowDialog`]）。
 
 use fr_core::i18n::tr;
-use fr_core::mcp::{Imported, method};
-use fr_core::tf;
+use fr_core::mcp::{Adopted, method};
 use fr_front::mcp::{
-    self, McpAllow, McpChoice, McpChosen, McpDraft, McpField, McpGroup, McpImport, McpNote, McpTook,
+    self, McpAdopt, McpAllow, McpChoice, McpChosen, McpDraft, McpField, McpGroup, McpNote, McpTook,
 };
 use fr_ui::leave::{self, Filling, Leave};
 use fr_ui::ui::Faces as _;
 use gpui_kit::component::Icon;
 use gpui_kit::component::dialog::DialogFooter;
-use gpui_kit::component::radio::Radio;
 
 use super::*;
+use crate::ways::ways;
 
 /// 对话框里名称那一列多宽
 const LABEL: f32 = 72.;
@@ -569,12 +568,13 @@ impl McpPage {
         });
     }
 
-    pub(super) fn import_dialog(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    /// 由 Kuai 接管 `only` 那一行（[`McpOwn::key`]），空着是全部。
+    pub(super) fn adopt_dialog(&mut self, only: &str, window: &mut Window, cx: &mut Context<Self>) {
         let page = cx.entity();
-        let form = cx.new(|_| ImportDialog {
+        let form = cx.new(|_| AdoptDialog {
             page,
+            only: only.to_string(),
             chosen: Vec::new(),
-            take: false,
             waiting: false,
             bad: None,
             done: None,
@@ -586,43 +586,39 @@ impl McpPage {
         let room = window.viewport_size().height;
         window.open_dialog(cx, move |dialog, _, cx| {
             let (enter, send) = (form.clone(), form.clone());
-            let (done, waiting, count) = {
+            let (done, waiting) = {
                 let form = form.read(cx);
-                let count = match form.done {
-                    None => form.view(cx).count,
-                    Some(_) => 0,
-                };
-                (form.done.is_some(), form.waiting, count)
+                (form.done.is_some(), form.waiting)
             };
             let dialog = leave
                 .on(dialog, cx)
                 .w(px(560.))
-                // 导入前的回车不算答应；看完结果的关掉
+                // 接管前的回车不算答应；看完结果的关掉
                 .on_ok(move |_, _, cx| enter.read(cx).done.is_some())
-                .child(rolling("mcp-import-form", room, form.clone()));
-            match done {
-                true => dialog.title(tr("导入结果")).footer(
-                    DialogFooter::new().child(
-                        Button::new("mcp-import-done")
-                            .primary()
-                            .label(tr("完成"))
-                            .disabled(waiting)
-                            .on_click(|_, window, cx| window.close_dialog(cx)),
-                    ),
-                ),
-                false => dialog.title(tr("导入已有的配置")).footer(
-                    DialogFooter::new().child(leave.button("cancel", cx)).child(
-                        Button::new("mcp-import-go")
-                            .primary()
-                            .label(tf!("导入 {n} 个", n = count))
-                            .loading(waiting)
-                            .disabled(waiting || count == 0)
-                            .on_click(move |_, window, cx| {
-                                send.update(cx, |form, cx| form.send(None, window, cx))
-                            }),
-                    ),
-                ),
+                .child(rolling("mcp-adopt-form", room, form.clone()));
+            if done {
+                let close = Button::new("mcp-adopt-done")
+                    .primary()
+                    .label(tr("完成"))
+                    .disabled(waiting)
+                    .on_click(|_, window, cx| window.close_dialog(cx));
+                let footer = DialogFooter::new().child(close);
+                return dialog.title(tr("接管结果")).footer(footer);
             }
+            let view = form.read(cx).view(cx);
+            let go = Button::new("ok")
+                .primary()
+                .label(view.action)
+                .loading(waiting)
+                .disabled(waiting || view.count == 0)
+                .on_click(move |_, window, cx| {
+                    send.update(cx, |form, cx| form.send(None, window, cx))
+                });
+            dialog.title(SharedString::from(view.title)).footer(
+                DialogFooter::new()
+                    .child(leave.button("cancel", cx))
+                    .child(go),
+            )
         });
     }
 
@@ -686,21 +682,21 @@ impl McpPage {
     }
 }
 
-// ---------- 导入 ----------
+// ---------- 由 Kuai 接管 ----------
 
-/// 导入各程序已有的：逐条选，复制还是移到 Kuai，做完逐条写结果。
-struct ImportDialog {
+/// 逐条选用哪一种内容、放在哪；有没做成的才逐条写结果。
+struct AdoptDialog {
     page: Entity<McpPage>,
+    /// 只接管这一行；空着是全部
+    only: String,
     /// 改过的几条；没改的照默认
     chosen: Vec<McpChosen>,
-    /// 移到 Kuai，不是复制
-    take: bool,
     waiting: bool,
     bad: Option<SharedString>,
     done: Option<Vec<McpTook>>,
 }
 
-impl ImportDialog {
+impl AdoptDialog {
     fn filling(&self) -> Filling {
         Filling {
             changed: self.done.is_none() && !self.chosen.is_empty(),
@@ -708,35 +704,37 @@ impl ImportDialog {
         }
     }
 
-    fn view(&self, cx: &App) -> McpImport {
+    fn view(&self, cx: &App) -> McpAdopt {
         let board = self.page.read(cx).board.as_ref();
-        let view = board.map(|board| mcp::import(board, &self.chosen, self.take));
+        let view = board.map(|board| mcp::adopting(board, &self.only, &self.chosen));
         view.unwrap_or_default()
     }
 
-    /// 改一条：勾没勾、用哪一种内容。
-    fn set(&mut self, group: &McpGroup, on: bool, pick: u32, cx: &mut Context<Self>) {
-        self.chosen.retain(|one| one.key != group.key);
-        self.chosen.push(McpChosen {
+    /// 改一条：勾没勾、用哪一种内容、放在哪。
+    fn set(&mut self, group: &McpGroup, change: impl FnOnce(&mut McpChosen)) {
+        let mut one = McpChosen {
             key: group.key.clone(),
-            on,
-            pick,
-        });
-        cx.notify();
+            on: group.on,
+            pick: group.pick,
+            stay: group.stay,
+        };
+        change(&mut one);
+        self.chosen.retain(|one| one.key != group.key);
+        self.chosen.push(one);
     }
 
     /// 交给主机，回来的逐条写成字；`again` 是单独重试第几条。
     fn send(&mut self, again: Option<usize>, window: &mut Window, cx: &mut Context<Self>) {
         let page = self.page.read(cx);
         let ask = match (again, &self.done, &page.board) {
-            (Some(at), Some(done), _) if at < done.len() => mcp::retry(&done[at].pick, self.take),
-            (None, None, Some(board)) => mcp::import_items(board, &self.chosen, self.take),
+            (Some(at), Some(done), _) if at < done.len() => mcp::retry(&done[at].pick),
+            (None, None, Some(board)) => mcp::adopt_items(board, &self.only, &self.chosen),
             _ => return,
         };
-        if self.waiting {
+        if self.waiting || ask.items.is_empty() {
             return;
         }
-        let ask = page.call::<Imported>(method::IMPORT, json!(ask), cx);
+        let ask = page.call::<Adopted>(method::ADOPT, json!(ask), cx);
         self.waiting = true;
         self.bad = None;
         cx.notify();
@@ -747,11 +745,13 @@ impl ImportDialog {
                 Ok(got) => got,
                 Err(why) => return this.bad = Some(why.into()),
             };
-            let mut list = mcp::took(&got, this.take);
+            let mut list = mcp::took(&got);
             (this.page).update(cx, |page, cx| page.saved(got.board, "", window, cx));
             match (again, &mut this.done) {
                 (Some(at), Some(done)) if !list.is_empty() => done[at] = list.swap_remove(0),
                 (Some(_), _) => {}
+                // 都成了就回清单
+                (None, _) if list.iter().all(|one| !one.bad) => window.close_dialog(cx),
                 (None, done) => *done = Some(list),
             }
         });
@@ -829,34 +829,100 @@ impl ImportDialog {
         v_flex().rounded(px(12.)).card_face(cx).children(rows)
     }
 
-    fn render_group(&self, at: usize, group: &McpGroup, cx: &mut Context<Self>) -> Div {
+    /// 全部接管时的一条：勾没勾，右边选放在哪。
+    fn render_head(&self, at: usize, group: &McpGroup, cx: &mut Context<Self>) -> Div {
         let muted = cx.theme().muted_foreground;
         let own = group.clone();
-        let head = h_flex()
+        let live = !self.waiting;
+        let tick = h_flex()
             .id(("mcp-group", at))
             .test_support()
             .aria_label(group.name.clone())
             .aria_selected(group.on)
-            .min_h(px(26.))
+            .flex_1()
+            .min_w_0()
+            .min_h(px(28.))
             .gap(px(8.))
-            .cursor_pointer()
-            .on_click(cx.listener(move |this, _, _, cx| this.set(&own, !own.on, own.pick, cx)))
+            .when(live, |tick| {
+                tick.cursor_pointer()
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.set(&own, |one| one.on = !one.on);
+                        cx.notify();
+                    }))
+            })
             .child(ui::check_box(
                 ("mcp-group-tick", at),
                 Some(group.on),
-                true,
+                live,
                 cx,
             ))
             .child(div().min_w_0().truncate().child(group.name.clone()))
             .child(
-                div()
-                    .flex_none()
+                ui::clipped(("mcp-group-note", at), group.note.clone())
+                    .min_w_0()
+                    .flex_shrink(2.)
                     .text_size(ui::text_px(12.5))
-                    .text_color(muted)
-                    .child(group.note.clone()),
+                    .text_color(muted),
             );
+        let now = group.ways.iter().find(|way| way.stay == group.stay);
+        let now = now.map_or(String::new(), |way| way.title.clone());
+        let (form, own) = (cx.entity().downgrade(), group.clone());
+        let way = prefs::button(("mcp-group-way", at), now)
+            .flex_none()
+            .dropdown_caret(true)
+            .disabled(!live || !group.on)
+            .dropdown_menu_with_anchor(Anchor::TopRight, move |menu, _, _| {
+                let items = own.ways.iter().enumerate().map(|(at, way)| {
+                    let (form, own, stay) = (form.clone(), own.clone(), way.stay);
+                    let (title, note) = (way.title.clone(), way.note.clone());
+                    let item = PopupMenuItem::element(move |_, cx| {
+                        let note = div()
+                            .whitespace_normal()
+                            .text_size(ui::text_px(12.))
+                            .text_color(cx.theme().muted_foreground)
+                            .child(note.clone());
+                        v_flex()
+                            .id(("mcp-way", at))
+                            .test_support()
+                            .w(px(280.))
+                            .py(px(4.))
+                            .child(title.clone())
+                            .child(note)
+                    });
+                    item.checked(own.stay == stay).on_click(move |_, _, cx| {
+                        form.update(cx, |form, cx| {
+                            form.set(&own, |one| one.stay = stay);
+                            cx.notify();
+                        })
+                        .ok();
+                    })
+                });
+                items.fold(menu.min_w(px(300.)), |menu, item| menu.item(item))
+            });
+        h_flex().gap(px(10.)).child(tick).child(way)
+    }
+
+    fn render_group(&self, at: usize, group: &McpGroup, cx: &mut Context<Self>) -> Div {
+        let look = Look::of(cx);
+        let alone = !self.only.is_empty();
+        let small = |text: &str| {
+            div()
+                .whitespace_normal()
+                .text_size(ui::text_px(12.5))
+                .line_height(px(19.))
+                .text_color(look.muted)
+                .child(text.to_string())
+        };
+        // 全部接管时让到勾选框右边
+        let inset = if alone { 0. } else { 24. };
+        let head = match alone {
+            true => {
+                (group.choices.len() > 1).then(|| small(&group.note).mb(px(6.)).into_any_element())
+            }
+            false => Some(self.render_head(at, group, cx).into_any_element()),
+        };
         let body = match &group.choices[..] {
-            [one] => choice_body((at, 0), one, cx).ml(px(24.)),
+            [one] => choice_body((at, 0), one, cx).ml(px(inset)),
             many => {
                 let cards = many.iter().enumerate().map(|(pick, one)| {
                     let on = pick as u32 == group.pick;
@@ -884,7 +950,10 @@ impl ImportDialog {
                         .map(|card| match group.on {
                             false => card.opacity(0.5),
                             true => card.cursor_pointer().on_click(cx.listener(
-                                move |this, _, _, cx| this.set(&own, own.on, pick as u32, cx),
+                                move |this, _, _, cx| {
+                                    this.set(&own, |one| one.pick = pick as u32);
+                                    cx.notify();
+                                },
                             )),
                         })
                         .child(head)
@@ -896,11 +965,31 @@ impl ImportDialog {
                     .grid_cols(2)
                     .gap(px(8.))
                     .mt(px(4.))
-                    .ml(px(24.))
+                    .ml(px(inset))
                     .children(cards)
             }
         };
-        v_flex().child(head).child(body)
+        let places = alone.then(|| {
+            let list = group.ways.iter().cloned();
+            let list = list.map(|way| (way.stay, way.title, way.note));
+            let own = group.clone();
+            let pick = move |this: &mut Self, stay| this.set(&own, |one| one.stay = stay);
+            ways("mcp-place", list, &group.stay, pick, cx).mt(px(12.))
+        });
+        let why = (group.on && !group.why.is_empty()).then(|| {
+            div()
+                .id(("mcp-why", at))
+                .test_support()
+                .aria_label(group.why.clone())
+                .ml(px(inset))
+                .mt(px(6.))
+                .child(small(&group.why))
+        });
+        v_flex()
+            .children(head)
+            .child(body)
+            .children(places)
+            .children(why)
     }
 }
 
@@ -931,7 +1020,7 @@ fn choice_body((at, pick): (usize, usize), one: &McpChoice, cx: &App) -> Div {
     )
 }
 
-impl Render for ImportDialog {
+impl Render for AdoptDialog {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let muted = cx.theme().muted_foreground;
         let base = v_flex().gap(px(12.)).text_size(ui::text_px(13.));
@@ -944,45 +1033,18 @@ impl Render for ImportDialog {
         let groups: Vec<Div> = (view.groups.iter().enumerate())
             .map(|(at, group)| self.render_group(at, group, cx))
             .collect();
-        let ways = [
-            (
-                false,
-                tr("复制"),
-                tr("原程序继续使用自身配置，其他程序使用 Kuai 中的"),
-            ),
-            (
-                true,
-                tr("移到 Kuai"),
-                tr("从原程序的配置中移除并备份，不经 Kuai 启动时无法使用"),
-            ),
-        ];
-        let ways = ways.map(|(take, title, note)| {
-            v_flex()
-                .gap(px(3.))
-                .child(
-                    Radio::new(("mcp-way", usize::from(take)))
-                        .label(title)
-                        .checked(self.take == take)
-                        .on_click(cx.listener(move |this, _, _, cx| {
-                            this.take = take;
-                            cx.notify();
-                        })),
-                )
-                .child(
-                    div()
-                        .pl(px(24.))
-                        .whitespace_normal()
-                        .text_size(ui::text_px(12.))
-                        .text_color(muted)
-                        .child(note),
-                )
-        });
-        let lines: Vec<Div> = (view.drops.iter().chain(&view.keeps))
-            .map(|line| div().whitespace_normal().child(line.clone()))
+        let lines: Vec<_> = (view.drops.iter().chain(&view.keeps).enumerate())
+            .map(|(at, line)| {
+                div()
+                    .id(("mcp-adopt-line", at))
+                    .test_support()
+                    .aria_label(line.clone())
+                    .whitespace_normal()
+                    .child(line.clone())
+            })
             .collect();
         let hover = cx.theme().list_hover;
         base.children(groups)
-            .child(v_flex().gap(px(8.)).children(ways))
             .when(!lines.is_empty(), |body| {
                 body.child(
                     v_flex()
