@@ -58,6 +58,8 @@ abstract class Flow {
     protected fun reopen() {
         val before = pid()
         device.pressHome()
+        // 系统不会刚切走就结束它：没发出去的话停下 0.4 秒才写盘
+        SystemClock.sleep(1000)
         Host.stopApp()
         open()
         holds("换了一个进程") { pid().let { it.isNotEmpty() && it != before } }
