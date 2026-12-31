@@ -26,6 +26,12 @@ pub mod method {
     pub const REMOVE: &str = "skills.remove";
     /// 把程序目录里已有的收进来（`name`、`path`）
     pub const ADOPT: &str = "skills.adopt";
+    /// 去掉各家自有的（[`Drop`](super::Drop)）
+    pub const DROP: &str = "skills.drop";
+    /// 放好的链接被人动过，怎么办（[`Mend`](super::Mend)）
+    pub const MEND: &str = "skills.mend";
+    /// 自动加入的看过了（`{names}`，空着是全部）
+    pub const SEEN: &str = "skills.seen";
     /// 有没有新版（`names`，空的是全部），回 [`super::Shelf`]
     pub const CHECK: &str = "skills.check";
     /// 更新一个（[`super::Update`]）
@@ -34,8 +40,6 @@ pub mod method {
     pub const READ: &str = "skills.read";
     /// 改过的地方和库里的差在哪（`name`、`dir`）→ [`super::Changes`]
     pub const DIFF: &str = "skills.diff";
-    /// 在 skills.sh 里搜（`query`）→ [`super::Market`]
-    pub const MARKET: &str = "skills.market";
 }
 
 /// 技能的正文
@@ -64,8 +68,19 @@ pub enum From {
         branch: String,
         commit: String,
     },
-    /// 从这台主机的目录装的、收进来的：不能更新
+    /// 网站发布的
+    Site { url: String, digest: String },
+    /// 从这台主机的目录拷进来的：不能更新
     Dir { path: String },
+    /// 留在原处：正文就是这个目录，谁改了都立即生效，Kuai 不改它。在 git 仓库里、有远端的，另记 `url` 和在仓库里的
+    /// 路径 `under`：别的主机照它跟着默认分支走
+    Stay {
+        path: String,
+        #[serde(default, skip_serializing_if = "String::is_empty")]
+        url: String,
+        #[serde(default, skip_serializing_if = "String::is_empty")]
+        under: String,
+    },
     /// 插件自带的（`[[skill]]`）：跟着插件来、更新、去掉
     Plugin { plugin: String, id: String },
 }
@@ -94,6 +109,15 @@ pub struct Skill {
     /// 源里的新版（提交号）；没有新的、没查过的空着
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub newer: String,
+    /// 从名单上的哪个来源加的（地址）：照它分组
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub source: String,
+    /// 跟着默认分支走，有新的就换上：别的主机留在原处的
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub follow: bool,
+    /// 自动加入的、还没看过：界面标「新增」
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub fresh: bool,
 }
 
 impl Skill {
@@ -109,8 +133,12 @@ impl Skill {
 pub struct Placed {
     /// 技能目录（`<名称>/` 的上一级）
     pub dir: String,
-    /// 放的时候各个文件的散列
+    /// 放的时候各个文件的散列；链接的空着
+    #[serde(default)]
     pub files: BTreeMap<String, String>,
+    /// 放的是链接，或者正文本来就在这里
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub link: bool,
 }
 
 // ---------- 接口 ----------
@@ -122,6 +150,9 @@ pub struct Shelf {
     #[serde(default)]
     pub own: Vec<Own>,
     pub programs: Vec<Program>,
+    /// 开着「自动加入新增的技能」的几个来源（[`Skill::source`]）
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub auto: Vec<String>,
 }
 
 /// 一家读技能的程序。
@@ -172,6 +203,12 @@ pub enum Seen {
     },
     /// 目录里有别人放的同名技能
     Blocked,
+    /// 正文就在它的目录里，关不掉
+    Fixed,
+    /// 放好的链接被人删了
+    Gone,
+    /// 放好的链接被改成指向别处
+    Moved,
 }
 
 /// 不归 Kuai 管的一个。
@@ -184,15 +221,57 @@ pub struct Own {
     pub path: String,
     /// 哪几家读得到
     pub programs: Vec<String>,
-    /// 是个链接，指向这里：不能收进来
+    /// 是个链接，指向这里
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub link: String,
+    /// 链接指向的地方没有了
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub dead: bool,
+    /// 链接过去的是整个技能目录（或者它的上级），这里就是用户的原件：只能留在原处，不能从这里删
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub inside: bool,
+    /// 别的工具（`npx skills`）记着是从哪个仓库装的
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub from: String,
+}
+
+/// `skills.adopt`：各家自有的由 Kuai 接着管，或者加一个文件夹里的。
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Adopt {
+    /// 各家目录里的几个（[`Own::path`]）
+    pub paths: Vec<String>,
+    /// 留在原处；不写的，链接留在原处，真目录移过来
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub stay: Option<bool>,
+    /// 链接指向的那个文件夹也加进来源，以后新增的自动加入
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub auto: bool,
+}
+
+/// `skills.drop`：各家自有的去掉几个。链接只删链接，真目录先备份。
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Drop {
+    pub paths: Vec<String>,
+}
+
+/// `skills.settle`：放好的链接被人动过（[`Seen::Gone`]、[`Seen::Moved`]）。`back`：放回去；不然照现在的样子，把那一家关掉。
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Mend {
+    pub name: String,
+    pub program: String,
+    pub back: bool,
 }
 
 /// `skills.fetch`：`source` 是 git 地址、GitHub 的 `主人/仓库`、网页地址，或这台主机的目录。
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Fetch {
     pub source: String,
+    /// 在里面的哪个目录；不知道的空着
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub path: String,
     /// 只要这一个（目录里点的）
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub only: String,
@@ -233,6 +312,9 @@ pub struct Add {
     /// 检查出要留意的也装
     #[serde(default)]
     pub anyway: bool,
+    /// 此主机的文件夹里的：留在原处，不拷
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub stay: bool,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -287,8 +369,10 @@ pub struct Reader {
 }
 
 /// 开着的几家 `wanted` 要放进哪几个目录：看得到的不重复放。先放只能靠自己那一处的。
-pub fn plan(readers: &[Reader], wanted: &dyn Fn(&str) -> bool) -> Vec<String> {
-    let mut made: Vec<String> = Vec::new();
+///
+/// `made`：正文本来就在的几个目录，不用放，也看得到。
+pub fn plan(readers: &[Reader], wanted: &dyn Fn(&str) -> bool, made: Vec<String>) -> Vec<String> {
+    let mut made = made;
     let mut all: Vec<&Reader> = readers.iter().filter(|one| wanted(&one.id)).collect();
     all.sort_by_key(|one| one.dirs.len());
     for one in all {
@@ -740,11 +824,6 @@ pub fn search(query: &str) -> String {
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
-pub struct Market {
-    pub list: Vec<Listed>,
-}
-
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Listed {
     pub name: String,
     #[serde(default, skip_serializing_if = "String::is_empty")]
@@ -808,7 +887,7 @@ mod tests {
     #[test]
     fn 放到哪_看得到的不重复放_关不掉的说得出() {
         let all = readers();
-        let of = |on: &[&str]| plan(&all, &|id| on.contains(&id));
+        let of = |on: &[&str]| plan(&all, &|id| on.contains(&id), Vec::new());
         assert_eq!(
             of(&["claude", "codex", "opencode", "agy", "pi"]),
             ["C", "A", "G"]
@@ -842,7 +921,7 @@ mod tests {
                 dirs: vec!["C".into()],
             })
             .collect();
-        assert_eq!(plan(&same, &|id| id == "agy"), ["C"]);
+        assert_eq!(plan(&same, &|id| id == "agy", Vec::new()), ["C"]);
     }
 
     #[test]

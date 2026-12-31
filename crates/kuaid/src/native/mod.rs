@@ -537,7 +537,6 @@ impl Native {
         method: &str,
         params: serde_json::Value,
     ) -> Result<serde_json::Value> {
-        use fr_core::library::OriginAsk;
         use fr_core::plugins::{Named, Opener, Pick, Source};
         let plugins = &self.0.plugins;
         let bad = |err: serde_json::Error| {
@@ -557,16 +556,6 @@ impl Native {
             fr_core::library::method::SHOW => {
                 let ask = serde_json::from_value(params).map_err(bad)?;
                 return Ok(serde_json::to_value(plugins.intro(&ask).map_err(failed)?)?);
-            }
-            fr_core::library::method::ADD => {
-                let ask: OriginAsk = serde_json::from_value(params).map_err(bad)?;
-                let origin = plugins.add_source(&ask.url).map_err(failed)?;
-                return Ok(serde_json::to_value(origin)?);
-            }
-            fr_core::library::method::REMOVE => {
-                let ask: OriginAsk = serde_json::from_value(params).map_err(bad)?;
-                plugins.remove_source(&ask.url).map_err(failed)?;
-                return Ok(serde_json::Value::Null);
             }
             "plugin.add" => {
                 let ask: Source = serde_json::from_value(params).map_err(bad)?;

@@ -1581,7 +1581,7 @@ mod tests {
         assert_eq!(removable, [false, true, true]);
         let ask = rows[1].ask.as_ref().unwrap();
         assert_eq!(ask.title, "移除插件源「acme/kuai-plugins」？");
-        assert_eq!(ask.body, "从该源安装的 1 个插件继续可用，不再更新：k8s。");
+        assert_eq!(ask.body, "从该来源安装的 1 个插件继续可用，不再更新：k8s。");
         assert!(rows[0].ask.is_none() && rows[2].ask.is_none() && rows[2].bad);
     }
 
@@ -1852,7 +1852,7 @@ mod tests {
             assert_eq!(view.from_tip, ACME);
             assert_eq!(
                 view.points[0],
-                "来自第三方插件源 acme/kuai-plugins，Kuai 未审查。"
+                "来自第三方来源 acme/kuai-plugins，Kuai 未审查。"
             );
             assert_eq!(view.act.act, "install");
         }

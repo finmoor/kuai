@@ -7,9 +7,10 @@ use fr_core::i18n::tr;
 use fr_core::protocol::{CAP_SKILL, CAP_SKILL_LIB, method as old};
 use fr_core::skill::{InstallAsk, SkillDir, SkillList, SkillState, UninstallAsk};
 use fr_core::skills::{
-    Add, BUILTIN, Fetch, Fetched, Finding, From, Market, Row, Seen, Shelf, Shown, Switch, Update,
-    method as m,
+    Add, Adopt, BUILTIN, Fetch, Fetched, Finding, From, Own, Row, Seen, Shelf, Shown, Switch,
+    Update, method as m,
 };
+use fr_core::source::What;
 use fr_core::tf;
 use serde_json::{Value, json};
 
@@ -36,9 +37,42 @@ pub fn skill(ctx: &Ctx, cmd: SkillCmd) -> Result<()> {
             skill,
             all,
             anyway,
-        } => add(ctx, &mut client, source, skill, all, anyway),
+            copy,
+        } => add(ctx, &mut client, source, skill, all, (anyway, copy)),
+        SkillCmd::Adopt {
+            names,
+            moved,
+            stay,
+            auto,
+        } => {
+            let shelf: Shelf = client.call_as(m::LIST, json!({}))?;
+            let mut paths = Vec::new();
+            for name in &names {
+                let found = owned(&shelf, name);
+                if found.is_empty() {
+                    return Err(out::not_found(tr("技能"), name));
+                }
+                paths.extend(found.iter().map(|one| one.path.clone()));
+            }
+            let ask = Adopt {
+                paths,
+                stay: match (moved, stay) {
+                    (true, _) => Some(false),
+                    (_, true) => Some(true),
+                    _ => None,
+                },
+                auto,
+            };
+            let after: Shelf = client.call_as(m::ADOPT, json!(ask))?;
+            let name = names.join(tr("、"));
+            done(ctx, &after, tf!("{name} 已由 Kuai 管理", name))
+        }
         SkillCmd::Remove { name } => {
             let shelf: Shelf = client.call_as(m::LIST, json!({}))?;
+            let own = owned(&shelf, &name);
+            if find(&shelf, &name).is_err() && !own.is_empty() {
+                return drop_own(ctx, &mut client, &name, &own);
+            }
             find(&shelf, &name)?;
             let impact = [tf!(
                 "将从各程序的技能目录中移除 {name}。",
@@ -52,23 +86,33 @@ pub fn skill(ctx: &Ctx, cmd: SkillCmd) -> Result<()> {
         SkillCmd::Off { name, program } => switch(ctx, &mut client, name, program, false),
         SkillCmd::Update { names, anyway } => update(ctx, &mut client, names, anyway),
         SkillCmd::Search { words } => {
-            let found: Market = client.call_as(m::MARKET, json!({ "query": words.join(" ") }))?;
+            let query = words.join(" ");
+            let found = super::source::search(&mut client, What::Skill, &query)?;
             if ctx.json {
-                return out::json(&found);
+                let all: Vec<Value> = (found.iter())
+                    .map(|(one, items)| json!({ "source": one.url, "skills": items.skills }))
+                    .collect();
+                return out::json(&all);
             }
+            let list: Vec<_> = found.iter().flat_map(|(_, items)| &items.skills).collect();
             if ctx.quiet {
-                return out::ids(found.list.iter().map(|one| one.name.as_str()));
+                return out::ids(list.iter().map(|one| one.name.as_str()));
             }
-            if found.list.is_empty() {
+            if list.is_empty() {
                 errln!("{}", tr("未找到"));
                 return Ok(());
             }
-            let mut table = Table::new(&[tr("名称"), tr("来源"), tr("安装次数")]);
-            for one in &found.list {
+            let mut table =
+                Table::new(&[tr("名称"), tr("来源"), tr("安装次数"), tr("说明")]).cap(3, 60);
+            for one in list {
                 table.row(vec![
                     one.name.clone(),
                     one.source.clone(),
-                    one.installs.to_string(),
+                    match one.installs {
+                        0 => String::new(),
+                        n => n.to_string(),
+                    },
+                    one.about.clone(),
                 ]);
             }
             table.print()
@@ -129,6 +173,35 @@ pub fn skill(ctx: &Ctx, cmd: SkillCmd) -> Result<()> {
     }
 }
 
+/// 各家自有的里叫 `name` 的，或者链接到文件夹 `name` 里的。
+fn owned(shelf: &Shelf, name: &str) -> Vec<Own> {
+    let plain = |text: &str| text.replace('\\', "/").trim_end_matches('/').to_string();
+    let folder = plain(&path_arg(name));
+    let inside = |one: &&Own| {
+        let link = plain(&one.link);
+        one.name == name || (link.rsplit_once('/')).is_some_and(|(dir, _)| dir == folder)
+    };
+    shelf.own.iter().filter(inside).cloned().collect()
+}
+
+/// 去掉各家自有的：链接只删链接。
+fn drop_own(ctx: &Ctx, client: &mut Client, name: &str, own: &[Own]) -> Result<()> {
+    let impact: Vec<String> = (own.iter())
+        .map(|one| match one.link.is_empty() {
+            true => tf!("将删除 {path}，内容会先备份。", path = one.path.as_str()),
+            false => tf!(
+                "将移除链接 {path}，{target} 中的内容不受影响。",
+                path = one.path.as_str(),
+                target = one.link.as_str()
+            ),
+        })
+        .collect();
+    out::confirm(ctx, &impact, tr("确认删除？"))?;
+    let paths: Vec<&str> = own.iter().map(|one| one.path.as_str()).collect();
+    let after: Shelf = client.call_as(m::DROP, json!({ "paths": paths }))?;
+    done(ctx, &after, tf!("已删除技能 {name}", name))
+}
+
 /// `install` 装到别处的。
 fn elsewhere(shelf: &Shelf, all: Vec<SkillDir>) -> Vec<SkillDir> {
     let placed: Vec<&str> = (shelf.skills.iter())
@@ -161,7 +234,7 @@ fn list(ctx: &Ctx, shelf: &Shelf, elsewhere: &[SkillDir]) -> Result<()> {
         .cap(3, 60);
     for row in &shelf.skills {
         let on: Vec<&str> = (row.seen.iter())
-            .filter(|(_, seen)| matches!(seen, Seen::On | Seen::Shared { .. }))
+            .filter(|(_, seen)| matches!(seen, Seen::On | Seen::Shared { .. } | Seen::Fixed))
             .map(|(id, _)| id.as_str())
             .collect();
         table.row(vec![
@@ -175,9 +248,15 @@ fn list(ctx: &Ctx, shelf: &Shelf, elsewhere: &[SkillDir]) -> Result<()> {
     for own in &shelf.own {
         table.row(vec![
             own.name.clone(),
-            own.path.clone(),
+            match own.link.is_empty() {
+                true => own.path.clone(),
+                false => format!("{} -> {}", own.path, own.link),
+            },
             own.programs.join(" "),
-            tr("不由 Kuai 管理").into(),
+            match own.dead {
+                true => tr("链接失效").into(),
+                false => tr("不由 Kuai 管理").into(),
+            },
         ]);
     }
     for one in elsewhere {
@@ -195,7 +274,8 @@ fn source(from: &From) -> String {
     match from {
         From::Builtin => tr("内置").into(),
         From::Git { url, .. } => url.trim_start_matches("https://github.com/").to_string(),
-        From::Dir { path } => path.clone(),
+        From::Site { url, .. } => url.clone(),
+        From::Dir { path } | From::Stay { path, .. } => path.clone(),
         From::Plugin { plugin, .. } => tf!("插件 {name}", name = plugin.as_str()),
     }
 }
@@ -203,6 +283,16 @@ fn source(from: &From) -> String {
 fn state(row: &Row) -> String {
     if row.skill.asked.is_some() {
         return tr("需在 Kuai 中允许后才会生效。").into();
+    }
+    if !row.error.is_empty() {
+        return row.error.clone();
+    }
+    let lost = |seen: &Seen| matches!(seen, Seen::Gone | Seen::Moved);
+    let lost: Vec<&str> = (row.seen.iter().filter(|(_, seen)| lost(seen)))
+        .map(|(id, _)| id.as_str())
+        .collect();
+    if !lost.is_empty() {
+        return tf!("{program} 中的链接已被改动", program = lost.join(" "));
     }
     if !row.blocked.is_empty() {
         return tf!("目录中已有同名技能：{path}", path = row.blocked.join(" "));
@@ -252,7 +342,7 @@ fn add(
     source: String,
     skill: Vec<String>,
     all: bool,
-    anyway: bool,
+    (anyway, copy): (bool, bool),
 ) -> Result<()> {
     // 像路径的写成绝对的：常驻进程不知道在哪个目录里敲的
     let local =
@@ -262,7 +352,7 @@ fn add(
             true => path_arg(&source),
             false => source,
         },
-        only: String::new(),
+        ..Fetch::default()
     };
     let got: Fetched = client.call_as(m::FETCH, json!(ask))?;
     let names: Vec<String> = match (skill.is_empty(), all || got.list.len() == 1) {
@@ -310,6 +400,7 @@ fn add(
         key: got.key,
         names: names.clone(),
         anyway,
+        stay: local && !copy,
     };
     let after: Shelf = client.call_as(m::ADD, json!(ask))?;
     let asked = (after.skills.iter())
@@ -399,7 +490,7 @@ fn update(ctx: &Ctx, client: &mut Client, names: Vec<String>, anyway: bool) -> R
 }
 
 /// 目录参数：`~` 开头的原样交给常驻进程（它知道主目录在哪），别的写成绝对路径。
-fn path_arg(dir: &str) -> String {
+pub fn path_arg(dir: &str) -> String {
     let home_relative = dir == "~" || dir.starts_with("~/") || dir.starts_with("~\\");
     match home_relative && client::remote().is_none() {
         true => dir.to_string(),

@@ -261,6 +261,7 @@ impl Shared {
                     shared.replica.changed();
                 }
             }),
+            sources: Box::new(SkillSources(weak())),
         };
         crate::skills::Lib::new(crate::dirs::kuai_root(), around)
     }
@@ -796,4 +797,66 @@ fn tray_shown() -> bool {
     return crate::tray::shown();
     #[cfg(not(windows))]
     false
+}
+
+/// 名单上的来源里和技能有关的。
+struct SkillSources(std::sync::Weak<Shared>);
+
+impl crate::skills::Sources for SkillSources {
+    fn list(&self, url: &str) -> Option<Vec<fr_core::skills::Listed>> {
+        let shared = self.0.upgrade()?;
+        let ask = fr_core::source::Ask {
+            url: url.to_string(),
+            refresh: true,
+            ..Default::default()
+        };
+        let items = shared.native.plugins().library.items(&ask).ok()?;
+        items.error.is_empty().then_some(items.skills)
+    }
+
+    fn take(
+        &self,
+        url: &str,
+        name: &str,
+        beside: &Path,
+    ) -> Option<Result<(crate::native::source::Staged, fr_core::skills::Listed), String>> {
+        let shared = self.0.upgrade()?;
+        (shared.native.plugins().library).take_skill(url, name, beside)
+    }
+
+    fn auto(&self) -> Vec<(String, Vec<fr_core::skills::Listed>)> {
+        let shared = self.0.upgrade();
+        shared.map_or_else(Vec::new, |shared| shared.native.plugins().library.auto())
+    }
+
+    fn follow(&self, dir: &Path) -> Result<(), String> {
+        let shared = self.0.upgrade().ok_or_else(String::new)?;
+        let url = fr_core::dir::show(dir);
+        let plugins = shared.native.plugins();
+        // 加过的只打开自动加入
+        let set = fr_core::source::Set {
+            url: url.clone(),
+            auto: Some(true),
+            ..Default::default()
+        };
+        if plugins.library.set(&set).is_ok() {
+            return Ok(());
+        }
+        let add = fr_core::source::Add {
+            url,
+            auto: true,
+            ..Default::default()
+        };
+        plugins.add_source(&add).map(drop)
+    }
+
+    fn copy_of(&self, url: &str) -> Option<PathBuf> {
+        let shared = self.0.upgrade()?;
+        let at = crate::projects::address_of(url, &fr_core::dir::home());
+        let spots = shared.projects().told();
+        let mut same = spots
+            .into_iter()
+            .filter(|one| !at.is_empty() && one.at == at);
+        same.next().map(|one| PathBuf::from(one.dir))
+    }
 }

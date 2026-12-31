@@ -225,7 +225,7 @@ impl PluginStore {
         got.map_err(|err| format!("{err:#}"))
     }
 
-    /// 插件源加了、移除了：主机手上已经是新的，要过来。
+    /// 来源加了、移除了：主机手上已经是新的，要过来。
     fn moved(&self) {
         self.change(|state| state.again |= state.reading);
         let got = self.shelf(KEPT);
@@ -333,18 +333,9 @@ impl PluginStore {
         listing.map_or_else(Vec::new, |all| store::source_rows(all, plugins, &here))
     }
 
-    /// 添加插件源 `url`：主机读得到插件才加，读不到的报原因。
-    pub fn add_source(&self, url: String) -> Result<(), CoreError> {
-        runtime().block_on(self.conn()?.add_plugin_source(&url))?;
+    /// 在「来源」页加了、移除了来源以后叫一次。
+    pub fn sources_changed(&self) {
         self.moved();
-        Ok(())
-    }
-
-    /// 移除插件源 `url`：从它装的插件留着。
-    pub fn remove_source(&self, url: String) -> Result<(), CoreError> {
-        runtime().block_on(self.conn()?.remove_plugin_source(&url))?;
-        self.moved();
-        Ok(())
     }
 
     /// 插件库画成什么；目录还没读到过是空的。`source` 是选着的插件源（地址，空的是全部），`zone` 是比世界时

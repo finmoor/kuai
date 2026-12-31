@@ -137,7 +137,11 @@ const KINDS: [Kind; 11] = [
     Kind {
         id: SOURCE,
         class: Class::Plugins,
-        groups: &[("to", &["url"]), ("login", &["hid.*"])],
+        groups: &[
+            ("to", &["url", "kind", "header"]),
+            ("auto", &["auto"]),
+            ("login", &["hid.*"]),
+        ],
     },
     Kind {
         id: PLUGIN,

@@ -41,6 +41,7 @@ pub mod quota;
 pub mod recover;
 pub mod session;
 pub mod skills;
+pub mod sources;
 pub mod ssh;
 pub mod ssh_port;
 pub mod start;

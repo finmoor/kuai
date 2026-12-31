@@ -1149,7 +1149,7 @@ impl Grants<'_> {
     pub fn points(self) -> Vec<String> {
         let source = self.third.as_str();
         let mut points: Vec<String> = (!source.is_empty())
-            .then(|| crate::tf!("来自第三方插件源 {source}，Kuai 未审查。", source))
+            .then(|| crate::tf!("来自第三方来源 {source}，Kuai 未审查。", source))
             .into_iter()
             .collect();
         let shells = self.shells.iter().flat_map(|shell| shell.grants());

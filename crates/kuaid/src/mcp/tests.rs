@@ -427,8 +427,26 @@ fn 只认自己配置文件的先问人_不要了去掉() {
     assert_eq!(names(), ["mine"]);
 }
 
+/// 各程序自己配的里叫 `name` 的，照看到的样子交回去。
+fn pick(bench: &Bench, name: &str, stay: Option<bool>) -> api::Pick {
+    let board = bench.hub.board();
+    let own = board.own.iter().find(|own| own.name == name).unwrap();
+    api::Pick {
+        program: own.program.clone(),
+        name: own.name.clone(),
+        path: own.path.clone(),
+        digest: own.digest.clone(),
+        stay,
+    }
+}
+
+fn adopt(bench: &Bench, items: &[api::Pick]) -> Vec<api::Took> {
+    let items = items.to_vec();
+    bench.hub.adopt(&api::Adopt { items }).unwrap()
+}
+
 #[test]
-fn 导入_移过来的从原来的配置里删掉_有备份() {
+fn 接管_移过来的从原来的配置里删掉_有备份() {
     let bench = Bench::new();
     let file = bench.home.join(".claude.json");
     let own = json!({ "z": 1, "mcpServers": {
@@ -441,18 +459,8 @@ fn 导入_移过来的从原来的配置里删掉_有备份() {
         !serde_json::to_string(&board).unwrap().contains("k9"),
         "密钥不给各端"
     );
-    let picks: Vec<api::Pick> = (board.own.iter())
-        .map(|own| api::Pick {
-            program: own.program.clone(),
-            name: own.name.clone(),
-            path: own.path.clone(),
-            digest: own.digest.clone(),
-        })
-        .collect();
-    assert_eq!(picks.len(), 2);
-    let import =
-        |items: Vec<api::Pick>, take| bench.hub.import(&api::Import { items, take }).unwrap();
-    let done = import(vec![picks[0].clone()], true);
+    let (a, b) = (pick(&bench, "a", None), pick(&bench, "b", None));
+    let done = adopt(&bench, std::slice::from_ref(&a));
     assert!(done[0].added && done[0].why.is_empty(), "{done:?}");
     assert!(Path::new(&done[0].backup).is_file());
     let left = read(&file.to_string_lossy());
@@ -462,15 +470,96 @@ fn 导入_移过来的从原来的配置里删掉_有备份() {
         bench.hub.resolve(&ready, None).unwrap().env["Authorization"],
         "Bearer k9"
     );
-    // 变了的、已经有的说原因
-    assert!(!import(vec![picks[0].clone()], false)[0].added);
-    assert!(import(vec![picks[1].clone()], false)[0].added);
+    // 看过以后变了的说原因，不动
+    assert!(!adopt(&bench, &[a])[0].added);
+    // 从配置里去掉，不进清单
+    let items = vec![b];
+    let done = bench.hub.drop_own(&api::Adopt { items });
+    assert!(done[0].why.is_empty() && Path::new(&done[0].backup).is_file());
     assert!(
         read(&file.to_string_lossy())["mcpServers"]
             .get("b")
-            .is_some()
+            .is_none()
     );
-    assert!(!import(vec![picks[1].clone()], false)[0].why.is_empty());
+    assert_eq!(bench.hub.board().servers.len(), 1);
+}
+
+#[test]
+fn 接管_本机软件维护的留在原处_它改了跟着变_别家也用得上() {
+    let bench = Bench::new();
+    let file = bench.home.join(".claude.json");
+    let write = |port: u16| {
+        let own = json!({ "mcpServers": {
+            "tool": { "type": "http", "url": format!("http://127.0.0.1:{port}/mcp"),
+                      "headers": { "Authorization": "Bearer k9" } },
+        }});
+        std::fs::write(&file, own.to_string()).unwrap();
+    };
+    write(5101);
+    let done = adopt(&bench, &[pick(&bench, "tool", None)]);
+    assert!(done[0].added && done[0].backup.is_empty(), "{done:?}");
+    assert!(
+        read(&file.to_string_lossy())["mcpServers"]
+            .get("tool")
+            .is_some(),
+        "原来的配置不动"
+    );
+    let row = bench.row("tool");
+    assert!(row.stay.is_some() && row.missing.is_empty());
+    assert!(
+        bench.hub.board().own.iter().all(|own| own.kept),
+        "不再列一遍"
+    );
+    assert!(
+        !serde_json::to_string(&row).unwrap().contains("k9"),
+        "密钥不给各端"
+    );
+    // 换了端口：照新的来，密钥也从那里读
+    write(5202);
+    let ready = bench.hub.all().remove(0);
+    assert!(ready.server.at().contains("5202"));
+    assert_eq!(
+        bench.hub.resolve(&ready, None).unwrap().env["Authorization"],
+        "Bearer k9"
+    );
+    // 能按程序停用，不能改内容
+    let off = json!({ "id": "tool", "program": "codex", "on": false });
+    bench
+        .hub
+        .request(api::method::SWITCH, off, From::default())
+        .unwrap();
+    assert!(bench.row("tool").server.off.contains("codex"));
+    assert!(bench.put(url("tool"), &[]).is_err());
+    // 原来的配置里没有了：说一声，不给各家
+    std::fs::write(&file, "{}").unwrap();
+    assert!(bench.row("tool").stay.is_some_and(|at| at.gone));
+    bench.hub.remove("tool").unwrap();
+    assert!(bench.hub.board().servers.is_empty());
+}
+
+#[test]
+fn 移走以后又写回去的_再移除_或者改为留在原处() {
+    let bench = Bench::new();
+    let file = bench.home.join(".claude.json");
+    let own = json!({ "mcpServers": { "b": { "command": "npx", "args": ["-y", "b"] } } });
+    let write = || std::fs::write(&file, own.to_string()).unwrap();
+    write();
+    adopt(&bench, &[pick(&bench, "b", Some(false))]);
+    assert!(bench.row("b").back.is_empty());
+    write();
+    assert!(!bench.row("b").back.is_empty());
+    let mend = |stay| api::Mend {
+        id: "b".into(),
+        stay,
+    };
+    bench.hub.mend(&mend(false)).unwrap();
+    assert!(bench.row("b").back.is_empty());
+    assert!(bench.hub.mend(&mend(false)).is_err(), "已经去掉了");
+    write();
+    bench.hub.mend(&mend(true)).unwrap();
+    let row = bench.row("b");
+    assert!(row.stay.is_some() && row.back.is_empty());
+    assert_eq!(bench.hub.board().servers.len(), 1);
 }
 
 #[test]

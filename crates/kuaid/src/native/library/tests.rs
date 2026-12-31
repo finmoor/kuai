@@ -3,6 +3,7 @@ use crate::native::installed::Installed;
 use fr_core::library::ListAsk;
 use fr_core::plugins::{Pack, State};
 
+mod finds;
 mod shots;
 
 struct Scratch(PathBuf);
@@ -125,6 +126,28 @@ fn installed(dir: &Path) -> Installed {
     let store = Installed::default();
     store.load(dir.join("installed"));
     store
+}
+
+fn add_as(library: &Library, url: &str, login: &str) -> Result<rules::Source, String> {
+    let ask = rules::Add {
+        url: url.into(),
+        ..rules::Add::default()
+    };
+    library.add(&ask, login)
+}
+
+fn hold_as(library: &Library, url: &str, login: &str) -> Result<(), String> {
+    let kept = Kept {
+        url: url.into(),
+        ..Kept::default()
+    };
+    library.hold(&kept, login)
+}
+
+/// 不算两个公开目录，有几个来源。
+fn mine(library: &Library) -> usize {
+    let all = library.all();
+    all.iter().filter(|one| !one.kind.asks()).count()
 }
 
 fn names(listing: &Listing) -> Vec<&str> {
@@ -286,7 +309,7 @@ fn 读不到的用上次的并说明_重启接着用_换了地方的不用() {
     let source = &none.sources[0];
     assert!(none.plugins.is_empty() && source.fetched == 0 && !source.error.is_empty());
     let err = library.intro("", "hello").unwrap_err();
-    assert!(err.starts_with("无法读取插件源「Kuai 官方」："), "{err}");
+    assert!(err.starts_with("无法读取来源「Kuai 官方」："), "{err}");
     assert_eq!(library.holding("", "hello").err().unwrap(), err);
 
     away(false);
@@ -644,8 +667,8 @@ impl Three {
 fn 添加插件源_读得到插件才加_重启以后还在() {
     let three = Three::new("add");
     let library = three.library();
-    let added = library.add(&three.one.url(), "").unwrap();
-    assert_eq!((added.count, added.official), (3, false));
+    let added = add_as(&library, &three.one.url(), "").unwrap();
+    assert_eq!((added.plugins, added.builtin), (3, false));
     assert_eq!(added.url, three.one.url());
     let all = listed(&library, "", false);
     assert_eq!(names(&all), ["hello", "hello", "only", "solo"]);
@@ -665,22 +688,22 @@ fn 添加插件源_读得到插件才加_重启以后还在() {
     let plain = three.dir.0.join("plain");
     std::fs::create_dir_all(&plain).unwrap();
     let text = |path: &Path| path.to_string_lossy().into_owned();
-    let nothing = "该仓库中没有插件。插件须放在仓库的 plugins 目录中，每个插件一个目录。";
+    let nothing = "未找到技能、MCP 服务或插件";
     for (url, why) in [
         // 写法不一样，是同一个
-        (format!("{}/", three.one.url()), "已添加过该插件源"),
-        (three.official.url(), "已添加过该插件源"),
+        (format!("{}/", three.one.url()), "已添加过该来源"),
+        (three.official.url(), "已添加过该来源"),
         (empty.url(), nothing),
         (other.url(), nothing),
         (text(&three.dir.0.join("none")), "找不到目录"),
         ("  ".to_string(), "未指定地址"),
         (text(&plain), ""),
     ] {
-        let err = library.add(&url, "").unwrap_err();
+        let err = add_as(&library, &url, "").unwrap_err();
         assert!(err.starts_with(why) && !err.is_empty(), "{url}：{err}");
     }
     assert_eq!(
-        (library.all().len(), three.shelves()),
+        (mine(&library), three.shelves()),
         (2, 2),
         "没加成的不留下东西"
     );
@@ -707,14 +730,14 @@ fn 官方的一次都没读成_同名插件要指定了源才装别处的() {
     std::fs::rename(&three.official.0, &away).unwrap();
     let library = three.library();
     let one = three.one.url();
-    library.add(&one, "").unwrap();
+    add_as(&library, &one, "").unwrap();
     let from = |source: &str, name: &str| {
         let shelf = library.holding(source, name);
         shelf.map(|shelf| shelf.find(name).unwrap().version.clone())
     };
     let err = from("", "hello").unwrap_err();
-    assert!(err.starts_with("无法读取插件源「Kuai 官方」："), "{err}");
-    assert!(err.ends_with(&format!("请指定该插件源：{one}")), "{err}");
+    assert!(err.starts_with("无法读取来源「Kuai 官方」："), "{err}");
+    assert!(err.ends_with(&format!("请指定该来源：{one}")), "{err}");
     assert_eq!(from(&one, "hello").as_deref(), Ok("2.0.0"));
 
     std::fs::rename(&away, &three.official.0).unwrap();
@@ -727,7 +750,7 @@ fn 同名的_没说哪个源先装官方的_各看各的源有没有新版() {
     let three = Three::new("same");
     let library = three.library();
     for hub in [&three.one, &three.two] {
-        library.add(&hub.url(), "").unwrap();
+        add_as(&library, &hub.url(), "").unwrap();
     }
     let (one, two) = (three.one.url(), three.two.url());
     let from = |source: &str, name: &str| {
@@ -737,12 +760,12 @@ fn 同名的_没说哪个源先装官方的_各看各的源有没有新版() {
     assert_eq!(from("", "hello").as_deref(), Ok("1.0.0"));
     assert_eq!(from(&one, "hello").as_deref(), Ok("2.0.0"));
     assert_eq!(from("", "only").as_deref(), Ok("2.0.0"));
-    let both = format!("多个插件源中有「solo」，请指定插件源：{one}、{two}");
+    let both = format!("多个来源中有「solo」，请指定来源：{one}、{two}");
     assert_eq!(from("", "solo"), Err(both));
     assert_eq!(from(&two, "solo").as_deref(), Ok("3.0.0"));
     assert_eq!(from(&two, "only"), Err("插件库中没有「only」".to_string()));
     let absent = from("https://github.com/a/b", "hello");
-    assert_eq!(absent, Err("未添加插件源「a/b」".to_string()));
+    assert_eq!(absent, Err("未添加来源「a/b」".to_string()));
     let read = |source: &str| library.intro(source, "hello").unwrap().unwrap();
     assert_eq!(read(&two).changes[0].version, "3.0.0");
     assert_eq!(read("").changes[0].version, "1.0.0");
@@ -788,12 +811,12 @@ fn 同名的_没说哪个源先装官方的_各看各的源有没有新版() {
     assert_eq!(check(), None);
     assert!(!store.one("hello").unwrap().unchecked);
     let err = store.fetch_again("hello", "", &latest).err().unwrap();
-    assert_eq!(err, format!("未添加插件源「{one}」"));
+    assert_eq!(err, format!("未添加来源「{one}」"));
     assert_eq!(library.remove(&one), Err(err));
     let kept = library.remove(&three.official.url());
-    assert_eq!(kept, Err("内置的插件源无法移除".to_string()));
+    assert_eq!(kept, Err("内置的来源无法移除".to_string()));
     drop(library);
-    assert_eq!(three.library().all().len(), 2);
+    assert_eq!(mine(&three.library()), 2);
 }
 
 #[test]
@@ -816,10 +839,10 @@ fn 地址里的登录_读的时候带着_加过的能换() {
     assert!(all.sources[0].error.contains("未找到仓库"), "{all:?}");
     sent("me:old");
     let other = url.replace("/a/b.git", "/c/d.git");
-    let err = library.add(&other, "me:to%40ken").unwrap_err();
+    let err = add_as(&library, &other, "me:to%40ken").unwrap_err();
     assert!(!err.contains("ken"), "{err}");
     sent("me:to@ken");
-    assert_eq!(library.all().len(), 1);
+    assert_eq!(mine(&library), 1);
 }
 
 /// 不带登录存着：地址里带的由调用的人拆出来另存。
@@ -831,17 +854,13 @@ fn 照别的主机的加_不去读_换了写法的只留一个() {
     let library = open(&home, official);
     let urls = |library: &Library| -> Vec<String> {
         (library.added().unwrap().into_iter())
-            .map(|(url, _)| url)
+            .map(|one| one.url)
             .collect()
     };
-    library.hold("https://example.com/a/b.git", "").unwrap();
-    library.hold("https://example.com/a/b", "me:pw").unwrap();
+    hold_as(&library, "https://example.com/a/b.git", "").unwrap();
+    hold_as(&library, "https://example.com/a/b", "me:pw").unwrap();
     assert_eq!(urls(&library), ["https://example.com/a/b"]);
-    assert!(
-        library
-            .hold("https://example.com/official.git", "")
-            .is_err()
-    );
+    assert!(hold_as(&library, "https://example.com/official.git", "").is_err());
     assert_eq!(library.official_url(), official);
     assert_eq!(urls(&open(&home, official)), ["https://example.com/a/b"]);
     library.remove("https://example.com/a/b.git").unwrap();
@@ -852,7 +871,7 @@ fn 照别的主机的加_不去读_换了写法的只留一个() {
 fn 记下的只有地址() {
     let three = Three::new("file");
     let library = three.library();
-    library.add(&three.one.url(), "").unwrap();
+    add_as(&library, &three.one.url(), "").unwrap();
     let text = std::fs::read_to_string(three.home().join(FILE)).unwrap();
     let file: File = serde_json::from_str(&text).unwrap();
     assert_eq!(file.sources[0].url, three.one.url());
@@ -860,5 +879,5 @@ fn 记下的只有地址() {
     // 官方的写在里面的不当两个
     let again = open(&three.home(), &three.one.url());
     let all = again.all();
-    assert_eq!((all.len(), all[0].official), (1, true));
+    assert_eq!((mine(&again), all[0].official), (1, true));
 }

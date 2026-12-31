@@ -3,15 +3,14 @@
 use std::path::Path;
 
 use anyhow::{Result, anyhow};
-use fr_core::i18n::{tr, trc};
+use fr_core::i18n::tr;
 use fr_core::library::{
-    self, Intro, Item, ListAsk, Listed, Listing, Origin, OriginAsk, ShowAsk, method as lm,
+    self, Intro, Item, ListAsk, Listed, Listing, Origin, ShowAsk, method as lm,
 };
 use fr_core::plugins::{Plugins, Source, State, method as m};
 use fr_core::tf;
 use serde_json::{Value, json};
 
-use super::args::OriginCmd;
 use super::client::Client;
 use super::out::{self, Ctx, Table};
 use super::path::absolute;
@@ -62,7 +61,7 @@ fn listing(client: &mut Client, ask: &ListAsk) -> Result<Listing> {
 
 /// 名称或地址说的是哪个插件源。
 fn picked(found: &Listing, text: &str) -> Result<Origin> {
-    (found.origin(text).cloned()).ok_or_else(|| out::not_found(trc("对象", "插件源"), text))
+    (found.origin(text).cloned()).ok_or_else(|| out::not_found(tr("来源"), text))
 }
 
 pub fn origin(client: &mut Client, text: &str) -> Result<Origin> {
@@ -237,81 +236,6 @@ fn facts<'a>(item: &Item, one: &Listed) -> Vec<(&'a str, String)> {
     (all.into_iter())
         .filter(|(_, value)| !value.is_empty())
         .collect()
-}
-
-/// `kuai plugin source`
-pub fn sources(ctx: &Ctx, client: &mut Client, cmd: OriginCmd) -> Result<()> {
-    match cmd {
-        OriginCmd::List => {
-            let found: Listing = client.call_as(lm::LIST, json!(ListAsk::default()))?;
-            if ctx.json {
-                let sources: Vec<Value> = found.sources.iter().map(shown).collect();
-                return out::json(&json!({ "sources": sources }));
-            }
-            if ctx.quiet {
-                return out::ids(found.sources.iter().map(|one| one.url.as_str()));
-            }
-            let mut table = Table::new(&[tr("名称"), tr("插件"), tr("状态"), tr("地址")]);
-            for one in &found.sources {
-                let when = out::local(one.fetched / 1000);
-                table.row(vec![
-                    one.label(),
-                    one.count.to_string(),
-                    match one.error.is_empty() {
-                        true => tf!("{time} 更新", time = when.as_str()),
-                        false => one.trouble(&when),
-                    },
-                    one.url.clone(),
-                ]);
-            }
-            table.print()
-        }
-        OriginCmd::Add { url } => {
-            let url = library::address(&url);
-            let ask = OriginAsk {
-                url: match crate::native::is_git(&url) {
-                    true => url,
-                    false => absolute(&url),
-                },
-            };
-            let origin: Origin = client.call_as(lm::ADD, json!(ask))?;
-            if ctx.json {
-                return out::json(&shown(&origin));
-            }
-            if ctx.quiet {
-                return out::ids([origin.url.as_str()]);
-            }
-            let (label, count) = (origin.label(), origin.count);
-            outln!(
-                "{}",
-                tf!(
-                    "已添加插件源「{label}」，其中有 {count} 个插件",
-                    label,
-                    count
-                )
-            );
-            Ok(())
-        }
-        OriginCmd::Remove { source } => {
-            let origin = origin(client, &source)?;
-            let installed: Plugins = client.call_as(m::LIST, json!({}))?;
-            let label = origin.label();
-            if let Some(line) = origin.removal(&installed) {
-                out::confirm(ctx, &[line], &tf!("移除插件源「{label}」？", label))?;
-            }
-            let ask = OriginAsk {
-                url: origin.url.clone(),
-            };
-            let _: Value = client.call_as(lm::REMOVE, json!(ask))?;
-            if ctx.json {
-                return out::json(&shown(&origin));
-            }
-            if !ctx.quiet {
-                outln!("{}", tf!("已移除插件源「{label}」", label));
-            }
-            Ok(())
-        }
-    }
 }
 
 #[cfg(test)]

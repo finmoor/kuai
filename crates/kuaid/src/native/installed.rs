@@ -1122,7 +1122,7 @@ fn unpick(file: &mut File, name: &str) {
 pub fn read_manifest(dir: &Path) -> Result<Manifest, String> {
     let text = tree::read(dir, MANIFEST, MANIFEST_MAX).map_err(|err| match err.kind() {
         std::io::ErrorKind::NotFound if !several(dir).is_empty() => {
-            tr("此仓库是插件源，包含多个插件：请先添加插件源，再从插件库中安装").to_string()
+            tr("此仓库包含多个插件：请先添加为来源，再从插件库中安装").to_string()
         }
         std::io::ErrorKind::NotFound => tf!("目录中没有 {file}", file = MANIFEST),
         _ => tf!("无法读取 {file}：{err}", file = MANIFEST, err = err),

@@ -30,6 +30,8 @@ const PAGE_MAX: usize = 8 << 20;
 const HOPS: usize = 5;
 /// 一个仓库里最多读几个文件
 const FILES_MAX: usize = 2000;
+/// 一个文件夹里最多进几个目录：选了主目录这样的，不走个没完
+const DIRS_MAX: usize = 20_000;
 
 impl Repo<'_> {
     /// 提交 `commit` 里的技能和服务；`work` 是一个能写的空目录。写得不对的不列，记进日志。
@@ -72,7 +74,9 @@ fn gathered(url: &str, files: &[(String, String)]) -> Items {
 pub fn in_dir(url: &str, dir: &Path) -> Items {
     let mut files = Vec::new();
     let mut dirs = VecDeque::from([(dir.to_path_buf(), String::new())]);
-    while let Some((at, under)) = dirs.pop_front() {
+    let mut left = DIRS_MAX;
+    while let Some((at, under)) = dirs.pop_front().filter(|_| left > 0) {
+        left -= 1;
         for entry in std::fs::read_dir(&at).into_iter().flatten().flatten() {
             let name = entry.file_name().to_string_lossy().into_owned();
             let path = match under.is_empty() {
@@ -90,7 +94,8 @@ pub fn in_dir(url: &str, dir: &Path) -> Items {
                 }
             } else if rules::role(&path).is_some()
                 && files.len() < FILES_MAX
-                && let Ok(text) = tree::read(&at, &entry.file_name().to_string_lossy(), TEXT_MAX as u64)
+                && let Ok(text) =
+                    tree::read(&at, &entry.file_name().to_string_lossy(), TEXT_MAX as u64)
             {
                 files.push((path, text));
             }
@@ -145,7 +150,13 @@ fn unknown() -> String {
 static ASKED: Mutex<VecDeque<(String, Instant, Items)>> = Mutex::new(VecDeque::new());
 
 /// 在目录 `url` 里搜 `query`；没写搜什么的从头一页一页列。只发搜的那几个字。
-pub fn ask(kind: Kind, url: &str, header: &Header, query: &str, next: &str) -> Result<Items, String> {
+pub fn ask(
+    kind: Kind,
+    url: &str,
+    header: &Header,
+    query: &str,
+    next: &str,
+) -> Result<Items, String> {
     let query = query.trim().to_lowercase();
     let key = format!("{url}\n{query}\n{next}");
     let known = (ASKED.locked().iter())
@@ -262,6 +273,12 @@ pub fn kind_of(url: &str, header: &Header) -> Kind {
 
 /// 大家都知道的托管平台上的仓库。
 fn is_forge(url: &str) -> bool {
-    let known = ["github.com", "gitlab.com", "bitbucket.org", "gitee.com", "codeberg.org"];
+    let known = [
+        "github.com",
+        "gitlab.com",
+        "bitbucket.org",
+        "gitee.com",
+        "codeberg.org",
+    ];
     fr_core::hosting::web(url).is_some_and(|web| known.contains(&web.host.as_str()))
 }

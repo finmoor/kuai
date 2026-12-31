@@ -61,6 +61,16 @@ features = [
 
 列了 `carry` 的不看 `mcp`。
 
+技能不用带：Kuai 在各家的技能目录里放链接，内容只有一份。旧版本不认链接的程序，写从哪一版起认，更旧的放副本：
+
+```toml
+[agent]
+for = "example"
+
+[agent.carry]
+skill_links = "1.6.2"
+```
+
 ## 代码
 
 一家用 `--servers <文件>` 带服务、网址和命令写法和别家不一样的程序：

@@ -67,7 +67,13 @@ pub fn create(target: &Path, at: &Path) -> std::io::Result<()> {
     const IO_REPARSE_TAG_MOUNT_POINT: u32 = 0xA000_0003;
 
     let wide = |text: &std::ffi::OsStr| text.encode_wide().collect::<Vec<u16>>();
-    let shown = wide(target.as_os_str());
+    // 里面的正斜杠不认：写进去就是个坏的联接
+    let mut shown = wide(target.as_os_str());
+    for unit in &mut shown {
+        if *unit == u16::from(b'/') {
+            *unit = u16::from(b'\\');
+        }
+    }
     // 内核里的写法：`\??\C:\…`；`\\?\` 开头的（卷）只换开头
     let bare = shown.strip_prefix(wide(r"\\?\".as_ref()).as_slice());
     let real = [wide(r"\??\".as_ref()).as_slice(), bare.unwrap_or(&shown)].concat();

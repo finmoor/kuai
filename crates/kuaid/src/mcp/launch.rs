@@ -494,7 +494,7 @@ impl Hub {
     fn meant(&self, program: &str, cwd: &str) -> Vec<Ready> {
         let keys = self.projects.of(cwd).map(|project| project.all);
         let mut all: Vec<Ready> = (self.all().into_iter())
-            .filter(|one| one.asked.is_none())
+            .filter(Ready::usable)
             .filter(|one| one.server.applies(program, keys.as_deref()))
             .collect();
         // Claude Code 自己会读写记忆的目录（[`crate::memory`]），别家用工具
@@ -571,6 +571,7 @@ impl Hub {
                 || signed.is_some()
                 || one.server.guarded()
                 || one.offered.is_some()
+                || one.stay.is_some()
                 || (one.server.is_cmd() && cfg!(windows));
             if inside && (through || one.server.is_cmd()) {
                 made.refused
@@ -927,7 +928,7 @@ impl Hub {
             return Err(gone());
         }
         let one = (self.all().into_iter())
-            .find(|one| one.server.id == ask.id && one.asked.is_none())
+            .find(|one| one.server.id == ask.id && one.usable())
             .ok_or_else(gone)?;
         self.resolve(&one, spent)
             .map_err(|why| refuse(ErrorCode::Failed, why))

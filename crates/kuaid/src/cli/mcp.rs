@@ -9,10 +9,12 @@ use std::time::Duration;
 use anyhow::Result;
 use fr_core::i18n::tr;
 use fr_core::mcp::{
-    self as api, Board, Check, End, Entry, Kind, Logging, Login, LoginEnd, Market, Pasted, Row,
-    Save, SeatState, Signed, Switch, Var, method as m,
+    self as api, Adopted, Board, Check, End, Entry, Kind, Logging, Login, LoginEnd, Own, Pasted,
+    Pick, Row, Save, SeatState, Signed, Switch, Var, method as m,
 };
+use fr_core::mcp_market::Listed;
 use fr_core::protocol::CAP_MCP_LOGIN;
+use fr_core::source::What;
 use fr_core::{callback, tf};
 use serde_json::json;
 
@@ -64,6 +66,80 @@ pub fn mcp(ctx: &Ctx, cmd: McpCmd) -> Result<()> {
                 }
                 _ => Ok(()),
             }
+        }
+        McpCmd::Adopt {
+            names,
+            from,
+            moved,
+            stay,
+        } => {
+            let mut items = Vec::new();
+            for name in &names {
+                let same: Vec<&Own> = (board.own.iter())
+                    .filter(|one| one.name == *name)
+                    .filter(|one| from.as_ref().is_none_or(|from| *from == one.program))
+                    .collect();
+                let first = *same.first().ok_or_else(|| out::not_found("MCP", name))?;
+                if same.iter().any(|one| one.digest != first.digest) {
+                    let programs: Vec<&str> = same.iter().map(|one| one.program.as_str()).collect();
+                    return Err(out::usage(tf!(
+                        "{programs} 中的配置不同，请用 --from 指定",
+                        programs = programs.join(tr("、"))
+                    )));
+                }
+                let stay = match (moved, stay) {
+                    (true, _) => Some(false),
+                    (_, true) => Some(true),
+                    _ => None,
+                };
+                items.push(pick(first, stay));
+            }
+            let made: Adopted = client.call_as(m::ADOPT, json!({ "items": items }))?;
+            if ctx.json {
+                return out::json(&made);
+            }
+            for one in &made.done {
+                match one.why.is_empty() {
+                    true => {
+                        if !ctx.quiet {
+                            let name = one.pick.name.as_str();
+                            outln!("{}", tf!("{name} 已由 Kuai 管理", name));
+                        }
+                    }
+                    false => errln!("{}: {}", one.pick.name, one.why),
+                }
+            }
+            match made.done.iter().all(|one| one.added) {
+                true => Ok(()),
+                false => Err(out::failed(tr("部分服务未能接管"))),
+            }
+        }
+        McpCmd::Remove { id } if find(&board, &id).is_err() => {
+            let own: Vec<&Own> = (board.own.iter())
+                .filter(|one| one.name == id && !one.kept)
+                .collect();
+            if own.is_empty() {
+                find(&board, &id)?;
+            }
+            let impact: Vec<String> = (own.iter())
+                .map(|one| {
+                    tf!(
+                        "将从 {path} 中移除，原文件会先备份。",
+                        path = one.path.as_str()
+                    )
+                })
+                .collect();
+            out::confirm(ctx, &impact, tr("确认删除？"))?;
+            let items: Vec<Pick> = own.iter().map(|one| pick(one, None)).collect();
+            let made: Adopted = client.call_as(m::DROP, json!({ "items": items }))?;
+            if let Some(one) = made.done.iter().find(|one| !one.why.is_empty()) {
+                return Err(out::failed(one.why.clone()));
+            }
+            done(
+                ctx,
+                &made.board,
+                tf!("已删除 MCP 服务 {id}", id = id.as_str()),
+            )
         }
         McpCmd::Remove { id } => {
             let row = find(&board, &id)?;
@@ -138,9 +214,10 @@ pub fn mcp(ctx: &Ctx, cmd: McpCmd) -> Result<()> {
             done(ctx, &after, tf!("已退出登录 {id}", id = id.as_str()))
         }
         McpCmd::Search { words } => {
-            client.require(CAP_MCP_LOGIN)?;
-            let found: Market = client.call_as(m::MARKET, json!({ "query": words.join(" ") }))?;
-            search(ctx, &found)
+            let query = words.join(" ");
+            let found = super::source::search(&mut client, What::Mcp, &query)?;
+            let list: Vec<Listed> = found.into_iter().flat_map(|(_, one)| one.servers).collect();
+            search(ctx, &list)
         }
         McpCmd::Run { .. } => Ok(()),
     }
@@ -222,21 +299,31 @@ fn open_browser(url: &str) {
     let _ = (cmd.arg(url).stdin(none()).stdout(none()).stderr(none())).spawn();
 }
 
-fn search(ctx: &Ctx, found: &Market) -> Result<()> {
+fn pick(one: &Own, stay: Option<bool>) -> Pick {
+    Pick {
+        program: one.program.clone(),
+        name: one.name.clone(),
+        path: one.path.clone(),
+        digest: one.digest.clone(),
+        stay,
+    }
+}
+
+fn search(ctx: &Ctx, found: &[Listed]) -> Result<()> {
     if ctx.json {
-        return out::json(found);
+        return out::json(&found);
     }
     if ctx.quiet {
-        return out::ids(found.list.iter().map(|one| one.id.as_str()));
+        return out::ids(found.iter().map(|one| one.id.as_str()));
     }
-    if found.list.is_empty() {
+    if found.is_empty() {
         errln!("{}", tr("未找到"));
         return Ok(());
     }
     let mut table = Table::new(&[tr("名称"), tr("发布者"), tr("网址或命令"), tr("说明")])
         .cap(2, 60)
         .cap(3, 60);
-    for one in &found.list {
+    for one in found {
         let at = match &one.entry {
             Some(entry) => entry.server.at(),
             None => fr_core::mcp_market::unable().to_string(),
@@ -422,7 +509,7 @@ fn print(ctx: &Ctx, board: &Board) -> Result<()> {
         outln!();
         outln!("{}", tr("各程序自行配置："));
         let mut table = Table::new(&[tr("程序"), tr("名称"), tr("文件")]);
-        for one in &board.own {
+        for one in board.own.iter().filter(|one| !one.kept) {
             table.row(vec![
                 one.program.clone(),
                 one.name.clone(),

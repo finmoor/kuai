@@ -672,6 +672,18 @@ pub(super) fn handle(
                 conn.reply(id, done)
             });
         }
+        // 来源：插件、技能、MCP 共用一份名单。要联网
+        method if method.starts_with("source.") => {
+            let called = Called::new(conn, id, &request.params);
+            let (conn, shared) = (conn.clone(), shared.clone());
+            let (method, params) = (method.to_string(), request.params);
+            let pid = (conn.origin.as_ref()).and_then(|peer| peer.pid);
+            called.spawn(move || {
+                let by_ai = pid.and_then(|pid| crate::mcp::hub()?.asker(pid)).is_some();
+                let done = crate::origins::request(&shared, &method, params, by_ai);
+                conn.reply(id, done);
+            });
+        }
         // 项目记忆。`memory.tool` 只给 `kuai mcp run`，凭条说得出是哪次启动
         method if method.starts_with("memory.") => {
             let conn = conn.clone();
@@ -778,8 +790,7 @@ pub(super) fn handle(
                 let removed = (method == "plugin.remove").then(|| params.clone());
                 let done = shared.native.plugin_request(&method, params);
                 let reads = method == "plugin.list" || method.starts_with("plugin.store.");
-                // 插件源加了、移除了，装着的还是那些
-                if done.is_ok() && !reads && !method.starts_with("plugin.source.") {
+                if done.is_ok() && !reads {
                     if let Some(removed) = removed {
                         let name = removed["name"].as_str().unwrap_or_default();
                         shared

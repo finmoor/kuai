@@ -668,3 +668,32 @@ fn 经插件打开_自解压的_zip_末尾是_zip_的_tar_各认各的_大包报
     let stopped = one.next(|message| message["id"] == id);
     assert_eq!(stopped["error"]["code"], RpcError::CANCELLED);
 }
+
+#[test]
+fn 整个解开_有链接的_太大的不要() {
+    let dir = std::env::temp_dir().join(format!("kuai-unpack-{}", std::process::id()));
+    let into = dir.join("into");
+    let run = |bytes: &[u8], most: u64| {
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&into).unwrap();
+        std::fs::write(dir.join("a"), bytes).unwrap();
+        unpack(&dir.join("a"), &into, most)
+    };
+    let packed = gzip(&tarred(&[
+        file("SKILL.md", "text"),
+        file("scripts/a.py", "print(1)"),
+    ]));
+    run(&packed, 100).unwrap();
+    let read = |path: &str| std::fs::read_to_string(into.join(path)).unwrap();
+    assert_eq!(
+        (read("SKILL.md").as_str(), read("scripts/a.py").as_str()),
+        ("text", "print(1)")
+    );
+    assert!(run(&packed, 11).is_err(), "解开一共 12 个字节");
+    let linked = tarred(&[file("SKILL.md", "text"), item("out", b'2', "/etc", b"")]);
+    assert!(run(&linked, 100).is_err());
+    // 走到外面的名字不会写到外面
+    let _ = run(&tarred(&[file("../b", "x")]), 100);
+    assert!(!dir.join("b").exists());
+    let _ = std::fs::remove_dir_all(&dir);
+}

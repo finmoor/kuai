@@ -348,7 +348,7 @@ fn 一次性问答_各家() {
     desk.mode("claude", "工作账号写的");
     assert_eq!(desk.message(&[]), "工作账号写的");
     assert_eq!(desk.asked("claude")["dir"], json!(work));
-    home.kuai(&["preset", "remove", &second, "--yes"]);
+    home.kuai(&["preset", "delete", &second, "--yes"]);
     let using = &home.json(&["oneshot", "status"])["using"];
     assert_eq!(using, &json!({ "program": "claude", "preset": claude }));
     home.kuai(&["oneshot", "set", "codex"]);

@@ -629,9 +629,13 @@ fn address_in(config: &str, home: &str) -> String {
     let Some(url) = project::pick(&remotes) else {
         return String::new();
     };
-    let url = project::instead(url, &rules);
+    address_of(&project::instead(url, &rules), home)
+}
+
+/// 远端 `url` 是哪个仓库（[`project::address`]）；认不出的是空的。
+pub fn address_of(url: &str, home: &str) -> String {
     let ssh = || std::fs::read_to_string(Path::new(home).join(".ssh/config")).unwrap_or_default();
-    project::address(&url, |host| project::host_name(&ssh(), host)).unwrap_or_default()
+    project::address(url, |host| project::host_name(&ssh(), host)).unwrap_or_default()
 }
 
 /// git 配置里各个 `[section "名字"]` 的 `key`：名字、值。

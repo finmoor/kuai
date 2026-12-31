@@ -31,8 +31,12 @@ pub mod method {
     pub const REMOVE: &str = "mcp.remove";
     /// 连一次看通不通（[`super::Check`]），等连完。回新的 [`super::Board`]
     pub const CHECK: &str = "mcp.check";
-    /// 从各家的配置导入（[`super::Import`]）。回 [`super::Imported`]
-    pub const IMPORT: &str = "mcp.import";
+    /// 各程序自己配的由 Kuai 接着管（[`super::Adopt`]）。回 [`super::Adopted`]
+    pub const ADOPT: &str = "mcp.adopt";
+    /// 从各程序自己的配置里去掉，先备份（[`super::Adopt`]，`stay` 不看）。回 [`super::Adopted`]
+    pub const DROP: &str = "mcp.drop";
+    /// 移走以后又出现在原来的配置里（[`Row::back`](super::Row)）：怎么办（[`super::Mend`]）。回新的 [`super::Board`]
+    pub const MEND: &str = "mcp.mend";
     /// 同意、不再同意往一家程序的配置文件里写（[`super::Agree`]）。回新的 [`super::Board`]
     pub const AGREE: &str = "mcp.agree";
     /// 开始登录一个（[`super::Login`] → [`super::Logging`]）：浏览器由发起的那一端打开
@@ -47,8 +51,6 @@ pub mod method {
     pub const CALLBACK_WAIT: &str = "mcp.callback.wait";
     /// 不登录了（`wait`）：停下，让出端口
     pub const CALLBACK_STOP: &str = "mcp.callback.stop";
-    /// 在官方目录里搜（`query`），回 [`super::Market`]
-    pub const MARKET: &str = "mcp.market";
     /// `kuai mcp run` 要启动一个：凭条换来命令和变量（[`super::Open`] → [`super::Opened`]）
     pub const OPEN: &str = "mcp.open";
     /// `kuai mcp run` 交来一条消息，kuaid 代发（[`super::Send`]），回答一条条推
@@ -209,6 +211,28 @@ pub struct Row {
     /// 上次检查的结果
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub checked: Option<Checked>,
+    /// 留在原处：每次开会话时从那份配置里读，不能编辑，不同步
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stay: Option<Stay>,
+    /// 移走以后又出现在原来的配置里：哪个文件（给人看的写法）
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub back: String,
+}
+
+/// 在哪家程序的哪份配置里。
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Stay {
+    pub program: String,
+    /// 那份配置里叫什么
+    pub name: String,
+    /// 哪个文件（给人看的写法）
+    pub path: String,
+    /// 那份配置里已经没有它了
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub gone: bool,
+    /// 在那份配置里停用着
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub off: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -256,11 +280,6 @@ pub struct Callback {
     pub redirect: String,
     /// 等的时候带回来
     pub wait: String,
-}
-
-#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
-pub struct Market {
-    pub list: Vec<crate::mcp_market::Listed>,
 }
 
 /// 谁在哪个会话里加的。
@@ -316,12 +335,15 @@ pub struct Own {
     /// 停用着
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub off: bool,
-    /// 在仓库里的（`.mcp.json`）：不导入
+    /// 在仓库里的（`.mcp.json`）：不接管
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub shared: bool,
-    /// 导入时认的是这一条
+    /// 接管时认的是这一条
     #[serde(default)]
     pub digest: String,
+    /// 已由 Kuai 管理，留在这里：在 Kuai 的服务里有，不另列
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub kept: bool,
 }
 
 /// 清单能带给的一家程序。
@@ -381,12 +403,10 @@ impl From<crate::project::Project> for Project {
 }
 
 /// 从各家的配置导入哪几条（[`Own`] 里的）。
+/// `mcp.adopt`、`mcp.drop`：哪几个。
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
-pub struct Import {
+pub struct Adopt {
     pub items: Vec<Pick>,
-    /// 从原来的配置里删掉（先备份），由 Kuai 统一管
-    #[serde(default)]
-    pub take: bool,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -395,27 +415,67 @@ pub struct Pick {
     pub name: String,
     pub path: String,
     pub digest: String,
+    /// 留在原处；不写的照 [`advise`]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stay: Option<bool>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
-pub struct Imported {
+pub struct Adopted {
     pub board: Board,
     pub done: Vec<Took>,
 }
 
-/// 一条导入得怎么样。
+/// 一条接管得怎么样。
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Took {
     pub pick: Pick,
-    /// 没导入、原配置没删成的原因
+    /// 没接管、原配置没删成的原因
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub why: String,
-    /// 进了清单
+    /// 进了清单；`mcp.drop` 的是去掉了
     #[serde(default)]
     pub added: bool,
     /// 原配置备份在哪
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub backup: String,
+}
+
+/// `mcp.mend`：`stay` 改为留在原处，不然再从原来的配置里去掉一次。
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Mend {
+    pub id: String,
+    pub stay: bool,
+}
+
+/// 接管时建议留在原处的原因；没有的建议移到 Kuai。只看内容，不看名字。
+pub fn advise(kind: &Kind) -> Option<&'static str> {
+    match kind {
+        Kind::Url { url, .. } => {
+            let host = origin(url)?;
+            let host = host
+                .split_once("://")
+                .map_or(host.as_str(), |(_, host)| host);
+            let host = match host.strip_prefix('[') {
+                Some(rest) => rest.split(']').next()?,
+                None => host.split(':').next()?,
+            };
+            let here = host == "localhost" || host == "::1" || host.starts_with("127.");
+            here.then(|| tr("地址在此主机上，可能由本机软件维护"))
+        }
+        Kind::Cmd { command, .. } => {
+            let path = command.replace('\\', "/").to_lowercase();
+            // 应用自己的安装目录：升级会变
+            let inside = ["/windowsapps/", "/program files/", "/program files (x86)/"]
+                .iter()
+                .any(|dir| path.contains(dir));
+            let under = ["/applications/", "/opt/", "/snap/"]
+                .iter()
+                .any(|dir| path.starts_with(dir));
+            (inside || under).then(|| tr("程序在应用的安装目录中，升级后路径可能变化"))
+        }
+    }
 }
 
 /// `mcp.open`：凭条（`ticket` 是它的内容）要启动服务 `id`。

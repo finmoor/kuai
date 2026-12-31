@@ -179,7 +179,7 @@ fn 没读过的源没有图_只给列着的() {
         assert!(take(&library, &hub.url(), id).is_err(), "{id}");
     }
     let err = take(&library, "https://github.com/a/b", &cover).unwrap_err();
-    assert_eq!(err, "未添加插件源「a/b」");
+    assert_eq!(err, "未添加来源「a/b」");
 }
 
 #[test]
@@ -361,7 +361,7 @@ fn 几个源里同名的_各是各的图() {
     };
     let (official, other) = (hub("official", 4), hub("other", 5));
     let library = open(&dir.0.join("home"), &official.url());
-    library.add(&other.url(), "").unwrap();
+    add_as(&library, &other.url(), "").unwrap();
     let all = listed(&library, "", false);
     let sides: Vec<u32> = (all.plugins.iter())
         .map(|one| {

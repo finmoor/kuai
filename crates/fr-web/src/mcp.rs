@@ -1,7 +1,7 @@
 //! 「管理此主机 › MCP」给界面的（规则、写的字都在 [`fr_front::mcp`]）。`board` 都是 `mcp.*` 回的那一份（JSON），
 //! `checking` 是正在检查的几个的编号。
 
-use fr_core::mcp::{Board, Entry, Imported, Logging, Market};
+use fr_core::mcp::{Adopted, Board, Entry, Logging};
 use fr_front::mcp::{self as front, McpAllow, McpChosen, McpDraft, McpPick};
 use fr_front::sync::Clock;
 use serde::Serialize;
@@ -111,33 +111,43 @@ pub fn mcp_save(board: &str, draft: &str) -> Result<String, JsError> {
     Ok(answer(front::save(&read(board)?, &read(draft)?)))
 }
 
-/// 「导入」对话框（[`front::McpImport`]），多一个 `ask`：交给 `mcp.import` 的参数。
+/// 由 Kuai 接管的对话框（[`front::McpAdopt`]），多一个 `ask`：交给 `mcp.adopt` 的参数。`only` 是只接管这一行
+/// （[`front::McpOwn::key`]），空着是全部。
 #[wasm_bindgen]
-pub fn mcp_import(board: &str, chosen: &str, take: bool) -> Result<String, JsError> {
+pub fn mcp_adopting(board: &str, only: &str, chosen: &str) -> Result<String, JsError> {
     let chosen: Vec<McpChosen> = read(chosen)?;
     told(board, |board| {
         value!({
-            "view": front::import(board, &chosen, take),
-            "ask": front::import_items(board, &chosen, take),
+            "view": front::adopting(board, only, &chosen),
+            "ask": front::adopt_items(board, only, &chosen),
         })
     })
 }
 
-/// `mcp.import` 回的逐条写成字（[`front::McpTook`]）。
+/// `mcp.adopt`、`mcp.drop` 回的逐条写成字（[`front::McpTook`]）。
 #[wasm_bindgen]
-pub fn mcp_took(imported: &str, take: bool) -> Result<String, JsError> {
-    let imported: Imported = read(imported)?;
-    Ok(json(&front::took(&imported, take)))
+pub fn mcp_took(adopted: &str) -> Result<String, JsError> {
+    let adopted: Adopted = read(adopted)?;
+    Ok(json(&front::took(&adopted)))
 }
 
-/// 单独重试一条（[`front::McpTook::pick`]）：`mcp.import` 的参数。
+/// 单独重试一条（[`front::McpTook::pick`]）：`mcp.adopt` 的参数。
 #[wasm_bindgen]
-pub fn mcp_retry(pick: &str, take: bool) -> Result<String, JsError> {
+pub fn mcp_retry(pick: &str) -> Result<String, JsError> {
     let pick: McpPick = read(pick)?;
-    Ok(json(&front::retry(&pick, take)))
+    Ok(json(&front::retry(&pick)))
 }
 
-/// 把程序自己配的同名服务移到 Kuai：确认框，和交给 `mcp.import` 的 `ask`；移不了的是 null。
+/// 从各程序自己的配置里去掉一行：确认框，和交给 `mcp.drop` 的 `ask`；没有的是 null。
+#[wasm_bindgen]
+pub fn mcp_dropping(board: &str, key: &str) -> Result<String, JsError> {
+    told(board, |board| {
+        let view = front::dropping(board, key)?;
+        Some(value!({ "view": view, "ask": front::drop_items(board, key) }))
+    })
+}
+
+/// 把程序自己配的同名服务并过来：确认框，和交给 `mcp.adopt` 的 `ask`；移不了的是 null。
 #[wasm_bindgen]
 pub fn mcp_takeover(board: &str, id: &str, program: &str) -> Result<String, JsError> {
     told(board, |board| {
@@ -202,19 +212,4 @@ pub fn mcp_login_client(
         client,
         secret,
     )))
-}
-
-/// 官方目录里搜到的（[`front::McpListed`]）：`found` 是 `mcp.market` 回的。
-#[wasm_bindgen]
-pub fn mcp_market(board: &str, found: &str) -> Result<String, JsError> {
-    Ok(json(&front::market(
-        &read::<Board>(board)?,
-        &read::<Market>(found)?,
-    )))
-}
-
-/// 添加搜到的第 `index` 个要填的（[`McpDraft`]）；不能自动添加的是 null。
-#[wasm_bindgen]
-pub fn mcp_market_draft(found: &str, index: u32) -> Result<String, JsError> {
-    Ok(json(&front::market_draft(&read::<Market>(found)?, index)))
 }

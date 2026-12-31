@@ -9,15 +9,15 @@ use std::time::Duration;
 use fr_core::callback::{self, Listening, Stop};
 use fr_core::i18n::tr;
 use fr_core::mcp::{
-    Agree, Board, Check, Entry, Import, Imported, Logging, Login, LoginEnd, Market, Range, Save,
+    Adopt, Adopted, Agree, Board, Check, Entry, Logging, Login, LoginEnd, Mend, Range, Save,
     Switch, method,
 };
 use fr_core::oauth;
 use fr_core::protocol::{CAP_MCP, CAP_MCP_LOGIN};
 use fr_core::store::now_ms;
 use fr_front::mcp::{
-    self as front, McpAdd, McpAllow, McpAsk, McpCheck, McpChosen, McpDraft, McpImport, McpListed,
-    McpLogin, McpOne, McpPage, McpPick, McpRange, McpSide, McpTook,
+    self as front, McpAdd, McpAdopt, McpAllow, McpAsk, McpCheck, McpChosen, McpDraft, McpLogin,
+    McpOne, McpPage, McpPick, McpRange, McpSide, McpTook,
 };
 use fr_front::sync::Clock;
 use serde_json::{Value, json};
@@ -25,9 +25,9 @@ use serde_json::{Value, json};
 use crate::app::{Core, CoreError};
 use crate::ssh::runtime;
 
-/// 导入以后：新的那一份，和逐条的结果。
+/// 接管、从配置中移除以后：新的那一份，和逐条的结果。
 #[derive(Debug, Clone, PartialEq, uniffi::Record)]
-pub struct McpImported {
+pub struct McpAdopted {
     pub board: String,
     pub done: Vec<McpTook>,
 }
@@ -108,10 +108,16 @@ pub fn mcp_check(board: String, draft: McpDraft) -> McpCheck {
     front::check(&read(&board), &draft)
 }
 
-/// 导入：能导入的、选着的，`take` 是移到 Kuai。
+/// 由 Kuai 接管：`only` 是只接管这一行（`McpOwn` 的 `key`），空着是全部。
 #[uniffi::export]
-pub fn mcp_import(board: String, chosen: Vec<McpChosen>, take: bool) -> McpImport {
-    front::import(&read(&board), &chosen, take)
+pub fn mcp_adopting(board: String, only: String, chosen: Vec<McpChosen>) -> McpAdopt {
+    front::adopting(&read(&board), &only, &chosen)
+}
+
+/// 从各程序自己的配置里去掉一行的确认；没有的是 None。
+#[uniffi::export]
+pub fn mcp_dropping(board: String, key: String) -> Option<McpAsk> {
+    front::dropping(&read(&board), &key)
 }
 
 /// 把程序自己配的同名服务移到 Kuai 的确认；移不了的是 None。
@@ -143,20 +149,6 @@ pub fn mcp_login_view(name: String, started: String, heard: bool) -> McpLogin {
 #[uniffi::export]
 pub fn mcp_redirect() -> String {
     oauth::redirect(oauth::PORT)
-}
-
-/// 官方目录里搜到的：`found` 是 [`Core::mcp_search`] 回的。
-#[uniffi::export]
-pub fn mcp_market(board: String, found: String) -> Vec<McpListed> {
-    let found: Market = serde_json::from_str(&found).unwrap_or_default();
-    front::market(&read(&board), &found)
-}
-
-/// 添加搜到的第 `index` 个要填的；不能自动添加的是 None。
-#[uniffi::export]
-pub fn mcp_market_draft(found: String, index: u32) -> Option<McpDraft> {
-    let found: Market = serde_json::from_str(&found).unwrap_or_default();
-    front::market_draft(&found, index)
 }
 
 /// 在手机上收浏览器跳回来的那一下。用完、不等了都要 [`McpCallback::stop`]。
@@ -204,11 +196,11 @@ impl Core {
         Ok(json!(board).to_string())
     }
 
-    fn mcp_take(&self, host: &str, ask: Import) -> Result<McpImported, CoreError> {
+    fn mcp_take(&self, host: &str, method: &str, ask: Adopt) -> Result<McpAdopted, CoreError> {
         let conn = self.live(host)?;
-        let done: Imported = runtime().block_on(conn.mcp(method::IMPORT, json!(ask)))?;
-        Ok(McpImported {
-            done: front::took(&done, ask.take),
+        let done: Adopted = runtime().block_on(conn.mcp(method, json!(ask)))?;
+        Ok(McpAdopted {
+            done: front::took(&done),
             board: json!(done.board).to_string(),
         })
     }
@@ -225,7 +217,7 @@ impl Core {
         (self.inner.conn_of(&host)).is_some_and(|conn| conn.can(CAP_MCP))
     }
 
-    /// 能在 Kuai 里登录、搜官方目录。
+    /// 能在 Kuai 里登录。
     pub fn can_mcp_login(&self, host: String) -> bool {
         (self.inner.conn_of(&host)).is_some_and(|conn| conn.can(CAP_MCP_LOGIN))
     }
@@ -274,14 +266,6 @@ impl Core {
         let save = front::login_client(&read(&board), &id, &client, &secret)
             .ok_or_else(|| anyhow::anyhow!(tr("此服务由插件提供，无法填写客户端")))?;
         self.mcp_put(&host, save)
-    }
-
-    /// 在官方目录里搜：回 [`Market`] 的 JSON，交给 [`mcp_market`]。
-    pub fn mcp_search(&self, host: String, query: String) -> Result<String, CoreError> {
-        let conn = self.live(&host)?;
-        let found: Market =
-            runtime().block_on(conn.mcp(method::MARKET, json!({ "query": query })))?;
-        Ok(json!(found).to_string())
     }
 
     pub fn mcp_list(&self, host: String) -> Result<String, CoreError> {
@@ -361,36 +345,48 @@ impl Core {
         self.mcp(&host, method::AGREE, json!(Agree { program, on }))
     }
 
-    /// 导入选着的几个。
-    pub fn mcp_import_picked(
+    /// 接管选着的几个（[`mcp_adopting`]）。
+    pub fn mcp_adopt(
         &self,
         host: String,
         board: String,
+        only: String,
         chosen: Vec<McpChosen>,
-        take: bool,
-    ) -> Result<McpImported, CoreError> {
-        self.mcp_take(&host, front::import_items(&read(&board), &chosen, take))
+    ) -> Result<McpAdopted, CoreError> {
+        let ask = front::adopt_items(&read(&board), &only, &chosen);
+        self.mcp_take(&host, method::ADOPT, ask)
     }
 
     /// 没成的一条再来一次。
-    pub fn mcp_import_retry(
-        &self,
-        host: String,
-        pick: McpPick,
-        take: bool,
-    ) -> Result<McpImported, CoreError> {
-        self.mcp_take(&host, front::retry(&pick, take))
+    pub fn mcp_adopt_retry(&self, host: String, pick: McpPick) -> Result<McpAdopted, CoreError> {
+        self.mcp_take(&host, method::ADOPT, front::retry(&pick))
     }
 
-    /// 把程序 `program` 自己配的同名服务移到 Kuai。
+    /// 从各程序自己的配置里去掉一行（[`mcp_dropping`]）。
+    pub fn mcp_drop(
+        &self,
+        host: String,
+        board: String,
+        key: String,
+    ) -> Result<McpAdopted, CoreError> {
+        let ask = front::drop_items(&read(&board), &key);
+        self.mcp_take(&host, method::DROP, ask)
+    }
+
+    /// 移走以后又写回原来的配置的：`stay` 是改为留在原处，不然再移除一次。
+    pub fn mcp_mend(&self, host: String, id: String, stay: bool) -> Result<String, CoreError> {
+        self.mcp(&host, method::MEND, json!(Mend { id, stay }))
+    }
+
+    /// 把程序 `program` 自己配的同名服务并过来。
     pub fn mcp_take_over(
         &self,
         host: String,
         board: String,
         id: String,
         program: String,
-    ) -> Result<McpImported, CoreError> {
+    ) -> Result<McpAdopted, CoreError> {
         let ask = front::takeover_items(&read(&board), &id, &program);
-        self.mcp_take(&host, ask)
+        self.mcp_take(&host, method::ADOPT, ask)
     }
 }

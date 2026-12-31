@@ -14,6 +14,8 @@ for = "agy"
 
 # 只认这一个文件，没有参数
 [agent.carry]
+# 更早的在 Windows 上跳过目录联接（1.6.2 的更新记录）
+skill_links = "1.6.2"
 mcp = { file = "~/.gemini/config/mcp_config.json", at = "mcpServers", format = "serverUrl" }
 
 # 记录的写法、启动参数、画面都在 1.6.4 上核对过；更早的没试，1.6 以前的不认

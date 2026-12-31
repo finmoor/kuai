@@ -1,8 +1,11 @@
-//! 技能库（规则在 [`fr_core::skills`]）：正文在 `~/.kuai/skills/<名称>/`，记录在 `~/.kuai/skill-lib.json`，照开关放进
-//! 各家读的目录。
+//! 技能库（规则在 [`fr_core::skills`]）：内容只有一份，在 `~/.kuai/skills/<名称>/`，或者留在用户自己的目录里
+//! （[`From::Stay`]）；记录在 `~/.kuai/skill-lib.json`。照开关在各家读的目录里放链接（[`links`]）。
 //!
-//! 每次改了都整个对齐一遍（[`Lib::settle`]），说几次结果都一样；常驻进程启动时也对一次。每个文件单独看：
-//! 磁盘上的和放的时候一样，才换、才删；不一样是用户改过的，留着。放的是文件不是链接：Antigravity 不认目录联接。
+//! 每次改了都整个对齐一遍（[`Lib::settle`]），说几次结果都一样；常驻进程启动时也对一次。放好的链接被人删了、改了，
+//! 不抢着改回去，等用户说（[`Lib::mend`]）。
+//!
+//! 放不了链接的地方（见 [`links::fits`]，还有不认链接的程序）放副本，每个文件单独看：磁盘上的和放的时候一样，才换、
+//! 才删；不一样是用户改过的，留着。
 
 use std::collections::btree_map::Entry;
 use std::collections::{BTreeMap, BTreeSet};
@@ -16,11 +19,10 @@ use fr_core::program::Program;
 use fr_core::protocol::{ApiError, ErrorCode};
 use fr_core::skill::{dir_key, look};
 use fr_core::skills::{
-    self as api, Add, Change, Changes, FILE, Fetch, Fetched, Found, From, Own, Placed, Reader, Row,
-    Seen, Shelf, Shown, Skill, Source, Switch, Update, method as m,
+    self as api, Add, Adopt, Change, Changes, FILE, Fetch, Fetched, Found, From, Listed, Mend, Own,
+    Placed, Reader, Row, Seen, Shelf, Shown, Skill, Source, Switch, Update, method as m,
 };
 use fr_core::tf;
-use fr_plugin::curl::{self, Ask};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use sha2::{Digest as _, Sha256};
@@ -29,6 +31,8 @@ use crate::native::{source, tree};
 use crate::private::Stored;
 use crate::sync::LockExt as _;
 
+mod links;
+mod pull;
 mod sync;
 #[cfg(test)]
 mod tests;
@@ -49,6 +53,9 @@ struct Kept {
     /// 见过装着的几家程序
     #[serde(skip_serializing_if = "BTreeSet::is_empty")]
     met: BTreeSet<String>,
+    /// 自动加入新增的几个来源，各自已经见过哪些：不在里面的才是新增的
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    known: BTreeMap<String, BTreeSet<String>>,
 }
 
 /// 从外面要的几样。
@@ -63,6 +70,27 @@ pub struct Around {
     pub took: Box<dyn Fn(&Path) + Send + Sync>,
     /// 库里的变了：同步给别的主机，叫开着的页面重读
     pub changed: Box<dyn Fn() + Send + Sync>,
+    /// 名单上的来源
+    pub sources: Box<dyn Sources>,
+}
+
+/// 名单上的来源（[`fr_core::source`]）里和技能有关的几件事。
+pub trait Sources: Send + Sync {
+    /// `url` 里现在有哪些，重新读一遍；不在名单上的是 None
+    fn list(&self, url: &str) -> Option<Vec<Listed>>;
+    /// 取一个，放在 `beside` 里的一边；不在名单上、里面没有的是 None
+    fn take(
+        &self,
+        url: &str,
+        name: &str,
+        beside: &Path,
+    ) -> Option<Result<(source::Staged, Listed), String>>;
+    /// 自动加入新增的几个来源，和里面现在有哪些
+    fn auto(&self) -> Vec<(String, Vec<Listed>)>;
+    /// 把一个文件夹加进名单，以后新增的自动加入
+    fn follow(&self, dir: &Path) -> Result<(), String>;
+    /// 这台主机上仓库 `url` 的工作副本
+    fn copy_of(&self, url: &str) -> Option<PathBuf>;
 }
 
 #[derive(Debug, Clone, Default)]
@@ -72,6 +100,8 @@ pub struct Known {
     pub there: bool,
     pub places: Vec<Vec<PathBuf>>,
     pub error: String,
+    /// 不认链接，要放副本
+    pub copies: bool,
 }
 
 /// 下载好、等着装的。
@@ -87,6 +117,13 @@ enum Staging {
         staged: source::Staged,
         url: String,
         branch: String,
+        /// 取来的就是这一个技能：它在仓库里的哪个目录
+        under: Option<String>,
+    },
+    Site {
+        staged: source::Staged,
+        url: String,
+        digest: String,
     },
     Dir,
 }
@@ -99,6 +136,8 @@ pub struct Lib {
     taking: Mutex<BTreeMap<String, sync::Taking>>,
     /// 放、收一个一个来
     settling: Mutex<()>,
+    /// 上次去各个来源看有没有新的是什么时候
+    pulled: Mutex<Option<Instant>>,
     around: Around,
 }
 
@@ -116,6 +155,7 @@ pub fn start(lib: Arc<Lib>) {
             loop {
                 std::thread::sleep(LOOK);
                 lib.keep_up();
+                lib.pull();
             }
         });
     }
@@ -155,6 +195,14 @@ fn sums(dir: &Path) -> Result<BTreeMap<String, String>, String> {
 fn sum_at(dir: &Path, file: &str) -> Option<String> {
     let bytes = tree::bytes(dir, file, api::FILE_MOST).ok()?;
     Some(sum(&bytes))
+}
+
+/// `dir` 从主目录往下有一级是链接：里面的在别的地方，可能是用户自己的仓库。
+fn aside(dir: &Path) -> bool {
+    let home = crate::dirs::home_dir();
+    (dir.ancestors())
+        .take_while(|at| *at != home && at.parent().is_some())
+        .any(is_link)
 }
 
 fn is_link(path: &Path) -> bool {
@@ -201,6 +249,23 @@ fn prune(dir: &Path) {
     let _ = std::fs::remove_dir(dir);
 }
 
+/// 来源里会有新版的：留一份原样。
+fn renews(from: &From) -> bool {
+    matches!(
+        from,
+        From::Git { .. } | From::Site { .. } | From::Plugin { .. }
+    )
+}
+
+/// 哪几个技能目录要放副本：读它的几家里有不认链接的。
+fn copies(known: &[Known]) -> BTreeSet<String> {
+    (known.iter())
+        .filter(|one| one.copies && one.there)
+        .flat_map(|one| one.places.iter().flatten())
+        .map(|dir| dir_key(dir))
+        .collect()
+}
+
 /// 一处放成什么样了。
 #[derive(Debug, Default, PartialEq, Eq)]
 struct Laid {
@@ -208,6 +273,8 @@ struct Laid {
     changed: bool,
     /// 有别人放的同名技能
     blocked: bool,
+    /// 放好的链接被人删了、改了指向
+    lost: bool,
     error: String,
 }
 
@@ -221,13 +288,28 @@ impl Lib {
             stages: Mutex::default(),
             taking: Mutex::default(),
             settling: Mutex::default(),
+            pulled: Mutex::default(),
             root,
             around,
         })
     }
 
+    /// 移到 Kuai 的放在这里。
     fn home(&self, name: &str) -> PathBuf {
         self.root.join("skills").join(name)
+    }
+
+    /// 来源里的原样。正文就一份、谁都能改：改没改过、更新时留哪些，和它比。
+    fn base(&self, name: &str) -> PathBuf {
+        self.root.join("skill-base").join(name)
+    }
+
+    /// 正文在哪。
+    fn body(&self, skill: &Skill) -> PathBuf {
+        match &skill.from {
+            From::Stay { path, .. } => PathBuf::from(crate::dirs::real(path)),
+            _ => self.home(&skill.name),
+        }
     }
 
     fn readers(&self, known: &[Known]) -> (Vec<Reader>, BTreeMap<String, PathBuf>) {
@@ -251,7 +333,14 @@ impl Lib {
                 let mut keys: Vec<String> = Vec::new();
                 for dir in dirs {
                     let key = dir_key(dir);
-                    paths.entry(key.clone()).or_insert_with(|| dir.clone());
+                    // 几家用链接共用一个的，记真正在的那处
+                    match paths.entry(key.clone()) {
+                        Entry::Vacant(empty) => drop(empty.insert(dir.clone())),
+                        Entry::Occupied(mut old) if aside(old.get()) && !aside(dir) => {
+                            old.insert(dir.clone());
+                        }
+                        Entry::Occupied(_) => {}
+                    }
                     if !keys.contains(&key) {
                         keys.push(key);
                     }
@@ -342,7 +431,8 @@ impl Lib {
             }
             .and_then(|files| {
                 if old.as_ref().is_none_or(|old| old.files != files) {
-                    self.store(&seen.name, &dir, &files)?;
+                    let was = old.as_ref().map(|old| &old.files);
+                    self.store(&seen.name, &dir, &files, true, (was, &[]))?;
                 }
                 self.kept.locked().change(|kept| {
                     let key = format!("{plugin}/{id}");
@@ -376,7 +466,7 @@ impl Lib {
         };
         for skill in gone {
             for old in &skill.placed {
-                self.withdraw(&skill.name, old);
+                self.withdraw(&skill, old);
             }
             let From::Plugin { plugin, id } = &skill.from else {
                 continue;
@@ -390,7 +480,98 @@ impl Lib {
                 };
             });
             tree::remove(&self.home(&skill.name));
+            tree::remove(&self.base(&skill.name));
         }
+    }
+
+    /// 留在原处的、从文件夹拷来的谁都能改，没有来源可比：照现在的内容记下说明和散列。没了的不动，等用户说。
+    fn renew_loose(&self) {
+        let stays: Vec<Skill> = {
+            let mut kept = self.kept.locked();
+            let all = kept.get().skills.iter();
+            all.filter(|one| matches!(one.from, From::Stay { .. } | From::Dir { .. }))
+                .cloned()
+                .collect()
+        };
+        let mut fresh = BTreeMap::new();
+        for skill in stays {
+            let body = self.body(&skill);
+            let (Ok(text), Ok(files)) = (tree::read(&body, FILE, TEXT), sums(&body)) else {
+                continue;
+            };
+            let about = api::head(&text).1;
+            if (&about, &files) != (&skill.about, &skill.files) {
+                fresh.insert(skill.name, (about, files));
+            }
+        }
+        if fresh.is_empty() {
+            return;
+        }
+        self.kept.locked().apply(|kept| {
+            for skill in &mut kept.skills {
+                if let Some((about, files)) = fresh.remove(&skill.name) {
+                    (skill.about, skill.files) = (about, files);
+                }
+            }
+        });
+    }
+
+    /// 以前装的没留原样：没改过的补一份。
+    fn fill_bases(&self) {
+        let skills = self.kept.locked().get().skills.clone();
+        for skill in skills.iter().filter(|one| renews(&one.from)) {
+            let (home, base) = (self.home(&skill.name), self.base(&skill.name));
+            if base.is_dir() || sums(&home).as_ref() != Ok(&skill.files) {
+                continue;
+            }
+            if let Err(err) = self.place(&home, &skill.files, &base) {
+                crate::daemon::log(&format!("Cannot keep a copy of {}: {err:#}", skill.name));
+            }
+        }
+    }
+
+    /// 放出去照正文现在的样子：散列换成它的。正文读不了的照记着的。
+    fn as_is(&self, skill: &Skill) -> Skill {
+        Skill {
+            files: sums(&self.body(skill)).unwrap_or_else(|_| skill.files.clone()),
+            ..skill.clone()
+        }
+    }
+
+    /// 正文里用户改过的：来源里的和现在不一样的，和自己加的。没有来源可比的是空的。
+    fn edited(&self, skill: &Skill) -> Vec<String> {
+        if !renews(&skill.from) {
+            return Vec::new();
+        }
+        let now = sums(&self.body(skill)).unwrap_or_default();
+        let gone = skill.files.keys().filter(|file| !now.contains_key(*file));
+        let other = (now.iter()).filter(|(file, sum)| skill.files.get(*file) != Some(*sum));
+        gone.chain(other.map(|(file, _)| file)).cloned().collect()
+    }
+
+    /// 正文本来就在哪几个技能目录里：不用再放，那几家关不掉。
+    fn fixed(&self, skill: &Skill, paths: &BTreeMap<String, PathBuf>) -> Vec<String> {
+        let From::Stay { .. } = skill.from else {
+            return Vec::new();
+        };
+        let body = self.body(skill);
+        (paths.iter())
+            .filter(|(_, dir)| {
+                links::look(&dir.join(&skill.name), &body) == links::At::Here { link: false }
+            })
+            .map(|(key, _)| key.clone())
+            .collect()
+    }
+
+    /// 要放进哪几个目录，正文本来就在的也算。
+    fn wanted(
+        &self,
+        skill: &Skill,
+        readers: &[Reader],
+        paths: &BTreeMap<String, PathBuf>,
+    ) -> Vec<String> {
+        let on = |id: &str| skill.asked.is_none() && !skill.off.contains(id);
+        api::plan(readers, &on, self.fixed(skill, paths))
     }
 
     /// 照清单、开关把各处对齐。
@@ -400,11 +581,14 @@ impl Lib {
         let (readers, paths) = self.readers(&known);
         self.renew_builtin(&readers, &paths);
         self.renew_offers();
+        self.renew_loose();
+        self.fill_bases();
+        let copies = copies(&known);
         let kept = self.kept.locked().get().clone();
         let mut done: BTreeMap<String, Vec<Placed>> = BTreeMap::new();
         for skill in &kept.skills {
-            let on = |id: &str| skill.asked.is_none() && !skill.off.contains(id);
-            let wanted: Vec<PathBuf> = (api::plan(&readers, &on).iter())
+            let skill = &self.as_is(skill);
+            let wanted: Vec<PathBuf> = (self.wanted(skill, &readers, &paths).iter())
                 .filter_map(|key| paths.get(key).cloned())
                 .collect();
             let keys: BTreeSet<String> = wanted.iter().map(|dir| dir_key(dir)).collect();
@@ -416,7 +600,7 @@ impl Lib {
             let mut placed = Vec::new();
             for old in &skill.placed {
                 if !keys.contains(&dir_key(Path::new(&old.dir))) {
-                    self.withdraw(&skill.name, old);
+                    self.withdraw(skill, old);
                 }
             }
             for dir in wanted {
@@ -425,7 +609,7 @@ impl Lib {
                     .placed
                     .iter()
                     .find(|one| dir_key(Path::new(&one.dir)) == key);
-                let (laid, now) = self.lay(skill, &dir, old, &[]);
+                let (laid, now) = self.lay(skill, &dir, old, &[], !copies.contains(&key));
                 if !laid.error.is_empty() {
                     crate::daemon::log(&format!(
                         "Skill {} in {}: {}",
@@ -447,40 +631,72 @@ impl Lib {
         });
     }
 
-    /// 有该放、还没放的（后来才装上的程序）就放。
+    /// 有该放、还没放的（后来才装上的程序），副本旧了的，就放。
     fn keep_up(&self) {
         let known = (self.around.programs)();
         let (readers, paths) = self.readers(&known);
         let kept = self.kept.locked().get().clone();
         let missing = kept.skills.iter().any(|skill| {
-            let on = |id: &str| skill.asked.is_none() && !skill.off.contains(id);
             let placed =
                 |key: &str| (skill.placed.iter()).any(|one| dir_key(Path::new(&one.dir)) == key);
-            (api::plan(&readers, &on).iter())
+            (self.wanted(skill, &readers, &paths).iter())
                 .filter(|key| !placed(key))
                 .filter_map(|key| paths.get(key))
                 .any(|dir| dir.join(&skill.name).symlink_metadata().is_err())
+                || (skill.placed.iter().any(|one| !one.link) && {
+                    let now = self.as_is(skill).files;
+                    (skill.placed.iter()).any(|one| !one.link && one.files != now)
+                })
         });
         if missing {
             self.settle();
         }
     }
 
-    /// 把一个技能放进技能目录 `dir`。`old` 是上次放的；`take`：用户改过、答应换成库里的文件。
+    /// 把一个技能放进技能目录 `dir`。`old` 是上次放的；`take`：用户改过、答应换成库里的文件；`link`：那里认链接。
     fn lay(
         &self,
         skill: &Skill,
         dir: &Path,
         old: Option<&Placed>,
         take: &[String],
+        link: bool,
     ) -> (Laid, Option<Placed>) {
-        let (home, target) = (self.home(&skill.name), dir.join(&skill.name));
+        use links::At;
+        let (home, target) = (self.body(skill), dir.join(&skill.name));
         let blocked = Laid {
             blocked: true,
             ..Laid::default()
         };
-        if is_link(&target) {
-            return (blocked, None);
+        let linked = Placed {
+            dir: fr_core::dir::show(dir),
+            link: true,
+            ..Placed::default()
+        };
+        let was = old.is_some_and(|old| old.link);
+        let now = links::look(&target, &home);
+        match now {
+            At::Here { .. } => return (Laid::default(), Some(linked)),
+            At::None | At::Away | At::Dead { ours: false } if was => {
+                let lost = Laid {
+                    lost: true,
+                    ..Laid::default()
+                };
+                return (lost, old.cloned());
+            }
+            // 正文没了，链接还在：正文回来照样能用
+            At::Dead { ours: true } => return (Laid::default(), Some(linked)),
+            At::Away | At::Dead { .. } => return (blocked, None),
+            At::None | At::Real => {}
+        }
+        if link && links::fits(dir, &home) && self.clear(skill, dir, old) {
+            match links::make(&home, &target) {
+                Ok(()) => return (Laid::default(), Some(linked)),
+                Err(err) => crate::daemon::log(&format!(
+                    "Cannot link {}, copying instead: {err}",
+                    target.display()
+                )),
+            }
         }
         let there = target.is_dir();
         if old.is_none() && there {
@@ -508,49 +724,89 @@ impl Lib {
             .filter(|_| there)
             .map(|old| old.files.clone())
             .unwrap_or_default();
-        let mut laid = Laid::default();
-        let mut wrong = |err: std::io::Error| {
-            if laid.error.is_empty() {
-                laid.error = tf!("无法写入 {path}：{err}", path = target.display(), err = err);
-            }
+        let (changed, error) =
+            self.spread(&skill.name, &home, &target, &skill.files, (&before, take));
+        let laid = Laid {
+            changed,
+            error,
+            ..Laid::default()
         };
+        let placed = Placed {
+            dir: fr_core::dir::show(dir),
+            files: skill.files.clone(),
+            link: false,
+        };
+        (laid, Some(placed))
+    }
+
+    /// 把 `from` 里的 `files` 铺到 `to`。`was` 是上次铺的，照它认用户改过、删掉的：留着，`take` 里的备份了再换。
+    /// 回有没有留着的、写不进去的原因。
+    fn spread(
+        &self,
+        name: &str,
+        from: &Path,
+        to: &Path,
+        files: &BTreeMap<String, String>,
+        (was, take): (&BTreeMap<String, String>, &[String]),
+    ) -> (bool, String) {
+        let mut error = String::new();
         let mut changed = false;
-        for (file, sum) in &skill.files {
-            let now = sum_at(&target, file);
+        for (file, sum) in files {
+            let now = sum_at(to, file);
             if now.as_ref() == Some(sum) {
                 continue;
             }
             // 没有的：以前也没放过的才放，放过又没了的是用户删的
             let ours = match &now {
-                Some(now) => before.get(file) == Some(now),
+                Some(now) => was.get(file) == Some(now),
                 None => {
-                    !before.contains_key(file)
-                        && std::fs::symlink_metadata(target.join(file)).is_err()
+                    !was.contains_key(file) && std::fs::symlink_metadata(to.join(file)).is_err()
                 }
             };
-            let taken = take.contains(file);
-            if !ours && !taken {
+            if !ours && !take.contains(file) {
                 changed = true;
                 continue;
             }
             if !ours && now.is_some() {
-                self.back_up(&skill.name, &target, std::slice::from_ref(file));
+                self.back_up(name, to, std::slice::from_ref(file));
             }
-            if let Err(err) = put(&home, &target, file) {
-                wrong(err);
-            }
-        }
-        for (file, sum) in &before {
-            if !skill.files.contains_key(file) && sum_at(&target, file).as_ref() == Some(sum) {
-                let _ = std::fs::remove_file(target.join(file));
+            if let Err(err) = put(from, to, file)
+                && error.is_empty()
+            {
+                error = tf!("无法写入 {path}：{err}", path = to.display(), err = err);
             }
         }
-        laid.changed = changed;
-        let placed = Placed {
-            dir: fr_core::dir::show(dir),
-            files: skill.files.clone(),
+        for (file, sum) in was {
+            if !files.contains_key(file) && sum_at(to, file).as_ref() == Some(sum) {
+                let _ = std::fs::remove_file(to.join(file));
+            }
+        }
+        (changed, error)
+    }
+
+    /// 腾出 `dir` 里放链接的位置：空的、和放的时候（没放过的和库里）一模一样的，才腾。以前装的 kuai 技能备份了再腾。
+    fn clear(&self, skill: &Skill, dir: &Path, old: Option<&Placed>) -> bool {
+        let target = dir.join(&skill.name);
+        if std::fs::symlink_metadata(&target).is_err() {
+            return true;
+        }
+        if skill.from == From::Builtin {
+            self.take_over(dir);
+        }
+        let Ok(items) = tree::walk(&target, false) else {
+            return false;
         };
-        (laid, Some(placed))
+        let files = old.map_or(&skill.files, |old| &old.files);
+        let same = (items.iter())
+            .all(|item| files.get(&item.relative) == sum_at(&target, &item.relative).as_ref());
+        if !same {
+            return false;
+        }
+        for item in &items {
+            let _ = std::fs::remove_file(&item.path);
+        }
+        prune(&target);
+        std::fs::symlink_metadata(&target).is_err()
     }
 
     /// 以前装的 kuai 技能，这一处不用再放了：没动过的删掉，不然那一家会看到两份。
@@ -567,11 +823,21 @@ impl Lib {
         (self.around.took)(dir);
     }
 
-    /// 收回放出去的一处：用户改过、加进去的先备份。
-    fn withdraw(&self, name: &str, old: &Placed) {
+    /// 收回放出去的一处：链接只删链接，指到别处去了的不是我们的；副本里用户改过、加进去的先备份。
+    fn withdraw(&self, skill: &Skill, old: &Placed) {
+        use links::At;
+        let name = skill.name.as_str();
         let target = Path::new(&old.dir).join(name);
-        if is_link(&target) || !target.is_dir() {
-            return;
+        match links::look(&target, &self.body(skill)) {
+            At::Here { link: true } | At::Dead { ours: true } => {
+                if let Err(err) = links::cut(&target) {
+                    crate::daemon::log(&format!("Cannot remove {}: {err}", target.display()));
+                }
+                return;
+            }
+            At::Real if !old.link => {}
+            // 正文本来就在这里的不碰
+            _ => return,
         }
         let items = tree::walk(&target, false).unwrap_or_default();
         let own: Vec<String> = (items.iter())
@@ -618,6 +884,7 @@ impl Lib {
 
     pub fn shelf(&self) -> Shelf {
         self.keep_up();
+        self.renew_loose();
         let known = (self.around.programs)();
         let (readers, paths) = self.readers(&known);
         let kept = self.kept.locked().get().clone();
@@ -625,11 +892,24 @@ impl Lib {
         let mut skills = Vec::new();
         for skill in kept.skills {
             let at = |dir: &str| Path::new(dir).join(&skill.name);
-            let spots: BTreeSet<String> = (skill.placed.iter())
-                .map(|one| dir_key(&at(&one.dir)))
+            let body = self.body(&skill);
+            // 放好的链接被人动过的几处，不算看得到
+            let mut lost: BTreeMap<String, Seen> = BTreeMap::new();
+            for one in skill.placed.iter().filter(|one| one.link) {
+                let now = match links::look(&at(&one.dir), &body) {
+                    links::At::Here { .. } | links::At::Dead { ours: true } => continue,
+                    links::At::None => Seen::Gone,
+                    _ => Seen::Moved,
+                };
+                lost.insert(dir_key(Path::new(&one.dir)), now);
+            }
+            let there: Vec<&Placed> = (skill.placed.iter())
+                .filter(|one| !lost.contains_key(&dir_key(Path::new(&one.dir))))
                 .collect();
+            let spots: BTreeSet<String> =
+                (there.iter()).map(|one| dir_key(&at(&one.dir))).collect();
             // 放了的几处；那里是个链接、指到放了的一处的（几套配置共用一份），也算放了
-            let keys: Vec<String> = (skill.placed.iter())
+            let keys: Vec<String> = (there.iter())
                 .map(|one| dir_key(Path::new(&one.dir)))
                 .chain((paths.iter()).filter_map(|(key, dir)| {
                     let target = dir.join(&skill.name);
@@ -638,26 +918,35 @@ impl Lib {
                 .collect();
             placed_all.extend(spots);
             let mut seen: BTreeMap<String, Seen> = BTreeMap::new();
+            let fixed = self.fixed(&skill, &paths);
             for reader in &readers {
                 let on = skill.asked.is_none() && !skill.off.contains(&reader.id);
-                let now = api::seen(&readers, reader, on, &keys);
+                let now = match reader.dirs.iter().find_map(|dir| lost.get(dir)) {
+                    _ if reader.dirs.iter().any(|dir| fixed.contains(dir)) => Seen::Fixed,
+                    Some(lost) if on => lost.clone(),
+                    _ => api::seen(&readers, reader, on, &keys),
+                };
                 // 几套配置里有一套没放成的，写没放成的
-                let worse = matches!(now, Seen::Blocked) || !seen.contains_key(&reader.id);
+                let bad = matches!(now, Seen::Blocked | Seen::Gone | Seen::Moved);
+                let worse = bad || !seen.contains_key(&reader.id);
                 if worse {
                     seen.insert(reader.id.clone(), now);
                 }
             }
-            let changed = (skill.placed.iter())
+            let copies = (skill.placed.iter())
+                .filter(|one| !one.link)
                 .filter(|one| {
                     let target = at(&one.dir);
-                    (skill.files.iter())
+                    (one.files.iter())
                         .any(|(file, sum)| sum_at(&target, file).as_ref() != Some(sum))
                 })
-                .map(|one| crate::dirs::shown(&at(&one.dir).to_string_lossy()))
+                .map(|one| at(&one.dir));
+            let own = (!self.edited(&skill).is_empty()).then(|| body.clone());
+            let changed = (own.into_iter().chain(copies))
+                .map(|at| crate::dirs::shown(&at.to_string_lossy()))
                 .collect();
-            let on = |id: &str| skill.asked.is_none() && !skill.off.contains(id);
-            let blocked = (api::plan(&readers, &on).iter())
-                .filter(|key| !keys.contains(key))
+            let blocked = (self.wanted(&skill, &readers, &paths).iter())
+                .filter(|key| !keys.contains(key) && !lost.contains_key(*key))
                 .filter_map(|key| paths.get(key))
                 .map(|dir| crate::dirs::shown(&dir.join(&skill.name).to_string_lossy()))
                 .collect();
@@ -667,11 +956,17 @@ impl Lib {
                 seen,
                 changed,
                 blocked,
-                error: String::new(),
+                error: match body.join(FILE).is_file() {
+                    true => String::new(),
+                    false => tr("原文件夹中已没有此技能").into(),
+                },
                 skill,
             });
         }
         Shelf {
+            auto: (self.around.sources.auto().into_iter())
+                .map(|(url, _)| url)
+                .collect(),
             own: self.own(&readers, &paths, &placed_all),
             skills,
             programs: (known.into_iter())
@@ -697,6 +992,7 @@ impl Lib {
     ) -> Vec<Own> {
         // 几处指着同一份的（几套配置用链接共用）合成一条，路径写真正在的那处
         let mut found: BTreeMap<String, Own> = BTreeMap::new();
+        let locked = pull::locked();
         for (key, dir) in paths {
             let programs: BTreeSet<&str> = (readers.iter())
                 .filter(|one| one.dirs.contains(key))
@@ -705,22 +1001,33 @@ impl Lib {
             let Ok(list) = std::fs::read_dir(dir) else {
                 continue;
             };
+            let aside = aside(dir);
             for one in list.flatten() {
                 let path = one.path();
-                let Ok(text) = std::fs::read_to_string(path.join(FILE)) else {
-                    continue;
+                let name = one.file_name().to_string_lossy().into_owned();
+                let dead = is_link(&path) && std::fs::metadata(&path).is_err();
+                let text = match std::fs::read_to_string(path.join(FILE)) {
+                    Ok(text) => text,
+                    Err(_) if dead => String::new(),
+                    Err(_) => continue,
                 };
                 let spot = dir_key(&path);
-                if placed.contains(&spot) {
+                // 放好的，和 Kuai 管着、正文暂时没了的
+                if placed.contains(&spot) || (dead && placed.contains(&dir_key(&dir.join(&name)))) {
                     continue;
                 }
-                let name = one.file_name().to_string_lossy().into_owned();
                 let (_, about) = api::head(&text);
                 let link = match is_link(&path) {
-                    true => std::fs::canonicalize(&path).unwrap_or_default(),
-                    false => PathBuf::new(),
+                    true if dead => links::aim(&path).unwrap_or_default(),
+                    false if !aside => PathBuf::new(),
+                    _ => std::fs::canonicalize(&path).unwrap_or_default(),
                 };
                 let mut made = Own {
+                    dead,
+                    inside: aside && !is_link(&path),
+                    from: locked
+                        .get(&name)
+                        .map_or(String::new(), |one| one.source.clone()),
                     name,
                     about,
                     path: crate::dirs::shown(&path.to_string_lossy()),
@@ -735,6 +1042,7 @@ impl Lib {
                         if !old.link.is_empty() && made.link.is_empty() {
                             std::mem::swap(old, &mut made);
                         }
+                        old.inside |= made.inside;
                         old.programs.append(&mut made.programs);
                         old.programs.sort();
                         old.programs.dedup();
@@ -758,6 +1066,11 @@ impl Lib {
     /// 下载、读目录，看有哪些。
     fn fetch(&self, ask: &Fetch) -> Result<Fetched> {
         let failed = |why: String| refuse(ErrorCode::Failed, why);
+        if !ask.only.is_empty()
+            && let Some(taken) = self.from_source(ask)?
+        {
+            return Ok(taken);
+        }
         let source = api::source(&ask.source)
             .ok_or_else(|| refuse(ErrorCode::BadRequest, tr("无法识别此地址")))?;
         let (from, root, under) = match source {
@@ -771,6 +1084,7 @@ impl Lib {
                     staged,
                     url,
                     branch,
+                    under: None,
                 };
                 (from, root, path)
             }
@@ -810,6 +1124,45 @@ impl Lib {
             return Err(failed(why));
         }
         list.sort_by(|a, b| a.name.cmp(&b.name));
+        Ok(self.stage(from, found, list))
+    }
+
+    /// 名单上的来源里的一个：不用整个仓库取一遍。
+    fn from_source(&self, ask: &Fetch) -> Result<Option<Fetched>> {
+        let beside = self.root.join("skills-new");
+        std::fs::create_dir_all(&beside)?;
+        let taken = (self.around.sources).take(&ask.source, &ask.only, &beside);
+        let Some(taken) = taken else {
+            return Ok(None);
+        };
+        let (staged, listed) = taken.map_err(|why| refuse(ErrorCode::Failed, why))?;
+        let dir = staged.dir().to_path_buf();
+        let known = self.kept.locked().get().skills.clone();
+        let seen = Found {
+            name: listed.name.clone(),
+            path: listed.path.clone(),
+            has: known.iter().any(|one| one.name == listed.name),
+            ..self.seen_in(&dir, &dir, &known)
+        };
+        let from = match listed.artifact {
+            Some(artifact) => Staging::Site {
+                staged,
+                url: ask.source.clone(),
+                digest: artifact.digest,
+            },
+            None => Staging::Git {
+                staged,
+                url: ask.source.clone(),
+                branch: String::new(),
+                under: Some(listed.path),
+            },
+        };
+        let found = BTreeMap::from([(listed.name, dir)]);
+        Ok(Some(self.stage(from, found, vec![seen])))
+    }
+
+    /// 放在一边等着装。
+    fn stage(&self, from: Staging, found: BTreeMap<String, PathBuf>, list: Vec<Found>) -> Fetched {
         let key = fr_core::askpass::random_token();
         let mut stages = self.stages.locked();
         stages.retain(|_, one| one.until > Instant::now());
@@ -821,7 +1174,7 @@ impl Lib {
                 until: Instant::now() + STAGED,
             },
         );
-        Ok(Fetched { key, list })
+        Fetched { key, list }
     }
 
     /// 下载来的一个：叫什么、多大、有没有要留意的。
@@ -890,7 +1243,9 @@ impl Lib {
 
     fn add_from(&self, stage: &Stage, ask: &Add, asked: Option<fr_core::mcp::Asked>) -> Result<()> {
         let root = match &stage.from {
-            Staging::Git { staged, .. } => staged.dir().to_path_buf(),
+            Staging::Git { staged, .. } | Staging::Site { staged, .. } => {
+                staged.dir().to_path_buf()
+            }
             Staging::Dir => PathBuf::new(),
         };
         let known = self.kept.locked().get().skills.clone();
@@ -899,6 +1254,10 @@ impl Lib {
             let dir = stage.found.get(name).ok_or_else(gone)?;
             // 再看一遍：本机目录的可能又变了
             let seen = self.seen_in(dir, &root, &known);
+            let seen = Found {
+                has: known.iter().any(|one| one.name == *name),
+                ..seen
+            };
             if !seen.bad.is_empty() {
                 return Err(refuse(
                     ErrorCode::BadRequest,
@@ -922,12 +1281,18 @@ impl Lib {
                     staged,
                     url,
                     branch,
+                    under,
                 } => From::Git {
                     url: url.clone(),
-                    path: seen.path.clone(),
+                    path: under.clone().unwrap_or_else(|| seen.path.clone()),
                     branch: branch.clone(),
                     commit: staged.commit.clone(),
                 },
+                Staging::Site { url, digest, .. } => From::Site {
+                    url: url.clone(),
+                    digest: digest.clone(),
+                },
+                Staging::Dir if ask.stay => pull::stay(dir),
                 Staging::Dir => From::Dir {
                     path: crate::dirs::shown(&dir.to_string_lossy()),
                 },
@@ -952,7 +1317,19 @@ impl Lib {
         let files = sums(dir).map_err(failed)?;
         let text = tree::read(dir, FILE, TEXT)?;
         let _one = self.settling.locked();
-        self.store(name, dir, &files)?;
+        if !matches!(from, From::Stay { .. }) {
+            tree::remove(&self.home(name));
+            self.store(name, dir, &files, renews(&from), (None, &[]))?;
+        }
+        let source = match &from {
+            From::Git { url, .. } | From::Site { url, .. } => url.clone(),
+            From::Dir { path } | From::Stay { path, .. } => {
+                let dir = PathBuf::from(crate::dirs::real(path));
+                let above = dir.parent().unwrap_or(&dir);
+                crate::dirs::shown(&fr_core::dir::show(above))
+            }
+            _ => String::new(),
+        };
         self.kept.locked().change(|kept| {
             kept.skills.retain(|one| one.name != name);
             kept.skills.push(Skill {
@@ -961,99 +1338,58 @@ impl Lib {
                 from,
                 files,
                 asked,
+                source,
                 ..Skill::default()
             });
         })
     }
 
-    /// 库里的正文换成 `dir` 里的：先放在旁边，再整个换上去。
-    fn store(&self, name: &str, dir: &Path, files: &BTreeMap<String, String>) -> Result<()> {
+    /// 库里的正文换成 `dir` 里的。`base`：留一份原样。`was` 是以前装的那一份的散列：用户改过的文件留着，`take` 里的备份了再换。
+    fn store(
+        &self,
+        name: &str,
+        dir: &Path,
+        files: &BTreeMap<String, String>,
+        base: bool,
+        (was, take): (Option<&BTreeMap<String, String>>, &[String]),
+    ) -> Result<()> {
+        let home = self.home(name);
+        if base {
+            self.place(dir, files, &self.base(name))?;
+        }
+        let Some(was) = was.filter(|_| home.is_dir()) else {
+            return self.place(dir, files, &home);
+        };
+        match self.spread(name, dir, &home, files, (was, take)).1 {
+            err if err.is_empty() => Ok(()),
+            err => Err(refuse(ErrorCode::Failed, err)),
+        }
+    }
+
+    /// `at` 换成 `dir` 里的 `files`：先放在旁边，再整个换上去。
+    fn place(&self, dir: &Path, files: &BTreeMap<String, String>, at: &Path) -> Result<()> {
         let failed = |err: std::io::Error| {
-            let path = self.home(name);
             refuse(
                 ErrorCode::Failed,
-                tf!("无法写入 {path}：{err}", path = path.display(), err = err),
+                tf!("无法写入 {path}：{err}", path = at.display(), err = err),
             )
         };
         let staged = source::Staged::new(&self.root.join("skills-new"));
         for file in files.keys() {
             put(dir, staged.dir(), file).map_err(failed)?;
         }
-        let home = self.home(name);
-        std::fs::create_dir_all(home.parent().unwrap_or(&self.root)).map_err(failed)?;
-        tree::remove(&home);
-        staged
-            .settle(&home)
-            .map_err(|why| refuse(ErrorCode::Failed, why))
+        std::fs::create_dir_all(at.parent().unwrap_or(&self.root)).map_err(failed)?;
+        tree::remove(at);
+        (staged.settle(at)).map_err(|why| refuse(ErrorCode::Failed, why))
     }
 
     // ---------- 更新 ----------
-
-    /// 问各个来源有没有新的；问不到的照旧。
-    fn check(&self, names: &[String]) -> Result<()> {
-        let mut asked: BTreeMap<(String, String), Result<String, String>> = BTreeMap::new();
-        let skills = self.kept.locked().get().skills.clone();
-        let mut newer = BTreeMap::new();
-        for skill in &skills {
-            let From::Git {
-                url,
-                branch,
-                commit,
-                ..
-            } = &skill.from
-            else {
-                continue;
-            };
-            if !names.is_empty() && !names.contains(&skill.name) {
-                continue;
-            }
-            let head = asked
-                .entry((url.clone(), branch.clone()))
-                .or_insert_with(|| source::branch_head(url, branch, "", &self.root));
-            if let Ok(head) = head {
-                newer.insert(
-                    skill.name.clone(),
-                    if head == commit {
-                        String::new()
-                    } else {
-                        head.clone()
-                    },
-                );
-            }
-        }
-        self.kept.locked().apply(|kept| {
-            for skill in &mut kept.skills {
-                if let Some(head) = newer.remove(&skill.name) {
-                    skill.newer = head;
-                }
-            }
-        });
-        // 一个来源也没问到：说清为什么
-        match asked.values().find_map(|one| one.as_ref().err()) {
-            Some(why) if asked.values().all(Result::is_err) => {
-                Err(refuse(ErrorCode::Failed, why.clone()))
-            }
-            _ => Ok(()),
-        }
-    }
 
     /// 更新一个：用户改过的文件默认留着，`take` 里的换成新的。检查出新的问题先不动，回那几处。
     fn update(&self, ask: &Update) -> Result<Vec<api::Finding>> {
         let failed = |why: String| refuse(ErrorCode::Failed, why);
         let skill = self.find(&ask.name)?;
-        let From::Git {
-            url, path, branch, ..
-        } = &skill.from
-        else {
-            return Err(refuse(ErrorCode::BadRequest, tr("此技能没有更新来源")));
-        };
-        let beside = self.root.join("skills-new");
-        std::fs::create_dir_all(&beside)?;
-        let staged = source::fetch_at(url, branch, "", &beside).map_err(failed)?;
-        let dir = staged.dir().join(path);
-        if !dir.join(FILE).is_file() {
-            return Err(failed(tr("来源中已没有此技能").into()));
-        }
+        let (staged, dir, from) = self.latest(&skill)?;
         let seen = self.seen_in(&dir, staged.dir(), &[]);
         if !seen.bad.is_empty() {
             return Err(failed(seen.bad));
@@ -1061,7 +1397,7 @@ impl Lib {
         // 装的时候已经放行过的不再问
         let fresh: Vec<api::Finding> = (seen.findings.into_iter())
             .filter(|one| {
-                let old = tree::read(&self.home(&skill.name), &one.file, TEXT).unwrap_or_default();
+                let old = tree::read(&self.body(&skill), &one.file, TEXT).unwrap_or_default();
                 !old.lines()
                     .any(|line| line.trim().starts_with(one.text.as_str()))
             })
@@ -1071,15 +1407,15 @@ impl Lib {
         }
         let files = sums(&dir).map_err(failed)?;
         let text = tree::read(&dir, FILE, TEXT)?;
-        let from = From::Git {
-            url: url.clone(),
-            path: path.clone(),
-            branch: branch.clone(),
-            commit: staged.commit.clone(),
-        };
         {
             let _one = self.settling.locked();
-            self.store(&skill.name, &dir, &files)?;
+            self.store(
+                &skill.name,
+                &dir,
+                &files,
+                true,
+                (Some(&skill.files), &ask.take),
+            )?;
             self.kept.locked().change(|kept| {
                 if let Some(one) = kept.skills.iter_mut().find(|one| one.name == skill.name) {
                     one.about = api::head(&text).1;
@@ -1087,9 +1423,9 @@ impl Lib {
                     one.newer.clear();
                 }
             })?;
-            let now = self.find(&skill.name)?;
-            for old in &skill.placed {
-                self.lay(&now, Path::new(&old.dir), Some(old), &ask.take);
+            let now = self.as_is(&self.find(&skill.name)?);
+            for old in skill.placed.iter().filter(|one| !one.link) {
+                self.lay(&now, Path::new(&old.dir), Some(old), &ask.take, false);
             }
         }
         self.settle();
@@ -1101,8 +1437,8 @@ impl Lib {
     fn read(&self, name: &str, path: &str, file: &str) -> Result<Shown> {
         let dir = match path.is_empty() {
             true => {
-                self.find(name)?;
-                self.home(name)
+                let skill = self.find(name)?;
+                self.body(&skill)
             }
             // 只看列出来的那几个
             false => {
@@ -1143,24 +1479,36 @@ impl Lib {
         })
     }
 
-    /// 用户在 `dir`（技能自己的目录）里改过的：库里的和那里的。
+    /// 用户在 `dir`（技能自己的目录，或者库里的正文）里改过的：原来的和现在的。
     fn diff(&self, name: &str, dir: &str) -> Result<Changes> {
         let skill = self.find(name)?;
         let key = dir_key(Path::new(&crate::dirs::real(dir)));
-        let at = |one: &Placed| Path::new(&one.dir).join(name);
-        let place = (skill.placed.iter())
-            .find(|one| dir_key(&at(one)) == key)
-            .ok_or_else(gone)?;
-        let (home, target) = (self.home(name), at(place));
-        let list = (skill.files.iter())
-            .filter(|(file, sum)| sum_at(&target, file).as_ref() != Some(*sum))
-            .map(|(file, _)| Change {
-                ours: tree::read(&home, file, TEXT).ok(),
-                theirs: tree::read(&target, file, TEXT).ok(),
-                file: file.clone(),
-            })
-            .collect();
-        Ok(Changes { list })
+        let body = self.body(&skill);
+        let (from, to, files) = match dir_key(&body) == key {
+            true => {
+                let files = self.edited(&skill);
+                (self.base(name), body, files)
+            }
+            false => {
+                let at = |one: &Placed| Path::new(&one.dir).join(name);
+                let place = (skill.placed.iter()).find(|one| dir_key(&at(one)) == key);
+                let place = place.ok_or_else(gone)?;
+                let to = at(place);
+                let files = (place.files.iter())
+                    .filter(|(file, sum)| sum_at(&to, file).as_ref() != Some(*sum))
+                    .map(|(file, _)| file.clone());
+                let files = files.collect();
+                (body, to, files)
+            }
+        };
+        let list = (files.into_iter()).map(|file| Change {
+            ours: tree::read(&from, &file, TEXT).ok(),
+            theirs: tree::read(&to, &file, TEXT).ok(),
+            file,
+        });
+        Ok(Changes {
+            list: list.collect(),
+        })
     }
 
     // ---------- 接口 ----------
@@ -1175,6 +1523,11 @@ impl Lib {
         fn read<T: serde::de::DeserializeOwned>(params: Value) -> Result<T> {
             serde_json::from_value(params)
                 .map_err(|err| refuse(ErrorCode::BadRequest, tf!("参数无效：{err}", err = err)))
+        }
+        fn list(value: &Value) -> Vec<String> {
+            let all = value.as_array().into_iter().flatten();
+            all.filter_map(|one| Some(one.as_str()?.to_string()))
+                .collect()
         }
         let text = |name: &str| params[name].as_str().unwrap_or_default().to_string();
         let person = || match asked {
@@ -1197,16 +1550,8 @@ impl Lib {
                     self.diff(&text("name"), &text("dir"))?,
                 )?);
             }
-            m::MARKET => {
-                let list = market(&text("query")).map_err(|why| refuse(ErrorCode::Failed, why))?;
-                return Ok(serde_json::to_value(api::Market { list })?);
-            }
             m::CHECK => {
-                let names = params["names"].as_array().into_iter().flatten();
-                let names: Vec<String> = names
-                    .filter_map(|one| Some(one.as_str()?.to_string()))
-                    .collect();
-                self.check(&names)?;
+                self.check(&list(&params["names"]))?;
             }
             m::SWITCH => {
                 person()?;
@@ -1231,7 +1576,14 @@ impl Lib {
             m::ALLOW => {
                 person()?;
                 let (name, digest) = (text("name"), text("digest"));
-                if self.find(&name)?.digest() != digest {
+                self.renew_loose();
+                let skill = self.find(&name)?;
+                // 等着允许的时候正文被改过的：换回原样，请人再看一遍
+                let edited = !self.edited(&skill).is_empty();
+                if edited {
+                    self.place(&self.base(&name), &skill.files, &self.home(&name))?;
+                }
+                if edited || skill.digest() != digest {
                     return Err(refuse(ErrorCode::Conflict, tr("内容已变化，请重新查看")));
                 }
                 self.kept.locked().change(|kept| {
@@ -1243,11 +1595,33 @@ impl Lib {
             }
             m::REMOVE => {
                 person()?;
-                self.remove(&text("name"))?;
+                let mut names = list(&params["names"]);
+                if names.is_empty() {
+                    names.push(text("name"));
+                }
+                for name in names {
+                    self.remove(&name, params["keep"] == true)?;
+                }
             }
             m::ADOPT => {
                 person()?;
-                self.adopt(&text("path"))?;
+                self.adopt(&read(params)?)?;
+            }
+            m::DROP => {
+                person()?;
+                self.drop_own(&read::<api::Drop>(params)?.paths)?;
+            }
+            m::MEND => {
+                person()?;
+                self.mend(&read(params)?)?;
+            }
+            m::SEEN => {
+                let names = list(&params["names"]);
+                self.kept.locked().change(|kept| {
+                    let all = kept.skills.iter_mut();
+                    all.filter(|one| names.is_empty() || names.contains(&one.name))
+                        .for_each(|one| one.fresh = false);
+                })?;
             }
             m::UPDATE => {
                 person()?;
@@ -1270,7 +1644,8 @@ impl Lib {
         Ok(serde_json::to_value(self.shelf())?)
     }
 
-    fn remove(&self, name: &str) -> Result<()> {
+    /// `keep`：放出去的链接留着（只对留在原处的）。
+    fn remove(&self, name: &str, keep: bool) -> Result<()> {
         let skill = self.find(name)?;
         if skill.from == From::Builtin {
             return Err(refuse(
@@ -1287,69 +1662,23 @@ impl Lib {
                 ),
             ));
         }
+        let stays = matches!(skill.from, From::Stay { .. });
         let _one = self.settling.locked();
-        for old in &skill.placed {
-            self.withdraw(name, old);
+        for old in skill.placed.iter().filter(|_| !(keep && stays)) {
+            self.withdraw(&skill, old);
+        }
+        let there = |file: &String| self.home(name).join(file).is_file();
+        let edited: Vec<String> = self.edited(&skill).into_iter().filter(there).collect();
+        if !edited.is_empty() {
+            self.back_up(name, &self.home(name), &edited);
         }
         self.kept
             .locked()
             .change(|kept| kept.skills.retain(|one| one.name != name))?;
-        tree::remove(&self.home(name));
-        Ok(())
-    }
-
-    /// 把各家目录里已有的收进来：正文拷进库，原来的位置由 Kuai 接着管。
-    fn adopt(&self, path: &str) -> Result<()> {
-        let shelf = self.shelf();
-        let own = shelf
-            .own
-            .iter()
-            .find(|one| one.path == path)
-            .ok_or_else(gone)?;
-        if !own.link.is_empty() {
-            return Err(refuse(
-                ErrorCode::BadRequest,
-                tr("此技能是链接，请在它指向的位置维护"),
-            ));
+        if !stays {
+            tree::remove(&self.home(name));
+            tree::remove(&self.base(name));
         }
-        let dir = PathBuf::from(crate::dirs::real(path));
-        let seen = self.seen_in(&dir, &dir, &self.kept.locked().get().skills.clone());
-        // 目录名和里面写的名称不一样的，照目录名：各家认的是目录
-        if own.name != seen.name || !seen.bad.is_empty() {
-            let why = match seen.bad.is_empty() {
-                true => tr("技能名称与目录名不一致").to_string(),
-                false => seen.bad,
-            };
-            return Err(refuse(ErrorCode::BadRequest, why));
-        }
-        if seen.has {
-            return Err(refuse(
-                ErrorCode::Conflict,
-                tf!("已有同名技能 {name}", name = own.name),
-            ));
-        }
-        let files: Vec<String> = sums(&dir)
-            .map_err(|why| refuse(ErrorCode::Failed, why))?
-            .into_keys()
-            .collect();
-        if !self.back_up(&own.name, &dir, &files) {
-            return Err(refuse(ErrorCode::Failed, tr("无法备份原有技能")));
-        }
-        let from = From::Dir {
-            path: path.to_string(),
-        };
-        self.keep(&own.name, &dir, from, None)?;
-        // 只给原来就读得到的几家
-        let had: BTreeSet<String> = own.programs.iter().cloned().collect();
-        self.kept.locked().change(|kept| {
-            if let Some(one) = kept.skills.iter_mut().find(|one| one.name == own.name) {
-                one.off = (shelf.programs.iter())
-                    .map(|program| program.id.clone())
-                    .filter(|id| !had.contains(id))
-                    .collect();
-            }
-        })?;
-        self.settle();
         Ok(())
     }
 }
@@ -1381,26 +1710,6 @@ fn gather(dir: &Path, deep: usize, found: &mut Vec<PathBuf>) {
     list.sort();
     for one in list {
         gather(&one, deep + 1, found);
-    }
-}
-
-/// 在 skills.sh 里搜：只发搜的那几个字，不报安装。
-fn market(query: &str) -> Result<Vec<api::Listed>, String> {
-    if query.trim().is_empty() {
-        return Ok(Vec::new());
-    }
-    let ask = Ask {
-        url: &api::search(query),
-        host: "skills.sh",
-        headers: &[("Accept", "application/json")],
-        body: None,
-        limit: Duration::from_secs(20),
-        most: 2 << 20,
-    };
-    let got = curl::send(&ask).map_err(|err| err.said())?;
-    match got.status {
-        200 => api::listed(&got.body).ok_or_else(|| tr("内容无法识别").to_string()),
-        status => Err(format!("HTTP {status}")),
     }
 }
 
@@ -1465,6 +1774,7 @@ pub fn known(native: &crate::native::Native, presets: &[fr_core::preset::Preset]
                 there: native.has_program(program, presets),
                 places: all,
                 error: String::new(),
+                copies: !native.skill_links(program, presets),
             }
         })
         .collect()

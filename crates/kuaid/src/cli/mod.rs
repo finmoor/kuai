@@ -60,6 +60,7 @@ mod roll;
 mod session;
 mod sftp;
 mod skill;
+mod source;
 mod ssh;
 mod sync;
 mod system;
@@ -293,6 +294,7 @@ fn dispatch(which: Cmd, ctx: &Ctx) -> anyhow::Result<()> {
         Cmd::Fs(cmd) => files::fs(ctx, cmd),
         Cmd::Drop(cmd) => files::drop_files(ctx, cmd),
         Cmd::Skill(cmd) => skill::skill(ctx, cmd),
+        Cmd::Source(cmd) => source::source(ctx, cmd),
         Cmd::Memory(args) => memory::memory(ctx, args),
         Cmd::Plugin(cmd) => plugin::plugin(ctx, cmd),
         Cmd::Notify(cmd) => notify::notify(ctx, cmd),

@@ -93,9 +93,9 @@ kuai plugin copy <名字> --to <主机>  # 装到另一台主机，在那边再 
 kuai plugin programs             # 各家 AI 程序的各组现在由谁做
 kuai plugin use <程序> <插件|auto> # 指定由谁做，--group 只指定一组
 kuai plugin use .docx <插件|auto>  # 指定这种文件由谁打开
-kuai plugin source list          # 有哪些插件源
-kuai plugin source add <git 地址>  # 添加一个。GitHub 上的可以写成 用户/仓库
-kuai plugin source remove <插件源> # 移除：从它装的照常能用，不再有新版
+kuai source list                 # 有哪些来源
+kuai source add <git 地址>        # 添加一个。GitHub 上的可以写成 所有者/仓库
+kuai source remove <来源>         # 移除：从它装的照常能用，不再有新版
 ```
 
 - `add`、`enable` 一次可以写几个：一个没成不挡着别的，最后写明哪几个没成，退出码不是 0。`enable` 一次列出各个会做什么，确认一次。

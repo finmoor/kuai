@@ -5,11 +5,12 @@
 
 use fr_core::protocol::CAP_SKILL_LIB;
 use fr_core::skills::{
-    Add, Changes, Fetch, Fetched, Finding, Market, Shelf, Shown, Switch, Update, method,
+    Add, Adopt, Changes, Fetch, Fetched, Finding, Mend, Shelf, Shown, Switch, Update, method,
 };
 use fr_front::skills::{
-    self as front, Place, SkillAllow, SkillAsk, SkillListed, SkillOne, SkillPage, SkillPick,
-    SkillSide, SkillSource, SkillText, SkillTouched, SkillTyped, SkillUpdate, Updated,
+    self as front, Place, SkillAdopt, SkillAllow, SkillAsk, SkillMend, SkillOne, SkillPage,
+    SkillPick, SkillRelease, SkillSide, SkillSource, SkillText, SkillTouched, SkillTyped,
+    SkillUpdate, Updated,
 };
 use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
@@ -45,10 +46,22 @@ pub fn skill_one(shelf: String, name: String) -> Option<SkillOne> {
     front::one(&read(&shelf), &name)
 }
 
-/// 由 Kuai 接管的确认；链接收不了的是 None。
+/// 由 Kuai 接管各程序自有的一行（`SkillOwn` 的 `paths`）；链接失效的是 None。
 #[uniffi::export]
-pub fn skill_adoption(shelf: String, path: String) -> Option<SkillAsk> {
-    front::adoption(&read(&shelf), &path)
+pub fn skill_adopting(shelf: String, paths: Vec<String>) -> Option<SkillAdopt> {
+    front::adopting(&read(&shelf), &paths)
+}
+
+/// 去掉各程序自有的一行的确认。
+#[uniffi::export]
+pub fn skill_dropping(shelf: String, paths: Vec<String>) -> Option<SkillAsk> {
+    front::dropping(&read(&shelf), &paths)
+}
+
+/// 程序 `program` 里的链接被人动过：恢复，还是保持现状。没动过的是 None。
+#[uniffi::export]
+pub fn skill_mending(shelf: String, name: String, program: String) -> Option<SkillMend> {
+    front::mending(&read(&shelf), &name, &program)
 }
 
 /// 确认会话里加的。
@@ -74,13 +87,6 @@ pub fn skill_sources() -> Vec<SkillSource> {
 pub fn skill_found(fetched: String, picked: Vec<String>) -> SkillPick {
     let fetched: Fetched = serde_json::from_str(&fetched).unwrap_or_default();
     front::found(&fetched, &picked)
-}
-
-/// 搜到的：`found` 是 [`Core::skills_search`] 回的。
-#[uniffi::export]
-pub fn skill_market(shelf: String, found: String) -> Vec<SkillListed> {
-    let found: Market = serde_json::from_str(&found).unwrap_or_default();
-    front::market(&read(&shelf), &found)
 }
 
 /// 更新的那一页：`findings` 是 [`SkillsUpdated::findings`]。
@@ -118,37 +124,34 @@ impl Core {
         self.skills(&host, method::LIST, json!({}))
     }
 
-    /// 在 skills.sh 里搜：[`Market`] 的 JSON，交给 [`skill_market`]。
-    pub fn skills_search(&self, host: String, query: String) -> Result<String, CoreError> {
-        let found: Market = self.skills_ask(&host, method::MARKET, json!({ "query": query }))?;
-        Ok(json!(found).to_string())
-    }
-
-    /// 取 `source` 来看有哪些，`only` 是只要这一个：[`Fetched`] 的 JSON，交给 [`skill_found`]。
+    /// 取 `source` 来看有哪些，`path`、`only` 是只要里面的这一个：[`Fetched`] 的 JSON，交给 [`skill_found`]。
     pub fn skills_fetch(
         &self,
         host: String,
         source: String,
+        path: String,
         only: String,
     ) -> Result<String, CoreError> {
-        let ask = json!(Fetch { source, only });
+        let ask = json!(Fetch { source, path, only });
         let fetched: Fetched = self.skills_ask(&host, method::FETCH, ask)?;
         Ok(json!(fetched).to_string())
     }
 
-    /// 装上 `fetched` 里选着的几个。
+    /// 装上 `fetched` 里选着的几个；`stay`：主机上的文件夹里的，留在原处。
     pub fn skills_add(
         &self,
         host: String,
         fetched: String,
         names: Vec<String>,
         anyway: bool,
+        stay: bool,
     ) -> Result<String, CoreError> {
         let fetched: Fetched = serde_json::from_str(&fetched).unwrap_or_default();
         let ask = Add {
             key: fetched.key,
             names,
             anyway,
+            stay,
         };
         self.skills(&host, method::ADD, json!(ask))
     }
@@ -211,9 +214,70 @@ impl Core {
         self.skills(&host, method::REMOVE, json!({ "name": name }))
     }
 
-    /// 由 Kuai 接管 `path` 上的那个。
-    pub fn skills_adopt(&self, host: String, path: String) -> Result<String, CoreError> {
-        self.skills(&host, method::ADOPT, json!({ "path": path }))
+    /// 整个来源的停止管理、删除，别的主机跟着删的也写上。
+    pub fn skills_releasing(
+        &self,
+        host: String,
+        shelf: String,
+        source: String,
+    ) -> Option<SkillRelease> {
+        let shelf = read(&shelf);
+        let one = (shelf.skills.iter()).find(|row| row.skill.source == source)?;
+        let also = self.sync_also_gone(host, front::sync_key(&one.skill.name));
+        front::releasing(&shelf, &source, &also)
+    }
+
+    /// `keep`：停止管理时链接留着。
+    pub fn skills_release(
+        &self,
+        host: String,
+        names: Vec<String>,
+        keep: bool,
+    ) -> Result<String, CoreError> {
+        let ask = json!({ "names": names, "keep": keep });
+        self.skills(&host, method::REMOVE, ask)
+    }
+
+    /// 由 Kuai 接管 `paths` 上的几个；`auto`：以后新增的自动加入。
+    pub fn skills_adopt(
+        &self,
+        host: String,
+        paths: Vec<String>,
+        stay: bool,
+        auto: bool,
+    ) -> Result<String, CoreError> {
+        let ask = Adopt {
+            paths,
+            stay: Some(stay),
+            auto,
+        };
+        self.skills(&host, method::ADOPT, json!(ask))
+    }
+
+    /// 去掉各程序自有的。
+    pub fn skills_drop(&self, host: String, paths: Vec<String>) -> Result<String, CoreError> {
+        self.skills(&host, method::DROP, json!({ "paths": paths }))
+    }
+
+    /// 链接被人动过的：`back` 是恢复，不然保持现状。
+    pub fn skills_mend(
+        &self,
+        host: String,
+        name: String,
+        program: String,
+        back: bool,
+    ) -> Result<String, CoreError> {
+        let ask = Mend {
+            name,
+            program,
+            back,
+        };
+        self.skills(&host, method::MEND, json!(ask))
+    }
+
+    /// 自动加入的看过了，不再标「新增」。
+    pub fn skills_seen(&self, host: String, names: Vec<String>) -> Result<String, CoreError> {
+        self.skills(&host, method::SEEN, json!({ "names": names }))
     }
 
     /// 有没有新版；`names` 空着是全部。

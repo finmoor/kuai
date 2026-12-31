@@ -2,6 +2,8 @@
 //! `[program.carry]`），或者答 `carry.apply`。插件自带的 MCP 服务（`[[mcp]]`）也从这里来。
 
 use std::collections::BTreeMap;
+use std::sync::Mutex;
+use std::time::{Duration, Instant};
 
 use fr_core::mcp::Kind;
 use fr_core::offers::What;
@@ -11,6 +13,12 @@ use fr_plugin::proto::{CarryAsk, CarryOwned, CarryPlan, CarrySync, CarrySynced, 
 
 use super::plugins::Plugins;
 use super::{Native, running};
+use crate::sync::LockExt as _;
+use fr_plugin::program::{self, How};
+use fr_plugin::version::Version;
+
+/// 程序的版本隔多久再问
+const ASK_AGAIN: Duration = Duration::from_secs(3600);
 
 /// 一家程序怎么带。
 #[derive(Debug, Clone, Default, PartialEq)]
@@ -149,6 +157,47 @@ impl Native {
     pub fn has_program(&self, program: Program, presets: &[fr_core::preset::Preset]) -> bool {
         let command = super::oneshot::command_of(program, presets);
         super::oneshot::installed(&command, running::search_path().as_deref())
+    }
+
+    /// 这台主机上的 `program` 认不认技能目录里的链接：清单写了从哪版起的，问它现在是哪版；问不到的当不认。
+    pub fn skill_links(&self, program: Program, presets: &[fr_core::preset::Preset]) -> bool {
+        let since = (self.0.plugins.manifests_of(program.id).iter())
+            .filter_map(|manifest| manifest.carry())
+            .map(|carry| carry.skill_links.clone())
+            .find(|since| !since.is_empty());
+        let Some(since) = since.as_deref().and_then(Version::parse) else {
+            return true;
+        };
+        let command = super::oneshot::command_of(program, presets);
+        let Some(word) = fr_core::task::program_word(&command) else {
+            return false;
+        };
+        let word = word.trim_matches(['"', '\'']);
+        let word = crate::launch_env::expand_home(word).unwrap_or_else(|| word.to_string());
+        // 每分钟对一次，不能每次都起它
+        static ASKED: Mutex<BTreeMap<String, (Instant, Option<String>)>> =
+            Mutex::new(BTreeMap::new());
+        let mut asked = ASKED.locked();
+        let fresh = (asked.get(&word)).filter(|(at, _)| at.elapsed() < ASK_AGAIN);
+        let version = match fresh {
+            Some((_, version)) => version.clone(),
+            None => {
+                let path = running::search_path().unwrap_or_default();
+                let env = [("PATH", path.as_str())];
+                let how = How {
+                    limit: Duration::from_secs(10),
+                    env: if path.is_empty() { &[] } else { &env },
+                    ..How::default()
+                };
+                let ran = program::run(&word, &["--version"], how).ok();
+                let version =
+                    ran.map(|ran| String::from_utf8_lossy(&ran.stdout).trim().to_string());
+                asked.insert(word, (Instant::now(), version.clone()));
+                version
+            }
+        };
+        let version = version.as_deref().and_then(Version::parse);
+        version.is_some_and(|version| version >= since)
     }
 
     /// 用着的插件自带的技能：哪个插件的、编号、在哪个目录。

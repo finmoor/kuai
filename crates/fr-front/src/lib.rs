@@ -25,6 +25,7 @@ pub mod roll;
 pub mod runner;
 pub mod servers;
 pub mod skills;
+pub mod sources;
 pub mod ssh;
 pub mod store;
 pub mod sync;

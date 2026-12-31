@@ -39,6 +39,7 @@ pub mod send;
 pub mod servers;
 pub mod side;
 pub mod skills;
+pub mod sources;
 pub mod ssh;
 pub mod sshpage;
 pub mod start;

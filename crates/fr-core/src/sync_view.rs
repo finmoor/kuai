@@ -175,7 +175,7 @@ pub fn counts(store: &Store, status: &Status, class: Class) -> Vec<String> {
             some(store.keys.len(), |n| tf!("{n} 个密钥", n)),
         ],
         Class::Plugins => vec![
-            some(count(SOURCE), |n| tf!("{n} 个插件源", n)),
+            some(count(SOURCE), |n| tf!("{n} 个来源", n)),
             some(count(PLUGIN), |n| tf!("{n} 个插件", n)),
             tokens,
         ],
@@ -519,9 +519,9 @@ fn text(me: &str, change: &Raw, n: usize) -> String {
         (Did::Add, 1) if kind == PLUGIN => tf!("安装 {name}", name),
         (Did::Remove, 1) if kind == PLUGIN => tf!("卸载 {name}", name),
         (did, 1) if kind == SOURCE => match did {
-            Did::Add => tf!("添加插件源 {name}", name),
-            Did::Remove => tf!("移除插件源 {name}", name),
-            _ => tf!("修改插件源 {name}", name),
+            Did::Add => tf!("添加来源 {name}", name),
+            Did::Remove => tf!("移除来源 {name}", name),
+            _ => tf!("修改来源 {name}", name),
         },
         (_, 1) if kind == DEFAULT => tr("修改默认预设").to_string(),
         (_, 1) if kind == LOOK => tf!("修改 {name}", name),
@@ -769,7 +769,7 @@ mod tests {
             [
                 format!("{} a", tr("修改默认预设")),
                 format!("{} a", tf!("添加 {n} 项", n = 2)),
-                format!("{} b", tf!("移除插件源 {name}", name = "acme/plugins")),
+                format!("{} b", tf!("移除来源 {name}", name = "acme/plugins")),
                 format!("{} b", tf!("卸载 {name}", name = "x")),
                 format!("{} b", tf!("修改 {name}", name = "检查")),
                 format!("{} b", tf!("添加 {name}", name = "none/hook")),

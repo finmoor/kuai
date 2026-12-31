@@ -397,6 +397,8 @@ pub struct CarryDef {
     pub mcp: Option<CarryMcp>,
     /// 认旧的 SSE 传输
     pub sse: bool,
+    /// 从哪一版起认技能目录里的链接（Windows 上是目录联接）；不写是都认。更早的放副本
+    pub skill_links: String,
 }
 
 /// `flag`、`file` 写一个。

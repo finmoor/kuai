@@ -89,6 +89,12 @@ impl Host {
         self.projects.of(dir).unwrap().id
     }
 
+    /// 各端看到、交回来的那种写法。
+    fn told(&self) -> String {
+        self.projects.settle(None);
+        self.projects.told().remove(0).dir
+    }
+
     fn hears(&self, from: &Host) {
         from.projects.settle(None);
         let machine = from.projects.machine().to_string();
@@ -236,7 +242,7 @@ fn 选了共用就算一个_随时能分开() {
     other.hears(&host);
     assert!(other.projects.of(&theirs).unwrap().is(&id));
     // 编号本来就不一样：去掉就分开，什么都不用搬
-    host.projects.part("m2", &theirs).unwrap();
+    host.projects.part("m2", &other.told()).unwrap();
     assert!(!host.projects.of(&mine).unwrap().is(&there));
     assert!(host.moved.locked().is_empty());
 }
@@ -248,8 +254,8 @@ fn 自动认出来的也能分开_那台写的跟着过去() {
     host.hears(&other);
     let id = host.id(&mine);
     assert_eq!(id, other.id(&theirs));
-    host.projects.part("m2", &theirs).unwrap();
-    let new = project::apart_id(&id, "m2", &theirs);
+    host.projects.part("m2", &other.told()).unwrap();
+    let new = project::apart_id(&id, "m2", &other.told());
     assert_eq!(
         *host.moved.locked(),
         [[id.clone(), new.clone(), "m2".into()]]

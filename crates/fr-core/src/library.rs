@@ -1,4 +1,4 @@
-//! 插件库：各个插件源里的插件（`plugin.store.*`、`plugin.source.*`）。一个插件源是一个 git 仓库，它的
+//! 插件库：各个插件源里的插件（`plugin.store.*`；名单是 [`crate::source`]）。一个插件源是一个 git 仓库，它的
 //! `plugins` 目录里一个目录一个插件。官方的内置，别的由用户添加；主机一天读一次（kuaid 的 `native/library.rs`）。
 
 use serde::{Deserialize, Serialize};
@@ -28,10 +28,6 @@ pub mod method {
     /// 一张配图（[`ShotAsk`](super::ShotAsk)），回 [`ShotInfo`](super::ShotInfo)，图的内容跟在回答后面。
     /// 主机头一次用到才去取，之后存着。能力 [`CAP_PLUGIN_SHOTS`](crate::protocol::CAP_PLUGIN_SHOTS)
     pub const SHOT: &str = "plugin.store.shot";
-    /// 添加一个插件源（[`OriginAsk`](super::OriginAsk)），读得到插件才加，回 [`Origin`](super::Origin)
-    pub const ADD: &str = "plugin.source.add";
-    /// 移除一个（[`OriginAsk`](super::OriginAsk)）
-    pub const REMOVE: &str = "plugin.source.remove";
 }
 
 /// 一个插件源。
@@ -78,7 +74,7 @@ impl Origin {
             .collect();
         (!left.is_empty()).then(|| {
             tf!(
-                "从该源安装的 {count} 个插件继续可用，不再更新：{names}。",
+                "从该来源安装的 {count} 个插件继续可用，不再更新：{names}。",
                 count = left.len(),
                 names = left.join(tr("、")).as_str()
             )
@@ -163,7 +159,7 @@ pub fn choose<'a>(name: &str, found: &[&'a Origin]) -> Result<Option<&'a Origin>
             let sources: Vec<String> = found.iter().map(|one| spelled(&one.url)).collect();
             let sources = sources.join(tr("、"));
             Err(tf!(
-                "多个插件源中有「{name}」，请指定插件源：{sources}",
+                "多个来源中有「{name}」，请指定来源：{sources}",
                 name,
                 sources
             ))
@@ -521,12 +517,6 @@ impl ShotInfo {
     }
 }
 
-/// `plugin.source.add`、`plugin.source.remove`
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
-pub struct OriginAsk {
-    pub url: String,
-}
-
 /// 一个插件的介绍。不在插件库里、装着的，读装着的那一份。
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
@@ -762,7 +752,7 @@ mod tests {
         assert_eq!(at("", "nothing"), Ok(None));
         assert_eq!(
             at("", "pods"),
-            Err("多个插件源中有「pods」，请指定插件源：acme/one、git.acme.dev/x/two".to_string())
+            Err("多个来源中有「pods」，请指定来源：acme/one、git.acme.dev/x/two".to_string())
         );
         // 源写地址、写显示的名字都行
         for source in [two, "git.acme.dev/x/two", "https://git.acme.dev/x/two.git"] {

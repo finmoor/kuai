@@ -1233,8 +1233,8 @@ impl Connection {
         async move { parsed(call.await?.0) }.boxed()
     }
 
-    /// MCP 服务的清单（`mcp.*`，能力 `mcp`，见 [`fr_core::mcp`]）：改动都回改完以后的整份
-    /// （[`fr_core::mcp::Board`]），导入的回 [`fr_core::mcp::Imported`]。
+    /// MCP 服务（`mcp.*`，见 [`fr_core::mcp`]）、技能（`skills.*`）、来源（`source.*`）：回什么各处自己说，改动多半回改完
+    /// 以后的整份（[`fr_core::mcp::Board`] 这类）。
     pub fn mcp<T: serde::de::DeserializeOwned + Send + 'static>(
         &self,
         method: &str,

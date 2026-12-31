@@ -110,8 +110,10 @@ pub enum Cmd {
     Fs(FsCmd),
     #[command(subcommand, about = tr("发送到终端的文件"))]
     Drop(DropCmd),
-    #[command(subcommand, about = tr("给 AI 程序的 kuai 技能"))]
+    #[command(subcommand, about = tr("技能：安装一次，各 AI 程序都能使用"))]
     Skill(SkillCmd),
+    #[command(subcommand, about = tr("来源：从哪里查找插件、技能和 MCP 服务"))]
+    Source(SourceCmd),
     #[command(about = tr("各 AI 程序共用的项目记忆"))]
     Memory(MemoryArgs),
     #[command(subcommand, about = tr("插件：安装、启用，选择各 AI 程序由谁提供"))]
@@ -330,6 +332,17 @@ pub enum McpCmd {
         #[arg(required = true, trailing_var_arg = true, allow_hyphen_values = true, value_name = trc("参数名", "网址或命令"), help = tr("如 https://example.com/mcp、npx -y some-mcp，或一段 JSON 配置"))]
         what: Vec<String>,
     },
+    #[command(about = tr("由 Kuai 管理各程序自行配置的 MCP 服务"))]
+    Adopt {
+        #[arg(required = true, value_name = trc("参数名", "名称"))]
+        names: Vec<String>,
+        #[arg(long, value_name = trc("参数名", "程序"), help = tr("几个程序都配置了同名服务时，指定用哪一个的"))]
+        from: Option<String>,
+        #[arg(long = "move", conflicts_with = "stay", help = tr("移到 Kuai：可编辑、停用和同步，从原配置中移除并备份"))]
+        moved: bool,
+        #[arg(long, help = tr("留在原处：配置仍由原来的程序维护"))]
+        stay: bool,
+    },
     #[command(about = tr("删除 MCP 服务"))]
     Remove {
         #[arg(value_name = trc("参数名", "编号"))]
@@ -368,7 +381,7 @@ pub enum McpCmd {
         #[arg(value_name = trc("参数名", "编号"))]
         id: String,
     },
-    #[command(about = tr("在官方 MCP 目录中搜索"))]
+    #[command(about = tr("在各个来源中搜索 MCP 服务"))]
     Search {
         #[arg(required = true, value_name = trc("参数名", "关键词"))]
         words: Vec<String>,
@@ -459,7 +472,7 @@ pub enum PluginCmd {
     Show {
         #[arg(value_name = trc("参数名", "名称"))]
         name: String,
-        #[arg(long, value_name = trc("参数名", "插件源"), help = tr("查看此插件源中的"))]
+        #[arg(long, value_name = trc("参数名", "来源"), help = tr("查看此来源中的"))]
         source: Option<String>,
     },
     #[command(about = tr("列出各 AI 程序的各组由哪个插件提供"))]
@@ -468,18 +481,18 @@ pub enum PluginCmd {
     Search {
         #[arg(value_name = trc("参数名", "文字"))]
         query: Vec<String>,
-        #[arg(long, value_name = trc("参数名", "插件源"), help = tr("只列出此插件源中的"))]
+        #[arg(long, value_name = trc("参数名", "来源"), help = tr("只列出此来源中的"))]
         source: Option<String>,
         #[arg(long, help = tr("立即更新插件库；默认每天更新一次"))]
         refresh: bool,
     },
-    #[command(subcommand, about = tr("插件源：插件库中的插件来自哪些 git 仓库"))]
-    Source(OriginCmd),
+    #[command(subcommand, about = tr("来源，同 kuai source"))]
+    Source(SourceCmd),
     #[command(about = tr("安装插件；安装后需启用"))]
     Add {
         #[arg(required = true, value_name = trc("参数名", "来源"), help = tr("插件库中的名称、此主机上的目录（当前目录中的写成 ./名称）或 git 地址；可写多个，- 表示从标准输入读取"))]
         what: Vec<String>,
-        #[arg(long, value_name = trc("参数名", "插件源"), help = tr("安装此插件源中的；默认优先使用 Kuai 官方的"))]
+        #[arg(long, value_name = trc("参数名", "来源"), help = tr("安装此来源中的；默认优先使用 Kuai 官方的"))]
         source: Option<String>,
     },
     #[command(about = tr("按安装时的来源更新；文件有更改时需重新启用"))]
@@ -630,7 +643,7 @@ pub enum PluginCmd {
     },
     #[command(about = tr("检查目录中的插件：清单、能否启动和握手，用 samples 中的样本核对识别结果"))]
     Check {
-        #[arg(value_name = trc("参数名", "目录"), help = tr("插件的目录，或插件源的仓库：逐个检查其中的插件"))]
+        #[arg(value_name = trc("参数名", "目录"), help = tr("插件的目录，或来源的仓库：逐个检查其中的插件"))]
         dir: String,
     },
     #[command(about = tr("启动目录中的插件，向其发送请求并输出回答"))]
@@ -675,19 +688,30 @@ pub enum PluginCmd {
     },
 }
 
+// ---------- 来源 ----------
+
 #[derive(Subcommand)]
-pub enum OriginCmd {
-    #[command(about = tr("列出插件源"))]
-    List,
-    #[command(about = tr("添加插件源；Kuai 不审查第三方插件"))]
-    Add {
-        #[arg(value_name = trc("参数名", "地址"), help = tr("git 地址，GitHub 上的可写成 用户/仓库；或此主机上的目录"))]
-        url: String,
+pub enum SourceCmd {
+    #[command(about = tr("列出来源"))]
+    List {
+        #[arg(long, help = tr("重新读取各个来源"))]
+        refresh: bool,
     },
-    #[command(about = tr("移除插件源；从中安装的插件继续可用，不再更新"))]
+    #[command(about = tr("添加来源；Kuai 不审查第三方内容"))]
+    Add {
+        #[arg(value_name = trc("参数名", "地址"), help = tr("Git 仓库（GitHub 上的可写成 所有者/仓库）、MCP 目录、发布技能的网站，或此主机上的文件夹"))]
+        url: String,
+        #[arg(long, value_name = trc("参数名", "名称"), help = tr("需要的请求头，随后输入它的值"))]
+        header: Option<String>,
+        #[arg(long, help = tr("自动加入以后新增的技能"))]
+        auto: bool,
+    },
+    #[command(about = tr("移除来源；从中安装的继续可用，不再检查更新"))]
     Remove {
-        #[arg(value_name = trc("参数名", "插件源"), help = tr("名称或地址"))]
+        #[arg(value_name = trc("参数名", "来源"), help = tr("名称或地址"))]
         source: String,
+        #[arg(long, help = tr("同时删除从中安装的技能"))]
+        skills: bool,
     },
 }
 
@@ -2380,8 +2404,21 @@ pub enum SkillCmd {
         all: bool,
         #[arg(long, help = tr("有需要留意的内容时仍然安装"))]
         anyway: bool,
+        #[arg(long, help = tr("主机上的目录：复制一份由 Kuai 保管，默认留在原处"))]
+        copy: bool,
     },
-    #[command(about = tr("删除技能"))]
+    #[command(about = tr("由 Kuai 管理各程序目录中已有的技能"))]
+    Adopt {
+        #[arg(required = true, value_name = trc("参数名", "名称或文件夹"), help = tr("list 列出的名称，或链接指向的文件夹"))]
+        names: Vec<String>,
+        #[arg(long = "move", conflicts_with = "stay", help = tr("移到 Kuai；链接默认留在原处"))]
+        moved: bool,
+        #[arg(long, help = tr("留在原处；不是链接的默认移到 Kuai"))]
+        stay: bool,
+        #[arg(long, help = tr("自动加入以后新增的技能"))]
+        auto: bool,
+    },
+    #[command(about = tr("删除技能；各程序自有的先备份，链接只删除链接"))]
     Remove {
         #[arg(value_name = trc("参数名", "名称"))]
         name: String,
@@ -2407,7 +2444,7 @@ pub enum SkillCmd {
         #[arg(long, help = tr("有需要留意的内容时仍然安装"))]
         anyway: bool,
     },
-    #[command(about = tr("在 skills.sh 中搜索"))]
+    #[command(about = tr("在各个来源中搜索技能"))]
     Search {
         #[arg(required = true, value_name = trc("参数名", "关键词"))]
         words: Vec<String>,

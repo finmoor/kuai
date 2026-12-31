@@ -12,7 +12,6 @@ mod check;
 mod http;
 pub mod launch;
 mod login;
-mod market;
 mod own;
 mod owned;
 pub mod run;
@@ -57,12 +56,28 @@ struct Kept {
     checked: BTreeMap<String, (String, Checked)>,
     /// 在程序的后台服务里登记过的名字（[`launch`]）
     wired: BTreeSet<String>,
+    /// 留在各程序自己的配置里的
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    stays: Vec<Stays>,
+    /// 从各程序的配置里移过来的，按编号：以前在哪。又出现了要说一声
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    came: BTreeMap<String, api::Stay>,
+}
+
+/// 留在原处的一个：只记在哪，内容每次去读。
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+struct Stays {
+    id: String,
+    at: api::Stay,
+    #[serde(flatten)]
+    choice: Choice,
 }
 
 impl Kept {
     fn ranges(&mut self) -> impl Iterator<Item = &mut Option<Vec<String>>> {
         let servers = self.servers.iter_mut().map(|one| &mut one.server.only);
-        servers.chain(self.plugins.values_mut().map(|one| &mut one.only))
+        let stays = self.stays.iter_mut().map(|one| &mut one.choice.only);
+        (servers.chain(stays)).chain(self.plugins.values_mut().map(|one| &mut one.only))
     }
 }
 
@@ -127,6 +142,15 @@ struct Ready {
     /// 插件提供的
     offered: Option<Offered>,
     missing: Vec<String>,
+    /// 留在各程序自己的配置里的：在哪，和那里写着的密钥
+    stay: Option<(api::Stay, BTreeMap<String, String>)>,
+}
+
+impl Ready {
+    /// 能带给会话：没人允许的、原来的配置里没有了的不带。
+    fn usable(&self) -> bool {
+        self.asked.is_none() && self.stay.as_ref().is_none_or(|(at, _)| !at.gone)
+    }
 }
 
 static HUB: OnceLock<Arc<Hub>> = OnceLock::new();
@@ -308,11 +332,19 @@ impl Hub {
                 })?;
                 self.write_files();
             }
-            m::IMPORT => {
+            m::ADOPT | m::DROP => {
                 person()?;
-                let done = self.import(&read(params)?)?;
+                let ask = read(params)?;
+                let done = match method {
+                    m::ADOPT => self.adopt(&ask)?,
+                    _ => self.drop_own(&ask),
+                };
                 let board = self.board();
-                return Ok(serde_json::to_value(api::Imported { board, done })?);
+                return Ok(serde_json::to_value(api::Adopted { board, done })?);
+            }
+            m::MEND => {
+                person()?;
+                self.mend(&read(params)?)?;
             }
             m::LOGIN => {
                 person()?;
@@ -339,11 +371,6 @@ impl Hub {
                 (self.logins).stop(params["wait"].as_str().unwrap_or_default());
                 return Ok(json!({}));
             }
-            m::MARKET => {
-                let list = market::search(params["query"].as_str().unwrap_or_default());
-                let list = list.map_err(|why| refuse(ErrorCode::Failed, why))?;
-                return Ok(serde_json::to_value(api::Market { list })?);
-            }
             _ => return Err(refuse(ErrorCode::Unsupported, tr("不支持的方法"))),
         }
         Ok(serde_json::to_value(self.board())?)
@@ -364,6 +391,7 @@ impl Hub {
                 server: one.server,
                 asked: one.asked,
                 offered: None,
+                stay: None,
             })
             .collect();
         all.extend(self.native.mcp_offers().into_iter().map(|offered| {
@@ -382,6 +410,34 @@ impl Hub {
                 asked: None,
                 missing: offered.missing.clone(),
                 offered: Some(offered),
+                stay: None,
+            }
+        }));
+        // 留在原处的照那份配置现在的内容
+        let mut found: BTreeMap<String, Vec<own::Found>> = BTreeMap::new();
+        all.extend(kept.stays.into_iter().map(|one| {
+            let list = (found.entry(one.at.program.clone()))
+                .or_insert_with(|| own::everywhere(self, &one.at.program));
+            let here = |found: &&own::Found| {
+                found.name() == one.at.name && own::shown(self, &found.path) == one.at.path
+            };
+            let now = list.iter().find(here).cloned();
+            let at = api::Stay {
+                gone: now.is_none(),
+                off: now.as_ref().is_some_and(|now| now.off),
+                ..one.at
+            };
+            let entry = now.map(|now| now.entry).unwrap_or_default();
+            Ready {
+                server: Server {
+                    id: one.id,
+                    name: at.name.clone(),
+                    off: one.choice.off,
+                    only: one.choice.only,
+                    ..entry.server
+                },
+                stay: Some((at, entry.secrets)),
+                ..Ready::default()
             }
         }));
         all
@@ -416,6 +472,12 @@ impl Hub {
             programs.push(seat);
             own.extend(own::listed(self, program.id));
         }
+        for one in &mut own {
+            one.kept = kept.stays.iter().any(|stay| {
+                (&stay.at.program, &stay.at.name, &stay.at.path)
+                    == (&one.program, &one.name, &one.path)
+            });
+        }
         let all = self.all();
         let mut projects: Vec<api::Project> =
             self.projects.known().into_iter().map(Into::into).collect();
@@ -430,6 +492,15 @@ impl Hub {
         }
         let servers = (all.into_iter())
             .map(|one| {
+                // 移走了，又写回去了
+                let back = (kept.came.get(&one.server.id))
+                    .filter(|came| {
+                        (own.iter()).any(|own| {
+                            (&own.program, &own.path) == (&came.program, &came.path)
+                                && own.name == came.name
+                        })
+                    })
+                    .map_or(String::new(), |came| came.path.clone());
                 let digest = one.server.digest();
                 let checked = (kept.checked.get(&one.server.id))
                     .filter(|(of, _)| *of == digest_of_run(&one.server))
@@ -448,6 +519,8 @@ impl Hub {
                     signed: self.signed(&one.server),
                     shadowed: shadowed.into_iter().collect(),
                     checked,
+                    back,
+                    stay: one.stay.map(|(at, _)| at),
                     server: one.server,
                 }
             })
@@ -507,7 +580,9 @@ impl Hub {
                 n += 1;
             }
             server.id = id;
-        } else if !(all.iter()).any(|one| one.server.id == server.id && one.offered.is_none()) {
+        } else if !(all.iter())
+            .any(|one| one.server.id == server.id && one.offered.is_none() && one.stay.is_none())
+        {
             return Err(gone());
         }
         let given = (server.secrets())
@@ -557,7 +632,13 @@ impl Hub {
                     change(&mut one.server.off, &mut one.server.only);
                     true
                 }
-                None => false,
+                None => match (kept.stays.iter_mut()).find(|one| one.id == id) {
+                    Some(one) => {
+                        change(&mut one.choice.off, &mut one.choice.only);
+                        true
+                    }
+                    None => false,
+                },
             }
         })?;
         if !found {
@@ -587,9 +668,19 @@ impl Hub {
     }
 
     fn remove(&self, id: &str) -> Result<()> {
+        let stayed = self.kept.locked().change(|kept| {
+            let before = kept.stays.len();
+            kept.stays.retain(|one| one.id != id);
+            before != kept.stays.len()
+        })?;
+        if stayed {
+            self.changed();
+            return Ok(());
+        }
         let gone_one = self.kept.locked().change(|kept| {
             let at = (kept.servers.iter()).position(|one| one.server.id == id)?;
             kept.checked.remove(id);
+            kept.came.remove(id);
             Some(kept.servers.remove(at).server)
         })?;
         let server = gone_one.ok_or_else(gone)?;
@@ -703,11 +794,14 @@ impl Hub {
             });
         }
         let values = self.values();
+        let secret = |name: &str| match &one.stay {
+            Some((_, given)) => given.get(name).cloned(),
+            None => self.secret_in(&values, &one.server, name),
+        };
         let mut known = BTreeMap::new();
         for var in &one.server.vars {
             let value = match var.secret {
-                true => (self.secret_in(&values, &one.server, &var.name))
-                    .ok_or_else(|| tf!("缺少密钥 {name}", name = var.name))?,
+                true => secret(&var.name).ok_or_else(|| tf!("缺少密钥 {name}", name = var.name))?,
                 // 自己又写着别的变量的，等别的都有了再换
                 false if !api::refs(&var.value).is_empty() => continue,
                 false => var.value.clone(),
@@ -756,7 +850,7 @@ impl Hub {
     /// 连一次，等连完；还没允许的不连。
     fn check(&self, ids: &[String]) {
         let wanted: Vec<Ready> = (self.all().into_iter())
-            .filter(|one| one.asked.is_none())
+            .filter(Ready::usable)
             .filter(|one| ids.is_empty() || ids.contains(&one.server.id))
             .collect();
         let done: Vec<(String, String, Checked)> = std::thread::scope(|scope| {

@@ -9,6 +9,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
+use crate::i18n::tr;
 use crate::mcp::json_entry;
 use crate::mcp_market::{self, Listed as Server};
 use crate::skills::{self, FILE, Listed as Skill};
@@ -203,6 +204,19 @@ impl Items {
         (self.skills).retain(|one| hit(&[&one.name, &one.about]));
         (self.servers).retain(|one| hit(&[&one.id, &one.name, &one.about]));
         self
+    }
+}
+
+/// 名单上写的名称，照地址算：来源自己起的不作数，免得冒充。
+pub fn name_of(url: &str, kind: Kind, official: bool) -> String {
+    match (kind, url) {
+        (Kind::Registry, REGISTRY) => tr("MCP 官方目录").to_string(),
+        (Kind::Market, _) => "skills.sh".to_string(),
+        (Kind::Registry | Kind::Site, _) => {
+            let rest = url.split_once("://").map_or(url, |(_, rest)| rest);
+            rest.trim_end_matches('/').to_string()
+        }
+        _ => crate::library::label(url, official),
     }
 }
 

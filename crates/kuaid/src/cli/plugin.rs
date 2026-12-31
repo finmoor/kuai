@@ -612,7 +612,7 @@ pub fn plugin(ctx: &Ctx, cmd: PluginCmd) -> Result<()> {
             source,
             refresh,
         } => library::search(ctx, &mut client, &query.join(" "), source, refresh),
-        PluginCmd::Source(cmd) => library::sources(ctx, &mut client, cmd),
+        PluginCmd::Source(cmd) => super::source::source(ctx, cmd),
         PluginCmd::New { .. } | PluginCmd::Check { .. } | PluginCmd::Call { .. } => Ok(()),
     }
 }

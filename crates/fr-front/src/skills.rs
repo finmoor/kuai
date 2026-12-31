@@ -7,8 +7,7 @@ use fr_core::i18n::tr;
 use fr_core::ledger::SKILL;
 use fr_core::program::Program;
 use fr_core::skills::{
-    self, BUILTIN, Change, Changes, FILE, Fetched, Finding, From, Market, Own, Row, Seen, Shelf,
-    Shown,
+    self, BUILTIN, Change, Changes, FILE, Fetched, Finding, From, Own, Row, Seen, Shelf, Shown,
 };
 use fr_core::tf;
 use serde::{Deserialize, Serialize};
@@ -27,6 +26,10 @@ pub enum SkillLook {
     Shared,
     /// 目录里有别人放的同名技能
     Blocked,
+    /// 正文就在它的目录里：开着，关不掉
+    Fixed,
+    /// 放好的链接被人删了、改成指向别处
+    Lost,
     /// 这台主机上没装，点不动
     Absent,
 }
@@ -58,6 +61,8 @@ pub enum SkillAct {
     Update,
     /// 「查看更改」
     Changes,
+    /// 「处理…」：放好的链接被人动过（[`mending`]）
+    Mend,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
@@ -68,6 +73,10 @@ pub struct SkillRow {
     pub about: String,
     /// 从哪来：「内置」「anthropics/skills」「D:/skills/pdf」
     pub from: String,
+    /// 名称后面的小标：「留在原处」「新增」
+    pub tags: Vec<String>,
+    /// [`SkillAct::Mend`] 说的是哪家
+    pub program: String,
     pub asked: bool,
     /// 「由 Codex 添加 · 待确认」「有更新」「本地已修改」；平常的空着
     pub state: String,
@@ -81,26 +90,67 @@ pub struct SkillRow {
     pub seats: Vec<SkillSeat>,
 }
 
+/// 从同一个来源加的几个。
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
+pub struct SkillGroup {
+    /// 来源的地址
+    pub id: String,
+    pub title: String,
+    /// 标题下面：文件夹的完整路径；没有的空着
+    pub at: String,
+    /// `folder`、`branch`
+    pub icon: String,
+    pub rows: Vec<SkillRow>,
+    /// 右边：「仅此主机」「其他主机使用已推送的版本」；没有的空着
+    pub note: String,
+    /// 能设「自动加入新增的技能」，现在开没开
+    pub joins: bool,
+    pub auto: bool,
+    /// 整组的开关：有一个开着就算开着，`note` 写开了几个
+    pub seats: Vec<SkillSeat>,
+}
+
+/// 各程序自有的一行：一个，或者链接到同一个文件夹的几个。
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
 #[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
 pub struct SkillOwn {
+    /// 交给 `skills.adopt`、`skills.drop` 的
+    pub paths: Vec<String>,
     pub name: String,
     pub mark: Mark,
+    /// 几个的写它们的名称
     pub about: String,
-    pub path: String,
+    /// 几个的有几个；一个的是 0
+    pub count: u32,
+    /// 「~/.claude/skills/pdf」「链接到 …」「链接失效：… 不存在」
+    pub at: String,
+    pub dead: bool,
+    /// 哪几家可用：各家的标志，用得上的亮着
+    pub seats: Vec<SkillHas>,
     /// 「Claude Code、OpenCode 可用」
     pub by: String,
-    /// 「链接到 …」
-    pub link: String,
-    /// 能由 Kuai 接管
-    pub movable: bool,
+    /// 「由 Kuai 管理…」；失效的是空的，只能移除
+    pub adopt: String,
+    /// 「删除…」「移除链接…」，失效的是「移除」；空着的不给：整个技能目录链接到别处，这里就是原件
+    pub drop: String,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
+pub struct SkillHas {
+    pub name: String,
+    pub logo: String,
+    pub on: bool,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
 #[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
 pub struct SkillPage {
-    /// 待确认的在前
+    /// 单独的几个：内置的、来源里只加了一个的。待确认的在前
     pub rows: Vec<SkillRow>,
+    /// 同一个来源加了两个以上的
+    pub groups: Vec<SkillGroup>,
     pub own: Vec<SkillOwn>,
     /// 各家开会话时列技能占多少：「Claude Code 约 1200 token · Codex 约 900 token」；没有程序的空着
     pub cost: String,
@@ -128,7 +178,11 @@ pub fn from_text(from: &From) -> String {
     match from {
         From::Builtin => tr("内置").into(),
         From::Git { url, .. } => url.trim_start_matches("https://github.com/").to_string(),
-        From::Dir { path } => path.clone(),
+        From::Site { url, .. } => {
+            let rest = url.split_once("://").map_or(url.as_str(), |(_, rest)| rest);
+            rest.trim_end_matches('/').to_string()
+        }
+        From::Dir { path } | From::Stay { path, .. } => path.clone(),
         From::Plugin { plugin, .. } => tf!("由插件「{name}」提供", name = plugin.as_str()),
     }
 }
@@ -148,6 +202,12 @@ fn seats(shelf: &Shelf, row: &Row) -> Vec<SkillSeat> {
                 )
             }
             Some(Seen::Blocked) => (SkillLook::Blocked, tr("目录中已有同名技能").into()),
+            Some(Seen::Fixed) => (
+                SkillLook::Fixed,
+                tr("内容在此程序的目录中，移到 Kuai 后可停用").into(),
+            ),
+            Some(Seen::Gone) => (SkillLook::Lost, tr("链接已被移除").into()),
+            Some(Seen::Moved) => (SkillLook::Lost, tr("链接已指向其他位置").into()),
         };
         let said = match look {
             SkillLook::On => tr("已启用").to_string(),
@@ -157,11 +217,9 @@ fn seats(shelf: &Shelf, row: &Row) -> Vec<SkillSeat> {
         SkillSeat {
             id: one.id.clone(),
             name: one.name.clone(),
-            logo: (Program::by_id(&one.id).and_then(|one| one.logo))
-                .unwrap_or("bot")
-                .into(),
+            logo: logo(&one.id),
             tip: tf!("{name}：{text}", name = one.name, text = said),
-            on: on && look != SkillLook::Absent,
+            on: look == SkillLook::Fixed || (on && look != SkillLook::Absent),
             look,
             note,
         }
@@ -190,9 +248,21 @@ fn update_label(row: &Row) -> &'static str {
 
 fn row(shelf: &Shelf, row: &Row) -> SkillRow {
     let skill = &row.skill;
+    let lost = (shelf.programs.iter()).find_map(|one| match row.seen.get(&one.id) {
+        Some(Seen::Gone) => Some((one, tf!("{program} 中的链接已被移除", program = one.name))),
+        Some(Seen::Moved) => {
+            let said = tf!("{program} 中已指向其他位置", program = one.name);
+            Some((one, said))
+        }
+        _ => None,
+    });
     let (state, warn, act) = if let Some(asked) = &skill.asked {
         let by = asked_by(shelf, asked);
         (tf!("{by} · 待确认", by), true, SkillAct::Allow)
+    } else if !row.error.is_empty() {
+        (row.error.clone(), true, SkillAct::None)
+    } else if let Some((_, said)) = &lost {
+        (said.clone(), true, SkillAct::Mend)
     } else if !row.blocked.is_empty() {
         (tr("目录中已有同名技能").into(), true, SkillAct::None)
     } else if !skill.newer.is_empty() {
@@ -207,6 +277,15 @@ fn row(shelf: &Shelf, row: &Row) -> SkillRow {
         mark: mark(&skill.name),
         about: skill.about.clone(),
         from: from_text(&skill.from),
+        tags: [
+            (matches!(skill.from, From::Stay { .. }), tr("留在原处")),
+            (skill.fresh, tr("新增")),
+        ]
+        .into_iter()
+        .filter(|(on, _)| *on)
+        .map(|(_, tag)| tag.to_string())
+        .collect(),
+        program: lost.map_or(String::new(), |(one, _)| one.id.clone()),
         asked: skill.asked.is_some(),
         need: warn,
         state,
@@ -216,6 +295,7 @@ fn row(shelf: &Shelf, row: &Row) -> SkillRow {
             SkillAct::Allow => tr("确认…"),
             SkillAct::Update => update_label(row),
             SkillAct::Changes => tr("查看更改"),
+            SkillAct::Mend => tr("处理…"),
         }
         .into(),
         act,
@@ -227,28 +307,163 @@ fn row(shelf: &Shelf, row: &Row) -> SkillRow {
     }
 }
 
-pub fn page(shelf: &Shelf) -> SkillPage {
-    let mut rows: Vec<SkillRow> = shelf.skills.iter().map(|one| row(shelf, one)).collect();
-    rows.sort_by_key(|row| !row.asked);
-    let own = |one: &Own| SkillOwn {
-        name: one.name.clone(),
-        mark: mark(&one.name),
-        about: one.about.clone(),
-        path: one.path.clone(),
-        by: {
-            let names: Vec<String> = one
-                .programs
-                .iter()
-                .map(|id| program_name(shelf, id))
-                .collect();
-            tf!("{programs} 可用", programs = names.join(tr("、")))
+/// 一个来源的几个收成一组。
+fn group(shelf: &Shelf, source: &str, list: &[&Row]) -> SkillGroup {
+    let folder = matches!(skills::source(source), Some(skills::Source::Dir(_)));
+    let rows: Vec<SkillRow> = list.iter().map(|one| row(shelf, one)).collect();
+    let stays = list.iter().filter_map(|one| match &one.skill.from {
+        From::Stay { url, .. } => Some(!url.is_empty()),
+        _ => None,
+    });
+    let stays: Vec<bool> = stays.collect();
+    let seats = (shelf.programs.iter().enumerate()).filter_map(|(at, _)| {
+        let all: Vec<&SkillSeat> = rows.iter().filter_map(|row| row.seats.get(at)).collect();
+        let first = *all.first()?;
+        let on = all.iter().filter(|seat| seat.on).count();
+        Some(SkillSeat {
+            on: on > 0,
+            look: match (first.look, on) {
+                (SkillLook::Absent, _) => SkillLook::Absent,
+                (_, 0) => SkillLook::Off,
+                _ => SkillLook::On,
+            },
+            note: match on == 0 || on == all.len() {
+                true => String::new(),
+                false => format!("{on}/{}", all.len()),
+            },
+            tip: tf!(
+                "{name}：已启用 {on}/{all}",
+                name = first.name,
+                on,
+                all = all.len()
+            ),
+            ..first.clone()
+        })
+    });
+    SkillGroup {
+        id: source.into(),
+        title: match folder {
+            true => source.rsplit(['/', '\\']).next().unwrap_or(source).into(),
+            false => source.trim_start_matches("https://github.com/").into(),
         },
-        link: match one.link.is_empty() {
-            true => String::new(),
-            false => tf!("链接到 {path}", path = one.link),
+        at: match folder {
+            true => source.into(),
+            false => String::new(),
         },
-        movable: one.link.is_empty(),
+        icon: if folder { "folder" } else { "branch" }.into(),
+        note: match (folder, stays.is_empty()) {
+            (false, _) => String::new(),
+            (true, false) if stays.iter().all(|on| *on) => tr("其他主机使用已推送的版本").into(),
+            (true, _) => tr("仅此主机").into(),
+        },
+        joins: true,
+        auto: shelf.auto.iter().any(|one| one == source),
+        seats: seats.collect(),
+        rows,
+    }
+}
+
+/// 各程序自有的：链接到同一个文件夹的收成一行。
+fn owns(shelf: &Shelf) -> Vec<SkillOwn> {
+    let above = |one: &Own| match (one.link.is_empty(), one.dead) {
+        (false, false) => one
+            .link
+            .rsplit_once(['/', '\\'])
+            .map(|(dir, _)| dir.to_string()),
+        _ => None,
     };
+    let mut made: Vec<(Option<String>, Vec<&Own>)> = Vec::new();
+    for one in &shelf.own {
+        let dir = above(one);
+        match made.iter_mut().find(|(at, _)| dir.is_some() && *at == dir) {
+            Some((_, list)) => list.push(one),
+            None => made.push((dir, vec![one])),
+        }
+    }
+    (made.into_iter())
+        .map(|(dir, list)| own_row(shelf, dir.as_deref().unwrap_or_default(), &list))
+        .collect()
+}
+
+fn own_row(shelf: &Shelf, dir: &str, list: &[&Own]) -> SkillOwn {
+    let one = list[0];
+    let many = list.len() > 1;
+    let has = |id: &str| (list.iter()).any(|own| own.programs.iter().any(|one| one == id));
+    let names: Vec<String> = (shelf.programs.iter())
+        .filter(|program| has(&program.id))
+        .map(|program| program.name.clone())
+        .collect();
+    let name = match many {
+        true => dir.rsplit(['/', '\\']).next().unwrap_or(dir).to_string(),
+        false => one.name.clone(),
+    };
+    SkillOwn {
+        paths: list.iter().map(|one| one.path.clone()).collect(),
+        mark: mark(&name),
+        name,
+        about: match many {
+            true => {
+                let names: Vec<&str> = list.iter().map(|one| one.name.as_str()).collect();
+                names.join(tr("、"))
+            }
+            false => one.about.clone(),
+        },
+        count: if many { list.len() as u32 } else { 0 },
+        at: match (one.dead, one.link.is_empty()) {
+            (true, _) => tf!("链接失效：{path} 不存在", path = one.link),
+            (_, true) => one.path.clone(),
+            _ if many => tf!("链接到 {path}", path = dir),
+            _ => tf!("链接到 {path}", path = one.link),
+        },
+        dead: one.dead,
+        seats: (shelf.programs.iter())
+            .map(|program| SkillHas {
+                name: program.name.clone(),
+                logo: logo(&program.id),
+                on: has(&program.id),
+            })
+            .collect(),
+        by: tf!("{programs} 可用", programs = names.join(tr("、"))),
+        adopt: match one.dead {
+            true => String::new(),
+            false => tr("由 Kuai 管理…").into(),
+        },
+        drop: match (one.dead, one.link.is_empty()) {
+            _ if list.iter().any(|one| one.inside) => "",
+            (true, _) => tr("移除"),
+            (_, true) => tr("删除…"),
+            _ => tr("移除链接…"),
+        }
+        .into(),
+    }
+}
+
+fn logo(id: &str) -> String {
+    let found = Program::by_id(id).and_then(|one| one.logo);
+    found.unwrap_or("bot").into()
+}
+
+pub fn page(shelf: &Shelf) -> SkillPage {
+    // 来源照头一次出现的先后；只有一个的不分组
+    let mut sources: Vec<(&str, Vec<&Row>)> = Vec::new();
+    for one in &shelf.skills {
+        let source = match one.skill.asked {
+            Some(_) => "",
+            None => one.skill.source.as_str(),
+        };
+        match (sources.iter_mut()).find(|(at, _)| !source.is_empty() && *at == source) {
+            Some((_, list)) => list.push(one),
+            None => sources.push((source, vec![one])),
+        }
+    }
+    let (alone, many): (Vec<_>, Vec<_>) = sources.into_iter().partition(|(_, list)| list.len() < 2);
+    let mut rows: Vec<SkillRow> = (alone.iter().flat_map(|(_, list)| list))
+        .map(|one| row(shelf, one))
+        .collect();
+    rows.sort_by_key(|row| !row.asked);
+    let groups: Vec<SkillGroup> = (many.iter())
+        .map(|(source, list)| group(shelf, source, list))
+        .collect();
     let cost = |one: &fr_core::skills::Program| {
         let ours = (shelf.skills.iter())
             .filter(|row| matches!(row.seen.get(&one.id), Some(Seen::On | Seen::Shared { .. })))
@@ -264,12 +479,12 @@ pub fn page(shelf: &Shelf) -> SkillPage {
         .map(cost)
         .collect();
     SkillPage {
-        newer: rows
-            .iter()
+        newer: (rows.iter().chain(groups.iter().flat_map(|one| &one.rows)))
             .filter(|row| row.act == SkillAct::Update)
             .count() as u32,
         rows,
-        own: shelf.own.iter().map(own).collect(),
+        groups,
+        own: owns(shelf),
         cost: cost.join(" · "),
     }
 }
@@ -357,7 +572,7 @@ pub fn one(shelf: &Shelf, name: &str) -> Option<SkillOne> {
         },
         row,
         removable: name != BUILTIN && !matches!(found.skill.from, From::Plugin { .. }),
-        updatable: matches!(found.skill.from, From::Git { .. }),
+        updatable: matches!(found.skill.from, From::Git { .. } | From::Site { .. }),
     })
 }
 
@@ -378,6 +593,16 @@ pub fn sync_key(name: &str) -> String {
 /// 删除。`also` 是别的主机跟着删的那一句（[`fr_core::sync_view::also_gone`]），只在这台的是空的。
 pub fn removal(shelf: &Shelf, name: &str, also: &str) -> Option<SkillAsk> {
     let found = shelf.skills.iter().find(|row| row.skill.name == name)?;
+    if let From::Stay { path, .. } = &found.skill.from {
+        return Some(SkillAsk {
+            title: tf!("停止管理 {name}？", name),
+            body: tf!(
+                "将移除各程序技能目录中的链接。{path} 中的内容不受影响。",
+                path = path.as_str()
+            ),
+            action: tr("停止管理").into(),
+        });
+    }
     let mut body = vec![tr("将从各程序的技能目录中移除。此操作无法撤销。").to_string()];
     if !found.changed.is_empty() {
         body.push(tr("本地修改过的文件会先备份。").into());
@@ -390,16 +615,233 @@ pub fn removal(shelf: &Shelf, name: &str, also: &str) -> Option<SkillAsk> {
     })
 }
 
-/// 由 Kuai 接管 `path` 上的那个。
-pub fn adoption(shelf: &Shelf, path: &str) -> Option<SkillAsk> {
-    let own = shelf
-        .own
+/// 一种做法：留在原处，或者移到 Kuai。
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
+pub struct SkillWay {
+    /// 留在原处
+    pub stay: bool,
+    pub title: String,
+    pub note: String,
+}
+
+/// 接管，或者加一个文件夹里的：选哪几个、留在哪。
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
+pub struct SkillAdopt {
+    pub title: String,
+    /// 在哪个文件夹
+    pub at: String,
+    /// 能逐个选的；只有一个的空着，不画
+    pub picks: Vec<SkillGive>,
+    /// 头一个是默认的
+    pub ways: Vec<SkillWay>,
+    /// 「自动加入此文件夹中新增的技能」；只在留在原处、全选着时能勾。不能的空着
+    pub auto: String,
+    pub action: String,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
+pub struct SkillGive {
+    /// 交给 `skills.adopt` 的；加文件夹里的是名称
+    pub path: String,
+    pub name: String,
+    pub about: String,
+}
+
+/// 「留在原处」。`real`：内容本来就在这几家的技能目录里。
+fn stays(real: Option<&str>) -> SkillWay {
+    SkillWay {
+        stay: true,
+        title: tr("留在原处").into(),
+        note: match real {
+            None => tr("各程序通过链接使用，在原文件夹中的改动立即生效").into(),
+            Some(program) => tf!(
+                "其他程序通过链接使用，改动立即生效。{program} 始终启用",
+                program
+            ),
+        },
+    }
+}
+
+fn ways(real: Option<&str>) -> Vec<SkillWay> {
+    let stay = stays(real);
+    let moved = SkillWay {
+        stay: false,
+        title: tr("移到 Kuai").into(),
+        note: match real {
+            None => tr("复制一份由 Kuai 保管，之后原文件夹中的改动不再生效").into(),
+            Some(_) => tr("可按程序启用或停用，并同步到其他主机。原内容会备份").into(),
+        },
+    };
+    match real {
+        None => vec![stay, moved],
+        Some(_) => vec![moved, stay],
+    }
+}
+
+/// 由 Kuai 接管各程序自有的一行（[`SkillOwn::paths`]）。
+pub fn adopting(shelf: &Shelf, paths: &[String]) -> Option<SkillAdopt> {
+    let found: Vec<&Own> = (shelf.own.iter())
+        .filter(|one| paths.contains(&one.path) && !one.dead)
+        .collect();
+    let one = *found.first()?;
+    let many = found.len() > 1;
+    let folder = one.link.rsplit_once(['/', '\\']).map_or("", |(dir, _)| dir);
+    let programs: Vec<String> = one
+        .programs
         .iter()
-        .find(|one| one.path == path && one.link.is_empty())?;
-    Some(SkillAsk {
-        title: tf!("由 Kuai 管理 {name}？", name = own.name),
-        body: tr("内容不变，原文件会先备份。之后可以按程序启用或停用。").into(),
+        .map(|id| program_name(shelf, id))
+        .collect();
+    let programs = programs.join(tr("、"));
+    let name = match many {
+        true => folder.rsplit(['/', '\\']).next().unwrap_or(folder),
+        false => one.name.as_str(),
+    };
+    Some(SkillAdopt {
+        title: tf!("由 Kuai 管理 {name}？", name),
+        at: match (many, one.link.is_empty()) {
+            (true, _) => folder.into(),
+            (_, true) => one.path.clone(),
+            _ => one.link.clone(),
+        },
+        picks: match many {
+            false => Vec::new(),
+            true => (found.iter())
+                .map(|one| SkillGive {
+                    path: one.path.clone(),
+                    name: one.name.clone(),
+                    about: one.about.clone(),
+                })
+                .collect(),
+        },
+        ways: match found.iter().any(|one| one.inside) {
+            true => vec![stays(Some(&programs))],
+            false => ways(one.link.is_empty().then_some(programs.as_str())),
+        },
+        auto: match many {
+            true => tr("自动加入此文件夹中新增的技能").into(),
+            false => String::new(),
+        },
         action: tr("由 Kuai 管理").into(),
+    })
+}
+
+/// 去掉各程序自有的一行。
+pub fn dropping(shelf: &Shelf, paths: &[String]) -> Option<SkillAsk> {
+    let found: Vec<&Own> = (shelf.own.iter())
+        .filter(|one| paths.contains(&one.path))
+        .collect();
+    let one = *found.first()?;
+    let row = own_row(
+        shelf,
+        one.link.rsplit_once(['/', '\\']).map_or("", |(dir, _)| dir),
+        &found,
+    );
+    let names: Vec<String> = (row.seats.into_iter().filter(|seat| seat.on))
+        .map(|seat| seat.name)
+        .collect();
+    let programs = names.join(tr("、"));
+    let lost = match found.len() {
+        1 => tf!(
+            "{programs} 将无法使用此技能。",
+            programs = programs.as_str()
+        ),
+        _ => tf!(
+            "{programs} 将无法使用这些技能。",
+            programs = programs.as_str()
+        ),
+    };
+    let real = one.link.is_empty();
+    let rest = match real {
+        true => tf!("将删除 {path}，内容会先备份。", path = one.path.as_str()),
+        false => tf!("{path} 中的内容不受影响。", path = one.link.as_str()),
+    };
+    Some(SkillAsk {
+        title: match (real, found.len()) {
+            (true, _) => tf!("删除 {name}？", name = one.name.as_str()),
+            (_, 1) => tf!("移除链接 {name}？", name = one.name.as_str()),
+            (_, n) => tf!("移除 {n} 个链接？", n),
+        },
+        body: fr_core::i18n::sentences([lost.as_str(), rest.as_str()]),
+        action: if real { tr("删除") } else { tr("移除") }.into(),
+    })
+}
+
+/// 放好的链接被人动过：恢复，或者保持现状（那一家关掉）。
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
+pub struct SkillMend {
+    pub title: String,
+    pub body: String,
+    /// `skills.mend` 的 `back` 不写
+    pub leave: String,
+    pub back: String,
+}
+
+pub fn mending(shelf: &Shelf, name: &str, program: &str) -> Option<SkillMend> {
+    let found = shelf.skills.iter().find(|row| row.skill.name == name)?;
+    let moved = match found.seen.get(program)? {
+        Seen::Moved => true,
+        Seen::Gone => false,
+        _ => return None,
+    };
+    Some(SkillMend {
+        title: tf!(
+            "{program} 中的 {name}",
+            program = program_name(shelf, program),
+            name
+        ),
+        body: match moved {
+            true => tr("链接已被其他工具改为指向其他位置。").into(),
+            false => tr("链接已被移除。").into(),
+        },
+        leave: tr("保持现状").into(),
+        back: tr("恢复").into(),
+    })
+}
+
+/// 整组停止管理、删除。
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
+pub struct SkillRelease {
+    pub title: String,
+    pub body: String,
+    /// 「保留链接，各程序可继续使用」：勾上时 `skills.remove` 带 `keep`；没有的空着
+    pub keep: String,
+    pub action: String,
+    /// `skills.remove` 的 `names`
+    pub names: Vec<String>,
+}
+
+pub fn releasing(shelf: &Shelf, source: &str, also: &str) -> Option<SkillRelease> {
+    let found: Vec<&Row> = (shelf.skills.iter())
+        .filter(|row| row.skill.source == source)
+        .collect();
+    let first = *found.first()?;
+    let names = found.iter().map(|row| row.skill.name.clone()).collect();
+    let title = group(shelf, source, &found).title;
+    let count = found.len();
+    Some(match first.skill.from {
+        From::Stay { .. } => SkillRelease {
+            title: tf!("停止管理 {name}？", name = title),
+            body: tf!(
+                "将移除各程序技能目录中的 {n} 个链接。{path} 中的内容不受影响。",
+                n = count,
+                path = source
+            ),
+            keep: tr("保留链接，各程序可继续使用").into(),
+            action: tr("停止管理").into(),
+            names,
+        },
+        _ => SkillRelease {
+            title: tf!("删除 {name} 中的 {n} 个技能？", name = title, n = count),
+            body: also.into(),
+            keep: String::new(),
+            action: tr("删除").into(),
+            names,
+        },
     })
 }
 
@@ -752,31 +1194,6 @@ pub fn found(fetched: &Fetched, picked: &[String]) -> SkillPick {
     }
 }
 
-/// 目录里搜到的一个：点了是 `skills.fetch {source, only: name}`。
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
-#[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
-pub struct SkillListed {
-    pub name: String,
-    pub mark: Mark,
-    pub source: String,
-    /// 「26 万次安装」
-    pub installs: String,
-    pub has: bool,
-}
-
-pub fn market(shelf: &Shelf, found: &Market) -> Vec<SkillListed> {
-    let has = |name: &str| shelf.skills.iter().any(|row| row.skill.name == name);
-    (found.list.iter())
-        .map(|one| SkillListed {
-            mark: mark(&one.name),
-            source: one.source.clone(),
-            installs: tf!("{n} 次安装", n = one.installs),
-            has: has(&one.name),
-            name: one.name.clone(),
-        })
-        .collect()
-}
-
 /// 没搜时列的几个仓库。
 pub const SOURCES: [(&str, &str); 4] = [
     ("anthropics/skills", "Anthropic"),
@@ -810,7 +1227,7 @@ pub fn sources() -> Vec<SkillSource> {
 pub struct SkillTyped {
     /// 像地址、目录：交给 `skills.fetch`
     pub source: String,
-    /// 拿去搜的词：交给 `skills.market`
+    /// 拿去搜的词：交给各个来源（`source.items`）
     pub query: String,
 }
 
@@ -832,7 +1249,7 @@ pub fn typed(text: &str) -> SkillTyped {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use fr_core::skills::{Found, Listed, Program as One, Risk, Skill};
+    use fr_core::skills::{Found, Program as One, Risk, Skill};
     use std::collections::{BTreeMap, BTreeSet};
 
     fn shelf() -> Shelf {
@@ -884,7 +1301,7 @@ mod tests {
                 about: "about".into(),
                 path: "~/.claude/skills/mine".into(),
                 programs: vec!["claude".into(), "opencode".into()],
-                link: String::new(),
+                ..Own::default()
             }],
             programs: vec![
                 program("claude", "Claude Code", true),
@@ -892,7 +1309,127 @@ mod tests {
                 program("opencode", "OpenCode", true),
                 program("pi", "pi", false),
             ],
+            ..Shelf::default()
         }
+    }
+
+    /// 留在文件夹 `/w/kit` 里的一个。
+    fn stay(name: &str, url: &str) -> Row {
+        Row {
+            skill: Skill {
+                name: name.into(),
+                source: "/w/kit".into(),
+                from: From::Stay {
+                    path: format!("/w/kit/{name}"),
+                    url: url.into(),
+                    under: name.into(),
+                },
+                ..Skill::default()
+            },
+            seen: BTreeMap::from([("claude".to_string(), Seen::On)]),
+            ..Row::default()
+        }
+    }
+
+    #[test]
+    fn 一个来源两个以上的分组_整组的开关写开了几个() {
+        let _zh = fr_core::i18n::scoped(Some(fr_core::i18n::Lang::Zh));
+        let mut shelf = shelf();
+        shelf.skills = vec![stay("a", ""), stay("b", ""), stay("c", "")];
+        shelf.skills[2].skill.source = "/w/one".into();
+        shelf.skills[1].skill.off = BTreeSet::from(["claude".to_string()]);
+        shelf.skills[1].seen.clear();
+        shelf.auto = vec!["/w/kit".into()];
+        let shown = page(&shelf);
+        assert_eq!((shown.rows.len(), shown.groups.len()), (1, 1));
+        let kit = &shown.groups[0];
+        assert_eq!(
+            (&*kit.title, &*kit.at, &*kit.note),
+            ("kit", "/w/kit", "仅此主机")
+        );
+        assert!(kit.auto && kit.seats[0].on);
+        assert_eq!(kit.seats[0].note, "1/2");
+        assert_eq!(kit.rows[0].tags, ["留在原处"]);
+        for one in &mut shelf.skills {
+            *one = stay(&one.skill.name.clone(), "https://example.com/me/kit");
+        }
+        assert_eq!(page(&shelf).groups[0].note, "其他主机使用已推送的版本");
+        let gone = releasing(&shelf, "/w/kit", "").unwrap();
+        assert_eq!(gone.names, ["a", "b", "c"]);
+        assert!(gone.title.starts_with("停止管理") && !gone.keep.is_empty());
+        let one = removal(&shelf, "a", "").unwrap();
+        assert!(one.body.contains("/w/kit/a 中的内容不受影响"));
+    }
+
+    #[test]
+    fn 各程序自有的_同一个文件夹的合成一行_失效的只能移除() {
+        let _zh = fr_core::i18n::scoped(Some(fr_core::i18n::Lang::Zh));
+        let own = |name: &str, link: &str, dead: bool| Own {
+            name: name.into(),
+            path: format!("~/.claude/skills/{name}"),
+            programs: vec!["claude".into()],
+            link: link.into(),
+            dead,
+            ..Own::default()
+        };
+        let mut shelf = shelf();
+        shelf.own = vec![
+            own("a", "/w/kit/a", false),
+            own("b", "/w/kit/b", false),
+            own("c", "/w/gone/c", true),
+            own("d", "", false),
+        ];
+        let rows = page(&shelf).own;
+        assert_eq!(rows.len(), 3);
+        assert_eq!((&*rows[0].name, rows[0].count), ("kit", 2));
+        assert_eq!(rows[0].at, "链接到 /w/kit");
+        assert!(rows[0].seats[0].on && !rows[0].seats[1].on);
+        assert!(rows[1].dead && rows[1].adopt.is_empty());
+        assert_eq!(rows[1].at, "链接失效：/w/gone/c 不存在");
+
+        // 链接来的默认留在原处，真目录默认移过来
+        let many = adopting(&shelf, &rows[0].paths).unwrap();
+        assert!(many.ways[0].stay && many.picks.len() == 2 && !many.auto.is_empty());
+        let one = adopting(&shelf, &rows[2].paths).unwrap();
+        assert!(!one.ways[0].stay && one.picks.is_empty() && one.auto.is_empty());
+        assert_eq!(one.title, "由 Kuai 管理 d？");
+        assert_eq!(adopting(&shelf, &rows[1].paths), None);
+
+        let gone = dropping(&shelf, &rows[0].paths).unwrap();
+        assert_eq!(gone.title, "移除 2 个链接？");
+        assert!(gone.body.contains("Claude Code 将无法使用这些技能"));
+        let gone = dropping(&shelf, &rows[2].paths).unwrap();
+        assert!(gone.body.contains("将删除 ~/.claude/skills/d"));
+
+        // 整个技能目录链接过去的：只能留在原处
+        shelf.own = vec![Own {
+            inside: true,
+            ..own("a", "/w/kit/a", false)
+        }];
+        let row = page(&shelf).own.remove(0);
+        assert!(row.drop.is_empty() && !row.adopt.is_empty());
+        let one = adopting(&shelf, &row.paths).unwrap();
+        assert!(one.ways.len() == 1 && one.ways[0].stay);
+    }
+
+    #[test]
+    fn 链接被人动过的要处理() {
+        let _zh = fr_core::i18n::scoped(Some(fr_core::i18n::Lang::Zh));
+        let mut shelf = shelf();
+        shelf.skills = vec![stay("a", "")];
+        shelf.skills[0].seen = BTreeMap::from([("codex".to_string(), Seen::Moved)]);
+        let row = page(&shelf).rows.remove(0);
+        assert_eq!((row.act, &*row.program), (SkillAct::Mend, "codex"));
+        assert_eq!(row.state, "Codex 中已指向其他位置");
+        assert!(row.need && mending(&shelf, "a", "codex").is_some());
+        assert_eq!(mending(&shelf, "a", "claude"), None);
+        shelf.skills[0].seen = BTreeMap::from([("claude".to_string(), Seen::Fixed)]);
+        let row = page(&shelf).rows.remove(0);
+        assert_eq!(
+            (row.seats[0].look, row.seats[0].on),
+            (SkillLook::Fixed, true)
+        );
+        assert!(!row.need);
     }
 
     #[test]
@@ -950,12 +1487,6 @@ mod tests {
         assert!(ask.title.contains('x') && ask.body.ends_with("其他主机也会删除。"));
         shelf.skills[0].changed = vec!["~/.claude/skills/x".into()];
         assert_eq!(page(&shelf).rows[1].label, "更新…");
-        assert!(adoption(&shelf, "~/.claude/skills/mine").is_some());
-        shelf.own[0].link = "~/repo/mine".into();
-        assert!(
-            adoption(&shelf, "~/.claude/skills/mine").is_none(),
-            "链接不能收"
-        );
     }
 
     #[test]
@@ -991,15 +1522,6 @@ mod tests {
         assert_eq!((&*risky.action, risky.anyway), ("仍然安装", true));
         assert_eq!(risky.list[1].findings[0].at, "a.sh:3");
         assert_eq!(risky.list[1].warn, "1 处需要留意");
-        let listed = Market {
-            list: vec![Listed {
-                name: "x".into(),
-                source: "a/b".into(),
-                installs: 12,
-                ..Listed::default()
-            }],
-        };
-        assert!(market(&shelf(), &listed)[0].has);
     }
 
     #[test]

@@ -285,7 +285,7 @@ kuai drop delete <名称>… --yes
 kuai plugin list | show <插件>                       # 装着的，各提供什么
 kuai plugin search [<文字>] [--refresh]              # 插件库中有哪些；show 也能看没装的
 kuai plugin add <名称、目录或 git 地址>… | enable <插件>… | disable <插件>   # 装好后须启用才运行；几个插件源中有同名的加 --source <插件源>。写几个时，没成的不影响其余，退出码非 0
-kuai plugin source list | add <git 地址> | remove <插件源>   # 插件库中的插件从哪来：官方的内置，第三方的 Kuai 不审查，用户要求才添加
+kuai source list | add <地址> | remove <来源>          # 插件、技能、MCP 服务从哪查找：Git 仓库、MCP 目录、网站、主机上的文件夹。第三方的 Kuai 不审查，用户要求才添加、移除
 kuai plugin outdated | update <插件> | remove <插件> [--data]
 kuai plugin config <插件> [<名称>=<值>…]             # 查看或填写设置
 kuai plugin commands [<位置>]                        # 菜单命令；运行：
@@ -332,12 +332,13 @@ kuai daemon password status | set [--stdin] | clear          # Windows 主机：
 
 ```sh
 kuai skill list --json                        # 技能、哪些程序在用，各程序目录中自有的，和 install 装到的目录
-kuai skill add <来源> [--skill <名称>]         # 来源：GitHub 的 所有者/仓库、Git 地址、主机上的目录；有多个技能时不写 --skill 只列出
-kuai skill search <关键词> --json              # 在 skills.sh 中搜索；没有把握的先让用户挑
+kuai skill add <来源> [--skill <名称>]         # 来源：GitHub 的 所有者/仓库、Git 地址、主机上的目录（留在原处，--copy 复制一份）；有多个技能时不写 --skill 只列出
+kuai skill search <关键词> --json              # 在各个来源中搜索；没有把握的先让用户挑
 kuai skill show [<名称>]                      # 输出内容；不写名称输出本技能
 kuai skill on|off <名称> <程序>               # 程序：claude、codex、opencode、agy、pi；用户要求才改
 kuai skill update [<名称>…]                   # 用户要求才执行
-kuai skill remove <名称>
+kuai skill adopt <名称|文件夹>… [--move|--stay]   # 各程序目录中已有的由 Kuai 管理：链接默认留在原处，别的默认移到 Kuai；用户要求才执行
+kuai skill remove <名称>                      # 各程序自有的也能删，先备份
 kuai skill install|uninstall <目录>…          # 本技能装到上述程序以外的技能目录
 ```
 
@@ -354,10 +355,11 @@ kuai mcp add [--name <名称>] <网址>            # 请求头：--header <名�
 kuai mcp add [--name <名称>] <命令> <参数>…     # 环境变量：--env <名称>=<值>，写在命令前面
 kuai mcp check [<编号>]                       # 连一次，列出工具；网址返回 401 的显示「需要登录」。有连不上的，退出码为 1
 kuai mcp on|off <编号> <程序>                 # 程序：claude、codex、opencode、agy、pi；用户要求才改
-kuai mcp search <关键词> --json                # 在官方 MCP 目录中搜索；没有把握的服务先让用户挑
+kuai mcp search <关键词> --json                # 在各个来源中搜索；没有把握的服务先让用户挑
 kuai mcp login <编号>                         # 打印网址，由用户在浏览器中登录，等到登录完成；各程序共用这一次登录
 kuai mcp logout <编号>                        # 用户要求才执行
-kuai mcp remove <编号>
+kuai mcp adopt <名称>… [--move|--stay]        # 各程序自行配置的由 Kuai 管理；用户要求才执行
+kuai mcp remove <编号>                        # 各程序自行配置的写名称，原文件会先备份
 ```
 
 - 用户要求才添加。在由 Kuai 启动的会话里添加的，要等用户在 Kuai 中允许才生效，告诉用户去「管理此主机 › MCP」；开关、删除只能由用户操作。

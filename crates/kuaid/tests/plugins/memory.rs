@@ -16,7 +16,7 @@ fn 把消息记到项目记忆_写明是哪个插件_没开的记不了() {
     let save = |about: &str| home.run(&[&say[..], &[about]].concat());
 
     let (ok, _, err) = save("about=发版前测试");
-    assert!(!ok && err.contains("未开启记忆"), "{err}");
+    assert!(!ok && err.contains("此项目未使用记忆"), "{err}");
     home.kuai(&[&["memory", "on"][..], &dir].concat());
     let (ok, out, err) = save("about=Release tests");
     assert!(ok && out == "已记到项目记忆", "{out}\n{err}");

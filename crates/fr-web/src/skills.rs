@@ -1,6 +1,6 @@
 //! 「管理此主机 › 技能」给界面的（规则、写的字都在 [`fr_front::skills`]）。`shelf` 都是 `skills.*` 回的那一份（JSON）。
 
-use fr_core::skills::{Fetched, Finding, Market, Shelf, Shown};
+use fr_core::skills::{Fetched, Finding, Shelf, Shown};
 use fr_front::skills::{self as front, Place};
 use serde::Serialize;
 use serde::de::DeserializeOwned;
@@ -46,10 +46,28 @@ pub fn skill_removal(shelf: &str, name: &str, also: &str) -> Result<String, JsEr
     told(shelf, |shelf| front::removal(shelf, name, also))
 }
 
-/// 由 Kuai 接管的确认框。
+/// 由 Kuai 接管各程序自有的一行（[`front::SkillAdopt`]）；链接失效的是 null。
 #[wasm_bindgen]
-pub fn skill_adoption(shelf: &str, path: &str) -> Result<String, JsError> {
-    told(shelf, |shelf| front::adoption(shelf, path))
+pub fn skill_adopting(shelf: &str, paths: Vec<String>) -> Result<String, JsError> {
+    told(shelf, |shelf| front::adopting(shelf, &paths))
+}
+
+/// 去掉各程序自有的一行的确认框（[`front::SkillAsk`]）。
+#[wasm_bindgen]
+pub fn skill_dropping(shelf: &str, paths: Vec<String>) -> Result<String, JsError> {
+    told(shelf, |shelf| front::dropping(shelf, &paths))
+}
+
+/// 链接被人动过：恢复，还是保持现状（[`front::SkillMend`]）；没动过的是 null。
+#[wasm_bindgen]
+pub fn skill_mending(shelf: &str, name: &str, program: &str) -> Result<String, JsError> {
+    told(shelf, |shelf| front::mending(shelf, name, program))
+}
+
+/// 整个来源的停止管理、删除（[`front::SkillRelease`]），`also` 同 [`skill_removal`]。
+#[wasm_bindgen]
+pub fn skill_releasing(shelf: &str, source: &str, also: &str) -> Result<String, JsError> {
+    told(shelf, |shelf| front::releasing(shelf, source, also))
 }
 
 /// 确认会话里加的（[`front::SkillAllow`]）。
@@ -102,11 +120,4 @@ pub fn skill_sources() -> String {
 pub fn skill_found(fetched: &str, picked: Vec<String>) -> Result<String, JsError> {
     let fetched: Fetched = read(fetched)?;
     Ok(json(&front::found(&fetched, &picked)))
-}
-
-/// 搜到的（[`front::SkillListed`] 的数组）：`found` 是 `skills.market` 回的。
-#[wasm_bindgen]
-pub fn skill_market(shelf: &str, found: &str) -> Result<String, JsError> {
-    let found: Market = read(found)?;
-    told(shelf, |shelf| front::market(shelf, &found))
 }

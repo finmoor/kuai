@@ -318,6 +318,7 @@ fn 握手和未知方法() {
         protocol::CAP_DESKTOP,
         protocol::CAP_SKILL_LIB,
         protocol::CAP_MEMORY,
+        protocol::CAP_SOURCES,
     ]);
     assert_eq!(hello.capabilities, capabilities);
     assert_eq!(

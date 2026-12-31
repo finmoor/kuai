@@ -1,4 +1,4 @@
-//! 动程序自己的配置文件：只认自己配置文件的（Antigravity）写进去，导入时选了「移到 Kuai」的从原来的配置里删掉。
+//! 动程序自己的配置文件：只认自己配置文件的（Antigravity）写进去，接管时「移到 Kuai」的从原来的配置里删掉。
 //!
 //! 只动自己的条目：写进去的命令是 `kuai mcp run`，认得出（[`ours`]）；用户在同一个文件里改了什么都留着。读了到写之间
 //! 文件变了就重来；写不成标准 JSON 的（有注释）不动，写回去注释就丢了。
@@ -9,12 +9,13 @@ use std::time::Duration;
 
 use anyhow::{Context as _, Result, bail};
 use fr_core::i18n::tr;
-use fr_core::mcp::{self as api, Import, Pick, Took};
+use fr_core::mcp::{self as api, Adopt, Mend, Pick, Took};
 use fr_core::program::Program;
+use fr_core::protocol::ErrorCode;
 use fr_core::tf;
 use serde_json::{Map, Value, json};
 
-use super::{Hub, launch, own};
+use super::{Choice, Hub, Stays, launch, own, refuse};
 use crate::native::carry::CarryBy;
 use crate::sync::LockExt as _;
 
@@ -111,7 +112,7 @@ impl Hub {
                     let own =
                         (taken.iter()).any(|own| !own.off && api::same_name(own.name(), &name));
                     let off = one.server.off.contains(program.id);
-                    if one.asked.is_none() && !off && !own {
+                    if one.usable() && !off && !own {
                         wanted.insert(name, launch::pinned(&one.server.id));
                     }
                 }
@@ -133,45 +134,170 @@ impl Hub {
         }
     }
 
-    /// 从各家的配置导入。
-    pub(super) fn import(&self, ask: &Import) -> Result<Vec<Took>> {
-        let mut found: BTreeMap<String, Vec<own::Found>> = BTreeMap::new();
+    /// 逐条对上现在的配置再做：看过以后又变了的不动。
+    fn each(
+        &self,
+        ask: &Adopt,
+        act: &mut dyn FnMut(&Pick, &own::Found, &mut Took) -> Result<()>,
+    ) -> Vec<Took> {
         let mut done = Vec::new();
         for pick in &ask.items {
-            let list = (found.entry(pick.program.clone()))
-                .or_insert_with(|| own::everywhere(self, &pick.program));
-            let same = |one: &&own::Found| one.name() == pick.name && one.digest() == pick.digest;
+            // 前一条可能刚改过同一个文件
+            let list = own::everywhere(self, &pick.program);
+            let same = |one: &&own::Found| {
+                one.name() == pick.name
+                    && one.digest() == pick.digest
+                    && own::shown(self, &one.path) == pick.path
+            };
             let mut took = Took {
                 pick: pick.clone(),
                 ..Took::default()
             };
-            let Some(one) = list.iter().find(same) else {
-                took.why = tr("配置已变化，请刷新后重试").to_string();
-                done.push(took);
-                continue;
-            };
-            let save = api::Save {
-                server: one.entry.server.clone(),
-                secrets: one.entry.secrets.clone(),
-            };
-            match self.save(save, None) {
-                Ok(()) => took.added = true,
-                Err(err) => took.why = format!("{err:#}"),
-            }
-            if took.added && ask.take {
-                match self.take(pick, one) {
-                    Ok(backup) => took.backup = backup,
-                    Err(err) => took.why = format!("{err:#}"),
+            match list.iter().find(same) {
+                None => took.why = tr("配置已变化，请刷新后重试").to_string(),
+                Some(one) => {
+                    if let Err(err) = act(pick, one, &mut took) {
+                        took.why = format!("{err:#}");
+                    }
                 }
             }
             done.push(took);
         }
+        done
+    }
+
+    /// 各程序自己配的由 Kuai 接着管：留在原处的只记在哪，移过来的进清单、从原来的配置里删掉。留着的也能再移过来，
+    /// Kuai 里已有同名的并过去。
+    pub(super) fn adopt(&self, ask: &Adopt) -> Result<Vec<Took>> {
+        let done = self.each(ask, &mut |pick, one, took| {
+            let at = api::Stay {
+                program: pick.program.clone(),
+                name: pick.name.clone(),
+                path: pick.path.clone(),
+                ..api::Stay::default()
+            };
+            let place = |at: &api::Stay| (at.program.clone(), at.name.clone(), at.path.clone());
+            let stays = self.kept.locked().get().stays.clone();
+            let stayed = stays.iter().find(|one| place(&one.at) == place(&at));
+            let kind = &one.entry.server.kind;
+            if pick.stay.unwrap_or_else(|| api::advise(kind).is_some()) {
+                if stayed.is_none() {
+                    self.stay(at)?;
+                }
+                took.added = true;
+                return Ok(());
+            }
+            let known = |name: &str| {
+                let all = self.all();
+                (all.into_iter()).find(|one| api::same_name(&one.server.name, name))
+            };
+            // 原来留在原处、现在移过来的：开关、范围照旧
+            if let Some(stayed) = stayed {
+                let id = stayed.id.clone();
+                (self.kept.locked()).change(|kept| kept.stays.retain(|one| one.id != id))?;
+            }
+            // Kuai 里已有同名的，明说了移的就是并过来：用 Kuai 里的
+            if pick.stay != Some(false) || known(&pick.name).is_none() {
+                let save = api::Save {
+                    server: one.entry.server.clone(),
+                    secrets: one.entry.secrets.clone(),
+                };
+                if let Err(err) = self.save(save, None) {
+                    if let Some(stayed) = stayed.cloned() {
+                        self.kept.locked().change(|kept| kept.stays.push(stayed))?;
+                    }
+                    return Err(err);
+                }
+            }
+            took.added = true;
+            if let Some(made) = known(&pick.name) {
+                self.kept.locked().change(|kept| {
+                    let id = made.server.id;
+                    let now = kept.servers.iter_mut().find(|one| one.server.id == id);
+                    if let (Some(now), Some(stayed)) = (now, stayed) {
+                        now.server.off = stayed.choice.off.clone();
+                        now.server.only = stayed.choice.only.clone();
+                    }
+                    kept.came.insert(id, at);
+                })?;
+            }
+            took.backup = self.take(&pick.name, &one.path)?;
+            Ok(())
+        });
+        self.changed();
         Ok(done)
     }
 
+    /// 从各程序自己的配置里去掉。
+    pub(super) fn drop_own(&self, ask: &Adopt) -> Vec<Took> {
+        let done = self.each(ask, &mut |pick, one, took| {
+            took.backup = self.take(&pick.name, &one.path)?;
+            took.added = true;
+            Ok(())
+        });
+        self.changed();
+        done
+    }
+
+    /// 记下留在原处的一个。
+    fn stay(&self, at: api::Stay) -> Result<()> {
+        let all = self.all();
+        if let Some(one) = (all.iter()).find(|one| api::same_name(&one.server.name, &at.name)) {
+            let name = one.server.name.as_str();
+            return Err(refuse(
+                ErrorCode::Conflict,
+                tf!("已有名为「{name}」的 MCP 服务", name),
+            ));
+        }
+        let base = api::slug(&at.name, "server");
+        let used = |id: &str| all.iter().any(|one| one.server.id == id);
+        let id = (std::iter::once(base.clone()))
+            .chain((2..).map(|n| format!("{base}-{n}")))
+            .find(|id| !used(id))
+            .unwrap_or(base);
+        self.kept.locked().change(|kept| {
+            kept.stays.push(Stays {
+                id,
+                at,
+                choice: Choice::default(),
+            });
+        })
+    }
+
+    /// 移走以后又出现在原来的配置里：改为留在原处，或者再去掉一次。
+    pub(super) fn mend(&self, ask: &Mend) -> Result<()> {
+        let kept = self.kept.locked().get().clone();
+        let came = kept.came.get(&ask.id).cloned().ok_or_else(super::gone)?;
+        let list = own::everywhere(self, &came.program);
+        let here =
+            |one: &&own::Found| one.name() == came.name && own::shown(self, &one.path) == came.path;
+        let one = (list.iter().find(here)).with_context(|| tr("配置已变化，请刷新后重试"))?;
+        if !ask.stay {
+            self.take(&came.name, &one.path)?;
+            return Ok(());
+        }
+        let server = (kept.servers.iter()).find(|one| one.server.id == ask.id);
+        let server = server
+            .map(|one| one.server.clone())
+            .ok_or_else(super::gone)?;
+        self.remove(&ask.id)?;
+        self.kept.locked().change(|kept| {
+            kept.stays.push(Stays {
+                id: server.id,
+                at: came,
+                choice: Choice {
+                    off: server.off,
+                    only: server.only,
+                },
+            });
+        })?;
+        self.changed();
+        Ok(())
+    }
+
     /// 从原来的配置里删掉一条，先备份。回备份在哪。
-    fn take(&self, pick: &Pick, one: &own::Found) -> Result<String> {
-        let path = PathBuf::from(&one.path);
+    fn take(&self, name: &str, path: &str) -> Result<String> {
+        let (from, path) = (name, PathBuf::from(crate::dirs::real(path)));
         let name = path.file_name().unwrap_or_default().to_string_lossy();
         let dir = self.root.join("backups").join("mcp");
         let backup = dir.join(format!("{}-{name}", fr_core::store::now_ms()));
@@ -179,7 +305,7 @@ impl Hub {
         std::fs::create_dir_all(&dir)?;
         std::fs::copy(&path, &backup)
             .with_context(|| tf!("无法写入 {path}", path = backup.display()))?;
-        rewrite(&path, &|old| without(old, &path, &pick.name))?;
+        rewrite(&path, &|old| without(old, &path, from))?;
         Ok(crate::dirs::shown(&backup.to_string_lossy()))
     }
 }

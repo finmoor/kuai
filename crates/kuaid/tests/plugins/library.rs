@@ -1,4 +1,4 @@
-//! 插件库、插件源：官方的源换成本机的一个 git 仓库，里面是真的那个里的几个插件。
+//! 插件库、来源：官方的源换成本机的一个 git 仓库，里面是真的那个里的几个插件。
 
 use super::*;
 
@@ -329,7 +329,13 @@ fn 插件源_添加_同名的_更新_移除_重启还在() {
     hub(&store, &["ntfy"]);
     publish(&store);
     let at = official(&mut home, &store);
-    let sources = |home: &Home| home.kuai(&["plugin", "source", "list", "-q"]);
+    // 官方的在前，公开目录在最后
+    let open = "https://registry.modelcontextprotocol.io\nhttps://skills.sh";
+    let sources = |home: &Home| {
+        let all = home.kuai(&["source", "list", "-q"]);
+        let mine = all.strip_suffix(open).unwrap_or_else(|| panic!("{all}"));
+        mine.trim_end().to_string()
+    };
     assert_eq!(sources(&home), at);
     let search =
         |home: &Home, more: &[&str]| home.kuai(&[&["plugin", "search", "-q"], more].concat());
@@ -339,7 +345,7 @@ fn 插件源_添加_同名的_更新_移除_重启还在() {
     home.write("acme/README.md", "还没有插件");
     publish(&acme);
     let failed = home.fails(&["plugin", "source", "add", "acme"]);
-    assert!(failed.contains("该仓库中没有插件"), "{failed}");
+    assert!(failed.contains("未找到技能、MCP 服务或插件"), "{failed}");
     let failed = home.fails(&["plugin", "source", "add", "./nowhere"]);
     assert!(failed.contains("nowhere"), "{failed}");
     assert_eq!(sources(&home), at);
@@ -366,11 +372,11 @@ fn 插件源_添加_同名的_更新_移除_重启还在() {
         "{checked}"
     );
     let added = home.kuai(&["plugin", "source", "add", "acme"]);
-    assert!(added.contains("其中有 3 个插件"), "{added}");
+    assert!(added.contains("3 个插件"), "{added}");
     let failed = home.fails(&["plugin", "source", "add", "acme"]);
-    assert!(failed.contains("已添加过该插件源"), "{failed}");
+    assert!(failed.contains("已添加过该来源"), "{failed}");
     let failed = home.fails(&["plugin", "source", "add", &at]);
-    assert!(failed.contains("已添加过该插件源"), "{failed}");
+    assert!(failed.contains("已添加过该来源"), "{failed}");
     let third = sources(&home).lines().nth(1).unwrap().to_string();
     assert!(third.ends_with("acme"), "{third}");
     // 官方的在前
@@ -396,7 +402,7 @@ fn 插件源_添加_同名的_更新_移除_重启还在() {
     // 第三方的写明；装上照样能用
     let shown = home.kuai(&["plugin", "show", "hello"]);
     assert!(
-        shown.contains("来自第三方插件源") && shown.contains("Kuai 未审查"),
+        shown.contains("来自第三方来源") && shown.contains("Kuai 未审查"),
         "{shown}"
     );
     home.kuai(&["plugin", "add", "hello"]);
@@ -434,7 +440,7 @@ fn 插件源_添加_同名的_更新_移除_重启还在() {
     // 移除：先说清楚从它装的怎样；那些照常能用，没有新版
     let (ok, _, asked) = home.run(&["plugin", "source", "remove", &third]);
     assert!(
-        !ok && asked.contains("hello") && asked.contains("不再更新"),
+        !ok && asked.contains("hello") && asked.contains("不再检查更新"),
         "{asked}"
     );
     home.kuai(&["plugin", "source", "remove", &third, "--yes"]);
@@ -445,7 +451,68 @@ fn 插件源_添加_同名的_更新_移除_重启还在() {
     publish(&acme);
     assert_eq!(outdated(&home), "");
     let failed = home.fails(&["plugin", "update", "hello"]);
-    assert!(failed.contains("未添加插件源"), "{failed}");
+    assert!(failed.contains("未添加来源"), "{failed}");
     let failed = home.fails(&["plugin", "source", "remove", "Kuai 官方", "--yes"]);
-    assert!(failed.contains("内置的插件源无法移除"), "{failed}");
+    assert!(failed.contains("内置的来源无法移除"), "{failed}");
+}
+
+/// 一个来源里的技能：列出、搜索、安装、更新；主机上的文件夹留在原处，新增的自动加入。
+#[test]
+fn 来源里的技能_安装_更新_文件夹里的留在原处() {
+    let Some(mut home) = Home::new() else { return };
+    let store = home.dir.join("store");
+    hub(&store, &["ntfy"]);
+    publish(&store);
+    official(&mut home, &store);
+    let skill = |name: &str, more: &str| {
+        format!("---\nname: {name}\ndescription: about {name}\n---\n{more}\n")
+    };
+    let kit = home.dir.join("kit");
+    hub(&kit, &[]);
+    home.write("kit/skills/pdf/SKILL.md", &skill("pdf", "one"));
+    home.write(
+        "kit/.mcp.json",
+        r#"{"mcpServers":{"docs":{"type":"http","url":"https://mcp.example.com/"}}}"#,
+    );
+    publish(&kit);
+    let added = home.kuai(&["source", "add", "kit"]);
+    assert!(
+        added.contains("1 个技能、1 个 MCP 服务") && !added.contains("插件"),
+        "{added}"
+    );
+    // 公开目录要联网，关掉
+    let off = |url: &str| {
+        let ask = json!({ "url": url, "off": true }).to_string();
+        home.kuai(&["api", "source.set", &ask]);
+    };
+    off("https://skills.sh");
+    off("https://registry.modelcontextprotocol.io");
+    assert_eq!(home.kuai(&["skill", "search", "PDF", "-q"]), "pdf");
+    assert_eq!(home.kuai(&["skill", "search", "none", "-q"]), "");
+    let found = home.kuai(&["mcp", "search", "docs"]);
+    assert!(found.contains("https://mcp.example.com/"), "{found}");
+    let library = home.kuai(&["plugin", "search", "-q"]);
+    assert_eq!(library, "ntfy", "没有插件的来源不进插件库");
+
+    let mine = home.dir.join("mine");
+    home.write("mine/note/SKILL.md", &skill("note", "one"));
+    home.kuai(&["skill", "add", &mine.to_string_lossy(), "--skill", "note"]);
+    let shelf = |home: &Home| -> Value {
+        serde_json::from_str(&home.kuai(&["skill", "list", "--json"])).unwrap()
+    };
+    let row = |home: &Home, name: &str| -> Value {
+        let all = shelf(home);
+        let list = all["skills"].as_array().unwrap();
+        (list.iter().find(|row| row["skill"]["name"] == name))
+            .cloned()
+            .unwrap_or(Value::Null)
+    };
+    assert!(row(&home, "note")["skill"]["from"].get("stay").is_some());
+    home.write("mine/note/SKILL.md", &skill("note", "two"));
+    assert!(home.kuai(&["skill", "show", "note"]).contains("two"));
+    home.kuai(&["skill", "remove", "note", "--yes"]);
+    assert!(mine.join("note/SKILL.md").is_file(), "只停止管理");
+
+    home.kuai(&["source", "remove", "kit", "--yes"]);
+    assert_eq!(home.kuai(&["skill", "search", "pdf", "-q"]), "");
 }

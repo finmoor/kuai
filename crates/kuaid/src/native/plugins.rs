@@ -39,6 +39,7 @@ use super::secrets::own_refs;
 use super::trace::Journal;
 use crate::private::Stored;
 use crate::sync::LockExt as _;
+use fr_core::source as sources;
 
 mod sync;
 
@@ -1636,21 +1637,26 @@ impl Plugins {
         self.library.shot(ask)
     }
 
-    /// `plugin.source.add`：地址里可以带登录。
-    pub fn add_source(&self, url: &str) -> Result<shelves::Origin, String> {
-        let (url, login) = super::source::split_login(url.trim());
-        let origin = self.library.add(&url, &login)?;
+    /// `source.add`：地址里可以带登录。
+    pub fn add_source(&self, ask: &sources::Add) -> Result<sources::Source, String> {
+        let (url, login) = super::source::split_login(ask.url.trim());
+        let login = match ask.header.is_empty() {
+            true => login,
+            false => ask.value.clone(),
+        };
+        let ask = sources::Add { url, ..ask.clone() };
+        let row = self.library.add(&ask, &login)?;
         // 存不下来的照样加上：重启以后再给
-        if let Err(err) = (self.safe).set(&source_owner(&origin.url), LOGIN, &login) {
+        if let Err(err) = (self.safe).set(&source_owner(&row.url), LOGIN, &login) {
             crate::daemon::log(&format!(
-                "Could not save credentials for plugin source {}: {err:#}",
-                origin.url
+                "Could not save credentials for source {}: {err:#}",
+                row.url
             ));
         }
-        Ok(origin)
+        Ok(row)
     }
 
-    /// `plugin.source.remove`：从它装的插件留着，不再有新版。
+    /// `source.remove`：从它装的插件、技能留着，不再有新版。
     pub fn remove_source(&self, url: &str) -> Result<(), String> {
         let (url, _) = super::source::split_login(url.trim());
         self.library.remove(&url)?;

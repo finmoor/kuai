@@ -492,7 +492,7 @@ fn 和随_kuai_提供的同名_装着别处那份的照样一起更新() {
     };
     let (pc, server) = (with_hub(&dir, "pc", &hub), with_hub(&dir, "server", &hub));
     let plugins = pc.native.plugins();
-    plugins.add_source(&daemon.url("acme")).unwrap();
+    plugins.add_source(&source(daemon.url("acme"))).unwrap();
     plugins.add_shelved("todo", &daemon.url("acme")).unwrap();
     enable(&pc, "todo");
     follow(&pc, &server);
@@ -734,9 +734,16 @@ impl Drop for Daemon {
     }
 }
 
+fn source(url: String) -> fr_core::source::Add {
+    fr_core::source::Add {
+        url,
+        ..Default::default()
+    }
+}
+
 fn sources(shared: &Shared) -> Vec<String> {
     let sources = shared.native.plugins().library.added().unwrap();
-    sources.into_iter().map(|(url, _)| url).collect()
+    sources.into_iter().map(|one| one.url).collect()
 }
 
 #[test]
@@ -753,7 +760,7 @@ fn 第三方的源跟着加_单独从地址装的照地址取() {
     };
     let (pc, server) = (with_hub(&dir, "pc", &hub), with_hub(&dir, "server", &hub));
     let plugins = pc.native.plugins();
-    plugins.add_source(&daemon.url("acme")).unwrap();
+    plugins.add_source(&source(daemon.url("acme"))).unwrap();
     plugins.add_shelved("todo", &daemon.url("acme")).unwrap();
     enable(&pc, "todo");
     plugins.add(&daemon.url("tool"), false).unwrap();
@@ -843,7 +850,7 @@ fn 插件换了来源_托管平台的令牌还在() {
     assert_eq!(token(&server).as_deref(), Some("t1"));
 
     let plugins = pc.native.plugins();
-    plugins.add_source(&daemon.url("acme")).unwrap();
+    plugins.add_source(&source(daemon.url("acme"))).unwrap();
     plugins.remove("todo", false).unwrap();
     plugins.add_shelved("todo", &daemon.url("acme")).unwrap();
     enable(&pc, "todo");

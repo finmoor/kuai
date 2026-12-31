@@ -5,9 +5,11 @@ use std::sync::Condvar;
 
 use anyhow::Result;
 use fr_core::ledger::{self, Fields, HIDDEN, Item, Kind, Ledger, Secret, VALUE};
+use fr_core::source as sources;
 use serde_json::Value;
 
 use super::super::installed::{Code, Noted};
+use super::super::library::Kept;
 use super::super::safe::Chest;
 use super::super::source::{Staged, is_git, split_login};
 use super::*;
@@ -209,18 +211,18 @@ impl Plugins {
         if ledger.rows.contains_key(&official) {
             home.aside.apart.insert(official);
         }
-        for (url, at) in sources {
-            // 目录只有这台有
-            if !is_git(&url) {
+        for one in sources {
+            // 文件夹只有这台有
+            if !is_git(&one.url) {
                 continue;
             }
-            let key = ledger::key(ledger::SOURCE, &key(&url));
-            let (fields, hidden) = source_fields(&url, &chest, ledger.used(&key));
+            let key = ledger::key(ledger::SOURCE, &key(&one.url));
+            let (fields, hidden) = source_fields(&one, &chest, ledger.used(&key));
             home.keep(hidden.into_values());
             home.items.push(Item {
                 key,
                 fields,
-                since: Some(at),
+                since: Some(one.added),
             });
         }
         let mut names: BTreeSet<String> = (self.builtin.iter())
@@ -404,10 +406,10 @@ impl Plugins {
         let id = ledger::id_of(&step.key);
         let now = |used: Option<&Fields>| -> Result<Option<(String, Fields)>, Held> {
             let sources = self.library.added().map_err(Held::Failed)?;
-            let found = sources.into_iter().find(|(url, _)| key(url) == id);
-            Ok(found.map(|(url, _)| {
-                let fields = source_fields(&url, &self.chest(), used).0;
-                (url, fields)
+            let found = sources.into_iter().find(|one| key(&one.url) == id);
+            Ok(found.map(|one| {
+                let fields = source_fields(&one, &self.chest(), used).0;
+                (one.url, fields)
             }))
         };
         let from = now(step.from.as_ref())?;
@@ -423,11 +425,24 @@ impl Plugins {
                 let url = to.get("url").and_then(Value::as_str).unwrap_or_default();
                 // 别的主机说的：只收 git 认得的地址
                 if key(url) != id || !is_git(url) || !split_login(url).1.is_empty() {
-                    return Err(Held::Failed(tr("插件源的地址无效").to_string()));
+                    return Err(Held::Failed(tr("来源的地址无效").to_string()));
                 }
                 let login = homes::secrets(to, swap.secrets).remove("login");
                 let login = login.unwrap_or_default().value;
-                self.library.hold(url, &login).map_err(Held::Failed)?;
+                let kind = to.get("kind").cloned().unwrap_or_default();
+                let kept = Kept {
+                    url: url.to_string(),
+                    kind: serde_json::from_value(kind).unwrap_or_default(),
+                    header: (to.get("header").and_then(Value::as_str))
+                        .unwrap_or_default()
+                        .to_string(),
+                    auto: to.get("auto").and_then(Value::as_bool) == Some(true),
+                    ..Kept::default()
+                };
+                if kept.kind.asks() && kept.kind != sources::Kind::Registry {
+                    return Err(Held::Failed(tr("内容无法识别").to_string()));
+                }
+                self.library.hold(&kept, &login).map_err(Held::Failed)?;
                 self.safe.set(&source_owner(url), LOGIN, &login)?;
             }
         }
@@ -693,12 +708,22 @@ fn absent(name: &str) -> String {
 
 /// 插件源 `url` 写成账上的样子，和它的登录。
 fn source_fields(
-    url: &str,
+    one: &Kept,
     chest: &Chest,
     used: Option<&Fields>,
 ) -> (Fields, BTreeMap<String, Secret>) {
-    let mut fields = Fields::from([("url".to_string(), url.into())]);
-    let hidden = chest.of(&source_owner(url), "source");
+    let mut fields = Fields::from([("url".to_string(), one.url.as_str().into())]);
+    // 平常的不写：以前的账上没有这几样
+    if one.kind != sources::Kind::Git {
+        fields.insert("kind".into(), serde_json::json!(one.kind));
+    }
+    if !one.header.is_empty() {
+        fields.insert("header".into(), one.header.as_str().into());
+    }
+    if one.auto {
+        fields.insert("auto".into(), true.into());
+    }
+    let hidden = chest.of(&source_owner(&one.url), "source");
     homes::hide(&mut fields, &hidden);
     if !chest.whole {
         homes::unseen(&mut fields, used);

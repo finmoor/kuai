@@ -285,7 +285,7 @@ Plugins add features to Kuai: more AI programs, file previews, connection types,
 kuai plugin list | show <plugin>                    # Installed plugins and what each provides
 kuai plugin search [<text>] [--refresh]             # Plugins in the library; show also works for those not installed
 kuai plugin add <name, directory, or git URL>… | enable <plugin>… | disable <plugin>   # A plugin runs only after it is enabled; add --source <source> if several sources have the name. With several, one failure does not stop the others, and the exit code is nonzero
-kuai plugin source list | add <git URL> | remove <source>   # Where library plugins come from: the official source is built in; Kuai does not review others, so add one only at the user's request
+kuai source list | add <address> | remove <source>   # Where plugins, skills and MCP servers come from: Git repositories, MCP registries, websites, folders on the host. Kuai does not review third-party ones; add or remove only at the user's request
 kuai plugin outdated | update <plugin> | remove <plugin> [--data]
 kuai plugin config <plugin> [<name>=<value>…]       # View or fill in settings
 kuai plugin commands [<place>]                      # Menu commands; to run one:
@@ -332,12 +332,13 @@ Install a skill once and Kuai puts it in the directory each program reads. Those
 
 ```sh
 kuai skill list --json                        # Skills, the programs that use them, those in each program's own directory, and directories used with install
-kuai skill add <source> [--skill <name>]      # Source: owner/repo on GitHub, a Git URL or a directory on the host. Lists them when there are several and no --skill
-kuai skill search <keyword> --json            # Search skills.sh; let the user choose when unsure
+kuai skill add <source> [--skill <name>]      # Source: owner/repo on GitHub, a Git URL or a directory on the host (kept in place; --copy copies it). Lists them when there are several and no --skill
+kuai skill search <keyword> --json            # Search all sources; let the user choose when unsure
 kuai skill show [<name>]                      # Print a skill, or this one without a name
 kuai skill on|off <name> <program>            # Programs: claude, codex, opencode, agy, pi. Change only when the user asks
 kuai skill update [<name>…]                   # Only when the user asks
-kuai skill remove <name>
+kuai skill adopt <name|folder>… [--move|--stay]   # Manage skills already in program directories: links stay in place by default, others move to Kuai. Only when the user asks
+kuai skill remove <name>                      # Also works for a program's own skill, with a backup
 kuai skill install|uninstall <dir>…           # Put this skill in a directory of another program
 ```
 
@@ -354,10 +355,11 @@ kuai mcp add [--name <name>] <url>            # Headers: --header <name>=<value>
 kuai mcp add [--name <name>] <command> <argument>…   # Environment variables: --env <name>=<value>, before the command
 kuai mcp check [<id>]                         # Connect once and list the tools; a URL that answers 401 shows "Sign-in required". Exits with 1 if any server is not available
 kuai mcp on|off <id> <program>                # Programs: claude, codex, opencode, agy, pi. Change only when the user asks
-kuai mcp search <keyword> --json              # Search the official MCP registry; let the user choose when unsure
+kuai mcp search <keyword> --json              # Search all sources; let the user choose when unsure
 kuai mcp login <id>                           # Prints a URL for the user to sign in with a browser, and waits; all programs share the sign-in
 kuai mcp logout <id>                          # Only when the user asks
-kuai mcp remove <id>
+kuai mcp adopt <name>… [--move|--stay]        # Manage servers configured in the programs themselves. Only when the user asks
+kuai mcp remove <id>                          # Use the name for one configured in a program; the file is backed up first
 ```
 
 - Add one only when the user asks. A server added from a session started by Kuai takes effect after the user allows it in Kuai: point them to Manage this host › MCP. Only the user can turn servers on or off, or remove them.

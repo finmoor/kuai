@@ -7,11 +7,11 @@ use std::collections::BTreeMap;
 
 use fr_core::i18n::{sentences, tr};
 use fr_core::mcp::{
-    self, Allow, Board, End, Entry, Import, Imported, Kind, Own, Pasted, Pick, Row, Save, Seat,
+    self, Adopt, Adopted, Allow, Board, End, Entry, Kind, Own, Pasted, Pick, Row, Save, Seat,
     SeatState, Server, Signed, Var, same_name, slug,
 };
 use fr_core::mcp_common::{self, Auth, Common};
-use fr_core::mcp_market::{self, Listed};
+use fr_core::mcp_market::Listed;
 use fr_core::oauth::{self, PORT};
 use fr_core::program::Program;
 use fr_core::tf;
@@ -124,6 +124,10 @@ pub struct McpRow {
     /// 算在左栏的点里
     pub need: bool,
     pub seats: Vec<McpSeat>,
+    /// 留在原处的：「留在 ~/.codex/config.toml」。不能编辑
+    pub stay: String,
+    /// 移走以后又出现了：「已再次写入 …，可能由其他软件维护」，给「再次移除」「改为留在原处」（`mcp.mend`）
+    pub back: String,
 }
 
 /// 各程序自己配的一行；内容一样的几家合在一起。
@@ -137,8 +141,18 @@ pub struct McpOwn {
     pub by: String,
     /// 在哪几个文件里，一行一个
     pub paths: String,
-    /// 「仓库配置」「已停用」
+    /// 「仓库配置」「已停用」「与上方同名」
     pub tag: String,
+    /// 交回来说是哪一行（[`adopting`]、[`dropping`]）
+    pub key: String,
+    /// 「由 Kuai 管理…」；仓库里的空着
+    pub adopt: String,
+    /// 和 Kuai 里的哪个同名：接管就是并过去（[`takeover`]）；没有的空着
+    pub twin: String,
+    /// 同上：是哪家程序的
+    pub program: String,
+    /// 「从配置中移除…」；仓库里的空着
+    pub drop: String,
 }
 
 /// 同意了往里写的一家程序。
@@ -157,8 +171,10 @@ pub struct McpPage {
     /// 待确认的在前
     pub rows: Vec<McpRow>,
     pub own: Vec<McpOwn>,
-    /// 有几个能导入：各程序自己配着、Kuai 里没有同名的
-    pub importable: u32,
+    /// 有几个能接管：各程序自己配着、Kuai 里没有同名的。两个以上才给「全部由 Kuai 管理…」
+    pub adoptable: u32,
+    /// 末尾一行：「账号、插件和程序自带的服务不在配置文件中，请在会话详情中查看」
+    pub tail: String,
     pub writes: Vec<McpWrite>,
 }
 
@@ -225,6 +241,15 @@ fn state(board: &Board, row: &Row, checking: &[String]) -> McpState {
             strip: text.clone(),
             text,
             act: McpAct::Allow,
+        };
+    }
+    if row.stay.as_ref().is_some_and(|at| at.gone) {
+        let text = tr("原配置中已没有此服务").to_string();
+        return McpState {
+            tone: McpTone::Warn,
+            strip: text.clone(),
+            text,
+            ..McpState::default()
         };
     }
     if checking.contains(&row.server.id) {
@@ -303,13 +328,17 @@ fn needs(row: &Row) -> bool {
     let missing = !row.missing.is_empty() && !sse_secret(&row.server);
     let expired = row.signed == Some(Signed::Expired);
     let stuck = matches!(end, Some(End::Login | End::NoCommand { .. }));
-    row.asked.is_some() || missing || expired || stuck
+    let gone = row.stay.as_ref().is_some_and(|at| at.gone);
+    let odd = gone || !row.back.is_empty();
+    row.asked.is_some() || missing || expired || stuck || odd
 }
 
 fn seats(board: &Board, row: &Row) -> Vec<McpSeat> {
     let seat = |seat: &mcp::Seat| {
         let on = !row.server.off.contains(&seat.id);
         let writes = !seat.writes.is_empty();
+        // 留在原处的，就是这家自己的
+        let at_home = (row.stay.as_ref()).is_some_and(|at| at.program == seat.id);
         let look = match seat.state {
             SeatState::Absent => McpLook::Absent,
             SeatState::Unsupported => McpLook::Unsupported,
@@ -328,6 +357,7 @@ fn seats(board: &Board, row: &Row) -> Vec<McpSeat> {
         };
         McpSeat {
             note: match look {
+                McpLook::Own if at_home => tr("由此程序的配置提供").into(),
                 McpLook::Own => tr("使用自身配置中的同名服务").into(),
                 McpLook::On | McpLook::Off | McpLook::Agree if writes => {
                     tf!("写入 {path}", path = seat.writes)
@@ -370,6 +400,14 @@ fn row(board: &Board, row: &Row, checking: &[String]) -> McpRow {
             Some(_) => Vec::new(),
             None => seats(board, row),
         },
+        stay: match &row.stay {
+            Some(at) => tf!("留在 {path}", path = at.path.as_str()),
+            None => String::new(),
+        },
+        back: match row.back.as_str() {
+            "" => String::new(),
+            path => tf!("已再次写入 {path}，可能由其他软件维护", path),
+        },
     }
 }
 
@@ -382,7 +420,8 @@ pub fn page(board: &Board, checking: &[String]) -> McpPage {
     McpPage {
         rows,
         own: owns(board),
-        importable: groups(board).len() as u32,
+        adoptable: groups(board, None).len() as u32,
+        tail: tr("账号、插件和程序自带的服务不在配置文件中，请在会话详情中查看。").into(),
         writes: (board.programs.iter())
             .filter(|seat| seat.agreed && !seat.writes.is_empty())
             .map(|seat| McpWrite {
@@ -455,9 +494,14 @@ fn paths_of(owns: &[&Own]) -> String {
     paths.join("\n")
 }
 
+/// 一行说的是哪一条：头一家的。
+fn row_key(own: &Own) -> String {
+    format!("{}\n{}\n{}", own.program, own.path, own.name)
+}
+
 fn owns(board: &Board) -> Vec<McpOwn> {
     let mut groups: Vec<Vec<&Own>> = Vec::new();
-    for own in &board.own {
+    for own in board.own.iter().filter(|own| !own.kept) {
         let same = |group: &&mut Vec<&Own>| {
             let first = group[0];
             alike(&first.name, &own.name)
@@ -469,8 +513,24 @@ fn owns(board: &Board) -> Vec<McpOwn> {
             None => groups.push(vec![own]),
         }
     }
+    let twin = |own: &Own| {
+        let same = |row: &&Row| alike(&row.server.name, &own.name);
+        let found = board.servers.iter().find(same);
+        found.map_or(String::new(), |row| row.server.id.clone())
+    };
     (groups.iter())
         .map(|group| McpOwn {
+            key: row_key(group[0]),
+            adopt: match group[0].shared {
+                true => String::new(),
+                false => tr("由 Kuai 管理…").into(),
+            },
+            drop: match group[0].shared {
+                true => String::new(),
+                false => tr("从配置中移除…").into(),
+            },
+            twin: twin(group[0]),
+            program: group[0].program.clone(),
             name: group[0].name.clone(),
             mark: mark(&group[0].name),
             at: at_of(&group[0].kind),
@@ -479,6 +539,7 @@ fn owns(board: &Board) -> Vec<McpOwn> {
             tag: match (group[0].off, group[0].shared) {
                 (true, _) => tr("已停用").into(),
                 (false, true) => tr("仓库配置").into(),
+                (false, false) if !twin(group[0]).is_empty() => tr("与上方同名").into(),
                 (false, false) => String::new(),
             },
         })
@@ -1128,9 +1189,9 @@ pub fn save(board: &Board, draft: &McpDraft) -> Result<Save, String> {
     Ok(save)
 }
 
-// ---------- 导入 ----------
+// ---------- 接管 ----------
 
-/// 导入里选着的：没交来的照默认（停用着的不勾，内容不同的选头一种）。
+/// 接管里选着的：没交来的照默认（停用着的不勾，内容不同的选头一种，放哪照建议）。
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
 pub struct McpChosen {
@@ -1139,19 +1200,23 @@ pub struct McpChosen {
     pub on: bool,
     /// 用哪一种内容（[`McpGroup::choices`] 的序号）
     pub pick: u32,
+    /// 留在原处
+    pub stay: bool,
 }
 
-/// 「导入」对话框。
+/// 「由 Kuai 管理…」的对话框：一个，或者全部。
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
 #[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
-pub struct McpImport {
+pub struct McpAdopt {
+    pub title: String,
     pub groups: Vec<McpGroup>,
     /// 移到 Kuai 的：从哪个文件移除哪一条
     pub drops: Vec<String>,
-    /// 移到 Kuai 的：同名、内容不同，不动的
+    /// 同名、内容不同，不动的
     pub keeps: Vec<String>,
     /// 勾着几个
     pub count: u32,
+    pub action: String,
 }
 
 /// 同名的几条合成一个。
@@ -1167,6 +1232,20 @@ pub struct McpGroup {
     pub note: String,
     /// 内容不同的几种；一样的只有一种
     pub choices: Vec<McpChoice>,
+    /// 放哪：头一个是建议的
+    pub ways: Vec<McpWay>,
+    pub stay: bool,
+    /// 建议留在原处的原因；没有的空着
+    pub why: String,
+}
+
+/// 留在原处，或者移到 Kuai。
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
+pub struct McpWay {
+    pub stay: bool,
+    pub title: String,
+    pub note: String,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
@@ -1185,8 +1264,9 @@ pub struct McpChoice {
 
 type Group<'a> = Vec<Vec<&'a Own>>;
 
-/// 能导入的：用户自己的配置里的，Kuai 里没有同名的。按名称合并，里面按内容分。
-fn groups(board: &Board) -> Vec<Group<'_>> {
+/// 能接管的：用户自己的配置里的，Kuai 里没有同名的。按名称合并，里面按内容分。`only` 是只要这一行（[`McpOwn::key`]）
+/// 所在的那一组。
+fn groups<'a>(board: &'a Board, only: Option<&str>) -> Vec<Group<'a>> {
     let mut groups: Vec<Group> = Vec::new();
     let known = |own: &Own| (board.servers.iter()).any(|row| alike(&row.server.name, &own.name));
     for own in board.own.iter().filter(|own| !own.shared && !known(own)) {
@@ -1201,17 +1281,34 @@ fn groups(board: &Board) -> Vec<Group<'_>> {
             },
         }
     }
+    if let Some(key) = only {
+        groups.retain(|group| group.iter().flatten().any(|own| row_key(own) == key));
+    }
     groups
 }
 
-/// 这一组选着哪一种；没勾的是 None。
-fn chosen_of<'a, 'b>(group: &'a Group<'b>, chosen: &[McpChosen]) -> (bool, usize, &'a [&'b Own]) {
+/// 这一组选着哪一种。
+struct Chosen<'a, 'b> {
+    on: bool,
+    pick: usize,
+    same: &'a [&'b Own],
+    stay: bool,
+}
+
+fn chosen_of<'a, 'b>(group: &'a Group<'b>, chosen: &[McpChosen], one: bool) -> Chosen<'a, 'b> {
     let given = chosen.iter().find(|one| one.key == key_of(group));
     let on = given.map_or(!group.iter().flatten().all(|own| own.off), |one| one.on);
     let pick = given
         .map_or(0, |one| one.pick as usize)
         .min(group.len() - 1);
-    (on, pick, &group[pick])
+    let same = group[pick].as_slice();
+    let stay = given.map_or(mcp::advise(&same[0].kind).is_some(), |one| one.stay);
+    Chosen {
+        on: on || one,
+        pick,
+        same,
+        stay,
+    }
 }
 
 fn key_of(group: &Group) -> String {
@@ -1226,33 +1323,58 @@ fn place(board: &Board, own: &Own) -> String {
     }
 }
 
-/// `take`：移到 Kuai，不是复制。
-pub fn import(board: &Board, chosen: &[McpChosen], take: bool) -> McpImport {
-    let mut made = McpImport::default();
-    for group in groups(board) {
-        let (on, pick, picked) = chosen_of(&group, chosen);
-        made.count += u32::from(on);
-        if on && take {
-            made.drops
-                .extend(picked.iter().map(|own| drop_line(board, own)));
-            let others = (group.iter().enumerate()).filter(|(at, _)| *at != pick);
+/// `only` 是只接管这一行（[`McpOwn::key`]），空着是全部。
+pub fn adopting(board: &Board, only: &str, chosen: &[McpChosen]) -> McpAdopt {
+    let mut made = McpAdopt::default();
+    let one = !only.is_empty();
+    for group in groups(board, Some(only).filter(|_| one)) {
+        let picked = chosen_of(&group, chosen, one);
+        let first = picked.same[0];
+        made.count += u32::from(picked.on);
+        if picked.on {
+            if !picked.stay {
+                let drops = picked.same.iter().map(|own| drop_line(board, own));
+                made.drops.extend(drops);
+            }
+            let others = (group.iter().enumerate()).filter(|(at, _)| *at != picked.pick);
             made.keeps.extend(others.map(|(_, same)| {
                 let program = names_of(board, same);
                 let text = tf!("{program} 中的同名服务内容不同，保留", program);
-                tf!("{name}：{text}", name = picked[0].name, text)
+                tf!("{name}：{text}", name = first.name, text)
             }));
         }
         let all: Vec<&Own> = group.iter().flatten().copied().collect();
+        let why = mcp::advise(&first.kind);
+        let stay = McpWay {
+            stay: true,
+            title: tr("留在原处").into(),
+            note: tf!(
+                "配置仍由 {program} 或其他软件维护，其他程序也可使用，改动自动生效",
+                program = names_of(board, picked.same)
+            ),
+        };
+        let moved = McpWay {
+            stay: false,
+            title: tr("移到 Kuai").into(),
+            note: tr("可编辑、按程序停用并同步。从原配置中移除并备份，不经 Kuai 启动时无法使用")
+                .into(),
+        };
         made.groups.push(McpGroup {
             key: key_of(&group),
-            name: picked[0].name.clone(),
-            mark: mark(&picked[0].name),
-            on,
-            pick: pick as u32,
+            name: first.name.clone(),
+            mark: mark(&first.name),
+            on: picked.on,
+            pick: picked.pick as u32,
             note: match group.len() {
                 1 => names_of(board, &all),
                 _ => tr("内容不同，请选择一项").into(),
             },
+            ways: match why {
+                Some(_) => vec![stay, moved],
+                None => vec![moved, stay],
+            },
+            stay: picked.stay,
+            why: why.unwrap_or_default().into(),
             choices: (group.iter())
                 .map(|same| McpChoice {
                     program: same[0].program.clone(),
@@ -1269,6 +1391,11 @@ pub fn import(board: &Board, chosen: &[McpChosen], take: bool) -> McpImport {
                 .collect(),
         });
     }
+    made.title = match made.groups.as_slice() {
+        [one] => tf!("由 Kuai 管理 {name}？", name = one.name.as_str()),
+        all => tf!("由 Kuai 管理 {n} 个服务？", n = all.len()),
+    };
+    made.action = tr("由 Kuai 管理").into();
     made
 }
 
@@ -1280,32 +1407,36 @@ fn drop_line(board: &Board, own: &Own) -> String {
     )
 }
 
-fn pick(own: &Own) -> Pick {
+fn pick(own: &Own, stay: Option<bool>) -> Pick {
     Pick {
         program: own.program.clone(),
         name: own.name.clone(),
         path: own.path.clone(),
         digest: own.digest.clone(),
+        stay,
     }
 }
 
-/// 交给 `mcp.import`。复制的一组一条；移动的，内容一样的几家都移走，不同的不动。
-pub fn import_items(board: &Board, chosen: &[McpChosen], take: bool) -> Import {
-    let groups = groups(board);
+/// 交给 `mcp.adopt`。留在原处的一组一条；移动的，内容一样的几家都移走，不同的不动。
+pub fn adopt_items(board: &Board, only: &str, chosen: &[McpChosen]) -> Adopt {
+    let one = !only.is_empty();
+    let groups = groups(board, Some(only).filter(|_| one));
     let picked = (groups.iter())
-        .map(|group| chosen_of(group, chosen))
-        .filter(|(on, _, _)| *on);
-    let items = picked.flat_map(|(_, _, same)| match take {
-        true => same,
-        false => &same[..1],
+        .map(|group| chosen_of(group, chosen, one))
+        .filter(|one| one.on);
+    let items = picked.flat_map(|one| {
+        let list = match one.stay {
+            true => &one.same[..1],
+            false => one.same,
+        };
+        list.iter().map(move |own| pick(own, Some(one.stay)))
     });
-    Import {
-        items: items.map(|own| pick(own)).collect(),
-        take,
+    Adopt {
+        items: items.collect(),
     }
 }
 
-/// 导入的一条做得怎么样。
+/// 接管的一条做得怎么样。
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
 #[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
 pub struct McpTook {
@@ -1326,24 +1457,26 @@ pub struct McpPick {
     pub name: String,
     pub path: String,
     pub digest: String,
+    pub stay: bool,
 }
 
-pub fn took(imported: &Imported, take: bool) -> Vec<McpTook> {
-    let board = &imported.board;
-    (imported.done.iter())
+/// 有没做成的才要看：全成了的直接回清单。
+pub fn took(adopted: &Adopted) -> Vec<McpTook> {
+    let board = &adopted.board;
+    (adopted.done.iter())
         .map(|one| {
             let pick = &one.pick;
+            let stay = pick.stay == Some(true);
             // 已经在 Kuai 里了，没做成的是移除原来的
             let there =
                 one.added || (board.servers.iter()).any(|row| alike(&row.server.name, &pick.name));
             McpTook {
                 name: pick.name.clone(),
                 program: program_name(board, &pick.program),
-                text: match (one.why.as_str(), take && there) {
-                    ("", _) if take => tr("已移动").into(),
-                    ("", _) => tr("已复制").into(),
-                    (why, true) => tf!("已复制，原配置移除失败：{why}", why),
-                    (why, false) => tf!("导入失败：{why}", why),
+                text: match (one.why.as_str(), there) {
+                    ("", _) => tr("已由 Kuai 管理").into(),
+                    (why, true) if !stay => tf!("已由 Kuai 管理，原配置移除失败：{why}", why),
+                    (why, _) => tf!("未能接管：{why}", why),
                 },
                 bad: !one.why.is_empty(),
                 backup: match one.backup.is_empty() {
@@ -1355,23 +1488,55 @@ pub fn took(imported: &Imported, take: bool) -> Vec<McpTook> {
                     name: pick.name.clone(),
                     path: pick.path.clone(),
                     digest: pick.digest.clone(),
+                    stay,
                 },
             }
         })
         .collect()
 }
 
-pub fn retry(pick: &McpPick, take: bool) -> Import {
+pub fn retry(pick: &McpPick) -> Adopt {
     let pick = Pick {
         program: pick.program.clone(),
         name: pick.name.clone(),
         path: pick.path.clone(),
         digest: pick.digest.clone(),
+        stay: Some(pick.stay),
     };
-    Import {
-        items: vec![pick],
-        take,
+    Adopt { items: vec![pick] }
+}
+
+/// 从各程序自己的配置里去掉一行。
+pub fn dropping(board: &Board, key: &str) -> Option<McpAsk> {
+    let owns = dropped(board, key);
+    let first = owns.first()?;
+    Some(McpAsk {
+        title: tf!("从配置中移除 {name}？", name = first.name.as_str()),
+        body: tr("将从以下文件中移除，原文件会先备份：").into(),
+        lines: paths_of(&owns).lines().map(str::to_string).collect(),
+        action: tr("移除").into(),
+    })
+}
+
+/// 交给 `mcp.drop`。
+pub fn drop_items(board: &Board, key: &str) -> Adopt {
+    let owns = dropped(board, key);
+    Adopt {
+        items: owns.into_iter().map(|own| pick(own, None)).collect(),
     }
+}
+
+/// 一行里的几条：内容一样的几家。
+fn dropped<'a>(board: &'a Board, key: &str) -> Vec<&'a Own> {
+    let first = board.own.iter().find(|own| row_key(own) == key);
+    let same = |own: &&Own| {
+        first.is_some_and(|first| {
+            alike(&first.name, &own.name)
+                && same_content(first, own)
+                && (first.off, first.shared) == (own.off, own.shared)
+        })
+    };
+    board.own.iter().filter(same).collect()
 }
 
 // ---------- 各种确认 ----------
@@ -1412,12 +1577,12 @@ pub fn takeover(board: &Board, id: &str, program: &str) -> Option<McpAsk> {
     })
 }
 
-/// 交给 `mcp.import`。
-pub fn takeover_items(board: &Board, id: &str, program: &str) -> Import {
+/// 交给 `mcp.adopt`：Kuai 里已经有了，去掉它自己的就是并过来。
+pub fn takeover_items(board: &Board, id: &str, program: &str) -> Adopt {
     let owns = find(board, id).map(|row| owned(board, program, &row.server.name));
-    Import {
-        items: owns.into_iter().flatten().map(pick).collect(),
-        take: true,
+    let owns = owns.into_iter().flatten();
+    Adopt {
+        items: owns.map(|own| pick(own, Some(false))).collect(),
     }
 }
 
@@ -1605,50 +1770,10 @@ pub fn login_client(board: &Board, id: &str, client: &str, secret: &str) -> Opti
     built(board, &draft).ok()
 }
 
-// ---------- 官方目录 ----------
+// ---------- 目录里的 ----------
 
-/// 搜到的一个。
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
-#[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
-pub struct McpListed {
-    pub name: String,
-    pub mark: Mark,
-    /// 谁发布的：目录里的全名 `io.github.me/thing`
-    pub publisher: String,
-    pub about: String,
-    /// 命令或网址；不能自动添加的写原因
-    pub at: String,
-    /// 项目的网页；没有是空的
-    pub site: String,
-    /// 能添加（[`market_draft`]）
-    pub able: bool,
-    pub has: bool,
-}
-
-pub fn market(board: &Board, found: &mcp::Market) -> Vec<McpListed> {
-    let one = |one: &Listed| {
-        let server = one.entry.as_ref().map(|entry| &entry.server);
-        let has = server.is_some_and(|server| {
-            let same = |row: &Row| row.server.kind == server.kind;
-            board.servers.iter().any(same)
-        });
-        McpListed {
-            name: one.name.clone(),
-            mark: mark(&one.name),
-            publisher: one.id.clone(),
-            about: one.about.clone(),
-            at: server.map_or_else(|| mcp_market::unable().into(), Server::at),
-            site: openable(&one.site),
-            able: server.is_some() && !has,
-            has,
-        }
-    };
-    found.list.iter().map(one).collect()
-}
-
-/// 添加搜到的第 `index` 个：先开对话框，看清运行什么、填好要填的。
-pub fn market_draft(found: &mcp::Market, index: u32) -> Option<McpDraft> {
-    let one = found.list.get(index as usize)?;
+/// 添加来源里的一个（[`crate::sources::service_at`]）：先开对话框，看清运行什么、填好要填的。
+pub fn market_draft(one: &Listed) -> Option<McpDraft> {
     let mut made = draft_new(one.entry.as_ref()?);
     for field in &mut made.vars {
         field.hint = one.hints.get(&field.name).cloned().unwrap_or_default();

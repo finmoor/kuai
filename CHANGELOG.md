@@ -15,34 +15,40 @@
 - New MCP page under Manage This Host. Add an MCP server once, and Claude Code, Codex, OpenCode, Antigravity and pi sessions started by Kuai can all use it. MCP servers already set up in those programs keep working.
 - Add an MCP server by pasting a URL, a command or a JSON configuration from its documentation, or pick a common one from the list. Kuai checks the connection and shows how many tools it offers.
 - Sign in to an MCP server once in Kuai, and all five AI programs can use it. Kuai renews the sign-in by itself, shows when it has expired, and signs out on the server too. If the browser cannot return to Kuai, paste the URL from its address bar.
-- Search the official MCP registry while adding a server. Values to fill in come with the publisher's description.
+- Browse the official MCP registry while adding a server. Values to fill in come with the publisher's description.
 - Choose which AI programs use each MCP server, and limit it to selected projects. Changes apply to sessions started afterwards.
-- Import MCP servers already set up in your AI programs, by copying them or moving them to Kuai. The original file is backed up before anything is removed from it.
+- Let Kuai manage MCP servers already set up in your AI programs. Leave them where they are, so the program or another app keeps maintaining them, or move them to Kuai to edit, turn off and sync them. The original file is backed up before anything is removed from it.
 - Antigravity reads MCP servers only from its own settings file, so Kuai asks before adding any to it.
 - MCP servers sync between your hosts like presets and plugins. Keys and tokens you enter stay with Kuai and are not written to your AI programs' settings files.
 - An AI in a session can suggest an MCP server, which stays off until you allow it.
 - The MCP servers section in a session's details now tells the ones provided by Kuai from the ones in your own settings files, and says why one was left out.
-- New commands: `kuai mcp list`, `add`, `remove`, `on`, `off`, `check`, `login`, `logout` and `search`.
-- New Skills page under Manage This Host. Install a skill once, and Kuai puts it in the skills directory of each AI program, so sessions you start from the command line can use it too. Turn it on or off for each program.
+- New commands: `kuai mcp list`, `add`, `adopt`, `remove`, `on`, `off`, `check`, `login`, `logout` and `search`.
+- New Skills page under Manage This Host. Install a skill once, and Kuai links it into the skills directory of each AI program, so sessions you start from the command line can use it too, and an edit made in one program applies to all of them. Turn it on or off for each program.
 - Add skills from a GitHub repository, any Git URL or a directory on the host, or search skills.sh. Read the files before installing; lines that download and run code, read credentials or delete files are pointed out first.
 - Check installed skills for updates. Files you changed yourself are kept unless you choose to replace them, and you can view what you changed.
-- Skills already in your AI programs' directories are listed too, and Kuai can take over managing them. The page also shows about how many tokens skills use at the start of a session.
+- Let Kuai manage skills already in your AI programs' directories, including ones linked from your own folder or repository. They can stay where they are, with skills you add to the folder later picked up automatically, or move to Kuai. The page also shows about how many tokens skills use at the start of a session.
 - An AI in a session can suggest a skill, which stays off until you have looked at it and allowed it.
 - Skills installed from Git sync between your hosts.
 - The kuai skill moved from the Presets page to the Skills page.
-- New commands: `kuai skill add`, `remove`, `on`, `off` and `update`.
-- New Memory page under Manage This Host. Claude Code, Codex, OpenCode, Antigravity and pi sessions started by Kuai in the same project share one memory: what you asked for, decisions made and causes found. It is off until you turn it on for a project.
-- Turning memory on can import what Claude Code already remembers about the project. The original files are kept.
+- New Sources page under Manage This Host. Add a Git repository, a folder on the host, an MCP registry or a website that publishes skills, and find its plugins, skills and MCP servers grouped by source when adding one. Kuai's own plugins, the official MCP registry and skills.sh are built in.
+- New commands: `kuai skill add`, `adopt`, `remove`, `on`, `off` and `update`, and `kuai source`.
+- New Memory page under Manage This Host. Claude Code, Codex, OpenCode, Antigravity and pi sessions started by Kuai in the same project share one memory: what you asked for, decisions made and causes found. One switch turns it on for a host, for every project except those you exclude, or only for those you select.
+- Turning memory on can import what Claude Code already remembers about your projects. The original files are kept.
 - Read, search, add, edit, pin, archive and delete what is remembered, and see which program wrote each entry. Entries that appear to contain a password or key are left out.
 - Tidy up memory from recent sessions, by hand or automatically: duplicates are merged, outdated entries are archived and the index stays short. Every change is listed with its reason and can be undone.
 - The details of a session show how much is remembered about its project, and open it from there.
 - The Memory page tells you when Antigravity cannot use memory yet, and asks before writing to its settings file.
-- Project memory syncs between your hosts.
+- Project memory syncs between your hosts. The same repository on different hosts shares memory by itself, and you can share or separate any projects, whatever their names and folders. Entries that only apply to one host stay there.
 - New command: `kuai memory`.
 - Plugins can read and write project memory once you allow it. The new Remember plugin saves a message from a chat.
 - Android: View and edit project memory from the host page or a session's details, tidy it up and undo changes.
 - Android: Install, update, turn on or off and delete skills from the host page, and read their files.
-- Android: Add, import, edit and check MCP servers from the host page, sign in to them in the phone's browser, and search the official registry.
+- Android: Add, edit and check MCP servers from the host page, sign in to them in the phone's browser, let Kuai manage ones already set up, and browse sources.
+- Choose the AI program, model, thinking level and speed in one place, wherever Kuai asks: starting a session, in a chat, scheduled tasks, commit messages and tidying memory. Presets slide sideways when there are many, and each remembers what you last chose.
+- Choose another AI program in a chat to hand the conversation over to it with the model you want.
+- Commit messages and memory can be written with any preset, such as a second account, and with the thinking level you choose.
+- Choose projects by workspace, and select or clear everything shown at once.
+- AI programs, MCP servers and skills appear with their own logos and colors.
 - Sessions in a run environment can no longer be opened in a directory that contains Kuai's own data, such as your home directory, because programs inside could reach it. Choose a subdirectory instead.
 - Fixed a Claude Code chat still asking about folder trust, and never sending your first message, after you had declined, restarted and accepted.
 - Fixed renaming an MCP server on one host turning it back on for an AI program that another host had just turned off, when the two hosts were disconnected at the time.

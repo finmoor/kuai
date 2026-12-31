@@ -604,14 +604,19 @@ fn 各程序自己配的合着列() {
         (shown.own[3].tag.as_str(), shown.own[4].tag.as_str()),
         ("已停用", "仓库配置")
     );
-    // Kuai 里有同名的、仓库里的不导入
-    assert_eq!(shown.importable, 2);
+    // Kuai 里有同名的并过去，仓库里的不动
+    assert_eq!(shown.adoptable, 2);
+    assert_eq!(
+        (shown.own[2].tag.as_str(), shown.own[2].twin.as_str()),
+        ("与上方同名", "linear")
+    );
+    assert!(shown.own[4].adopt.is_empty() && shown.own[4].drop.is_empty());
 }
 
 #[test]
-fn 导入按名称合并_内容不同的要选() {
+fn 接管按名称合并_内容不同的要选() {
     let shown = found();
-    let first = import(&shown, &[], false);
+    let first = adopting(&shown, "", &[]);
     assert_eq!(first.groups.len(), 2);
     let context = &first.groups[0];
     assert_eq!(context.note, "内容不同，请选择一项");
@@ -619,59 +624,82 @@ fn 导入按名称合并_内容不同的要选() {
     assert_eq!(by, ["Claude Code、Codex", "Antigravity"]);
     assert_eq!(context.choices[1].transport, "命令");
     assert!(context.on && !first.groups[1].on, "停用着的默认不勾");
-    assert_eq!(
-        (first.count, first.drops.len(), first.keeps.len()),
-        (1, 0, 0)
+    assert!(
+        !context.stay && !context.ways[0].stay,
+        "远程的默认移到 Kuai"
     );
     let names =
-        |ask: Import| -> Vec<String> { ask.items.into_iter().map(|one| one.program).collect() };
-    assert_eq!(
-        names(import_items(&shown, &[], false)),
-        ["claude"],
-        "复制的只要一条"
-    );
+        |ask: Adopt| -> Vec<String> { ask.items.into_iter().map(|one| one.program).collect() };
 
     // 移到 Kuai：内容一样的都移走，不同的写明保留
-    let taken = import(&shown, &[], true);
     assert_eq!(
-        taken.drops,
+        first.drops,
         [
             "从 ~/.claude.json 中移除 context7",
             "从 ~/.codex/config.toml 中移除 Context7"
         ]
     );
     assert_eq!(
-        taken.keeps,
+        first.keeps,
         ["context7：Antigravity 中的同名服务内容不同，保留"]
     );
-    assert_eq!(names(import_items(&shown, &[], true)), ["claude", "codex"]);
-    let chosen = [
-        McpChosen {
-            key: context.key.clone(),
-            on: true,
-            pick: 1,
-        },
-        McpChosen {
-            key: first.groups[1].key.clone(),
-            on: true,
-            pick: 0,
-        },
-    ];
-    let other = import(&shown, &chosen, true);
+    assert_eq!(names(adopt_items(&shown, "", &[])), ["claude", "codex"]);
+    let pick = |group: &McpGroup, pick: u32, stay: bool| McpChosen {
+        key: group.key.clone(),
+        on: true,
+        pick,
+        stay,
+    };
+    let chosen = [pick(context, 1, false), pick(&first.groups[1], 0, false)];
+    let other = adopting(&shown, "", &chosen);
     assert_eq!(other.count, 2);
     assert_eq!(
         other.keeps,
         ["context7：Claude Code、Codex 中的同名服务内容不同，保留"]
     );
-    assert_eq!(names(import_items(&shown, &chosen, true)), ["agy", "codex"]);
+    assert_eq!(names(adopt_items(&shown, "", &chosen)), ["agy", "codex"]);
+    // 留在原处：只记一处，不删
+    let chosen = [pick(context, 0, true)];
+    assert!(adopting(&shown, "", &chosen).drops.is_empty());
+    let ask = adopt_items(&shown, "", &chosen);
+    assert_eq!((ask.items.len(), ask.items[0].stay), (1, Some(true)));
+    // 从一行进来的只有它，停用着的也勾上
+    let row = &page(&shown, &[]).own[3];
+    let one = adopting(&shown, &row.key, &[]);
+    assert_eq!((one.groups.len(), one.count), (1, 1));
+    assert_eq!(one.title, "由 Kuai 管理 figma？");
 }
 
 #[test]
-fn 导入的结果逐条写() {
+fn 本机软件维护的建议留在原处_留着的写在哪() {
+    let mut shown = board(vec![linear()]);
+    let at = "http://127.0.0.1:5101/mcp";
+    shown.own = vec![own("codex", "tool", "~/.codex/config.toml", url(at))];
+    let one = adopting(&shown, "", &[]).groups.remove(0);
+    assert!(one.stay && one.ways[0].stay && !one.why.is_empty());
+    shown.servers[0].stay = Some(mcp::Stay {
+        path: "~/.codex/config.toml".into(),
+        ..mcp::Stay::default()
+    });
+    let row = page(&shown, &[]).rows.remove(0);
+    assert_eq!(row.stay, "留在 ~/.codex/config.toml");
+    assert!(!row.need);
+    shown.servers[0].stay.as_mut().unwrap().gone = true;
+    let row = page(&shown, &[]).rows.remove(0);
+    assert!(row.need && row.state.text == "原配置中已没有此服务");
+    shown.servers[0].stay = None;
+    shown.servers[0].back = "~/.claude.json".into();
+    let row = page(&shown, &[]).rows.remove(0);
+    assert!(row.need && row.back.contains("~/.claude.json"));
+}
+
+#[test]
+fn 接管的结果逐条写() {
     let took_one = |name: &str, why: &str, added: bool| Took {
         pick: Pick {
             program: "codex".into(),
             name: name.into(),
+            stay: Some(false),
             ..Pick::default()
         },
         why: why.into(),
@@ -681,7 +709,7 @@ fn 导入的结果逐条写() {
             false => "~/.kuai/backups/1".into(),
         },
     };
-    let done = Imported {
+    let done = Adopted {
         board: board(vec![linear()]),
         done: vec![
             took_one("a", "", true),
@@ -689,26 +717,32 @@ fn 导入的结果逐条写() {
             took_one("b", "没有命令", false),
         ],
     };
-    let shown = took(&done, true);
+    let shown = took(&done);
     let texts: Vec<&str> = shown.iter().map(|one| one.text.as_str()).collect();
     assert_eq!(
         texts,
         [
-            "已移动",
-            "已复制，原配置移除失败：文件被占用",
-            "导入失败：没有命令"
+            "已由 Kuai 管理",
+            "已由 Kuai 管理，原配置移除失败：文件被占用",
+            "未能接管：没有命令"
         ]
     );
     assert_eq!(shown[1].backup, "备份：~/.kuai/backups/1");
     assert!(shown[1].bad && !shown[0].bad);
-    assert_eq!(
-        retry(&shown[1].pick, true).items,
-        [done.done[1].pick.clone()]
-    );
-    assert_eq!(took(&done, false)[0].text, "已复制");
+    assert_eq!(retry(&shown[1].pick).items, [done.done[1].pick.clone()]);
     // 新来的接着检查
     assert_eq!(added(&board(Vec::new()), &done.board), ["linear"]);
     assert!(added(&done.board, &done.board).is_empty());
+}
+
+#[test]
+fn 从配置中移除_内容一样的几家一起() {
+    let shown = found();
+    let key = page(&shown, &[]).own[0].key.clone();
+    let ask = dropping(&shown, &key).unwrap();
+    assert_eq!(ask.lines, ["~/.claude.json", "~/.codex/config.toml"]);
+    assert_eq!(drop_items(&shown, &key).items.len(), 2);
+    assert_eq!(dropping(&shown, "none"), None);
 }
 
 #[test]
@@ -720,7 +754,7 @@ fn 移到_kuai_的确认写出从哪移除() {
     assert!(ask.body.starts_with("两者内容不同，将使用 Kuai 中的。"));
     assert_eq!(ask.lines, ["从 ~/.claude.json 中移除 linear"]);
     let items = takeover_items(&shown, "linear", "claude");
-    assert!(items.take && items.items[0].digest == "claude-linear");
+    assert_eq!(items.items[0].digest, "claude-linear");
     // 内容一样的不提
     shown.own[3].kind = url("https://mcp.linear.app/mcp");
     let ask = takeover(&shown, "linear", "claude").unwrap();
@@ -761,16 +795,7 @@ fn 主机给的网址不正经的不打开() {
             url: url.into(),
             ..Default::default()
         };
-        let found = mcp::Market {
-            list: vec![mcp_market::Listed {
-                site: url.into(),
-                ..Default::default()
-            }],
-        };
-        let site = market(&Board::default(), &found).remove(0).site;
-        let made = login("Notes", &started, true).url;
-        assert_eq!(made, site, "{url}");
-        made
+        login("Notes", &started, true).url
     };
     for bad in [
         "javascript:alert(1)",
@@ -860,14 +885,10 @@ fn 登录_要登录和过期了的给按钮_登记客户端() {
 }
 
 #[test]
-fn 官方目录_加过的_不能自动添加的_要填的带说明() {
-    let found = |servers: serde_json::Value| mcp::Market {
-        list: mcp_market::read(
-            serde_json::json!({ "servers": servers })
-                .to_string()
-                .as_bytes(),
-        )
-        .unwrap(),
+fn 目录里的_不能自动添加的_要填的带说明() {
+    let found = |servers: serde_json::Value| {
+        let page = serde_json::json!({ "servers": servers }).to_string();
+        fr_core::mcp_market::read(page.as_bytes()).unwrap()
     };
     let found = found(serde_json::json!([
         { "server": { "name": "me/pg", "title": "PG", "packages": [{
@@ -878,16 +899,8 @@ fn 官方目录_加过的_不能自动添加的_要填的带说明() {
         { "server": { "name": "me/web", "remotes": [{ "type": "streamable-http", "url": "https://a.test/mcp" }] } },
     ]));
     let shown = board(vec![server("web", "Web", url("https://a.test/mcp"))]);
-    let list = market(&shown, &found);
-    let able: Vec<_> = list.iter().map(|one| (one.able, one.has)).collect();
-    assert_eq!(able, [(true, false), (false, false), (false, true)]);
-    assert_eq!(
-        (&*list[0].at, &*list[0].publisher),
-        ("npx -y pg@1.0", "me/pg")
-    );
-    assert_eq!(list[1].at, "暂不支持自动添加");
-    let draft = market_draft(&found, 0).unwrap();
+    let draft = market_draft(&found[0]).unwrap();
     assert_eq!((&*draft.name, &*draft.vars[0].hint), ("PG", "Where"));
     assert_eq!(save(&shown, &draft), Err("请填写 PG_URL".into()));
-    assert!(market_draft(&found, 1).is_none() && market_draft(&found, 9).is_none());
+    assert!(market_draft(&found[1]).is_none());
 }

@@ -86,21 +86,27 @@ pub fn everywhere(hub: &Hub, program: &str) -> Vec<Found> {
     list
 }
 
-pub fn listed(hub: &Hub, program: &str) -> Vec<api::Own> {
+/// 主目录里的写成 `~/…`。
+pub fn shown(hub: &Hub, path: &str) -> String {
     let home = crate::dirs::shown(&hub.around.home);
+    match path.strip_prefix(&home) {
+        Some(rest) if rest.starts_with('/') => format!("~{rest}"),
+        _ => path.to_string(),
+    }
+}
+
+pub fn listed(hub: &Hub, program: &str) -> Vec<api::Own> {
     (everywhere(hub, program).into_iter())
         .map(|one| api::Own {
             program: one.program.clone(),
             name: one.name().to_string(),
             digest: one.digest(),
-            path: match one.path.strip_prefix(&home) {
-                Some(rest) if rest.starts_with('/') => format!("~{rest}"),
-                _ => one.path,
-            },
+            path: shown(hub, &one.path),
             kind: one.entry.server.kind,
             vars: one.entry.server.vars,
             off: one.off,
             shared: one.shared,
+            kept: false,
         })
         .collect()
 }
