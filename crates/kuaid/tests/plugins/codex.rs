@@ -104,6 +104,11 @@ impl Desk {
             std::thread::sleep(Duration::from_secs(4));
         }
         self.run(b, "/new");
+        // 屏幕正在换的时候不让发话
+        let screen = || (self.home).kuai(&["session", "capture", b, "--area", "screen"]);
+        (self.home).wait("换成新对话", || {
+            (!screen().contains("乙一")).then_some(())
+        });
         self.say(b, "乙另开");
         let second = self.settled(&[a, b, c]);
         assert!(second[1] != first[1], "换成了新开的");

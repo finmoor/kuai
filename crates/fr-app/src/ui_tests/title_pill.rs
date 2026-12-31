@@ -42,17 +42,18 @@ async fn 更新小牌放不下时只留图标_关闭按钮不被挤出去(cx: &m
             cx.notify();
         });
     });
-    until(cx, handle, "有小牌", |window, _| {
-        shown(window, "update-pill")
+    // 占用、时间读回来得有早有晚，占的地方不一样：放宽到怎样都够
+    cx.simulate_window_resize(handle, size(px(1800.), px(800.)));
+    until(cx, handle, "够宽时带字", |window, _| {
+        shown(window, "update-pill") && pill(window) > 100.
     })
     .await;
     in_window(cx, handle, |window, cx| {
-        assert!(pill(window) > 100., "够宽时带字");
         // 多一个能关的标签，标题栏更满
         window.click("open-settings", cx);
     });
     let mut bare = false;
-    for width in (1000..1400).rev().step_by(20) {
+    for width in (1000..1800).rev().step_by(20) {
         cx.simulate_window_resize(handle, size(px(width as f32), px(800.)));
         // 量出来的位置下一帧才用上
         for _ in 0..3 {
