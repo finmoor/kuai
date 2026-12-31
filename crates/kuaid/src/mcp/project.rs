@@ -10,23 +10,28 @@ use fr_core::project::{self, Project};
 
 use crate::sync::LockExt as _;
 
-/// 仓库的键：按 `.git/config` 改动的时间记着。
+/// 仓库的键和主仓库的目录：按 `.git/config` 改动的时间记着。
 #[derive(Default)]
-pub struct Projects(Mutex<HashMap<PathBuf, (Option<SystemTime>, Project)>>);
+pub struct Projects(Mutex<HashMap<PathBuf, (Option<SystemTime>, Project, String)>>);
 
 impl Projects {
     /// `dir` 所在的项目；不在仓库里的是 None。
     pub fn of(&self, machine: &str, dir: &str) -> Option<Project> {
+        self.found(machine, dir).map(|(project, _)| project)
+    }
+
+    /// 同 [`Self::of`]，带上主仓库的目录。
+    fn found(&self, machine: &str, dir: &str) -> Option<(Project, String)> {
         let dir = Path::new(dir);
         let root = dir.ancestors().find(|dir| dir.join(".git").exists())?;
         // 几个工作树是同一个项目
         let main = crate::about::main_repo(root).unwrap_or_else(|| root.to_path_buf());
         let config = main.join(".git").join("config");
         let at = config.metadata().and_then(|meta| meta.modified()).ok();
-        if let Some((of, project)) = self.0.locked().get(&main)
+        if let Some((of, project, here)) = self.0.locked().get(&main)
             && *of == at
         {
-            return Some(project.clone());
+            return Some((project.clone(), here.clone()));
         }
         let text = std::fs::read_to_string(&config).unwrap_or_default();
         let here = crate::dirs::shown(&main.to_string_lossy());
@@ -45,18 +50,19 @@ impl Projects {
                 was: Vec::new(),
             },
         };
-        self.0.locked().insert(main, (at, project.clone()));
-        Some(project)
+        let made = (at, project.clone(), here.clone());
+        self.0.locked().insert(main, made);
+        Some((project, here))
     }
 
     /// 仓库清单里的项目，照清单的先后。
     pub fn known(&self, machine: &str, dirs: &[String]) -> Vec<mcp::Project> {
         let mut made: Vec<mcp::Project> = Vec::new();
         for dir in dirs {
-            if let Some(Project { key, name, .. }) = self.of(machine, dir)
+            if let Some((Project { key, name, .. }, dir)) = self.found(machine, dir)
                 && !made.iter().any(|one| one.key == key)
             {
-                made.push(mcp::Project { key, name });
+                made.push(mcp::Project { key, name, dir });
             }
         }
         made
@@ -103,7 +109,9 @@ mod tests {
         assert!(found.was[0].starts_with("local:m1:"));
         assert_eq!(of(&tree.join("src")), Some(found.clone()));
         let dirs = [&main, &tree].map(|dir| dir.to_string_lossy().into_owned());
-        assert_eq!(projects.known("m1", &dirs).len(), 1);
+        let known = projects.known("m1", &dirs);
+        assert_eq!(known.len(), 1);
+        assert!(known[0].dir.ends_with("main"), "{}", known[0].dir);
         // 没有远端的
         std::fs::remove_file(main.join(".git/config")).unwrap();
         assert!(of(&main).unwrap().key.starts_with("local:m1:"));

@@ -7183,5 +7183,13 @@
   "{program} 不支持": "Non pris en charge par {program}",
   "{name} · 本周额度已用 {used}%": "{name} · {used} % du quota hebdomadaire utilisé",
   "思考深度，省略时为 low": "Effort de raisonnement ; low par défaut",
-  "claude、codex、opencode 等，或预设的编号、名称": "claude, codex, opencode, etc., ou l’identifiant ou le nom d’un préréglage"
+  "claude、codex、opencode 等，或预设的编号、名称": "claude, codex, opencode, etc., ou l’identifiant ou le nom d’un préréglage",
+  "请先选择模型": "Sélectionnez d’abord un modèle",
+  "新会话读取此对话后继续，原会话保留。": "La nouvelle session lit cette conversation et la poursuit. La session d’origine est conservée.",
+  "转交给 {name}": "Transférer à {name}",
+  "未选择项目": "Aucun projet sélectionné",
+  "选择项目…": "Sélectionner des projets…",
+  "选择项目": "Sélectionner des projets",
+  "{n} 个项目": "{n} {n|projet|projets}",
+  "已选 {n}/{total}": "{n}/{total} sélectionnés"
 }

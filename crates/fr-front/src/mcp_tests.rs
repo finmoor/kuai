@@ -101,6 +101,7 @@ fn board(servers: Vec<Row>) -> Board {
     let project = |key: &str, name: &str| Project {
         key: key.into(),
         name: name.into(),
+        ..Project::default()
     };
     Board {
         servers,

@@ -611,6 +611,8 @@ pub struct McpProject {
     pub name: String,
     /// 远端的地址、目录：几个同名的分得清
     pub place: String,
+    /// 这台主机上的主仓库，照它分到工作区；别处来的是空的
+    pub dir: String,
     pub on: bool,
     /// 只剩这一个选着，去不掉：至少要有一个
     pub last: bool,
@@ -649,9 +651,11 @@ pub fn range(board: &Board, only: Option<&[String]>) -> McpRange {
             Some(("task", _)) => tr("定时任务"),
             _ => "",
         };
+        let known = board.projects.iter().find(|one| one.key == key);
         McpProject {
             key: key.to_string(),
             name: project_name(board, key),
+            dir: known.map_or(String::new(), |one| one.dir.clone()),
             place: place.to_string(),
             on,
             last: on && picked.len() == 1,
