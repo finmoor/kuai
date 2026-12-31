@@ -203,7 +203,8 @@ async fn begin(
     let kind = json!({ "url": { "url": format!("{base}/mcp") } });
     let save = json!({ "server": { "name": "notes", "kind": kind } });
     ui.kuai(&["api", "mcp.save", &save.to_string()]);
-    ui.kuai(&["mcp", "check"]);
+    // 还没登录的连不上，`kuai mcp check` 会报出错
+    ui.kuai(&["api", "mcp.check", "{}"]);
     open(cx, handle, ws);
     until(cx, handle, "需要登录，左栏画点", |window, _| {
         label(window, ("mcp-state", 0usize)) == "需要登录" && shown(window, "mcp-need")
