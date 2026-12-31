@@ -159,12 +159,23 @@ impl Native {
             done.same = true;
             return Ok(done);
         }
+        // 显示的一样，文件不一定一样
+        let differs = |done: &mut Compared| {
+            if done.same && !same_blob && self.touched(&ask.repo, [&old, &new]) {
+                done.said = match done.old.cut || done.new.cut {
+                    true => tr("已比较的部分无变化，文件的其他部分已更改"),
+                    false => tr("显示的内容无变化，文件已更改（可能是公式、格式或图片）"),
+                }
+                .to_string();
+            }
+        };
         if a.format == Format::Sheets && b.format == Format::Sheets {
             done.sheets = sheets::compare(a, b);
             done.same = done.sheets.iter().all(|sheet| sheet.state == Change::Same);
             if done.same {
                 done.sheets.clear();
             }
+            differs(&mut done);
             return Ok(done);
         }
         // 网页比源码看不懂：另要一份给 AI 程序读的，那是文字
@@ -183,7 +194,45 @@ impl Native {
         };
         done.patch = patch((&old.1, &a.plain(), cut(a)), (&new.1, &b.plain(), cut(b)));
         done.same = done.patch.is_empty();
+        differs(&mut done);
         Ok(done)
+    }
+
+    /// 两版的文件本身不一样；只差换行符的不算，读不了的当作一样。
+    fn touched(&self, repo: &str, versions: [&(Option<repo::Version>, String); 2]) -> bool {
+        let read = |(at, path): &(Option<repo::Version>, String)| match at.as_ref()? {
+            repo::Version::File(file) => std::fs::read(file).ok(),
+            repo::Version::Stored { object, .. } => {
+                let taken = self.take(repo, object, &extension(path)).ok()?;
+                std::fs::read(&taken.0).ok()
+            }
+        };
+        let [Some(old), Some(new)] = versions.map(read) else {
+            return false;
+        };
+        let lines = |bytes: &[u8]| -> Vec<u8> {
+            (bytes.iter().enumerate())
+                .filter(|(at, byte)| **byte != b'\r' || bytes.get(at + 1) != Some(&b'\n'))
+                .map(|(_, byte)| *byte)
+                .collect()
+        };
+        old != new && (old.contains(&0) || new.contains(&0) || lines(&old) != lines(&new))
+    }
+
+    /// 仓库里的一版写成文件。
+    fn take(&self, repo: &str, object: &str, extension: &str) -> Result<Taken> {
+        static NEXT: AtomicU64 = AtomicU64::new(1);
+        let dir = self.0.compare.dir.locked().clone().unwrap_or_else(|| {
+            std::env::temp_dir().join(format!("kuaid-compare-{}", std::process::id()))
+        });
+        super::archives::make_private(&dir)?;
+        let n = NEXT.fetch_add(1, Ordering::Relaxed);
+        let taken = Taken(dir.join(format!("{}-{n}{extension}", std::process::id())));
+        if !repo::save_version(repo, object, &taken.0, SIZE)? {
+            let message = tr("文件过大，无法预览");
+            return Err(ApiError::new(ErrorCode::Failed, message).into());
+        }
+        Ok(taken)
     }
 
     /// 两版各转一次，同时转。
@@ -221,7 +270,6 @@ impl Native {
         path: &str,
         purpose: Purpose,
     ) -> Result<Arc<Preview>> {
-        let Compare { dir, .. } = &self.0.compare;
         let by = (self.0.plugins.openers().of("preview", path)).map(|one| one.key());
         let which = match at {
             repo::Version::Stored { id, .. } => id.clone(),
@@ -246,17 +294,7 @@ impl Native {
         let preview = match at {
             repo::Version::File(file) => self.preview_file(file, purpose, &[])?,
             repo::Version::Stored { object, .. } => {
-                static NEXT: AtomicU64 = AtomicU64::new(1);
-                let dir = dir.locked().clone().unwrap_or_else(|| {
-                    std::env::temp_dir().join(format!("kuaid-compare-{}", std::process::id()))
-                });
-                super::archives::make_private(&dir)?;
-                let n = NEXT.fetch_add(1, Ordering::Relaxed);
-                let taken = Taken(dir.join(format!("{}-{n}{extension}", std::process::id())));
-                if !repo::save_version(repo, object, &taken.0, SIZE)? {
-                    let message = tr("文件过大，无法预览");
-                    return Err(ApiError::new(ErrorCode::Failed, message).into());
-                }
+                let taken = self.take(repo, object, &extension)?;
                 self.preview_file(&taken.0, purpose, &[])?
             }
         };

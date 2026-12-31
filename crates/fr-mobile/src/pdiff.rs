@@ -270,6 +270,7 @@ fn view_of(done: Compared) -> PreviewDiffView {
         old,
         new,
         same,
+        said: unseen,
         only,
         sheets,
         patch,
@@ -285,11 +286,11 @@ fn view_of(done: Compared) -> PreviewDiffView {
         ..Default::default()
     };
     if same {
-        view.empty = match grid {
-            true => tr("单元格内容无变化"),
-            false => tr("文字内容无变化"),
-        }
-        .to_string();
+        view.empty = match (unseen.is_empty(), grid) {
+            (false, _) => unseen,
+            (true, true) => tr("单元格内容无变化").to_string(),
+            (true, false) => tr("文字内容无变化").to_string(),
+        };
     } else if !sheets.is_empty() {
         view.sheets = sheets.into_iter().map(sheet_changes).collect();
     } else if let Some(only) = only {

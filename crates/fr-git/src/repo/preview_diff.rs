@@ -132,7 +132,7 @@ struct Text {
 /// 比出来的，画的样子。
 enum Body {
     /// 没有差别：是不是表格
-    Same(bool),
+    Same(SharedString),
     Sheets(Vec<Made>),
     /// 只有一版能看；`None` 是还没画过（要窗口才建得了）
     Only(Option<Entity<Shown>>),
@@ -372,7 +372,11 @@ impl PreviewDiff {
         }
         let was = self.body.take();
         self.body = Some(if compared.same {
-            Body::Same(format == Format::Sheets)
+            Body::Same(match (compared.said.is_empty(), format == Format::Sheets) {
+                (false, _) => compared.said.clone().into(),
+                (true, true) => tr("单元格内容无变化").into(),
+                (true, false) => tr("文字内容无变化").into(),
+            })
         } else if !sheets.is_empty() {
             Body::Sheets(sheets)
         } else if compared.only.is_some() {
@@ -1489,11 +1493,8 @@ impl Render for PreviewDiff {
                 let text = text.clone();
                 self.render_trouble(text, cx)
             }
-            (Some(Body::Same(sheets)), _) => {
-                let said = match sheets {
-                    true => tr("单元格内容无变化"),
-                    false => tr("文字内容无变化"),
-                };
+            (Some(Body::Same(said)), _) => {
+                let said = said.clone();
                 v_flex()
                     .size_full()
                     .children(self.plain_bar(cx))

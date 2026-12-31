@@ -36,6 +36,9 @@ pub struct Compared {
     /// 给了的内容没有差别：只改了样式、图片，或两版一样。这时没有 `sheets`、`patch`
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub same: bool,
+    /// `same` 时怎么写：显示的没有差别，文件本身却不一样的（换了公式、样式，改在没给全的那部分）。空的是真的一样
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub said: String,
     /// 只有一版能看（新增、删除的文件，另一版转不了）：那一版原样，照看文件的画法画
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub only: Option<Preview>,
