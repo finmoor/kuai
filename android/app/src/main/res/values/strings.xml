@@ -180,8 +180,6 @@
     <string name="ok">OK</string>
     <string name="start">Start</string>
     <string name="search_repos">Search repositories</string>
-    <string name="search_models">Search models</string>
-    <string name="no_match_repos">No matching repositories</string>
     <string name="loading_models">Loading models…</string>
     <string name="models_failed">Failed to load models: %1$s</string>
     <string name="resets_at">Resets %1$s</string>
@@ -446,7 +444,14 @@
     <string name="smarter">Smarter</string>
     <string name="handoff">Hand off</string>
     <string name="handoff_title">Continue in a new session</string>
-    <string name="handoff_note">The new session picks up from the original session’s record. The original stays open.</string>
+    <string name="handoff_note">The new session reads this conversation and continues it. The original session is kept.</string>
+    <string name="handoff_to">Hand off to %1$s</string>
+    <string name="workspace">Workspace</string>
+    <string name="pick_some">%1$d/%2$d selected</string>
+    <plurals name="pick_projects">
+        <item quantity="one">%d project</item>
+        <item quantity="other">%d projects</item>
+    </plurals>
     <string name="switch_to_chat">Switch to chat</string>
     <string name="language">Language</string>
     <string name="time_zone">Time zone</string>

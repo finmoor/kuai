@@ -14,7 +14,7 @@ use fr_front::memory::{
     self as front, MemAsk, MemBook, MemDraft, MemHome, MemItem, MemKind, MemNote, MemOn, MemSet,
     MemSetup, MemSide, MemTidied, MemTidy,
 };
-use fr_front::message::{self, WriterModel};
+use fr_front::pick::AiSource;
 use fr_front::sync::Clock;
 use serde::Serialize;
 use serde::de::DeserializeOwned;
@@ -22,6 +22,7 @@ use serde_json::{Value, json};
 
 use crate::app::{Core, CoreError};
 use crate::ssh::runtime;
+use crate::start::ModelChoices;
 
 /// 保存以后：写成的那一条的名字。主机上的已经变了的没写成，`clash` 是原因。
 #[derive(Debug, Clone, Default, PartialEq, uniffi::Record)]
@@ -316,15 +317,15 @@ impl Core {
         Ok(text(&setting))
     }
 
-    /// `program` 有哪些模型，头一个是默认；`picked` 是选着的。没问过的要启动程序问，几秒。
+    /// `program` 有哪些模型，交给 [`crate::pick::ai_look`]。没问过的要启动程序问，几秒。
     pub fn memory_models(
         &self,
         host: String,
         program: String,
         command: String,
-        picked: String,
         refresh: bool,
-    ) -> Result<Vec<WriterModel>, CoreError> {
+        wait: bool,
+    ) -> Result<ModelChoices, CoreError> {
         let conn = self.live(&host)?;
         let agent =
             Program::by_id(&program).ok_or_else(|| anyhow!("Unknown program: {program}"))?;
@@ -332,10 +333,16 @@ impl Core {
             agent,
             command,
             refresh,
-            wait: false,
+            wait,
         };
-        let CapsReply { caps, .. } = runtime().block_on(conn.agent_caps(&ask))?;
-        Ok(message::models(&caps, &picked))
+        let CapsReply { caps, stale } = runtime().block_on(conn.agent_caps(&ask))?;
+        Ok(ModelChoices {
+            stale,
+            ..ModelChoices::of(&AiSource::Caps {
+                caps: Box::new(caps),
+                live: false,
+            })
+        })
     }
 }
 

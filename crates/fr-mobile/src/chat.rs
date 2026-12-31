@@ -13,7 +13,7 @@ use std::sync::{Arc, Mutex, Weak};
 use std::time::{Duration, Instant};
 
 use fr_channel::{Channel, Connection, UploadItem, UploadSource};
-use fr_core::agent::{self, Answer, Event, HistoryAsk, Set, Status};
+use fr_core::agent::{self, Answer, Caps, Event, HistoryAsk, Set, Status};
 use fr_core::i18n::tr;
 use fr_core::program::Program;
 use fr_core::protocol::ApiError;
@@ -21,6 +21,7 @@ use fr_core::talk_search::{FindAsk, ReadAsk, Word};
 use fr_core::tf;
 pub use fr_front::chat::*;
 use fr_front::find::{self, FindLook, FindSpot, TalkFind};
+use fr_front::pick::AiSource;
 use futures::future::BoxFuture;
 use futures::{Stream, StreamExt as _};
 
@@ -1172,6 +1173,20 @@ impl ChatHandle {
     /// 换模型、思考深度、速度、模式时列的。
     pub fn settings(&self) -> ChatSettings {
         self.shared.state.lock().unwrap().core.settings()
+    }
+
+    /// 选模型的部件从哪读（交给 [`crate::pick::ai_look`]）：会话自己报的。命令、模式不带上，那里用不着。
+    pub fn models(&self) -> String {
+        let state = self.shared.state.lock().unwrap();
+        let caps = &state.core.chat.caps;
+        crate::pick::text(&AiSource::Caps {
+            caps: Box::new(Caps {
+                models: caps.models.clone(),
+                tier: caps.tier.clone(),
+                ..Caps::default()
+            }),
+            live: true,
+        })
     }
 
     /// 换一样（干活时下一次请求起生效）。会话报回来以后输入框上方跟着变。

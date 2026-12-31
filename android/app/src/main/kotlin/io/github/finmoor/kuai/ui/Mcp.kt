@@ -2,9 +2,7 @@ package io.github.finmoor.kuai.ui
 
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.ScrollState
-import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -12,7 +10,6 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -23,12 +20,10 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
-import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontFamily
-import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import io.github.finmoor.kuai.R
@@ -43,7 +38,6 @@ import io.github.finmoor.kuai.core.mcpOne
 import io.github.finmoor.kuai.core.mcpPage
 import io.github.finmoor.kuai.core.mcpRange
 import io.github.finmoor.kuai.core.mcpTakeover
-import io.github.finmoor.kuai.front.Mark
 import io.github.finmoor.kuai.front.McpAct
 import io.github.finmoor.kuai.front.McpAllow
 import io.github.finmoor.kuai.front.McpAsk
@@ -271,15 +265,6 @@ fun McpScreen(core: Core, host: String, live: Boolean, onPlugins: () -> Unit, on
 
 // ---------------- 小件 ----------------
 
-/** 名称的头一个字，画成方块。 */
-@Composable
-internal fun McpTile(mark: Mark) {
-    val p = kuai
-    Box(Modifier.size(30.dp).background(p.f2, RoundedCornerShape(9.dp)), contentAlignment = Alignment.Center) {
-        Text(mark.letter, color = p.mute, fontSize = 14.sp, fontWeight = FontWeight.SemiBold, maxLines = 1)
-    }
-}
-
 /** 名称后面的小字：「插件」「已停用」、传输方式。 */
 @Composable
 internal fun McpChip(text: String) {
@@ -343,7 +328,7 @@ private fun McpList(
                     trail = if (page.importable == 0u) null else ({ TextLink(stringResource(R.string.mcp_import_ellipsis), enabled = live) { onOpen("import") } }),
                 )
                 page.own.forEach { one ->
-                    RowItem(one.name, sub = one.by, lead = { McpTile(one.mark) }, beside = { McpChip(one.tag) }, onClick = { own = one })
+                    RowItem(one.name, sub = one.by, lead = { MarkTile(one.mark) }, beside = { McpChip(one.tag) }, onClick = { own = one })
                 }
                 Lead(stringResource(R.string.mcp_own_note))
             }
@@ -375,7 +360,7 @@ private fun McpLine(desk: McpDesk, row: McpRow, live: Boolean, onAct: () -> Unit
         sub = listOf(row.state.text, row.range).filled(),
         subColor = toneColor(row.state.tone),
         subLead = if (row.state.tone == McpTone.BUSY) ({ Sticks(14.dp) }) else null,
-        lead = { McpTile(row.mark) },
+        lead = { MarkTile(row.mark) },
         beside = if (row.plugin.isEmpty()) null else ({ McpChip(stringResource(R.string.mcp_by_plugin)) }),
         onClick = onClick,
     ) {
@@ -529,7 +514,6 @@ private fun RangeSheet(desk: McpDesk, id: String, one: McpOne, live: Boolean, on
     var put by remember { mutableStateOf<Only?>(null) }
     // 换回「所有项目」以前选着的：再换回来照旧
     var last by remember { mutableStateOf<List<String>>(emptyList()) }
-    var query by remember { mutableStateOf("") }
     val now = put
     val only = if (now != null) now.keys else one.only
     val range = remember(desk.board, only) { mcpRange(desk.board.orEmpty(), only) }
@@ -560,18 +544,9 @@ private fun RangeSheet(desk: McpDesk, id: String, one: McpOne, live: Boolean, on
         ErrorLine(desk.error)
         if (range.empty) Lead(range.text, Modifier.padding(top = 6.dp), p.wait)
         if (!range.some) return@Sheet
-        if (range.many) SearchField(query, stringResource(R.string.mcp_range_filter)) { query = it }
-        val wanted = query.trim()
-        val shown = range.projects.filter { it.name.contains(wanted, ignoreCase = true) || it.place.contains(wanted, ignoreCase = true) }
-        if (shown.isEmpty()) Lead(stringResource(if (wanted.isEmpty()) R.string.mcp_range_none else R.string.mcp_range_miss), Modifier.padding(top = 6.dp))
-        shown.forEach { project ->
-            RowItem(
-                project.name,
-                sub = project.place,
-                lead = { CheckMark(project.on, can = !project.last) },
-                onClick = if (!live || project.last) null else ({ save(if (project.on) only.orEmpty() - project.key else only.orEmpty() + project.key) }),
-            )
-        }
-        Lead(range.tail, Modifier.padding(top = 6.dp))
+        val chosen = only.orEmpty()
+        val offer = remember(desk.board, chosen) { desk.core.mcpProjects(desk.host, desk.board.orEmpty(), chosen) }
+        ItemPick(offer, chosen, hint = stringResource(R.string.mcp_range_filter), enabled = live) { save(it) }
+        Lead(range.tail, Modifier.padding(top = 8.dp))
     }
 }

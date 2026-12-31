@@ -60,10 +60,10 @@ import io.github.finmoor.kuai.core.memSide
 import io.github.finmoor.kuai.core.skillSide
 import io.github.finmoor.kuai.front.McpSide
 import io.github.finmoor.kuai.front.MemSide
-import io.github.finmoor.kuai.front.SkillSide
 import io.github.finmoor.kuai.front.RollAct
 import io.github.finmoor.kuai.front.RollView
 import io.github.finmoor.kuai.front.RunnerMark
+import io.github.finmoor.kuai.front.SkillSide
 import io.github.finmoor.kuai.front.ViewTab
 import kotlin.math.roundToInt
 import kotlinx.coroutines.Dispatchers
@@ -185,7 +185,7 @@ private fun HandoffSheet(core: Core, host: String, id: String, onDismiss: () -> 
                 busy = choice.id
                 error = null
                 scope.launch {
-                    call { core.handOff(host, id, choice.id) }.fold(onOpen) { error = it.reason() }
+                    call { core.handOff(host, id, choice.id, null) }.fold(onOpen) { error = it.reason() }
                     busy = null
                 }
             }

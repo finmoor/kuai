@@ -3,11 +3,9 @@ package io.github.finmoor.kuai.ui
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
 import androidx.compose.foundation.horizontalScroll
-import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.RowScope
 import androidx.compose.foundation.layout.Spacer
@@ -22,12 +20,8 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
-import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
-import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Text
@@ -50,7 +44,6 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.stringResource
-import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.buildAnnotatedString
@@ -67,30 +60,20 @@ import io.github.finmoor.kuai.Start
 import io.github.finmoor.kuai.core.Core
 import io.github.finmoor.kuai.core.HostStatus
 import io.github.finmoor.kuai.core.HostView
-import io.github.finmoor.kuai.core.ModelChoices
 import io.github.finmoor.kuai.core.NewForm
 import io.github.finmoor.kuai.core.NewRequest
 import io.github.finmoor.kuai.core.Pick
-import io.github.finmoor.kuai.core.PresetView
 import io.github.finmoor.kuai.core.QuotaView
 import io.github.finmoor.kuai.core.RunnerNow
-import io.github.finmoor.kuai.core.effortName
-import io.github.finmoor.kuai.core.settlePick
-import io.github.finmoor.kuai.front.Tool
+import io.github.finmoor.kuai.core.settleMode
+import io.github.finmoor.kuai.front.AiNow
 import java.time.format.DateTimeFormatter
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
-/** 模型列表：在读、读到了、没读到。 */
-private sealed interface Models {
-    data object Loading : Models
-    class Ready(val list: ModelChoices) : Models
-    class Failed(val reason: String) : Models
-}
-
-/** 点开的弹层。MODEL 里选模型和思考深度，对话的连程序一起选；PROGRAM 是终端的预设。 */
-private enum class Pop { PROGRAM, MODEL, MODE, REPO, DIR, RUNNER }
+/** 点开的弹层。MODEL 里选预设、模型、思考深度、速度。 */
+private enum class Pop { MODEL, MODE, REPO, DIR, RUNNER }
 
 /** 运行环境填到哪了，窗口重建时照样留着：没动过是空的，头一个是编号，后面一格两个（哪一格、写着的）。 */
 private val RunnerSaver = listSaver<RunnerNow?, String>(
@@ -101,14 +84,14 @@ private val RunnerSaver = listSaver<RunnerNow?, String>(
     },
 )
 
-/** 各预设改过的模型、思考深度、模式。 */
+/** 各预设改过的模型、思考深度、模式、速度。 */
 private val PicksSaver = listSaver<SnapshotStateMap<String, Pick>, String>(
-    save = { picks -> picks.flatMap { (at, pick) -> listOf(at, pick.model, pick.effort, pick.mode) } },
-    restore = { kept -> mutableStateMapOf<String, Pick>().apply { kept.chunked(4).forEach { put(it[0], Pick(it[1], it[2], it[3])) } } },
+    save = { picks -> picks.flatMap { (at, pick) -> listOf(at, pick.model, pick.effort, pick.mode, pick.tier) } },
+    restore = { kept -> mutableStateMapOf<String, Pick>().apply { kept.chunked(5).forEach { put(it[0], Pick(it[1], it[2], it[3], it[4])) } } },
 )
 
 /**
- * 新建会话：顶上选对话还是终端（默认对话），中间是仓库或目录，底下是程序、模型、模式的小牌和首条消息（可留空，能带图片、文件）。
+ * 新建会话：顶上选对话还是终端（默认对话），中间是仓库或目录，底下是预设和模型、模式的小牌和首条消息（可留空，能带图片、文件）。
  * 都记住上次的（核心按主机记）。`start`：按了「开始」的那一次，开成了由外面打开（[Kuai.startSession]）。
  */
 @Composable
@@ -167,11 +150,11 @@ internal fun NewSessionScreen(core: Core, host: HostView, start: Start?, onClose
     val inside = env.key.isNotEmpty()
     // 在运行环境里开不成对话的程序：开成终端
     val noChat = if (inside) chosen?.noChat.orEmpty() else ""
-    val asChat = chat && noChat.isEmpty()
+    val asChat = chat && chosen?.chat == true && noChat.isEmpty()
     val pickKey = (if (asChat) "c:" else "t:") + preset
     val pick = picks[pickKey] ?: chosen?.let { if (asChat) it.chatPick else it.termPick } ?: Pick("", "")
-    val takesModel = chosen != null && (if (asChat) chosen.chat else chosen.termModel)
-    val takesText = chat || chosen != null
+    val takesModel = chosen != null && (asChat || chosen.termModel)
+    val takesText = chosen != null
 
     // 换预设：两边有一个自己定了运行环境的照新的那个，都没有的留着选过的（同 `fr_front::runner::kept`）
     fun choose(id: String) {
@@ -180,32 +163,20 @@ internal fun NewSessionScreen(core: Core, host: HostView, start: Start?, onClose
         preset = id
     }
 
-    // 对话只能选能开对话的程序：换成对话时选的不能开就换第一个能开的
+    // 换成对话时选着的开不成对话：换第一个能开的
     fun setKind(toChat: Boolean) {
         chat = toChat
         if (toChat && chosen?.chat != true) choose(form.presets.firstOrNull { it.chat }?.id ?: "")
     }
 
-    var models by remember { mutableStateOf<Models?>(null) }
-    // 读的是哪个预设的（开成对话没有）；点了几次重试
-    var modelsOf by remember { mutableStateOf<Pair<String, Boolean>?>(null) }
+    // 点了几次重试
     var again by remember { mutableIntStateOf(0) }
-    val live = host.status is HostStatus.Connected
-    LaunchedEffect(preset, asChat, takesModel, live, again) {
-        val of = preset to asChat
-        // 断开又连上：读到了的不重读
-        if (modelsOf == of && models is Models.Ready) return@LaunchedEffect
-        modelsOf = of
-        models = null
-        if (!takesModel) return@LaunchedEffect
-        models = Models.Loading
-        suspend fun ask(wait: Boolean) =
-            withContext(Dispatchers.IO) { runCatching { core.models(host.id, preset, asChat, wait) } }
-        val first = ask(false)
-        models = first.fold({ Models.Ready(it) }, { Models.Failed(it.reason()) })
-        // 主机给的是存着的：等它重问完换上，没问成照旧
-        if (first.getOrNull()?.stale == true) ask(true).onSuccess { models = Models.Ready(it) }
-    }
+    val models = rememberModels(
+        if (takesModel) preset to asChat else null,
+        host.status is HostStatus.Connected,
+        again,
+        known = { core.modelsKnown(host.id, preset, asChat) },
+    ) { refresh, wait -> core.models(host.id, preset, asChat, refresh, wait) }
     var quota by remember { mutableStateOf<QuotaView?>(null) }
     LaunchedEffect(preset) {
         quota = null
@@ -213,9 +184,11 @@ internal fun NewSessionScreen(core: Core, host: HostView, start: Start?, onClose
         quota = withContext(Dispatchers.IO) { runCatching { core.quota(host.id, preset) }.getOrNull() }
     }
 
-    val ready = (models as? Models.Ready)?.list
+    val ready = (models as? Models.Ready)?.got
+    val now = remember(models, pick, preset, asChat) { settled(models, NEW_RULE, AiNow(preset, pick.model, pick.effort, if (asChat) pick.tier else "")) }
     // 没读到的照记着的写、照记着的发
-    val look = remember(pick, ready, asChat) { settlePick(pick, ready, asChat) }
+    val mode = remember(pick.mode, ready) { settleMode(pick.mode, ready) }
+    val seats = remember(host.id, turn, chat, inside, fresh) { core.newSeats(host.id, chat, inside) }
     fun begin() {
         if (starting) return
         // 用不了、没填对：打开它，那里写着原因、能去处理
@@ -227,9 +200,10 @@ internal fun NewSessionScreen(core: Core, host: HostView, start: Start?, onClose
         val request = NewRequest(
             chat = asChat,
             preset = preset,
-            model = if (takesModel) look.send.model else "",
-            effort = if (takesModel) look.send.effort else "",
-            mode = if (takesModel) look.send.mode else "",
+            model = if (takesModel) now.model else "",
+            effort = if (takesModel) now.effort else "",
+            mode = if (asChat) mode.send else "",
+            tier = if (asChat) now.tier else "",
             dir = dir,
             text = if (takesText) text.trim() else "",
             runner = box,
@@ -279,20 +253,14 @@ internal fun NewSessionScreen(core: Core, host: HostView, start: Start?, onClose
                     }
                 }
                 if (!(menu != null && hidden)) Chips {
-                    // 思考深度是默认的不写
-                    val effort = if (look.send.effort.isEmpty()) "" else effortName(look.send.effort)
-                    val model = listOf(look.model.ifEmpty { stringResource(R.string.default_model) }, effort).filter { it.isNotEmpty() }.joinToString(" · ")
-                    val failed = models is Models.Failed
-                    if (asChat && chosen != null) {
-                        // 图标一样的有几个（同一家的几个预设、没有图标的程序）时写上名称
-                        val alike = form.presets.count { it.chat && toolIcon(it.tool) == toolIcon(chosen.tool) } > 1
-                        val name = listOf(if (alike) chosen.name else "", if (takesModel) model else "").filter { it.isNotEmpty() }.joinToString(" · ")
-                        OptChip({ ToolIco(chosen.tool, 15.dp) }, name.ifEmpty { chosen.name }, busy = models is Models.Loading, bad = failed) { sheet = Pop.MODEL }
-                    } else {
-                        OptChip({ ToolIco(chosen?.tool ?: Tool.Shell, 15.dp) }, chosen?.name ?: stringResource(R.string.shell_only)) { sheet = Pop.PROGRAM }
-                        if (takesModel) OptChip(null, model, busy = models is Models.Loading, bad = failed) { sheet = Pop.MODEL }
-                    }
-                    if (takesModel) look.mode?.let { mode ->
+                    val seat = seats.firstOrNull { it.id == preset }
+                    OptChip(
+                        { if (seat != null) SeatIco(seat, 15.dp) },
+                        aiText(seat, models, NEW_RULE, now).ifEmpty { stringResource(R.string.shell_only) },
+                        busy = models is Models.Loading,
+                        bad = models is Models.Failed,
+                    ) { sheet = Pop.MODEL }
+                    if (asChat) mode.shown?.let { mode ->
                         // 没读到、也没选过的，预设的命令里自己写着、对不上哪种的
                         OptChip({ Ico(modeIcon(mode.id), p.mute, 15.dp) }, mode.name.ifEmpty { stringResource(R.string.by_preset) }) { sheet = Pop.MODE }
                     }
@@ -328,43 +296,24 @@ internal fun NewSessionScreen(core: Core, host: HostView, start: Start?, onClose
     }
 
     when (sheet) {
-        Pop.PROGRAM -> PickSheet(stringResource(R.string.preset_label), onDismiss = { sheet = null }) {
-            PickLine(stringResource(R.string.shell_only), on = preset.isEmpty(), icon = { Ico(R.drawable.ic_terminal, p.mute, size = 20.dp) }) {
-                choose("")
-                sheet = null
-            }
-            form.presets.forEach { item ->
-                // 选着运行环境时，放不进去的写为什么
-                val bound = if (inside && preset != item.id) item.bound else ""
-                PickLine(
-                    item.name,
-                    on = preset == item.id,
-                    sub = bound.ifEmpty { if (preset == item.id) quota?.let { quotaText(it) }?.text.orEmpty() else "" },
-                    subLines = 2,
-                    icon = { ToolIco(item.tool, 20.dp) },
-                    trail = item.runner?.let { { RunnerIcon(it, p.mute, 16.dp) } },
-                    enabled = bound.isEmpty(),
-                ) {
-                    choose(item.id)
-                    sheet = null
-                }
-            }
-        }
-        Pop.MODEL -> PickSheet(stringResource(R.string.model), onDismiss = { sheet = null }, scroll = false, steady = true) {
-            if (asChat) Programs(form.presets.filter { it.chat }, preset, inside) { choose(it) }
-            quota?.let { quotaText(it) }?.let {
-                Text(it, color = p.mute, fontSize = 14.sp, lineHeight = 21.sp, modifier = Modifier.padding(start = EDGE, end = EDGE, top = 2.dp, bottom = 10.dp))
-            }
-            if (takesModel) ModelList(models, pick.model, Modifier.weight(1f, fill = false), onRetry = { again++ }) { picks[pickKey] = pick.copy(model = it) }
-            if (takesModel && look.efforts.isNotEmpty()) {
-                SectionLabel(stringResource(R.string.effort), first = true)
-                Levels(look.efforts.map { it to effortName(it) }, look.send.effort) { picks[pickKey] = pick.copy(effort = it) }
-            }
+        Pop.MODEL -> PickSheet(stringResource(R.string.preset_label), onDismiss = { sheet = null }, scroll = false, steady = true) {
+            AiPanel(
+                seats,
+                now,
+                models,
+                NEW_RULE,
+                note = quota?.let { quotaText(it) }?.let {
+                    { Text(it, color = p.mute, fontSize = 14.sp, lineHeight = 21.sp, modifier = Modifier.padding(start = EDGE, end = EDGE, top = 2.dp, bottom = 6.dp)) }
+                },
+                onSeat = { choose(it) },
+                onPick = { next -> settled(models, NEW_RULE, next).let { picks[pickKey] = pick.copy(model = it.model, effort = it.effort, tier = it.tier) } },
+                onReload = { again++ },
+            )
         }
         Pop.MODE -> PickSheet(stringResource(R.string.mode), onDismiss = { sheet = null }) {
             Unread(models) { again++ }
             ready?.modes.orEmpty().forEach { m ->
-                PickLine(m.name, on = look.mode?.id == m.id, sub = m.about, subLines = 2, icon = { Ico(modeIcon(m.id), p.mute, size = 20.dp) }) {
+                PickLine(m.name, on = mode.shown?.id == m.id, sub = m.about, subLines = 2, icon = { Ico(modeIcon(m.id), p.mute, size = 20.dp) }) {
                     picks[pickKey] = pick.copy(mode = m.id)
                     sheet = null
                 }
@@ -450,38 +399,6 @@ private fun OptChip(icon: (@Composable () -> Unit)?, text: String, busy: Boolean
     }
 }
 
-/** 弹层最上面横着一排程序，点了换；选着运行环境时放不进去的灰着。 */
-@Composable
-private fun Programs(presets: List<PresetView>, current: String, inside: Boolean, onPick: (String) -> Unit) {
-    val p = kuai
-    Row(
-        Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(start = 18.dp, end = 18.dp, bottom = 10.dp),
-        horizontalArrangement = Arrangement.spacedBy(6.dp),
-    ) {
-        presets.forEach { item ->
-            val on = item.id == current
-            val can = !inside || on || item.bound.isEmpty()
-            Column(
-                Modifier
-                    .selectable(on, remember { MutableInteractionSource() }, indication = null, enabled = can, role = Role.RadioButton) { onPick(item.id) }
-                    .widthIn(min = 86.dp, max = 132.dp)
-                    .heightIn(min = 70.dp)
-                    .then(if (on) Modifier.pickedFace(RoundedCornerShape(20.dp)) else Modifier)
-                    .padding(horizontal = 10.dp, vertical = 10.dp),
-                horizontalAlignment = Alignment.CenterHorizontally,
-                verticalArrangement = Arrangement.spacedBy(7.dp, Alignment.CenterVertically),
-            ) {
-                val color = if (!can) p.dim.copy(alpha = 0.5f) else if (on) p.act else p.mute
-                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(5.dp)) {
-                    ToolIco(item.tool, 21.dp, faint = !can)
-                    item.runner?.let { RunnerIcon(it, color, 14.dp) }
-                }
-                Text(item.name, color = color, fontSize = 12.5.sp, lineHeight = 16.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
-            }
-        }
-    }
-}
-
 /** 程序的额度写成一句：「5 小时 23% · 本周 40% · 18:00 重置」；没有的是空的。 */
 @Composable
 private fun quotaText(quota: QuotaView): AnnotatedString? {
@@ -509,127 +426,28 @@ private fun resetText(secs: ULong): String {
 
 // ---------- 弹层 ----------
 
-/** 模型列表没读到：原因，能重试。 */
-@Composable
-private fun ModelsFailed(reason: String, modifier: Modifier, onRetry: () -> Unit) {
-    Column(modifier.padding(bottom = 4.dp)) {
-        // 「重试」自己有 10 的左边距
-        Text(
-            stringResource(R.string.models_failed, reason),
-            color = kuai.bad,
-            fontSize = 13.5.sp,
-            lineHeight = 19.sp,
-            modifier = Modifier.padding(start = 10.dp),
-        )
-        TextLink(stringResource(R.string.retry), onClick = onRetry)
-    }
-}
-
-/** 弹层里模型列表还没读到的：在读，或者原因。 */
-@Composable
-private fun Unread(models: Models?, onRetry: () -> Unit) {
-    when (models) {
-        is Models.Loading, null -> Row(
-            Modifier.padding(horizontal = EDGE, vertical = 14.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(10.dp),
-        ) {
-            Sticks(20.dp)
-            Text(stringResource(R.string.loading_models), color = kuai.mute, fontSize = 15.sp)
-        }
-        is Models.Failed -> ModelsFailed(models.reason, Modifier.padding(start = 14.dp, end = 14.dp, top = 8.dp), onRetry)
-        is Models.Ready -> {}
-    }
-}
-
-/** 模型：默认在最前；多了可以搜。 */
-@Composable
-private fun ModelList(models: Models?, current: String, modifier: Modifier, onRetry: () -> Unit, onPick: (String) -> Unit) {
-    var query by remember { mutableStateOf("") }
-    val ready = models as? Models.Ready ?: return Unread(models, onRetry)
-    val list = ready.list.models
-    if (list.size > 8) SearchField(query, stringResource(R.string.search_models)) { query = it }
-    val q = query.trim().lowercase()
-    val shown = list.filter { q.isEmpty() || it.id.lowercase().contains(q) || it.name.lowercase().contains(q) }
-    // 程序报了默认的模型（对话）就照列表选；没报的（终端）最前面加「默认」：命令里不带模型
-    val hasDefault = list.any { it.default }
-    LazyColumn(modifier.heightIn(max = 480.dp)) {
-        if (q.isEmpty() && !hasDefault) {
-            item(key = "~default") {
-                PickLine(stringResource(R.string.by_default), on = current.isEmpty()) { onPick("") }
-            }
-        }
-        items(shown, key = { it.id }) { m ->
-            val on = current == m.id || (current.isEmpty() && m.default)
-            PickLine(m.name, on = on, sub = if (m.name != m.id) m.id else m.detail) { onPick(m.id) }
-        }
-    }
-}
-
 /** 仓库或目录：搜索、按工作区筛；不选仓库在临时目录里开；也可以填别的目录。 */
 @Composable
 private fun RepoSheet(form: NewForm, current: String, onDismiss: () -> Unit, onOther: () -> Unit, onPick: (String) -> Unit) {
-    val p = kuai
-    var query by remember { mutableStateOf("") }
-    // 先列选着的仓库所在的那一组；没选仓库的是全部（空字符串）
-    var group by remember { mutableStateOf(form.repos.firstOrNull { it.path == current }?.spaces?.firstOrNull() ?: "") }
-    PickSheet(stringResource(R.string.repo_or_dir), onDismiss, scroll = false) {
-        SearchField(query, stringResource(R.string.search_repos)) { query = it }
-        if (form.spaces.isNotEmpty()) {
-            // 工作区多了左右滑；选着的那个露着
-            val row = rememberLazyListState(maxOf(0, form.spaces.indexOfFirst { it.key == group }))
-            LazyRow(
-                Modifier.padding(bottom = 6.dp),
-                state = row,
-                contentPadding = PaddingValues(horizontal = 18.dp),
-                horizontalArrangement = Arrangement.spacedBy(2.dp),
-            ) {
-                items(form.spaces, key = { it.key }) { one ->
-                    Tag(one.name, group == one.key, Modifier.widthIn(max = 200.dp), trail = { Text(one.count.toString(), color = p.dim, fontSize = 13.sp) }) { group = one.key }
-                }
-            }
-        }
-        val q = query.trim().lowercase()
-        val plain = q.isEmpty()
-        val shown = form.repos.filter { r ->
-            (group.isEmpty() || group in r.spaces) &&
-                (q.isEmpty() || r.name.lowercase().contains(q) || r.path.lowercase().contains(q))
-        }
-        val other = current.isNotEmpty() && form.repos.none { it.path == current }
-        // 换工作区、搜索时高度不变（按全部仓库的估）：不然标签跟着跳走
-        val tall = if (form.spaces.isEmpty()) 0 else minOf(480, 62 * (form.repos.size + 2))
-        LazyColumn(Modifier.heightIn(min = tall.dp, max = 480.dp)) {
-            if (plain) {
-                item(key = "~none") {
-                    PickLine(
-                        stringResource(R.string.no_repo),
-                        on = current.isEmpty(),
-                        sub = stringResource(R.string.no_repo_hint),
-                        icon = { Ico(R.drawable.ic_message_square, p.mute, size = 20.dp) },
-                    ) { onPick("") }
-                }
-            }
-            items(shown, key = { it.path }) { r ->
-                PickLine(r.name, on = current == r.path, sub = r.path, icon = { Ico(R.drawable.ic_folder, p.mute, size = 20.dp) }) {
-                    onPick(r.path)
-                }
-            }
-            if (shown.isEmpty() && !plain) {
-                item(key = "~empty") {
-                    Lead(stringResource(R.string.no_match_repos), Modifier.padding(top = 10.dp))
-                }
-            }
-            if (plain) {
-                item(key = "~other") {
-                    PickLine(
-                        stringResource(R.string.other_dir),
-                        on = other,
-                        sub = if (other) current else "",
-                        icon = { Ico(R.drawable.ic_folder_search, p.mute, size = 20.dp) },
-                    ) { onOther() }
-                }
-            }
-        }
+    val at = form.offer.items.firstOrNull { it.id == current }
+    PickSheet(stringResource(R.string.repo_or_dir), onDismiss, scroll = isLandscape()) {
+        ItemPick(
+            form.offer,
+            if (current.isEmpty()) emptyList() else listOf(current),
+            hint = stringResource(R.string.search_repos),
+            one = true,
+            none = stringResource(R.string.no_repo) to stringResource(R.string.no_repo_hint),
+            // 先列选着的仓库所在的那一组；没选仓库的是全部
+            group = at?.groups?.firstOrNull().orEmpty(),
+        ) { onPick(it.firstOrNull().orEmpty()) }
+        MenuSep()
+        val other = current.isNotEmpty() && at == null
+        PickLine(
+            stringResource(R.string.other_dir),
+            on = other,
+            sub = if (other) current else "",
+            icon = { Ico(R.drawable.ic_folder_search, kuai.mute, size = 20.dp) },
+        ) { onOther() }
     }
 }
 

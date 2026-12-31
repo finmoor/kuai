@@ -166,7 +166,7 @@ internal fun McpAddPage(
                     one.name,
                     sub = listOf(one.about, one.need).filled("\n"),
                     subLines = 3,
-                    lead = { McpTile(one.mark) },
+                    lead = { MarkTile(one.mark) },
                     onClick = add,
                 ) {
                     when {
@@ -208,7 +208,7 @@ private fun MarketList(desk: McpDesk, picks: McpPicks, live: Boolean, onForm: (M
                 one.name,
                 sub = listOf(one.publisher, one.about, one.at).filled("\n"),
                 subLines = 6,
-                lead = { McpTile(one.mark) },
+                lead = { MarkTile(one.mark) },
                 onClick = add,
             ) {
                 when {
@@ -235,7 +235,7 @@ private fun EntryLine(entry: McpEntry, picked: Boolean?, failed: String, onFill:
             .padding(horizontal = EDGE, vertical = 10.dp),
         horizontalArrangement = Arrangement.spacedBy(14.dp),
     ) {
-        if (picked != null) CheckMark(picked, can = !entry.has, Modifier.padding(top = 2.dp)) else McpTile(entry.mark)
+        if (picked != null) CheckMark(picked, can = !entry.has, Modifier.padding(top = 2.dp)) else MarkTile(entry.mark)
         Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Text(entry.name, color = p.fg, fontWeight = FontWeight.Medium, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f, fill = false))

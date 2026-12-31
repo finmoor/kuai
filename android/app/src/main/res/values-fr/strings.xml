@@ -189,8 +189,6 @@
     <string name="ok">OK</string>
     <string name="start">Démarrer</string>
     <string name="search_repos">Rechercher des dépôts</string>
-    <string name="search_models">Rechercher des modèles</string>
-    <string name="no_match_repos">Aucun dépôt correspondant</string>
     <string name="loading_models">Chargement des modèles…</string>
     <string name="models_failed">Impossible de charger les modèles : %1$s</string>
     <string name="resets_at">Réinitialisation : %1$s</string>
@@ -468,7 +466,14 @@
     <string name="smarter">Plus intelligent</string>
     <string name="handoff">Transférer</string>
     <string name="handoff_title">Reprendre dans une nouvelle session</string>
-    <string name="handoff_note">La nouvelle session reprend à partir de l’historique de la session d’origine. Celle-ci reste ouverte.</string>
+    <string name="handoff_note">La nouvelle session lit cette conversation et la poursuit. La session d’origine est conservée.</string>
+    <string name="handoff_to">Transférer à %1$s</string>
+    <string name="workspace">Espace de travail</string>
+    <string name="pick_some">%1$d/%2$d sélectionnés</string>
+    <plurals name="pick_projects">
+        <item quantity="one">%d projet</item>
+        <item quantity="other">%d projets</item>
+    </plurals>
     <string name="switch_to_chat">Passer à la conversation</string>
     <string name="language">Langue</string>
     <string name="time_zone">Fuseau horaire</string>

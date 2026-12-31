@@ -19,6 +19,7 @@ use fr_front::mcp::{
     self as front, McpAdd, McpAllow, McpAsk, McpCheck, McpChosen, McpDraft, McpImport, McpListed,
     McpLogin, McpOne, McpPage, McpPick, McpRange, McpSide, McpTook,
 };
+use fr_front::pick::{self, PickOffer};
 use fr_front::sync::Clock;
 use serde_json::{Value, json};
 
@@ -223,6 +224,14 @@ impl Core {
     /// 主机页有没有「MCP」一行：连着、主机有这项功能。
     pub fn can_mcp(&self, host: String) -> bool {
         (self.inner.conn_of(&host)).is_some_and(|conn| conn.can(CAP_MCP))
+    }
+
+    /// 使用范围选的项目，按工作区分。`board`：主机回的那一份；`chosen`：选着的。
+    pub fn mcp_projects(&self, host: String, board: String, chosen: Vec<String>) -> PickOffer {
+        let shelf = read(&board);
+        (self.inner)
+            .read_board(&host, |board| pick::projects(board, &shelf, &chosen))
+            .unwrap_or_default()
     }
 
     /// 能在 Kuai 里登录、搜官方目录。

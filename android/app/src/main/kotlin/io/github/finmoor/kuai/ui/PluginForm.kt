@@ -49,7 +49,7 @@ import androidx.compose.ui.unit.sp
 import io.github.finmoor.kuai.R
 import io.github.finmoor.kuai.core.Core
 import io.github.finmoor.kuai.core.FieldFrom
-import io.github.finmoor.kuai.core.PickItem
+import io.github.finmoor.kuai.core.FormItem
 import io.github.finmoor.kuai.core.formCleared
 import io.github.finmoor.kuai.core.secretRef
 import io.github.finmoor.kuai.core.secretText
@@ -101,7 +101,7 @@ internal fun PluginForm(
     var sourcing by remember { mutableStateOf<FormCell?>(null) }
     var open by remember { mutableStateOf(false) }
     // 从列表里选的：存的是它的值，名字写在框下面
-    val names = remember { mutableStateMapOf<String, PickItem>() }
+    val names = remember { mutableStateMapOf<String, FormItem>() }
     val sources = remember(side) { side?.takeIf { it.refs }?.let { it.core.secretSources(it.host) }.orEmpty() }
     val shared = side != null && cells.any { it.local } && rememberSync(side.core, side.host, live = true).plugins != null
     val put = { cell: FormCell, next: String -> onChange(typed + (cell.id to next)) }
@@ -444,14 +444,14 @@ private fun ItemSheet(
     chosen: String,
     note: String = "",
     own: String = "",
-    load: (String) -> List<PickItem>,
+    load: (String) -> List<FormItem>,
     onDismiss: () -> Unit,
-    onPick: (PickItem) -> Unit,
+    onPick: (FormItem) -> Unit,
 ) {
     val p = kuai
     var query by remember { mutableStateOf("") }
     var round by remember { mutableIntStateOf(0) }
-    val found by produceState<Result<List<PickItem>>?>(null, query, round) {
+    val found by produceState<Result<List<FormItem>>?>(null, query, round) {
         if (value?.isFailure == true) value = null
         if (query.isNotEmpty()) delay(300)
         value = call { load(query.trim()) }
@@ -480,7 +480,7 @@ private fun ItemSheet(
             items.isEmpty() && mine == null -> Lead(none, Modifier.padding(top = 10.dp))
             else -> LazyColumn {
                 items(items) { one -> PickLine(one.text, on = one.value == chosen, sub = one.detail) { onPick(one) } }
-                if (mine != null) item { PickLine(mine, on = false, sub = own) { onPick(PickItem(mine, mine, "")) } }
+                if (mine != null) item { PickLine(mine, on = false, sub = own) { onPick(FormItem(mine, mine, "")) } }
                 if (note.isNotEmpty()) {
                     item { Lead(note, Modifier.padding(top = 10.dp)) }
                 }

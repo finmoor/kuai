@@ -22,7 +22,7 @@ pub struct FieldFrom {
 
 /// 能选的一项。
 #[derive(Debug, Clone, Default, PartialEq, Eq, uniffi::Record)]
-pub struct PickItem {
+pub struct FormItem {
     /// 填进去的
     pub value: String,
     /// 给人看的
@@ -30,9 +30,9 @@ pub struct PickItem {
     pub detail: String,
 }
 
-impl PickItem {
-    fn new(value: String, text: String, detail: String) -> PickItem {
-        PickItem {
+impl FormItem {
+    fn new(value: String, text: String, detail: String) -> FormItem {
+        FormItem {
             text: match text.is_empty() {
                 true => value.clone(),
                 false => text,
@@ -75,7 +75,7 @@ impl Core {
         cells: Vec<FormCell>,
         typed: HashMap<String, String>,
         query: String,
-    ) -> Result<Vec<PickItem>, CoreError> {
+    ) -> Result<Vec<FormItem>, CoreError> {
         let ask = OptionsAsk {
             plugin: from.plugin,
             of: from.of,
@@ -86,7 +86,7 @@ impl Core {
         };
         let found = runtime().block_on(self.live(&host)?.plugin_field_options(&ask))?;
         Ok((found.options.into_iter())
-            .map(|one| PickItem::new(one.value, one.text, one.detail))
+            .map(|one| FormItem::new(one.value, one.text, one.detail))
             .collect())
     }
 
@@ -108,14 +108,14 @@ impl Core {
         host: String,
         source: String,
         query: String,
-    ) -> Result<Vec<PickItem>, CoreError> {
+    ) -> Result<Vec<FormItem>, CoreError> {
         let ask = SecretsAsk {
             secret: source,
             query,
         };
         let found = runtime().block_on(self.live(&host)?.plugin_secrets(&ask))?;
         Ok((found.items.into_iter())
-            .map(|one| PickItem::new(one.name, one.label, one.detail))
+            .map(|one| FormItem::new(one.name, one.label, one.detail))
             .collect())
     }
 }
@@ -126,7 +126,7 @@ mod tests {
 
     #[test]
     fn 没写名字的写值_引用认得出() {
-        let one = PickItem::new("p1".into(), String::new(), "3 个".into());
+        let one = FormItem::new("p1".into(), String::new(), "3 个".into());
         assert_eq!((one.value.as_str(), one.text.as_str()), ("p1", "p1"));
         let text = secret_text("pass/pass".into(), "git".into());
         assert_eq!(secret_ref(text).unwrap().name, "git");

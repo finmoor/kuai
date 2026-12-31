@@ -24,18 +24,19 @@ use fr_core::quota;
 use fr_core::runners::Picked;
 use fr_core::session_name::split_key;
 use fr_core::store::Op;
-use fr_core::task::{self, Confirm, next_number, term_efforts};
+use fr_core::task::{self, Confirm, next_number};
 use fr_core::tasks::{ModelAsk, SessionDirAsk};
 use fr_core::term_link::within;
 use fr_core::tf;
+use fr_front::pick::{self, AiNow, AiSeat, AiSource, PickOffer};
 use fr_front::runner::{self, RunnerLook, RunnerMark, Runners, Runs};
 use fr_front::task_edit::Filling;
 use futures::{Stream, StreamExt as _};
 use serde::{Deserialize, Serialize};
 
 use crate::app::{Core, CoreError};
-use crate::board::{RepoView, SpaceView, Tool, spaces_of, tool_named};
-use crate::chat::{CommandView, ImageInput, ModeView, ModelView, command_view, model_view};
+use crate::board::{Board, RepoView, Tool, tool_named};
+use crate::chat::{CommandView, ImageInput, ModeView, command_view};
 use crate::send::{self, SendFile, SendListener, SendStop};
 use crate::ssh::runtime;
 
@@ -50,8 +51,8 @@ pub struct NewForm {
     /// 主机上的预设，按排的先后（隐藏了的不列）
     pub presets: Vec<PresetView>,
     pub repos: Vec<RepoView>,
-    /// 仓库分成哪几组
-    pub spaces: Vec<SpaceView>,
+    /// 选仓库的部件要的
+    pub offer: PickOffer,
     /// 上次选的预设；空着是只开 shell
     pub preset: String,
     /// 上次选的仓库或目录；空着是不选仓库
@@ -109,14 +110,24 @@ pub struct Pick {
     #[serde(default, skip_serializing_if = "String::is_empty")]
     #[uniffi(default = "")]
     pub mode: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    #[uniffi(default = "")]
+    pub tier: String,
 }
 
-/// 能选的模型。
+/// 对话里的第一排。
+#[derive(Debug, Clone, Default, PartialEq, uniffi::Record)]
+pub struct TalkSeats {
+    pub seats: Vec<AiSeat>,
+    /// 会话自己是哪一个
+    pub own: String,
+}
+
+/// 一个预设能选的。
 #[derive(Debug, Clone, PartialEq, uniffi::Record)]
 pub struct ModelChoices {
-    pub models: Vec<ModelView>,
-    /// 模型选「默认」时能选的思考深度
-    pub efforts: Vec<String>,
+    /// 有哪些模型、思考深度、速度，交给 [`crate::pick::ai_look`]
+    pub source: String,
     /// 能选的权限模式（开对话、程序能切的有两种以上时）；`mode`：没选时用的，照预设的命令、说不出是哪种的
     /// 是空的
     pub modes: Vec<ModeView>,
@@ -127,17 +138,25 @@ pub struct ModelChoices {
     pub stale: bool,
 }
 
-/// 新建页选着的，照读到的列表画什么、发什么。
+impl ModelChoices {
+    pub(crate) fn of(source: &AiSource) -> ModelChoices {
+        ModelChoices {
+            source: crate::pick::text(source),
+            modes: Vec::new(),
+            mode: String::new(),
+            commands: Vec::new(),
+            stale: false,
+        }
+    }
+}
+
+/// 权限模式照读到的列表画什么、发什么。
 #[derive(Debug, Clone, PartialEq, uniffi::Record)]
-pub struct PickLook {
+pub struct ModeLook {
     /// 发出去的，开成以后也记它
-    pub send: Pick,
-    /// 选中的模型叫什么；空的是默认
-    pub model: String,
-    /// 能选的思考深度
-    pub efforts: Vec<String>,
-    /// 「模式」一行写的（只对对话，程序能切的有两种以上时）；编号是空的写「按预设」
-    pub mode: Option<ModeView>,
+    pub send: String,
+    /// 「模式」一行写的（程序能切的有两种以上时）；编号是空的写「按预设」
+    pub shown: Option<ModeView>,
 }
 
 /// 程序的订阅额度（电脑版左栏底部那一份）。
@@ -243,6 +262,9 @@ pub struct NewRequest {
     /// 权限模式（对话）；空着是 `ModelChoices::mode`
     #[uniffi(default = "")]
     pub mode: String,
+    /// 速度（对话）；空着照程序的设置
+    #[uniffi(default = "")]
+    pub tier: String,
     /// 仓库或目录；空着是不选仓库
     pub dir: String,
     /// 第一句话（可以空）
@@ -273,13 +295,15 @@ impl HostForm {
         if request.preset.is_empty() {
             return;
         }
+        let when_chat = |text: &String| match chat {
+            true => text.clone(),
+            false => String::new(),
+        };
         let pick = Pick {
             model: request.model.clone(),
             effort: request.effort.clone(),
-            mode: match chat {
-                true => request.mode.clone(),
-                false => String::new(),
-            },
+            mode: when_chat(&request.mode),
+            tier: when_chat(&request.tier),
         };
         let picks = match chat {
             true => &mut self.chat_picks,
@@ -335,45 +359,55 @@ fn term_takes_model(program: Option<Program>) -> bool {
     program.is_some_and(Program::term_model)
 }
 
-/// 新建页选着 `pick`，读到的列表是 `list`：画什么、发什么。程序没有的不发；还没读到的说不准，照记着的发、照记着的
-/// 写，不能当成没选：那样「每次询问」会变成程序先用的「完全访问」。
+/// 开对话选着权限模式 `mode`，读到的列表是 `list`：画什么、发什么。程序没有的不发；还没读到的说不准，照记着的发、
+/// 照记着的写，不能当成没选：那样「每次询问」会变成程序先用的「完全访问」。
 #[uniffi::export]
-pub fn settle_pick(pick: Pick, list: Option<ModelChoices>, chat: bool) -> PickLook {
+pub fn settle_mode(mode: String, list: Option<ModelChoices>) -> ModeLook {
     let Some(list) = list else {
-        return PickLook {
-            model: pick.model.clone(),
-            efforts: Vec::new(),
-            mode: chat.then(|| mode_named(&pick.mode)),
-            send: pick,
+        return ModeLook {
+            shown: Some(mode_named(&mode)),
+            send: mode,
         };
     };
-    let model = list.models.iter().find(|one| one.id == pick.model);
-    let default = || list.models.iter().find(|one| one.default);
-    let efforts = match model {
-        Some(model) => model.efforts.clone(),
-        None => list.efforts,
-    };
     let has = |id: &str| list.modes.iter().find(|mode| mode.id == id).cloned();
-    let picked = has(&pick.mode).filter(|_| chat);
-    PickLook {
-        model: match pick.model.is_empty() {
-            true => default().map(|one| one.name.clone()).unwrap_or_default(),
-            false => model.map_or(pick.model.clone(), |one| one.name.clone()),
-        },
-        send: Pick {
-            model: pick.model,
-            effort: match efforts.contains(&pick.effort) {
-                true => pick.effort,
-                false => String::new(),
-            },
-            mode: (picked.as_ref()).map_or(String::new(), |mode| mode.id.clone()),
-        },
-        efforts,
-        mode: (chat && list.modes.len() > 1).then(|| {
+    let picked = has(&mode);
+    ModeLook {
+        send: (picked.as_ref()).map_or(String::new(), |mode| mode.id.clone()),
+        shown: (list.modes.len() > 1).then(|| {
             picked
                 .or_else(|| has(&list.mode))
                 .unwrap_or_else(|| mode_named(""))
         }),
+    }
+}
+
+/// 会话 `info` 用的预设在第一排里是哪一个、第一排列哪些（[`pick::talk_seats`]）。
+fn talk_seats(board: &Board, session: &str, program: &str) -> TalkSeats {
+    let presets: Vec<Preset> = (board.presets().into_iter())
+        .filter(|preset| preset.shown && preset.chat_program(board.machine()).is_some())
+        .collect();
+    let start = board.info(session).and_then(|info| info.start.as_ref());
+    let (seats, own) = pick::talk_seats(
+        &presets,
+        start.map(|start| (start.name.as_str(), start.command.as_str())),
+        Program::by_id(program).unwrap_or(Program::OTHER),
+        |_| None,
+    );
+    TalkSeats { seats, own }
+}
+
+/// 预设 `preset` 的模型从哪读：没读到时列的，和开成终端时要不要去主机上读（对话都要）。
+fn known_models(machine: &str, preset: &Preset, chat: bool) -> AiSource {
+    let program = Program::with_args_on(machine, &preset.run());
+    match program.filter(|program| program.term_model()) {
+        _ if chat => AiSource::Caps {
+            caps: Box::default(),
+            live: false,
+        },
+        Some(program) => AiSource::Known {
+            program: program.id.to_string(),
+        },
+        None => AiSource::None,
     }
 }
 
@@ -420,7 +454,6 @@ impl Core {
             .remove(&host)
             .unwrap_or_default();
         self.inner.read_board(&host, |board| {
-            let store = board.store();
             let presets = listed(board.presets());
             let runners = Runners::of(board.machine());
             let views: Vec<PresetView> = presets
@@ -445,7 +478,6 @@ impl Core {
                 })
                 .collect();
             let preset = first_preset(&views, &form.preset, chat);
-            let repos = board.repo_views();
             // 记着的目录：仓库还在，或者是别的目录（主机上可能还在，开的时候再说）
             let dir = match form.dir.is_empty() || fr_core::protocol::is_session_dir(&form.dir) {
                 true => String::new(),
@@ -453,8 +485,8 @@ impl Core {
             };
             NewForm {
                 presets: views,
-                spaces: spaces_of(store, &repos),
-                repos,
+                offer: pick::repos(board),
+                repos: board.repo_views(),
                 preset,
                 dir,
                 boxes: form.boxes,
@@ -472,43 +504,36 @@ impl Core {
         dir: String,
     ) -> RunnerLook {
         let now = now.map(Filling::from);
-        let look = |board: &fr_front::board::Board| {
+        let look = |board: &Board| {
             let preset = board.presets().into_iter().find(|one| one.id == preset);
             runner::look_new(board, preset.as_ref(), now.as_ref(), &dir, false)
         };
         self.inner.read_board(&host, look).unwrap_or_default()
     }
 
-    /// 预设能选的模型：开对话列程序报的，开终端列主机上读到的（Claude Code 是内置的别名）。`wait`：上次回的是
-    /// 旧的（[`ModelChoices::stale`]），等主机重问完。
+    /// 预设能选的模型：开对话列程序报的，开终端列主机上读到的（Claude Code 是内置的别名）。`refresh`：不用主机存着
+    /// 的；`wait`：上次回的是旧的（[`ModelChoices::stale`]），等主机重问完。
     pub fn models(
         &self,
         host: String,
         preset: String,
         chat: bool,
+        refresh: bool,
         wait: bool,
     ) -> Result<ModelChoices, CoreError> {
         let (conn, preset) = self.target(&host, &preset)?;
         let preset = preset.ok_or_else(|| failed(tr("未选择程序")))?;
         let machine = &conn.hello.machine;
-        let program = Program::with_args_on(machine, &preset.run());
         if chat {
             let agent = (preset.chat_program(machine))
                 .ok_or_else(|| failed(tr("此程序只能在终端中运行")))?;
             let ask = agent::CapsAsk {
                 agent,
                 command: preset.chat_command(),
-                refresh: false,
+                refresh,
                 wait,
             };
-            let agent::CapsReply { caps, stale } = runtime().block_on(conn.agent_caps(&ask))?;
-            let models: Vec<ModelView> = caps.models.iter().map(model_view).collect();
-            let efforts = models
-                .iter()
-                .find(|model| model.default)
-                .or(models.first())
-                .map(|model| model.efforts.clone())
-                .unwrap_or_default();
+            let agent::CapsReply { mut caps, stale } = runtime().block_on(conn.agent_caps(&ask))?;
             let modes: Vec<_> = (fr_core::agent_view::MODES.iter())
                 .filter(|mode| caps.modes.iter().any(|m| m.id == mode.id))
                 .map(|mode| crate::chat::mode_view(agent, mode.id))
@@ -517,74 +542,76 @@ impl Core {
                 true => (modes, agent::open_mode(&caps.modes).to_string()),
                 false => (Vec::new(), String::new()),
             };
+            let commands = caps.commands.iter().map(command_view).collect();
+            caps.commands.clear();
+            let source = AiSource::Caps {
+                caps: Box::new(caps),
+                live: false,
+            };
             return Ok(ModelChoices {
-                models,
-                efforts,
                 modes,
                 mode,
-                commands: caps.commands.iter().map(command_view).collect(),
+                commands,
                 stale,
+                ..ModelChoices::of(&source)
             });
         }
-        let Some(program) = program.filter(|program| program.term_model()) else {
-            return Ok(ModelChoices {
-                models: Vec::new(),
-                efforts: Vec::new(),
-                modes: Vec::new(),
-                mode: String::new(),
-                commands: Vec::new(),
-                stale: false,
-            });
+        let known = known_models(machine, &preset, false);
+        let AiSource::Known { program } = &known else {
+            return Ok(ModelChoices::of(&known));
         };
-        let efforts = term_efforts(program, "");
-        if !program.lists_models() {
-            let models = fr_core::task_text::claude_aliases()
-                .iter()
-                .map(|(id, name, group)| ModelView {
-                    id: id.to_string(),
-                    name: name.to_string(),
-                    detail: group.to_string(),
-                    efforts: term_efforts(program, id),
-                    default: false,
-                })
-                .collect();
-            return Ok(ModelChoices {
-                models,
-                efforts,
-                modes: Vec::new(),
-                mode: String::new(),
-                commands: Vec::new(),
-                stale: false,
-            });
+        if !Program::by_id(program).is_some_and(Program::lists_models) {
+            return Ok(ModelChoices::of(&known));
         }
         let ask = ModelAsk {
             command: preset.run(),
-            refresh: false,
+            refresh,
             wait,
         };
         let list = runtime().block_on(conn.task_models(&ask))?;
-        let models = list
-            .models
-            .iter()
-            .map(|model| ModelView {
-                id: model.id.clone(),
-                name: match model.name.is_empty() {
-                    true => model.id.clone(),
-                    false => model.name.clone(),
-                },
-                detail: String::new(),
-                efforts: term_efforts(program, &model.id),
-                default: false,
-            })
-            .collect();
+        let program = program.clone();
         Ok(ModelChoices {
-            models,
-            efforts,
-            modes: Vec::new(),
-            mode: String::new(),
-            commands: Vec::new(),
             stale: list.stale,
+            ..ModelChoices::of(&AiSource::List { program, list })
         })
+    }
+
+    /// 还没读到 [`Core::models`] 时、没读成时列的。
+    pub fn models_known(&self, host: String, preset: String, chat: bool) -> String {
+        let source = self.inner.read_board(&host, |board| {
+            let preset = board.presets().into_iter().find(|one| one.id == preset)?;
+            Some(known_models(board.machine(), &preset, chat))
+        });
+        crate::pick::text(&source.flatten().unwrap_or(AiSource::None))
+    }
+
+    /// 新建页的第一排：显示着的预设，最后是只开终端。`inside`：选着运行环境，命令放不进去的写明原因。
+    pub fn new_seats(&self, host: String, chat: bool, inside: bool) -> Vec<AiSeat> {
+        let seats = |board: &Board| {
+            let presets = listed(board.presets());
+            let mut seats = pick::seats(&presets, |_| None, chat, true);
+            if inside {
+                for (seat, preset) in seats.iter_mut().zip(&presets) {
+                    seat.why = runner::only_host(&Runs::Preset(preset), board.windows());
+                }
+            }
+            seats
+        };
+        self.inner.read_board(&host, seats).unwrap_or_default()
+    }
+
+    /// 对话里的第一排（能接手的预设），和会话自己是哪一个。`program`：会话里的程序。
+    pub fn talk_seats(&self, host: String, session: String, program: String) -> TalkSeats {
+        (self.inner)
+            .read_board(&host, |board| talk_seats(board, &session, &program))
+            .unwrap_or_default()
+    }
+
+    /// 新建页给预设 `preset` 开对话时记下的。
+    pub fn kept_pick(&self, host: String, preset: String) -> Pick {
+        (load_forms(&self.inner.dir).remove(&host))
+            .and_then(|mut form| form.chat_picks.remove(&preset))
+            .unwrap_or_default()
     }
 
     /// 预设运行的程序的订阅额度；这台主机上查不了它的额度的是 None。
@@ -766,6 +793,7 @@ impl Core {
                     model: request.model.clone(),
                     effort: request.effort.clone(),
                     mode: request.mode.clone(),
+                    tier: request.tier.clone(),
                     // 总是写明：主机按命令找预设，两个预设的命令一样时会认错
                     runner: Some(runner.unwrap_or_else(Picked::none)),
                     text,
@@ -857,13 +885,25 @@ impl Core {
     }
 
     /// 转交：在会话 `session` 所在的仓库（目录）用预设 `preset` 开新的对话会话，带上它的对话，原会话保留。
-    /// 模型、思考深度、模式照新建页给这个预设记下的。等新会话出现在列表里，返回它的编号。
+    /// 模型、思考深度、速度照 `picked`，没给的和模式一样，照新建页给这个预设记下的。等新会话出现在列表里，返回它的
+    /// 编号。
     pub fn hand_off(
         &self,
         host: String,
         session: String,
         preset: String,
+        picked: Option<AiNow>,
     ) -> Result<String, CoreError> {
+        let kept = self.kept_pick(host.clone(), preset.clone());
+        let pick = match picked {
+            Some(now) => Pick {
+                model: now.model,
+                effort: now.effort,
+                tier: now.tier,
+                ..kept
+            },
+            None => kept,
+        };
         let (conn, preset) = self.target(&host, &preset)?;
         let preset = preset.ok_or_else(|| failed(tr("未选择程序")))?;
         let agent = (preset.chat_program(&conn.hello.machine))
@@ -879,10 +919,6 @@ impl Core {
             })
             .flatten()
             .ok_or_else(|| failed(tr("会话已结束")))?;
-        let pick = load_forms(&self.inner.dir)
-            .remove(&host)
-            .and_then(|mut form| form.chat_picks.remove(&preset.id))
-            .unwrap_or_default();
         let opened: anyhow::Result<String> = runtime().block_on(async {
             let terms = conn.term_list().await?;
             let mut keys: Vec<String> = terms.into_iter().map(|info| info.key).collect();
@@ -895,6 +931,7 @@ impl Core {
                 model: pick.model,
                 effort: pick.effort,
                 mode: pick.mode,
+                tier: pick.tier,
                 runner: preset.chat_runner(),
                 from: session.clone(),
                 ..agent::Open::default()
@@ -1192,78 +1229,67 @@ mod tests {
         assert_eq!(go(true, "看看", &["a.png"], &["n.txt"]).unwrap(), None);
     }
 
-    fn choices(models: Vec<ModelView>, modes: &[&str], mode: &str) -> ModelChoices {
+    fn choices(modes: &[&str], mode: &str) -> ModelChoices {
         ModelChoices {
-            efforts: vec!["high".into()],
-            models,
             modes: modes.iter().map(|id| mode_named(id)).collect(),
             mode: mode.into(),
-            commands: Vec::new(),
-            stale: false,
-        }
-    }
-
-    fn pick(model: &str, effort: &str, mode: &str) -> Pick {
-        Pick {
-            model: model.into(),
-            effort: effort.into(),
-            mode: mode.into(),
+            ..ModelChoices::of(&AiSource::None)
         }
     }
 
     #[test]
-    fn 没读到模型列表时开_照记着的发_记着的不清() {
-        let kept = pick("opus", "max", "supervised");
-        let mut form = HostForm::default();
-        form.chat_picks.insert("p".into(), kept.clone());
-        let look = settle_pick(kept.clone(), None, true);
-        assert_eq!(look.send, kept);
-        assert_eq!(look.mode.unwrap().name, "每次询问");
+    fn 没读到权限模式时照记着的发_读到了程序没有的不发() {
+        let look = settle_mode("supervised".into(), None);
+        assert_eq!(look.send, "supervised");
+        assert_eq!(look.shown.unwrap().name, "每次询问");
+        // 没选过的写「按预设」，不空着
+        assert_eq!(settle_mode(String::new(), None).shown.unwrap().id, "");
+        let list = choices(&["supervised", "full"], "full");
+        let look = settle_mode("supervised".into(), Some(list.clone()));
+        assert_eq!(
+            (look.send.as_str(), look.shown.unwrap().id.as_str()),
+            ("supervised", "supervised")
+        );
+        // 没有的写没选时用的
+        let look = settle_mode("plan".into(), Some(list));
+        assert_eq!(
+            (look.send.as_str(), look.shown.unwrap().id.as_str()),
+            ("", "full")
+        );
+        // 只有一种的不画
+        assert!(
+            settle_mode(String::new(), Some(choices(&["full"], "full")))
+                .shown
+                .is_none()
+        );
+    }
+
+    #[test]
+    fn 开成以后记下选着的_开成终端的没有模式和速度() {
         let request = NewRequest {
             chat: true,
             preset: "p".into(),
-            model: look.send.model,
-            effort: look.send.effort,
-            mode: look.send.mode,
+            model: "opus".into(),
+            effort: "max".into(),
+            mode: "supervised".into(),
+            tier: "fast".into(),
             dir: String::new(),
             text: String::new(),
             runner: None,
         };
+        let mut form = HostForm::default();
         form.keep_pick(&request, true);
-        assert_eq!(form.chat_picks, [("p".to_string(), kept)].into());
-        // 没选过的写「按预设」，不空着
+        let kept = &form.chat_picks["p"];
         assert_eq!(
-            settle_pick(Pick::default(), None, true).mode.unwrap().id,
-            ""
+            (kept.mode.as_str(), kept.tier.as_str()),
+            ("supervised", "fast")
         );
-        assert!(settle_pick(Pick::default(), None, false).mode.is_none());
-    }
-
-    #[test]
-    fn 读到了模型列表_程序没有的不发() {
-        let opus = ModelView {
-            id: "opus".into(),
-            name: "Opus".into(),
-            detail: String::new(),
-            efforts: vec!["max".into()],
-            default: false,
-        };
-        let list = choices(vec![opus], &["supervised", "full"], "full");
-        let look = settle_pick(pick("opus", "max", "supervised"), Some(list.clone()), true);
-        assert_eq!(look.send, pick("opus", "max", "supervised"));
+        form.keep_pick(&request, false);
+        let kept = &form.term_picks["p"];
         assert_eq!(
-            (look.model.as_str(), look.efforts),
-            ("Opus", vec!["max".to_string()])
+            (kept.model.as_str(), kept.mode.as_str(), kept.tier.as_str()),
+            ("opus", "", "")
         );
-        // 思考深度跟着模型；没有的模式写没选时用的
-        let look = settle_pick(pick("", "max", "plan"), Some(list.clone()), true);
-        assert_eq!(look.send, Pick::default());
-        assert_eq!(look.mode.unwrap().id, "full");
-        // 只有一种的不画，终端没有模式
-        let one = choices(Vec::new(), &["full"], "full");
-        assert!(settle_pick(Pick::default(), Some(one), true).mode.is_none());
-        let term = settle_pick(pick("", "", "supervised"), Some(list), false);
-        assert!(term.mode.is_none() && term.send == Pick::default());
     }
 
     #[test]
@@ -1449,12 +1475,18 @@ mod tests {
     }
 
     #[test]
-    fn 终端的思考深度() {
-        assert_eq!(term_efforts(Program::CODEX, "gpt-6.2-sol")[0], "");
-        assert!(term_efforts(Program::AGY, "gemini-4-hydrogen-high").is_empty());
-        assert!(term_takes_model(Some(Program::CLAUDE)));
-        assert!(!term_takes_model(Some(Program::OPENCODE)));
-        assert!(!term_takes_model(None));
+    fn 模型从哪读_终端的分三种() {
+        let source = |command: &str, chat: bool| {
+            let mut preset = preset::resolved("", &Default::default()).remove(0);
+            preset.command = command.into();
+            known_models("", &preset, chat)
+        };
+        assert!(matches!(source("claude", true), AiSource::Caps { .. }));
+        assert!(
+            matches!(source("claude", false), AiSource::Known { program } if program == "claude")
+        );
+        assert!(matches!(source("opencode", false), AiSource::None));
+        assert!(matches!(source("make", false), AiSource::None));
     }
 
     #[test]

@@ -36,6 +36,7 @@ import io.github.finmoor.kuai.core.memSetup
 import io.github.finmoor.kuai.core.memTidyLabel
 import io.github.finmoor.kuai.core.memTurningOff
 import io.github.finmoor.kuai.core.memTurningOn
+import io.github.finmoor.kuai.front.AiNow
 import io.github.finmoor.kuai.front.MemAsk
 import io.github.finmoor.kuai.front.MemBook
 import io.github.finmoor.kuai.front.MemItem
@@ -155,8 +156,8 @@ internal class MemDesk(val core: Core, val host: String, private val scope: Coro
     }
 }
 
-internal fun memSet(auto: Boolean? = null, every: UInt? = null, floor: UInt? = null, program: String? = null, model: String = "") =
-    MemSet(auto, every, floor, program, "", model, "", "")
+internal fun memSet(auto: Boolean? = null, every: UInt? = null, floor: UInt? = null, program: String? = null, now: AiNow = AiNow("", "", "", "")) =
+    MemSet(auto, every, floor, program, now.seat, now.model, now.effort, now.tier)
 
 /** 看着一个项目的样子：看过一条、看过结果回来还在。 */
 @Stable
@@ -303,7 +304,7 @@ private fun MemSetupRows(desk: MemDesk, shelf: String, live: Boolean) {
             }
         }
     }
-    if (writer) Sheet({ writer = false }, stringResource(R.string.mem_model), scroll = true) { MemWriterRows(desk, live) { writer = false } }
+    if (writer) MemWriterSheet(desk, live) { writer = false }
 }
 
 private class Picking(val title: String, val list: List<MemPick>, val set: (UInt) -> MemSet)

@@ -185,8 +185,6 @@
     <string name="ok">OK</string>
     <string name="start">起動</string>
     <string name="search_repos">リポジトリを検索</string>
-    <string name="search_models">モデルを検索</string>
-    <string name="no_match_repos">一致するリポジトリはありません</string>
     <string name="loading_models">モデルを読み込み中…</string>
     <string name="models_failed">モデルを読み込めませんでした：%1$s</string>
     <string name="resets_at">リセット：%1$s</string>
@@ -459,7 +457,13 @@
     <string name="smarter">より賢く</string>
     <string name="handoff">引き継ぐ</string>
     <string name="handoff_title">新しいセッションで続ける</string>
-    <string name="handoff_note">新しいセッションは元のセッションの履歴を引き継ぎます。元のセッションは開いたままです。</string>
+    <string name="handoff_note">新しいセッションがこの会話を読み取って続行します。元のセッションは残ります。</string>
+    <string name="handoff_to">%1$s に引き継ぐ</string>
+    <string name="workspace">ワークスペース</string>
+    <string name="pick_some">%1$d/%2$d 件選択中</string>
+    <plurals name="pick_projects">
+        <item quantity="other">%d 件のプロジェクト</item>
+    </plurals>
     <string name="switch_to_chat">チャットに切り替え</string>
     <string name="language">言語</string>
     <string name="time_zone">タイムゾーン</string>
