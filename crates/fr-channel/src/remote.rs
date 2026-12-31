@@ -724,6 +724,12 @@ impl Connection {
         self.host_secret(m::HOST_SECRET_STATUS, json!({ "host": host }))
     }
 
+    /// 对面这台自己的远程桌面开没开、在哪个端口（`desktop.info`）。
+    pub fn desktop_info(&self) -> BoxFuture<'static, Result<fr_core::rdp::DesktopInfo>> {
+        let call = self.call(m::DESKTOP_INFO, json!({}), Vec::new());
+        async move { parsed(call.await?.0) }.boxed()
+    }
+
     /// 同 [`Self::host_secret_status`]，带上从哪个密钥来源取（存的是引用时）。
     pub fn host_secret_saved(&self, host: &str) -> BoxFuture<'static, Result<HostSecret>> {
         let call = self.call(m::HOST_SECRET_STATUS, json!({ "host": host }), Vec::new());
@@ -1980,6 +1986,7 @@ impl Connection {
         let ask = fr_core::protocol::ForwardAsk {
             id: id.to_string(),
             secrets,
+            ..Default::default()
         };
         let method = if on {
             m::SSH_FORWARD_START
@@ -2011,6 +2018,22 @@ impl Connection {
         let ask = fr_core::protocol::ForwardAsk {
             id: id.to_string(),
             secrets,
+            ..Default::default()
+        };
+        self.samples(m::SSH_FORWARD_OPEN, json!(ask))
+    }
+
+    /// 同 [`Self::ssh_forward_open`]，不用先存一条：到远程页的主机 `host` 自己的端口 `port`。对面要有
+    /// [`fr_core::protocol::CAP_DESKTOP`]。
+    pub fn ssh_forward_to(
+        &self,
+        host: &str,
+        port: u16,
+    ) -> crate::Samples<fr_core::protocol::ForwardNow> {
+        let ask = fr_core::protocol::ForwardAsk {
+            host: host.to_string(),
+            port,
+            ..Default::default()
         };
         self.samples(m::SSH_FORWARD_OPEN, json!(ask))
     }

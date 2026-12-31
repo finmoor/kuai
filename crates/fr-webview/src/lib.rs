@@ -38,11 +38,14 @@
 //! 认；圆角不是主题的 `radius` 的、不挡鼠标的要登记。对话输入框的命令菜单（`fr-chat` 的 `menu.rs`）还没
 //! 登记，把网页放进对话时补上。
 
+#[cfg(windows)]
+pub mod child;
 mod host_web;
-mod layout;
+pub mod layout;
 mod page;
 mod policy;
 mod script;
+pub mod stage;
 mod style;
 mod support;
 mod view;

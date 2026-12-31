@@ -108,6 +108,12 @@ impl SshPage {
         self.app.read(cx).ssh_way(&self.home, host)
     }
 
+    /// 用 SSH 连的 Windows，这台电脑又有系统的远程桌面控件：能开桌面（在标题栏上多一个标签，见 [`crate::link`]）。
+    pub(super) fn has_desk(&self, host: &Host, way: &HostWay) -> bool {
+        let windows = || remote::look(host, way).mark == "windows";
+        host.connect.is_none() && usable(way) && fr_rdp::available() && windows()
+    }
+
     /// 主机 `id` 怎么连；名单上没有它的当 SSH。
     pub(super) fn way_of(&self, id: &str, cx: &App) -> HostWay {
         let host = self.app.read(cx).ssh_host(&self.home, id);

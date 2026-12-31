@@ -149,6 +149,12 @@ fn reg_number(key: &str, name: &str) -> Option<u32> {
     (status == 0).then_some(value)
 }
 
+/// 远程桌面在哪个端口上听（改没改过默认的）。
+pub fn desktop_port() -> Option<u16> {
+    const KEY: &str = r"SYSTEM\CurrentControlSet\Control\Terminal Server\WinStations\RDP-Tcp";
+    reg_number(KEY, "PortNumber").and_then(|port| u16::try_from(port).ok())
+}
+
 /// 系统的名字和版本号。
 fn version() -> (String, String) {
     const KEY: &str = r"SOFTWARE\Microsoft\Windows NT\CurrentVersion";

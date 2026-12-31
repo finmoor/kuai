@@ -5,6 +5,7 @@ pub mod host_add;
 pub mod host_conn;
 pub mod host_form;
 pub mod join_code;
+pub mod link;
 pub mod load;
 mod reach_form;
 pub mod source_form;

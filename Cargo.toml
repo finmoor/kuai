@@ -16,6 +16,7 @@ fr-channel = { path = "crates/fr-channel" }
 fr-mount = { path = "crates/fr-mount" }
 fr-ui = { path = "crates/fr-ui" }
 fr-webview = { path = "crates/fr-webview" }
+fr-rdp = { path = "crates/fr-rdp" }
 fr-term = { path = "crates/fr-term" }
 fr-git = { path = "crates/fr-git" }
 fr-chat = { path = "crates/fr-chat" }

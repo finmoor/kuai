@@ -11,6 +11,8 @@ mod local;
 #[cfg(windows)]
 #[path = "windows.rs"]
 mod local;
+#[cfg(windows)]
+pub use local::desktop_port;
 #[cfg_attr(windows, allow(dead_code))]
 pub mod text;
 

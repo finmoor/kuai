@@ -82,14 +82,47 @@ pub fn delete(server_id: &str) {
     }
 }
 
+/// 桌面（RDP）的登录存在哪一条：`kuai:desktop:<主机>`。
+fn desktop_target(host: &str) -> String {
+    let base = prefix();
+    let base = base.strip_suffix("server:").unwrap_or(&base);
+    format!("{base}desktop:{host}")
+}
+
+/// 主机 `host` 的桌面存着的用户名、密码。
+pub fn desktop(host: &str) -> Option<(String, String)> {
+    let entry = imp::read(&desktop_target(host)).ok()?.into_iter().next()?;
+    Some((entry.account, entry.secret))
+}
+
+/// 存下桌面的用户名、密码；没给的删掉存着的。只有 Windows 的电脑版有桌面。
+pub fn keep_desktop(host: &str, login: Option<(&str, &str)>) -> Result<(), String> {
+    let target = desktop_target(host);
+    match login {
+        #[cfg(windows)]
+        Some((user, password)) => {
+            fr_core::secrets::credman::write(&target, user, "desktop", password)
+        }
+        #[cfg(not(windows))]
+        Some(_) => Ok(()),
+        None => imp::delete(&target),
+    }
+}
+
+/// 存着的各条的名字。
+fn saved() -> std::collections::BTreeSet<String> {
+    let all = [format!("{}*", prefix()), desktop_target("*")];
+    all.iter().flat_map(|filter| imp::list(filter)).collect()
+}
+
 /// 凭据管理器里存着几条 Kuai 的密码、口令（包括设置里已经没有的服务器留下的）。
 pub fn saved_count() -> usize {
-    imp::list(&format!("{}*", prefix())).len()
+    saved().len()
 }
 
 /// 把 Kuai 存的密码、口令全删掉（卸载时问过人以后用）。
 pub fn forget_all() {
-    for name in imp::list(&format!("{}*", prefix())) {
+    for name in saved() {
         if let Err(err) = imp::delete(&name) {
             log::warn!("Could not delete {name}: {err}");
         }

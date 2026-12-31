@@ -699,8 +699,19 @@ pub(super) fn ssh_forward_request(
     let id = request.id;
     let ask: fr_core::protocol::ForwardAsk = serde_json::from_value(request.params).map_err(bad)?;
     let store = shared.workspaces.get();
-    let saved = store.forwards.iter().find(|forward| forward.id == ask.id);
-    let mut forward = saved.cloned().ok_or_else(|| gone(tr("未找到端口转发")))?;
+    let own = ask.id.is_empty() && request.method == m::SSH_FORWARD_OPEN;
+    let forward = match own {
+        // 临时的一条：只到那台自己
+        true => Some(fr_core::store::Forward {
+            host: ask.host.clone(),
+            target: format!("127.0.0.1:{}", ask.port),
+            ..Default::default()
+        }),
+        false => (store.forwards.iter())
+            .find(|forward| forward.id == ask.id)
+            .cloned(),
+    };
+    let mut forward = forward.ok_or_else(|| gone(tr("未找到端口转发")))?;
     match request.method.as_str() {
         m::SSH_FORWARD_START | m::SSH_FORWARD_STOP => {
             // 监听在打开它的电脑上的：那边的 Kuai 开着两段才算转发，这台开不了

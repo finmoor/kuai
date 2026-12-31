@@ -2693,6 +2693,20 @@ dependencies = [
 ]
 
 [[package]]
+name = "fr-rdp"
+version = "3.6.0-preview.2"
+dependencies = [
+ "fr-core",
+ "fr-ui",
+ "fr-webview",
+ "futures",
+ "gpui-kit",
+ "log",
+ "windows 0.62.2",
+ "windows-core 0.62.2",
+]
+
+[[package]]
 name = "fr-ssh"
 version = "3.6.0-preview.2"
 dependencies = [
@@ -2701,11 +2715,13 @@ dependencies = [
  "fr-channel",
  "fr-core",
  "fr-front",
+ "fr-rdp",
  "fr-term",
  "fr-ui",
  "fr-webview",
  "futures",
  "gpui-kit",
+ "log",
  "serde",
 ]
 

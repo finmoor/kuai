@@ -33,7 +33,7 @@ pub(super) enum Tone {
 }
 
 /// 连接图的一行：一条路径。
-pub(super) struct GraphRow {
+pub(crate) struct GraphRow {
     /// 「直连」「经 X」；没找路的没有
     label: Option<SharedString>,
     stops: Vec<Stop>,
@@ -140,7 +140,7 @@ pub(super) fn rows(
 }
 
 /// 不知道连到哪一段的（插件连的），一行：`result` 写在右边。没连上时，经跳板机的不知道断在哪，各段都灰着。
-pub(super) fn once(
+pub(crate) fn once(
     origin: &SharedString,
     chain: &[SharedString],
     result: SharedString,
@@ -172,7 +172,7 @@ pub(super) fn once(
 }
 
 /// 画连接图：一条路径一行，各站之间的连线标出连到哪了。
-pub(super) fn graph(rows: Vec<GraphRow>, cx: &App) -> Div {
+pub(crate) fn graph(rows: Vec<GraphRow>, cx: &App) -> Div {
     let theme = cx.theme();
     let (fg, muted, danger) = (theme.foreground, theme.muted_foreground, theme.danger);
     let dim = ui::tones(cx).dim;

@@ -12,12 +12,15 @@ fr-front.workspace = true
 fr-channel.workspace = true
 fr-ui.workspace = true
 fr-term.workspace = true
+# 主机的桌面
+fr-rdp.workspace = true
 # 插件连接的画面（网页）
 fr-webview.workspace = true
 anyhow.workspace = true
 futures.workspace = true
 gpui-kit.workspace = true
 chrono.workspace = true
+log.workspace = true
 serde.workspace = true
 
 [dev-dependencies]

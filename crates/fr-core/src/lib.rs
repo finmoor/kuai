@@ -80,6 +80,7 @@ pub mod proxy;
 pub mod pull;
 pub mod pwsh;
 pub mod quota;
+pub mod rdp;
 pub mod rebase;
 pub mod recover;
 pub mod refs;

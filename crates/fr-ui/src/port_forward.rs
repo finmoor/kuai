@@ -95,7 +95,16 @@ pub fn hold(
     port: u16,
     cx: &mut App,
 ) -> impl Future<Output = Result<Held, String>> + 'static + use<> {
-    let asked = ask(app, host, port, cx);
+    hold_as(app, plain(host, port), cx)
+}
+
+/// 同 [`hold`]，怎么转自己定。
+pub fn hold_as(
+    app: &Entity<AppState>,
+    forward: HostForward,
+    cx: &mut App,
+) -> impl Future<Output = Result<Held, String>> + 'static + use<> {
+    let asked = ask(app, forward, cx);
     async move {
         let (local, stream) = asked?.await?;
         Ok(Held {
@@ -105,27 +114,29 @@ pub fn hold(
     }
 }
 
+fn plain(host: &str, port: u16) -> HostForward {
+    HostForward {
+        host: host.to_string(),
+        port,
+        ..HostForward::default()
+    }
+}
+
 /// 请本机的 kuaid 起转发：回本机端口和守着它的流。
 #[allow(clippy::type_complexity)]
 fn ask(
     app: &Entity<AppState>,
-    host: &str,
-    port: u16,
+    ask: HostForward,
     cx: &mut App,
 ) -> Result<impl Future<Output = Result<(u16, ForwardStream), String>> + 'static + use<>, String> {
-    let Some((name, jumps)) = app.read(cx).forward_names(host) else {
+    let Some((name, jumps)) = app.read(cx).forward_names(&ask.host) else {
         return Err(tr("未找到主机设置").to_string());
     };
-    if app.read(cx).server_disabled(host) {
+    if app.read(cx).server_disabled(&ask.host) {
         return Err(tr("主机已停用").to_string());
     }
     // 它照自己那份名单连：这边刚改的先等交到它那里
     let (local, synced) = app.update(cx, |app, cx| (app.connect_local(cx), app.local_synced()));
-    let ask = HostForward {
-        host: host.to_string(),
-        port,
-        ..HostForward::default()
-    };
     Ok(async move {
         let local = local.await.map_err(|err| err.to_string())?;
         synced.await;
@@ -147,7 +158,7 @@ fn start(
     window: &mut Window,
     cx: &mut App,
 ) {
-    let Ok(asked) = ask(&app, &host, port, cx) else {
+    let Ok(asked) = ask(&app, plain(&host, port), cx) else {
         return;
     };
     let handle = window.window_handle();
