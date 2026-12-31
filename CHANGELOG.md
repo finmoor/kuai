@@ -39,6 +39,7 @@
 - Android: Install, update, turn on or off and delete skills from the host page, and read their files.
 - Android: Add, import, edit and check MCP servers from the host page, sign in to them in the phone's browser, and search the official registry.
 - Sessions in a run environment can no longer be opened in a directory that contains Kuai's own data, such as your home directory, because programs inside could reach it. Choose a subdirectory instead.
+- Fixed a Claude Code chat still asking about folder trust, and never sending your first message, after you had declined, restarted and accepted.
 
 ## 3.5.0
 
