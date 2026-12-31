@@ -24,7 +24,7 @@ fn on(window: &Window, id: &'static str, name: &str) -> bool {
         .is_some_and(|one| one.selected() == Some(true))
 }
 
-/// 等它停稳了再点：弹层、那一排卡片开出来时在动。
+/// 等那一排都停稳了再点：弹层、卡片开出来时在动。只看要点的不够：头一张不动，别的从它上面展开，还盖着它。
 pub(super) async fn tap(
     cx: &mut TestAppContext,
     handle: AnyWindowHandle,
@@ -34,7 +34,10 @@ pub(super) async fn tap(
     let mut last = None;
     until(cx, handle, &format!("{id}：{name}"), |window, _| {
         let one = named(window, id, name).and_then(|id| window.try_find(id));
-        let now = one.filter(|one| one.visible()).map(|one| one.bounds());
+        let now = one.filter(|one| one.visible()).map(|_| {
+            let row = (0..40usize).filter_map(|at| window.try_find((id, at)));
+            row.map(|one| one.bounds()).collect::<Vec<_>>()
+        });
         let still = now.is_some() && now == last;
         last = now;
         still
