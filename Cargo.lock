@@ -2610,6 +2610,7 @@ dependencies = [
  "fr-core",
  "serde",
  "serde_json",
+ "similar",
  "uniffi",
  "web-time",
 ]

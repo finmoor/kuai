@@ -202,7 +202,7 @@ impl McpPage {
         cx: &mut Context<Self>,
     ) -> Div {
         let head = lay::back_head(back(cx), tr("添加 MCP 服务"), "", div(), cx);
-        let find = (self.adding.find.as_ref()).map(|(find, _)| find_field(find, cx));
+        let find = (self.adding.find.as_ref()).map(|(find, _)| find_field("mcp-find", find, cx));
         // 框不跟着滚
         let head = v_flex()
             .flex_none()
@@ -615,10 +615,14 @@ impl McpPage {
 }
 
 /// 页首的框：按 Esc 清空。
-fn find_field(find: &Entity<InputState>, cx: &App) -> impl IntoElement + use<> {
+pub(crate) fn find_field(
+    id: &'static str,
+    find: &Entity<InputState>,
+    cx: &App,
+) -> impl IntoElement + use<> {
     let clear = find.clone();
     div()
-        .id("mcp-find")
+        .id(id)
         .test_support()
         .w_full()
         .capture_key_down(move |event: &KeyDownEvent, window, cx| {
