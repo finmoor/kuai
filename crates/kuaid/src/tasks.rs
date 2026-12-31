@@ -3199,14 +3199,18 @@ fn pushed(file: &TaskFile, waiting: &[Run]) -> TaskFile {
     copy.clock = Some(clock::now().clock);
     copy.owed.clear();
     for run in &mut copy.runs {
-        // 没有改动的工作树运行完就删了，没处接着做
-        let there = |run: &Run| (run.worktree.as_ref()).is_none_or(|tree| Path::new(tree).is_dir());
-        run.redo = run.redoable() && file.snap(&run.id).is_some() && there(run);
+        run.redo = can_redo(file, run);
     }
     copy.snaps.clear();
     copy.runs.retain(|run| !again(waiting, run));
     copy.runs.splice(0..0, waiting.iter().cloned());
     copy
+}
+
+/// 失败的那一步能重试。没有改动的工作树运行完就删了，没处接着做。
+fn can_redo(file: &TaskFile, run: &Run) -> bool {
+    let there = || (run.worktree.as_ref()).is_none_or(|tree| Path::new(tree).is_dir());
+    run.redoable() && file.snap(&run.id).is_some() && there()
 }
 
 /// 已经记下了、又在等代理的（重启后接着做运行前的步骤）：只推在等的那份。
@@ -3231,11 +3235,11 @@ fn items(file: &TaskFile, waiting: &[Run]) -> Vec<Item> {
     });
     let kept = file.runs.iter().filter(|run| !again(waiting, run));
     let runs = waiting.iter().chain(kept).map(|run| {
-        item(
-            "run",
-            &run.id,
-            serde_json::to_value(run).unwrap_or_default(),
-        )
+        let mut data = serde_json::to_value(run).unwrap_or_default();
+        if can_redo(file, run) {
+            data["redo"] = true.into();
+        }
+        item("run", &run.id, data)
     });
     let clock = serde_json::to_value(clock::now().clock).unwrap_or_default();
     tasks

@@ -9,7 +9,7 @@ use serde_json::{Value, json};
 use super::*;
 use crate::testkit::{click_top, until};
 
-/// `say 字`：写这几个字；`fail 字`：写完以 3 退出；`wait 文件`：等到有这个文件。
+/// `say 字`：写这几个字；`fail 字`：写完以 3 退出；`wait 文件`：等到有这个文件；`need 文件`：没有就以 3 退出。
 const STEP: &str = r#"
 const fs = require("node:fs");
 const [what, word] = process.argv.slice(2);
@@ -22,7 +22,7 @@ if (what === "wait") {
   }, 50);
 } else {
   console.log(word);
-  process.exitCode = what === "fail" ? 3 : 0;
+  process.exitCode = what === "fail" || (what === "need" && !fs.existsSync(word)) ? 3 : 0;
 }
 "#;
 
@@ -630,6 +630,37 @@ async fn 运行后的步骤能停_剩下的跳过_运行内容的结果不变(
     assert!(steps[0].contains("· 成功"), "{steps:?}");
     assert!(!steps[1].contains("· 成功"), "{steps:?}");
     assert!(steps[2].contains("· 已跳过"), "{steps:?}");
+    ui.finish(cx);
+}
+
+#[gpui_kit::test]
+async fn 运行后失败的那步_修好了点重试_接着做完(cx: &mut TestAppContext) {
+    let ui = Ui::new(cx);
+    let gate = ui.dir.join("gate.ok");
+    let word = gate.to_string_lossy().replace('\\', "/");
+    let (built, need) = (step(&ui, "say built"), step(&ui, &format!("need {word}")));
+    let tail = step(&ui, "say sent");
+    let steps = ["--job", &built, "--after", &need, "--after", &tail];
+    let id = add(&ui, &steps);
+    let (handle, _) = open(&ui, &id, cx).await;
+    // 开着这一页看它跑完：能不能重试是推过来的
+    in_window(cx, handle, |window, cx| window.click("task-run", cx));
+    wait(handle, cx, |window, _| ready(window, ("task-run", 0usize))).await;
+    in_window(cx, handle, |window, cx| {
+        window.click(("task-run", 0usize), cx)
+    });
+    wait(handle, cx, |window, _| ready(window, "task-run-redo")).await;
+    let state = |window: &Window| label(window, "task-run-state");
+    assert_eq!(in_window(cx, handle, |window, _| state(window)), "步骤失败");
+
+    std::fs::write(&gate, "").unwrap();
+    in_window(cx, handle, |window, cx| window.click("task-run-redo", cx));
+    wait(handle, cx, move |window, _| {
+        state(window) == "已完成" && !shown(window, "task-run-redo")
+    })
+    .await;
+    let runs: Value = serde_json::from_str(&ui.kuai(&["task", "runs", "--json"])).unwrap();
+    assert_eq!(runs["items"].as_array().unwrap().len(), 1, "{runs}");
     ui.finish(cx);
 }
 
