@@ -114,13 +114,24 @@ abstract class Flow {
     }
 
     /** 往上翻，翻到看得见正好写着 `name` 的。 */
-    protected fun upTo(name: String) = holds("往上翻到「$name」", 30) {
-        shows(name).also { if (!it) scroll(down = false) }
+    protected fun upTo(name: String) {
+        holds("往上翻到「$name」", 30) { shows(name).also { if (!it) scroll(down = false) } }
+        still(name)
     }
 
     /** 往下翻，翻到看得见正好写着 `name` 的。 */
-    protected fun downTo(name: String) = holds("往下翻到「$name」", 30) {
-        shows(name).also { if (!it) scroll(down = true) }
+    protected fun downTo(name: String) {
+        holds("往下翻到「$name」", 30) { shows(name).also { if (!it) scroll(down = true) } }
+        still(name)
+    }
+
+    /** 列表还在滑、键盘还在升起时它跟着挪，点下去会落空：等它不动了。 */
+    private fun still(name: String) {
+        var last = see(name).visibleBounds
+        holds("「$name」不挪了") {
+            SystemClock.sleep(300)
+            see(name).visibleBounds.let { now -> (now == last).also { last = now } }
+        }
     }
 
     protected fun hold(name: String, secs: Int = 15) = press(name, secs) { it.longClick() }
@@ -144,13 +155,8 @@ abstract class Flow {
         holds("输入框里是「$text」") { box().text == text || run { box().text = text; false } }
     }
 
-    /** 键盘还在升起时按钮跟着挪：不动了再点。 */
     protected fun send() {
-        var last = see("发送").visibleBounds
-        holds("「发送」不挪了") {
-            SystemClock.sleep(300)
-            see("发送").visibleBounds.let { now -> (now == last).also { last = now } }
-        }
+        still("发送")
         tap("发送")
     }
 
