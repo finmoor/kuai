@@ -192,7 +192,7 @@ mod tests {
             let image = rasterize(&renderer, logo_art(name).unwrap(), 32).unwrap();
             assert_eq!(image.size(0), size(DevicePixels(32), DevicePixels(32)));
             let pixels = image.as_bytes(0).unwrap();
-            let colored = (pixels.chunks_exact(4))
+            let colored = (pixels.as_chunks::<4>().0.iter())
                 .filter(|one| one[3] > 200 && one[0].abs_diff(one[2]) > 40)
                 .count();
             assert!(colored > 200, "{name} {colored}");

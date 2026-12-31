@@ -438,6 +438,9 @@ enum Zoom {
     Among(Vec<AgentImage>, usize),
 }
 
+/// 各家上次选的（新建会话页记着的）。
+type KeptPicks = Rc<dyn Fn(&App) -> AiKept>;
+
 pub struct ChatView {
     /// 哪台主机上的哪个会话
     id: TermId,
@@ -512,11 +515,10 @@ pub struct ChatView {
     notice_swap: bool,
     /// 点了「立即发送」，还没回来
     pushing: bool,
-    /// 模型弹层里的搜索框（模型多时才有）
     /// 选模型的弹层
     ai: Entity<AiPick>,
     /// 所在的页能转交：新开的会话各预设上次选的模型
-    hands_off: Option<Rc<dyn Fn(&App) -> AiKept>>,
+    hands_off: Option<KeptPicks>,
     /// 刚点了复制的那一轮（复制按钮的 key），和到时把它换回去的
     copied: Option<String>,
     copy_task: Option<Task<()>>,

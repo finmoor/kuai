@@ -909,7 +909,8 @@ impl NewSession {
         let now = self.chosen(cx).and_then(|preset| {
             let program = Program::with_args_on(&self.on(cx), &preset.run());
             let program = program.filter(|p| p.lists_models())?;
-            Some((program, preset.command))
+            // 带上配置目录：不同账号的模型不一样，和取的时候（[`Self::term_models`]）同一个键
+            Some((program, preset.run()))
         });
         if (self.looked == now && !again) || !self.takes_model(cx) {
             return;
