@@ -329,7 +329,7 @@ kuai daemon password status | set [--stdin] | clear          # Windows 主机：
 安装一次，Kuai 把它放进各程序读取的技能目录；从 Git 安装的在多台主机之间自动同步。
 
 ```sh
-kuai skill list --json                        # 技能、哪些程序在用，和各程序目录中自有的
+kuai skill list --json                        # 技能、哪些程序在用，各程序目录中自有的，和 install 装到的目录
 kuai skill add <来源> [--skill <名称>]         # 来源：GitHub 的 所有者/仓库、Git 地址、主机上的目录；有多个技能时不写 --skill 只列出
 kuai skill search <关键词> --json              # 在 skills.sh 中搜索；没有把握的先让用户挑
 kuai skill show [<名称>]                      # 输出内容；不写名称输出本技能

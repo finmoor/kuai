@@ -5,7 +5,7 @@
 use anyhow::Result;
 use fr_core::i18n::tr;
 use fr_core::protocol::{CAP_SKILL, CAP_SKILL_LIB, method as old};
-use fr_core::skill::{InstallAsk, SkillDir, UninstallAsk};
+use fr_core::skill::{InstallAsk, SkillDir, SkillList, SkillState, UninstallAsk};
 use fr_core::skills::{
     Add, BUILTIN, Fetch, Fetched, Finding, From, Market, Row, Seen, Shelf, Shown, Switch, Update,
     method as m,
@@ -26,7 +26,11 @@ pub fn skill(ctx: &Ctx, cmd: SkillCmd) -> Result<()> {
         _ => CAP_SKILL_LIB,
     })?;
     match cmd {
-        SkillCmd::List => list(ctx, &client.call_as(m::LIST, json!({}))?),
+        SkillCmd::List => {
+            let shelf: Shelf = client.call_as(m::LIST, json!({}))?;
+            let all: SkillList = client.call_as(old::SKILL_LIST, json!({}))?;
+            list(ctx, &shelf, &elsewhere(&shelf, all.items))
+        }
         SkillCmd::Add {
             source,
             skill,
@@ -125,9 +129,29 @@ pub fn skill(ctx: &Ctx, cmd: SkillCmd) -> Result<()> {
     }
 }
 
-fn list(ctx: &Ctx, shelf: &Shelf) -> Result<()> {
+/// `install` 装到别处的。
+fn elsewhere(shelf: &Shelf, all: Vec<SkillDir>) -> Vec<SkillDir> {
+    let placed: Vec<&str> = (shelf.skills.iter())
+        .filter(|row| row.skill.from == From::Builtin)
+        .flat_map(|row| row.skill.placed.iter().map(|one| one.dir.as_str()))
+        .collect();
+    let same = |a: &str, b: &str| match cfg!(windows) {
+        true => a
+            .replace('\\', "/")
+            .eq_ignore_ascii_case(&b.replace('\\', "/")),
+        false => a == b,
+    };
+    (all.into_iter())
+        .filter(|one| matches!(one.state, SkillState::Installed | SkillState::Outdated))
+        .filter(|one| !placed.iter().any(|dir| same(dir, &one.dir)))
+        .collect()
+}
+
+fn list(ctx: &Ctx, shelf: &Shelf, elsewhere: &[SkillDir]) -> Result<()> {
     if ctx.json {
-        return out::json(shelf);
+        let mut all = json!(shelf);
+        all["dirs"] = json!(elsewhere);
+        return out::json(&all);
     }
     if ctx.quiet {
         return out::ids(shelf.skills.iter().map(|row| row.skill.name.as_str()));
@@ -154,6 +178,14 @@ fn list(ctx: &Ctx, shelf: &Shelf) -> Result<()> {
             own.path.clone(),
             own.programs.join(" "),
             tr("不由 Kuai 管理").into(),
+        ]);
+    }
+    for one in elsewhere {
+        table.row(vec![
+            fr_core::skill::NAME.into(),
+            one.dir.clone(),
+            String::new(),
+            tr("已安装").into(),
         ]);
     }
     table.print()
