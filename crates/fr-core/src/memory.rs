@@ -521,6 +521,9 @@ pub struct Shelf {
     /// 正在整理的
     #[serde(skip_serializing_if = "Option::is_none")]
     pub run: Option<Run>,
+    /// 还用不上记忆的程序：只认自己的配置文件，要先同意写入（`mcp.agree`）
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub pending: Vec<crate::mcp::Seat>,
 }
 
 /// 一个项目的记忆。

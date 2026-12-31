@@ -33,6 +33,7 @@ impl Bench {
             claude: Box::new(move || vec![config.clone()]),
             changed: Box::new(|| {}),
             talks: Box::new(talks),
+            pending: Box::new(Vec::new),
         };
         let memory = Memory::load(&home.join(".kuai"), around);
         Bench { memory, home }

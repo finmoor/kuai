@@ -367,6 +367,21 @@ impl Hub {
         all
     }
 
+    /// 装着、只认自己的配置文件、还没同意写入的。
+    pub fn pending(&self) -> Vec<api::Seat> {
+        let presets = (self.around.presets)();
+        let agreed = self.kept.locked().get().agreed.clone();
+        (Program::all())
+            .filter_map(|program| {
+                let there = self.native.has_program(program, &presets);
+                launch::seat(program, &self.native.carrier(program.id), there, &agreed)
+            })
+            .filter(|seat| {
+                seat.state == api::SeatState::Ready && !seat.writes.is_empty() && !seat.agreed
+            })
+            .collect()
+    }
+
     pub fn board(&self) -> Board {
         let presets = (self.around.presets)();
         let kept = self.kept.locked().get().clone();

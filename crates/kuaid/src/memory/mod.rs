@@ -103,6 +103,8 @@ pub struct Around {
     /// 变了：同步给别的主机、各家的配置文件跟着改
     pub changed: Box<dyn Fn() + Send + Sync>,
     pub talks: Box<dyn tidy::Talks>,
+    /// 要先同意写入配置文件才用得上记忆的程序
+    pub pending: Box<dyn Fn() -> Vec<fr_core::mcp::Seat> + Send + Sync>,
 }
 
 pub struct Memory {
@@ -444,6 +446,7 @@ impl Memory {
             projects,
             setup: kept.setup,
             run: self.tidying.run(),
+            pending: (self.around.pending)(),
         }
     }
 

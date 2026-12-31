@@ -95,6 +95,16 @@ pub fn memory(ctx: &Ctx, args: MemoryArgs) -> Result<()> {
                 ..Switch::default()
             };
             let shelf: Shelf = client.call_as(m::SWITCH, json!(ask))?;
+            for seat in &shelf.pending {
+                errln!(
+                    "{}",
+                    tf!(
+                        "{program} 尚不能使用记忆：请先在 Kuai 中允许写入 {path}",
+                        program = seat.name.as_str(),
+                        path = seat.writes.as_str()
+                    )
+                );
+            }
             done(ctx, &shelf, tr("已开启，新会话生效"))
         }
         MemoryCmd::Off => {

@@ -284,6 +284,7 @@ impl Shared {
                 }
             }),
             talks: Box::new(crate::memory::talks::Real(weak())),
+            pending: Box::new(|| crate::mcp::hub().map_or_else(Vec::new, |hub| hub.pending())),
         };
         crate::memory::Memory::load(&crate::dirs::kuai_root(), around)
     }
