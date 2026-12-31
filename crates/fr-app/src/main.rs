@@ -40,6 +40,7 @@ mod testkit;
 mod ui_tests;
 mod update;
 mod update_view;
+mod ways;
 mod web_page;
 mod windows;
 mod workspace;

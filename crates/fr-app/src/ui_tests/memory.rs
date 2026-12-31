@@ -1,9 +1,9 @@
-//! 「管理此主机 › 记忆」：开启时导入 Claude Code 已有的，新建、编辑（没保存先问，别处改过的不盖），置顶、归档、删除，搜索；
-//! 整理、看结果、撤销；会话右侧栏里开启、点开。
+//! 「管理此主机 › 记忆」：总开关（导入 Claude Code 已有的）、使用范围的名单，与其他项目共用；新建、编辑（没保存先问，别处改过
+//! 的不盖），置顶、归档、删除，搜索；整理、看结果、撤销；会话右侧栏里开启、点开。
 //!
 //! 整理用的 AI 程序是替身（[`Fakes`]）；Claude Code 自己的记忆在测试的主目录里（[`Ui::own_home`]）。
 
-use fr_core::memory::{Act, Book, Change, Kind, Save, Shelf, Switch, Take, method};
+use fr_core::memory::{Act, Book, Change, Kind, Range, Save, Shelf, Switch, method};
 use gpui_kit::Window;
 use serde_json::{Value, json};
 
@@ -22,13 +22,15 @@ fn book(ui: &Ui, repo: &Path) -> Book {
     api(ui, method::BOOK, json!({ "dir": repo }))
 }
 
+fn shelf(ui: &Ui) -> Shelf {
+    api(ui, method::LIST, json!({}))
+}
+
 /// 不经界面开启，写进去几条。
 fn filled(ui: &Ui, repo: &Path, notes: &[(&str, &str)]) {
     let dir = repo.to_string_lossy().into_owned();
     let on = Switch {
-        dir: dir.clone(),
-        on: true,
-        take: Take::None,
+        on: Some(true),
         ..Switch::default()
     };
     let _: Shelf = api(ui, method::SWITCH, json!(on));
@@ -97,17 +99,21 @@ async fn 开启并导入_新建编辑_没保存先问_归档删除(cx: &mut Test
     let (handle, ws) = open_changes(&ui, Ui::settings(), &repo, cx).await;
     open(cx, handle, &ws);
 
-    // Claude Code 已经有了：开以前先问怎么处理
+    // Claude Code 已经有了：开的时候默认一起导入
     let row = ("mem-row", 0usize);
-    until(cx, handle, "列着这个项目", |window, _| {
-        label(window, row) == "mochi"
-            && label(window, ("mem-line", 0usize)) == "未开启 · Claude Code 已有 1 条"
+    until(cx, handle, "只有总开关", |window, _| {
+        ready(window, "mem-main") && !shown(window, "mem-names") && !shown(window, row)
     })
     .await;
-    click(cx, handle, ("mem-on", 0usize));
-    until(cx, handle, "三选一", settled("ok")).await;
-    assert!(!book(&ui, &repo).place.on, "还没选");
-    click(cx, handle, ("mem-take", 1usize));
+    click(cx, handle, "mem-main");
+    until(cx, handle, "开启的框", settled("ok")).await;
+    in_window(cx, handle, |window, _| {
+        assert_eq!(
+            label(window, "mem-take"),
+            "导入 Claude Code 已有的记忆：1 个项目，共 1 条"
+        );
+    });
+    assert!(!shelf(&ui).on, "还没答应");
     click(cx, handle, "ok");
     until(cx, handle, "开了，导入了一条", |window, cx| {
         closed(window, cx) && label(window, ("mem-line", 0usize)).starts_with("1 条记忆 · 索引 ")
@@ -185,14 +191,23 @@ async fn 开启并导入_新建编辑_没保存先问_归档删除(cx: &mut Test
     })
     .await;
 
-    // 置顶、归档，在「已归档」里删除：先确认
+    // 「⋯」里置顶；归档，在「已归档」里删除：先确认
     until(cx, handle, "框都收起来了", |window, cx| {
-        closed(window, cx) && ready(window, "mem-pin")
+        closed(window, cx) && ready(window, "mem-note-more")
     })
     .await;
+    click(cx, handle, "mem-note-more");
+    until(cx, handle, "菜单", settled("mem-pin")).await;
     click(cx, handle, "mem-pin");
-    until(cx, handle, "置顶了", |window, _| {
-        label(window, "mem-pin") == "取消置顶"
+    until(cx, handle, "置顶了", |_, _| {
+        let items = book(&ui, &repo).items;
+        items
+            .iter()
+            .any(|item| item.pinned && item.about == "先跑 Linux")
+    })
+    .await;
+    until(cx, handle, "菜单收了", |window, _| {
+        window.find_all("mem-pin").is_empty()
     })
     .await;
     click(cx, handle, "mem-archive");
@@ -243,10 +258,7 @@ async fn 整理_查看结果_撤销_搜索连归档的(cx: &mut TestAppContext) 
     .await;
 
     // 用的模型：先沿用一次性问答的；另选一家、一个模型，再换回沿用
-    let using = |ui: &Ui| {
-        let shelf: Shelf = api(ui, method::LIST, json!({}));
-        shelf.setup.model.map(|own| (own.program, own.model))
-    };
+    let using = |ui: &Ui| shelf(ui).setup.model.map(|own| (own.program, own.model));
     until(cx, handle, "读到用什么写", |window, _| {
         ready(window, "mem-model")
     })
@@ -359,8 +371,11 @@ async fn 右侧栏_没开的先确认再开_开了点开看(cx: &mut TestAppCont
     })
     .await;
     click(cx, handle, "details-memory");
-    until(cx, handle, "先确认", settled("ok")).await;
-    assert!(!book(&ui, &repo).place.on);
+    until(cx, handle, "开启的框", settled("ok")).await;
+    in_window(cx, handle, |window, _| {
+        assert!(!shown(window, "mem-take"), "没有能导入的");
+    });
+    assert!(!shelf(&ui).on);
     click(cx, handle, "ok");
     until(cx, handle, "开了", |window, cx| {
         closed(window, cx) && label(window, "details-memory") == "记忆 0"
@@ -408,12 +423,9 @@ async fn 要先同意写配置文件的程序_允许以后不再提(cx: &mut Tes
     let (handle, ws) = open_changes(&ui, Ui::settings(), &repo, cx).await;
     open(cx, handle, &ws);
     let row = ("mem-pending", 0usize);
-    until(
-        cx,
-        handle,
-        "读到了，没有项目开着不提",
-        |window, _| shown(window, ("mem-row", 0usize)) && !shown(window, row),
-    )
+    until(cx, handle, "读到了，没开着不提", |window, _| {
+        ready(window, "mem-main") && !shown(window, row)
+    })
     .await;
     filled(&ui, &repo, &[]);
     until(cx, handle, "写着哪家、哪个文件", |window, _| {
@@ -428,6 +440,143 @@ async fn 要先同意写配置文件的程序_允许以后不再提(cx: &mut Tes
     click(cx, handle, "ok");
     until(cx, handle, "不再提了", |window, cx| {
         closed(window, cx) && !shown(window, row) && file.is_file()
+    })
+    .await;
+    ui.finish(cx);
+}
+
+/// 一个仓库，登记在主机上。
+fn known(ui: &Ui, name: &str) -> PathBuf {
+    let repo = changed_repo(ui, name);
+    ui.kuai(&["repo", "add", &repo.to_string_lossy()]);
+    repo
+}
+
+#[gpui_kit::test]
+async fn 总开关和名单_排除的留着内容_换成仅所选(cx: &mut TestAppContext) {
+    let mut ui = Ui::new(cx);
+    ui.own_home();
+    let repo = changed_repo(&ui, "mochi");
+    let (handle, ws) = open_changes(&ui, Ui::settings(), &repo, cx).await;
+    let nori = known(&ui, "nori");
+    filled(&ui, &repo, &[("load", "压测用 64 个协程")]);
+    open(cx, handle, &ws);
+    let (first, name) = (("mem-line", 0usize), ("name", 0usize));
+    until(
+        cx,
+        handle,
+        "有内容的一行，别的只写几个",
+        |window, _| {
+            label(window, ("mem-row", 0usize)) == "mochi"
+                && !shown(window, ("mem-row", 1usize))
+                && label(window, "mem-idle") == "另有 1 个项目暂无记忆"
+                && label(window, "names-empty") == "没有排除的项目"
+        },
+    )
+    .await;
+
+    // 排除一个：内容还在，右边是「使用」
+    click(cx, handle, "mem-names");
+    until(cx, handle, "列着两个", |window, _| {
+        label(window, ("repo-row", 1usize)) == "nori"
+    })
+    .await;
+    until(cx, handle, "开好了", settled("repo-done")).await;
+    click(cx, handle, ("repo-row", 0usize));
+    until(cx, handle, "勾了就存", |_, _| {
+        shelf(&ui).skip.len() == 1
+    })
+    .await;
+    click(cx, handle, "repo-done");
+    until(cx, handle, "写着已排除", |window, _| {
+        !shown(window, "repo-pick")
+            && label(window, name) == "mochi"
+            && label(window, first) == "已排除，内容保留"
+            && ready(window, ("mem-use", 0usize))
+    })
+    .await;
+    assert_eq!(book(&ui, &repo).place.count, 1);
+    click(cx, handle, ("mem-use", 0usize));
+    until(cx, handle, "又用上了", |window, _| {
+        !shown(window, name) && label(window, first).starts_with("1 条记忆")
+    })
+    .await;
+
+    // 仅所选项目：有内容的先选着；小牌点叉去掉的不再用
+    click(cx, handle, ("mem-range", 1usize));
+    until(cx, handle, "先选着有内容的", |window, _| {
+        label(window, name) == "mochi" && label(window, "mem-names") == "选择项目…"
+    })
+    .await;
+    click(cx, handle, ("name-drop", 0usize));
+    until(cx, handle, "一个没选", |window, _| {
+        label(window, "names-empty") == "未选择项目" && label(window, first) == "未选择，内容保留"
+    })
+    .await;
+    click(cx, handle, "mem-names");
+    until(cx, handle, "开好了", settled("repo-done")).await;
+    click(cx, handle, ("repo-row", 1usize));
+    until(cx, handle, "选了一个", |_, _| {
+        shelf(&ui).picked.len() == 1
+    })
+    .await;
+    click(cx, handle, "repo-done");
+    until(cx, handle, "小牌", |window, _| {
+        !shown(window, "repo-pick") && label(window, name) == "nori"
+    })
+    .await;
+    assert!(book(&ui, &nori).place.on && !book(&ui, &repo).place.on);
+    click(cx, handle, ("name-drop", 0usize));
+    until(cx, handle, "去掉了", |window, _| {
+        !shown(window, name) && shelf(&ui).picked.is_empty()
+    })
+    .await;
+    assert_eq!(shelf(&ui).range, Range::Picked);
+
+    // 关：先确认；内容留着，只剩总开关
+    click(cx, handle, "mem-main");
+    until(cx, handle, "先确认", settled("ok")).await;
+    assert!(shelf(&ui).on, "还没答应");
+    click(cx, handle, "ok");
+    until(cx, handle, "关了", |window, cx| {
+        closed(window, cx) && !shown(window, "mem-names") && !shown(window, ("mem-row", 0usize))
+    })
+    .await;
+    assert_eq!(book(&ui, &repo).place.count, 1);
+    ui.finish(cx);
+}
+
+#[gpui_kit::test]
+async fn 与其他项目共用_说清会怎样_存了合成一份(cx: &mut TestAppContext) {
+    let mut ui = Ui::new(cx);
+    ui.own_home();
+    let repo = changed_repo(&ui, "mochi");
+    let (handle, ws) = open_changes(&ui, Ui::settings(), &repo, cx).await;
+    let nori = known(&ui, "nori");
+    filled(&ui, &repo, &[("load", "压测用 64 个协程")]);
+    open(cx, handle, &ws);
+    until(cx, handle, "「⋯」", |window, _| {
+        ready(window, ("mem-row-more", 0usize))
+    })
+    .await;
+    click(cx, handle, ("mem-row-more", 0usize));
+    until(cx, handle, "菜单", settled("mem-share")).await;
+    click(cx, handle, "mem-share");
+    until(cx, handle, "共用的框", settled("ok")).await;
+    in_window(cx, handle, |window, _| {
+        assert!(!ready(window, "ok"), "没改不能存");
+        assert_eq!(label(window, ("repo-row", 0usize)), "nori");
+    });
+    click(cx, handle, ("repo-row", 0usize));
+    until(cx, handle, "说清会合并", |window, _| {
+        label(window, "mem-sharing") == "与所选的 1 个项目合并，在各主机间同步。"
+            && ready(window, "ok")
+    })
+    .await;
+    assert_eq!(book(&ui, &nori).place.count, 0, "还没存");
+    click(cx, handle, "ok");
+    until(cx, handle, "那边也看得到了", |window, cx| {
+        closed(window, cx) && book(&ui, &nori).place.count == 1
     })
     .await;
     ui.finish(cx);
