@@ -11,6 +11,7 @@ use fr_ui::caps;
 use super::*;
 
 pub(super) struct Writer {
+    button: &'static str,
     host: Host,
     /// 主机上存着的；从会话里点开的先没有，自己去读
     now: Option<Setup>,
@@ -20,8 +21,9 @@ pub(super) struct Writer {
 }
 
 impl Writer {
+    /// `id`：弹层的、按钮的编号。
     pub(super) fn new(
-        id: &'static str,
+        (id, button): (&'static str, &'static str),
         host: Host,
         now: Option<Setup>,
         window: &mut Window,
@@ -30,6 +32,7 @@ impl Writer {
         let ai = cx.new(|cx| AiPick::new(id, window, cx));
         let list = (now.is_none()).then(|| host.call::<Shelf>(method::LIST, json!({}), cx));
         let writer = Self {
+            button,
             host,
             now,
             setting: None,
@@ -170,7 +173,7 @@ impl Render for Writer {
             })
         });
         let trigger = (self.ai.read(cx))
-            .button("mem-writer-button", Some(shown), cx)
+            .button(self.button, Some(shown), cx)
             .disabled(off);
         match off {
             true => div().min_w_0().child(trigger),

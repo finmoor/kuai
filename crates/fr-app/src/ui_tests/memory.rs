@@ -8,6 +8,7 @@ use gpui_kit::Window;
 use serde_json::{Value, json};
 
 use super::mcp::{click, label, with_claude, with_programs};
+use super::picks::tap;
 use super::writer::Fakes;
 use super::*;
 use crate::manager::Section;
@@ -238,6 +239,35 @@ async fn 整理_查看结果_撤销_搜索连归档的(cx: &mut TestAppContext) 
     until(cx, handle, "两条，能整理", |window, _| {
         label(window, ("mem-line", 0usize)).starts_with("2 条记忆")
             && ready(window, ("mem-tidy", 0usize))
+    })
+    .await;
+
+    // 用的模型：先沿用一次性问答的；另选一家、一个模型，再换回沿用
+    let using = |ui: &Ui| {
+        let shelf: Shelf = api(ui, method::LIST, json!({}));
+        shelf.setup.model.map(|own| (own.program, own.model))
+    };
+    until(cx, handle, "读到用什么写", |window, _| {
+        ready(window, "mem-model")
+    })
+    .await;
+    click(cx, handle, "mem-model");
+    until(cx, handle, "沿用着", |window, _| {
+        (window.try_find("ai-follow")).is_some_and(|one| one.selected() == Some(true))
+    })
+    .await;
+    tap(cx, handle, "ai-seat", "codex").await;
+    tap(cx, handle, "ai-model", "M 3").await;
+    until(cx, handle, "另选的存在主机上", |window, _| {
+        label(window, "mem-model").contains("m-3")
+            && using(&ui) == Some(("codex".into(), "m-3".into()))
+    })
+    .await;
+    click(cx, handle, "ai-follow");
+    until(cx, handle, "又沿用了", |_, _| using(&ui).is_none()).await;
+    in_window(cx, handle, |window, cx| window.press("escape", cx));
+    until(cx, handle, "弹层关上了", |window, _| {
+        !shown(window, "ai-pick")
     })
     .await;
 

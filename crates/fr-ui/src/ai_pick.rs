@@ -186,9 +186,11 @@ impl AiPick {
         let strip = cx.new(|cx| Strip::cards("ai-seat", cx));
         let query = cx.new(|cx| InputState::new(window, cx));
         let _subs = [
-            cx.subscribe(&strip, |this: &mut Self, _, Chosen(key), cx| {
-                this.turn(key.clone(), cx)
-            }),
+            cx.subscribe_in(
+                &strip,
+                window,
+                |this: &mut Self, _, Chosen(key), window, cx| this.turn(key.clone(), window, cx),
+            ),
             cx.subscribe(&query, |this: &mut Self, _, event: &InputEvent, cx| {
                 if matches!(event, InputEvent::Change) {
                     this.list.set_offset(Point::default());
@@ -292,7 +294,7 @@ impl AiPick {
         self.to.as_ref().unwrap_or(&self.own)
     }
 
-    fn turn(&mut self, seat: String, cx: &mut Context<Self>) {
+    fn turn(&mut self, seat: String, window: &mut Window, cx: &mut Context<Self>) {
         let was = self.side().now.clone();
         let follows = matches!(self.give.follow, Some((_, true)));
         if was.seat == seat && !follows {
@@ -305,6 +307,9 @@ impl AiPick {
         };
         self.turns += 1;
         self.reveal = true;
+        self.searched = false;
+        self.query
+            .update(cx, |query, cx| query.set_value("", window, cx));
         let mut next = self.kept.turn(&was, &seat);
         if let Some(kept) = &self.give.kept {
             next = (kept.0.get(&seat).cloned()).unwrap_or_default();
@@ -759,8 +764,9 @@ impl Render for AiPick {
             self.query
                 .update(cx, |query, cx| query.set_placeholder(hint, window, cx));
         }
-        // 读到了才知道要搜索框：打开就能打字
-        if self.open && look.search && !self.searched && self.turns == 0 {
+        // 读到了才知道要搜索框：打开、点了一家就能打字；用方向键换过来的还停在那一排
+        let typing = self.turns == 0 || !window.last_input_was_keyboard();
+        if self.open && look.search && !self.searched && typing {
             self.query.focus_handle(cx).focus(window, cx);
         }
         self.searched = look.search;

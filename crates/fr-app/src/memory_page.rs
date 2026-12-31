@@ -585,7 +585,7 @@ impl MemoryPage {
         let now = shelf.setup.clone();
         let writer = (self.writer.get_or_insert_with(|| {
             let (host, now) = (self.host.clone(), now.clone());
-            cx.new(|cx| Writer::new("mem-writer", host, Some(now), window, cx))
+            cx.new(|cx| Writer::new(("mem-writer", "mem-model"), host, Some(now), window, cx))
         }))
         .clone();
         let view = memory::setup(&now, None::<&Setting>);

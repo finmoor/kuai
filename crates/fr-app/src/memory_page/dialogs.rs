@@ -239,7 +239,15 @@ pub(super) fn tidy(
 ) {
     let writer = {
         let host = host.clone();
-        cx.new(|cx| Writer::new("mem-tidy-writer", host, None, window, cx))
+        cx.new(|cx| {
+            Writer::new(
+                ("mem-tidy-writer", "mem-tidy-model"),
+                host,
+                None,
+                window,
+                cx,
+            )
+        })
     };
     let title = session.as_ref().map(|(_, title)| title.as_str());
     let view = memory::tidying(&place, title, clock());

@@ -396,23 +396,19 @@ async fn 预设命令里的权限模式对不上时写按预设_点开能换(
     })
     .await;
 
-    // 窗口最窄、预设的名字长：名字省略，发送按钮还在卡片里
+    // 窗口最窄、预设的名字长：发送按钮还在卡片里
     in_window(cx, handle, |window, cx| window.click("new-mode-term", cx));
     cx.simulate_window_resize(handle, size(px(720.), px(700.)));
     until(cx, handle, "发送按钮还在卡片里", |window, _| {
-        let own = (0..20usize).find(|at| label(window, ("new-preset", *at)) == NAME);
-        let (Some(own), Some(pick), Some(send)) = (
-            own.and_then(|at| window.try_find(("new-preset", at))),
+        let (Some(pick), Some(send)) = (
             window.try_find("new-pick-button"),
             window.try_find("new-begin"),
         ) else {
             return false;
         };
-        let (own, pick, send) = (own.bounds(), pick.bounds(), send.bounds());
-        own.right() <= send.right() + px(9.)
-            && own.size.width > px(200.)
-            && pick.right() < send.left()
-            && send.right() < px(690.)
+        let named = pick.label().is_some_and(|label| label.starts_with(NAME));
+        let (pick, send) = (pick.bounds(), send.bounds());
+        named && pick.right() < send.left() && send.right() < px(690.)
     })
     .await;
     ui.finish(cx);

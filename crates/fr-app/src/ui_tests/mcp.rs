@@ -210,33 +210,77 @@ async fn 粘贴网址添加_按程序开关_改使用范围_删除(cx: &mut Test
     .await;
     assert_eq!(row.server.off.len(), 1);
 
-    // 使用范围：选了「仅所选项目」还没勾的先不存，勾了才存；只剩一个的去不掉；换回所有项目
+    // 使用范围：选了「仅所选项目」还没选的先不存
     let (all, some) = (("mcp-range", 0usize), ("mcp-range", 1usize));
-    let project = ("mcp-project", 0usize);
+    let row = |at: usize| ("repo-row", at);
     click(cx, handle, some);
+    until(cx, handle, "写着没选", |window, _| {
+        label(window, "names-empty") == "未选择项目" && ready(window, "mcp-pick")
+    })
+    .await;
+    assert_eq!(kept(&ui, "local").unwrap().server.only, None, "还没选");
+    click(cx, handle, "mcp-pick");
     until(cx, handle, "列出项目", |window, _| {
-        label(window, project) == "mochi"
+        label(window, row(0)) == "mochi"
     })
     .await;
-    assert_eq!(kept(&ui, "local").unwrap().server.only, None, "还没勾");
-    click(cx, handle, project);
-    let row = until_kept(cx, &ui, "local", "勾了的存下来", |row| {
-        row.server.only.is_some()
-    })
-    .await;
-    assert_eq!(row.server.only.map(|only| only.len()), Some(1));
-    until(cx, handle, "写着哪一个", |window, _| {
-        label(window, "mcp-range-text") == "仅 mochi"
-    })
-    .await;
-    // 页面开着时在别处加了仓库：也列出来，选好的不变
-    let other = changed_repo(&ui, "nori");
-    ui.kuai(&["repo", "add", &other.to_string_lossy()]);
+    until(cx, handle, "开好了", settled("repo-done")).await;
+    click(cx, handle, row(0));
+    let only = |row: &Row| row.server.only.as_ref().map_or(0, Vec::len);
+    until_kept(cx, &ui, "local", "勾了的存下来", |row| only(row) == 1).await;
+
+    // 开着时在别处加了仓库：也列出来，选好的不变
+    for name in ["nori", "nori-two"] {
+        let other = changed_repo(&ui, name);
+        ui.kuai(&["repo", "add", &other.to_string_lossy()]);
+    }
     until(cx, handle, "新加的仓库", |window, _| {
-        label(window, ("mcp-project", 1usize)) == "nori" && label(window, project) == "mochi"
+        label(window, row(2)) == "nori-two"
     })
     .await;
-    click(cx, handle, project);
+    // 「全选」只管筛出来的，另外选着的不变
+    in_window(cx, handle, |window, cx| window.input("nori", cx));
+    until(cx, handle, "筛出两个", |window, _| {
+        label(window, "repo-count") == "2 个项目" && label(window, row(0)) == "nori"
+    })
+    .await;
+    click(cx, handle, "repo-all");
+    until_kept(cx, &ui, "local", "两个都加上", |row| only(row) == 3).await;
+    until(cx, handle, "数也变了", |window, _| {
+        label(window, "repo-count") == "已选 2/2"
+    })
+    .await;
+    click(cx, handle, "repo-all");
+    until_kept(cx, &ui, "local", "两个都去掉", |row| only(row) == 1).await;
+    // 键盘：往下到头一个，回车勾上
+    in_window(cx, handle, |window, cx| {
+        window.press("down", cx);
+        window.press("enter", cx);
+    });
+    until_kept(cx, &ui, "local", "又有一个", |row| only(row) == 2).await;
+    click(cx, handle, "repo-done");
+    until(cx, handle, "对话框收了", |window, _| {
+        !shown(window, "repo-pick") && label(window, "mcp-range-text") == "仅 2 个项目"
+    })
+    .await;
+
+    // 选好的点叉去掉；都去掉了先不存，换回所有项目
+    let chosen = in_window(cx, handle, |window, _| {
+        [0, 1usize].map(|at| label(window, ("name", at)))
+    });
+    assert_eq!(chosen, ["mochi", "nori"]);
+    click(cx, handle, ("name-drop", 1usize));
+    until_kept(cx, &ui, "local", "去掉一个", |row| only(row) == 1).await;
+    until(cx, handle, "写着哪一个", |window, _| {
+        label(window, "mcp-range-text") == "仅 mochi" && !shown(window, ("name", 1usize))
+    })
+    .await;
+    click(cx, handle, ("name-drop", 0usize));
+    until(cx, handle, "提示要选", |window, _| {
+        label(window, "names-empty") == "未选择项目"
+    })
+    .await;
+    assert_eq!(only(&kept(&ui, "local").unwrap()), 1, "没选的不存");
     click(cx, handle, all);
     until_kept(cx, &ui, "local", "换回所有项目", |row| {
         row.server.only.is_none()

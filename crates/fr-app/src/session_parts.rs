@@ -215,6 +215,7 @@ impl NewSession {
                 .id(id)
                 .test_support()
                 .aria_label(name.clone())
+                .aria_selected(on)
                 .w_full()
                 .px(px(13.5))
                 .py(px(10.5))

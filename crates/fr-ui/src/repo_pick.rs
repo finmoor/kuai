@@ -125,13 +125,21 @@ impl RepoPick {
                     cx.notify();
                 }
             }),
-            cx.subscribe(&tabs, |this: &mut Self, _, Chosen(key), cx| {
-                this.group = key.clone();
-                this.at = None;
-                this.scroll.set_offset(Point::default());
-                cx.emit(RepoEvent::Group(key.clone()));
-                cx.notify();
-            }),
+            cx.subscribe_in(
+                &tabs,
+                window,
+                |this: &mut Self, _, Chosen(key), window, cx| {
+                    this.group = key.clone();
+                    this.at = None;
+                    this.scroll.set_offset(Point::default());
+                    // 用方向键换过来的还停在那一排，点的接着能打字
+                    if !window.last_input_was_keyboard() {
+                        this.query.focus_handle(cx).focus(window, cx);
+                    }
+                    cx.emit(RepoEvent::Group(key.clone()));
+                    cx.notify();
+                },
+            ),
         ];
         Self {
             id,

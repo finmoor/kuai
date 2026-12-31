@@ -1,71 +1,80 @@
-//! 新建会话页选仓库：工作区列在标题那一行，放不下的收进「+N」，选着的一定露着。
+//! 新建会话页选仓库：「其他…」点开弹层，上面一排工作区，点了只列它里面的；打字筛，回车选头一个。
 
+use super::mcp::label;
+use super::picks::tap;
 use super::*;
-use crate::testkit::{click_label, find_label, until};
+use crate::testkit::until;
 
-/// `id` 开头、后面是第几个的那些的名字，按从左到右。
+/// `id` 开头、后面是第几个的那些的名字，按先后。
 fn named(window: &gpui_kit::Window, id: &'static str) -> Vec<String> {
-    let mut found: Vec<_> = (0..20usize)
-        .flat_map(|at| window.find_all((id, at)))
-        .filter(|one| one.visible())
-        .map(|one| {
-            (
-                one.bounds().left(),
-                one.label().unwrap_or_default().to_string(),
-            )
-        })
-        .collect();
-    found.sort_by(|a, b| f32::from(a.0).total_cmp(&f32::from(b.0)));
-    found.into_iter().map(|(_, label)| label).collect()
+    (0..40usize)
+        .map(|at| label(window, (id, at)))
+        .take_while(|name| !name.is_empty())
+        .collect()
 }
 
 #[gpui_kit::test]
-async fn 选仓库的工作区_放不下的收起来_从里面选的露出来(
-    cx: &mut TestAppContext,
-) {
+async fn 选仓库_照工作区筛_打字筛_选了就关(cx: &mut TestAppContext) {
     let mut ui = Ui::new(cx);
     ui.isolate_shell();
     let repo = changed_repo(&ui, "spaces-main");
     let (handle, ws) = open_changes(&ui, Ui::settings(), &repo, cx).await;
-    let names: Vec<String> = (1..=12).map(|n| format!("第 {n} 个工作区")).collect();
-    for (n, name) in names.iter().enumerate() {
-        let own = ui.git_repo(&format!("space-{n}"), &[]);
-        ui.kuai(&["workspace", "add", name]);
-        ui.kuai(&["workspace", "add-repo", name, own.to_str().unwrap()]);
+    for n in 0..4 {
+        let (name, own) = (
+            format!("第 {n} 个工作区"),
+            ui.git_repo(&format!("space-{n}"), &[]),
+        );
+        ui.kuai(&["workspace", "add", &name]);
+        ui.kuai(&["workspace", "add-repo", &name, own.to_str().unwrap()]);
     }
     // 空着的不列
     ui.kuai(&["workspace", "add", "空着的"]);
     in_window(cx, handle, |window, cx| {
         ws.update(cx, |ws, cx| ws.pick_new_terminal(window, cx))
     });
-    until(cx, handle, "收起来的在「+N」里", |window, _| {
-        shown(window, "new-space-more")
-    })
-    .await;
-    let last = names[11].clone();
-    let before = in_window(cx, handle, |window, _| named(window, "new-space"));
-    assert_eq!(before[0], "全部", "{before:?}");
-    assert!(before.len() > 2 && !before.contains(&last), "{before:?}");
-    in_window(cx, handle, |window, cx| window.click("new-space-more", cx));
-    let row = last.clone();
-    until(cx, handle, "菜单开了", move |window, _| {
-        find_label(window, &row).is_some()
+    let open = async |cx: &mut TestAppContext| {
+        until(cx, handle, "「其他…」", settled("new-repo")).await;
+        in_window(cx, handle, |window, cx| window.click("new-repo", cx));
+        until(cx, handle, "弹层开了", settled("repo-pick")).await;
+    };
+    open(cx).await;
+    until(cx, handle, "四个工作区都到了", |window, _| {
+        named(window, "repo-space").len() == 6
     })
     .await;
     in_window(cx, handle, |window, _| {
-        assert!(find_label(window, "空着的").is_none())
+        let tabs = named(window, "repo-space");
+        assert_eq!(tabs[0], "全部", "{tabs:?}");
+        assert!(!tabs.contains(&"空着的".to_string()), "{tabs:?}");
+        assert!(!shown(window, "repo-all"), "只选一个的没有全选");
     });
-    let row = last.clone();
-    in_window(cx, handle, move |window, cx| click_label(window, &row, cx));
-    let row = last.clone();
-    until(cx, handle, "选的露出来了", move |window, _| {
-        named(window, "new-space").contains(&row)
+
+    // 点一个工作区：只列它里面的，选了就关，下面的卡片换成它
+    tap(cx, handle, "repo-space", "第 1 个工作区").await;
+    until(cx, handle, "只列它里面的", |window, _| {
+        named(window, "repo-row") == ["space-1"]
     })
     .await;
-    // 下面换成它的仓库，选着的也换成它里面的
-    until(cx, handle, "只列它的", |window, _| {
-        named(window, "new-repo-card") == ["space-11"]
+    tap(cx, handle, "repo-row", "space-1").await;
+    let picked = |name: &'static str| {
+        move |window: &mut gpui_kit::Window, _: &mut gpui_kit::App| {
+            !shown(window, "repo-pick")
+                && (0..6usize)
+                    .filter_map(|at| window.try_find(("new-repo-card", at)))
+                    .any(|one| one.label() == Some(name) && one.selected() == Some(true))
+        }
+    };
+    until(cx, handle, "选了它，弹层关了", picked("space-1")).await;
+
+    // 打字筛的是全部，回车选头一个
+    open(cx).await;
+    tap(cx, handle, "repo-space", "全部").await;
+    in_window(cx, handle, |window, cx| window.input("space-3", cx));
+    until(cx, handle, "只剩一个", |window, _| {
+        named(window, "repo-row") == ["space-3"]
     })
     .await;
+    in_window(cx, handle, |window, cx| window.press("enter", cx));
+    until(cx, handle, "换成了它", picked("space-3")).await;
     ui.finish(cx);
 }

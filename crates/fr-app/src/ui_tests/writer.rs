@@ -5,6 +5,7 @@
 use gpui_kit::Window;
 use serde_json::{Value, json};
 
+use super::picks::tap;
 use super::*;
 use crate::testkit::{find_label, ready, shown, until};
 
@@ -236,7 +237,7 @@ async fn 选程序和模型_存在主机上_照它写(cx: &mut TestAppContext) {
     let (handle, _) = open_changes(&ui, Ui::settings(), &repo, cx).await;
     // 点开是现在用的那家的模型。设置还没读到时小箭头点不动
     until(cx, handle, "点开选程序的弹层", |window, cx| {
-        let open = shown(window, ("commit-writer-program", 0usize));
+        let open = shown(window, "ai-pick");
         if !open && shown(window, "commit-writer") {
             window.click("commit-writer", cx);
         }
@@ -248,12 +249,16 @@ async fn 选程序和模型_存在主机上_照它写(cx: &mut TestAppContext) {
     })
     .await;
     // 换一家：弹层不关，换成它的模型
-    in_window(cx, handle, |window, cx| click_label(window, "Codex", cx));
+    tap(cx, handle, "ai-seat", "codex").await;
     until(cx, handle, "Codex 的模型", |window, _| {
-        says(window, "M 3") && says(window, "Claude Code")
+        says(window, "M 3") && !says(window, "Small")
     })
     .await;
-    assert_eq!(ls(&ui)["using"], json!({ "program": "codex" }));
+    let using = |ui: &Ui| {
+        let using = ls(ui)["using"].clone();
+        (using["program"].clone(), using["model"].clone())
+    };
+    assert_eq!(using(&ui), (json!("codex"), Value::Null));
     // 多了有搜索框，直接打字，按 Enter 选头一个
     in_window(cx, handle, |window, cx| window.input("m-1", cx));
     until(cx, handle, "照字挑", |window, _| {
@@ -262,18 +267,13 @@ async fn 选程序和模型_存在主机上_照它写(cx: &mut TestAppContext) {
     .await;
     in_window(cx, handle, |window, cx| window.press("enter", cx));
     until(cx, handle, "弹层关上了", |window, _| {
-        !says(window, "M 1")
+        !shown(window, "ai-pick")
     })
     .await;
-    let mut using = Value::Null;
-    for _ in 0..50 {
-        using = ls(&ui)["using"].clone();
-        if using["model"] != Value::Null {
-            break;
-        }
-        cx.executor().timer(Duration::from_millis(100)).await;
-    }
-    assert_eq!(using, json!({ "program": "codex", "model": "m-1" }));
+    until(cx, handle, "存在主机上", |_, _| {
+        using(&ui) == (json!("codex"), json!("m-1"))
+    })
+    .await;
 
     // 照选的写
     in_window(cx, handle, |window, cx| {
