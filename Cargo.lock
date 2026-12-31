@@ -2695,7 +2695,7 @@ dependencies = [
 
 [[package]]
 name = "fr-rdp"
-version = "3.6.0-preview.2"
+version = "3.6.0-preview.3"
 dependencies = [
  "fr-core",
  "fr-ui",
