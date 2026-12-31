@@ -7359,5 +7359,16 @@
   "转交给 {name}": "An {name} übergeben",
   "选择项目": "Projekte auswählen",
   "{n} 个项目": "{n} {n|Projekt|Projekte}",
-  "已选 {n}/{total}": "{n}/{total} ausgewählt"
+  "已选 {n}/{total}": "{n}/{total} ausgewählt",
+  "使用记忆": "Erinnerungen verwenden",
+  "包括以后添加的项目": "Auch später hinzugefügte Projekte",
+  "与其他项目共用…": "Mit anderen Projekten teilen…",
+  "与其他项目共用": "Mit anderen Projekten teilen",
+  "不在此项目中使用": "In diesem Projekt nicht verwenden",
+  "已在此项目中使用，重启会话后生效": "Wird jetzt in diesem Projekt verwendet. Wirksam nach einem Neustart der Sitzung",
+  "未在此项目中使用，内容仅供查看。": "In diesem Projekt nicht verwendet. Nur Ansicht.",
+  "记忆未开启，内容仅供查看。": "Erinnerungen sind ausgeschaltet. Nur Ansicht.",
+  "写入此记忆的主机": "Host, der diese Erinnerung geschrieben hat",
+  "排除项目": "Projekte ausschließen",
+  "项目|记忆": "Projekte"
 }

@@ -11,7 +11,7 @@ import { filesUrl } from "./filesState";
 import { gitUrl, wantedChange } from "./gitState";
 import { Icon, type Mark, Tile } from "./icons";
 import { t, tf } from "./i18n";
-import { bookPlace, bookSeat, turnOn } from "./ManageMemory";
+import { bookPlace, bookSeat, putToUse } from "./ManageMemory";
 import { ModPane } from "./ModView";
 import { openDir } from "./openPath";
 import { pluginRow } from "./PluginDialogs";
@@ -245,7 +245,8 @@ function useAbout(row: SessionRow) {
   return on || row.talk_saved ? abouts.value[id] : undefined;
 }
 
-/** 「记忆」那一行：项目开着 Kuai 的记忆的写它有几条；没开的，程序自己有的写它的几条（`own`），没有的写「未开启」。 */
+/** 「记忆」那一行：用着 Kuai 的记忆的写它有几条；没用的，程序自己有的写它的几条（`own`），没有的写「未开启」「未在此项目中使用」，
+ * 点了开、用上。 */
 function MemoryLine(props: { row: SessionRow; own?: number; dir: string; awake: boolean }) {
   const { row, own, dir, awake } = props;
   const { id } = row;
@@ -260,7 +261,7 @@ function MemoryLine(props: { row: SessionRow; own?: number; dir: string; awake: 
   if (book && place && (place.on || !own)) {
     const open = () => (sideDialog.value = { kind: "mind", id, name: place.name, title: row.title, dir: place.dir || dir });
     return (
-      <Line icon="brain" end={bookSeat(book)} run={place.on ? open : awake ? () => turnOn(place, true) : undefined}>
+      <Line icon="brain" end={bookSeat(book)} run={place.on ? open : awake ? () => void putToUse(book) : undefined}>
         {t("记忆")}
       </Line>
     );

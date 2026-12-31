@@ -3,11 +3,9 @@
 //! 同「MCP」（[`crate::mcp`]）：界面拿着主机回的（[`Shelf`]、[`Book`] 的 JSON），看的几样是照它算的函数，不联网；读一条、
 //! 改动的几样是 [`Core`] 的方法。`place` 是 [`Place`] 的 JSON，`offset` 是手机所在时区比 UTC 快几分钟。
 
-use std::collections::HashMap;
-
 use anyhow::anyhow;
 use fr_core::agent::{CapsAsk, CapsReply};
-use fr_core::memory::{Ask, Book, Note, Place, Shelf, Tidied, method};
+use fr_core::memory::{Ask, Book, Note, Peers, Place, Shelf, Tidied, method};
 use fr_core::oneshot::Setting;
 use fr_core::program::Program;
 use fr_core::protocol::{ApiError, CAP_MEMORY, ErrorCode};
@@ -16,7 +14,7 @@ use fr_front::memory::{
     self as front, MemAsk, MemBook, MemDraft, MemHome, MemItem, MemKind, MemNote, MemOn, MemPeers,
     MemSet, MemSetup, MemSide, MemTidied, MemTidy,
 };
-use fr_front::pick::{AiSource, PickItem};
+use fr_front::pick::{self, AiSource, PickOffer};
 use fr_front::sync::Clock;
 use serde::Serialize;
 use serde::de::DeserializeOwned;
@@ -60,15 +58,6 @@ pub fn mem_side(shelf: String) -> MemSide {
     front::side(&read(&shelf))
 }
 
-/// 清单里键是 `key` 的项目（[`Place`]）；没有的是 None。
-#[uniffi::export]
-pub fn mem_place(shelf: String, key: String) -> Option<String> {
-    let shelf: Shelf = read(&shelf);
-    (shelf.projects.iter())
-        .find(|place| place.key == key)
-        .map(text)
-}
-
 /// 这一个项目（[`Place`]）。
 #[uniffi::export]
 pub fn mem_place_of(book: String) -> String {
@@ -100,6 +89,12 @@ pub fn mem_seat(book: String) -> String {
     front::seat(&read(&book))
 }
 
+/// 主机的总开关开着。
+#[uniffi::export]
+pub fn mem_main(book: String) -> bool {
+    read::<Book>(&book).main
+}
+
 /// 能选的分类。
 #[uniffi::export]
 pub fn mem_kinds() -> Vec<MemKind> {
@@ -122,14 +117,6 @@ pub fn mem_turning_on(shelf: String) -> MemOn {
 #[uniffi::export]
 pub fn mem_turning_off() -> MemAsk {
     front::turning_off()
-}
-
-/// 使用范围的名单能选的；`spaces`：目录在哪几个工作区。
-#[uniffi::export]
-pub fn mem_choices(shelf: String, spaces: HashMap<String, Vec<String>>) -> Vec<PickItem> {
-    front::choices(&read(&shelf), |dir| {
-        spaces.get(dir).cloned().unwrap_or_default()
-    })
 }
 
 /// 名单里现在有的几个。
@@ -239,6 +226,14 @@ impl Core {
         self.memory(&host, method::SWITCH, json!({ "range": range }))
     }
 
+    /// 名单能选的，按工作区分。
+    pub fn memory_choices(&self, host: String, shelf: String) -> PickOffer {
+        let shelf = read(&shelf);
+        (self.inner)
+            .read_board(&host, |board| pick::memories(board, &shelf))
+            .unwrap_or_default()
+    }
+
     /// 换掉整份名单（排除的，或者选着的）。
     pub fn memory_names(&self, host: String, names: Vec<String>) -> Result<String, CoreError> {
         self.memory(&host, method::SWITCH, json!({ "list": names }))
@@ -251,7 +246,8 @@ impl Core {
 
     /// 各台主机上的项目，给 [`mem_peers`]。
     pub fn memory_peers(&self, host: String, key: String) -> Result<String, CoreError> {
-        self.memory(&host, method::PEERS, json!({ "key": key }))
+        let peers: Peers = self.memory_ask(&host, method::PEERS, json!({ "key": key }))?;
+        Ok(text(&peers))
     }
 
     /// 换成和 `on` 里的几个共用（[`MemPeers::items`] 的编号）。
@@ -262,7 +258,9 @@ impl Core {
         on: Vec<String>,
     ) -> Result<String, CoreError> {
         let ask = front::share(&read(&peers), &on);
-        self.memory(&host, method::SHARE, json!(ask))
+        // 回的是各台的项目，清单另外读
+        let _: Peers = self.memory_ask(&host, method::SHARE, json!(ask))?;
+        self.memory_list(host)
     }
 
     /// 自动整理的一项，换程序、模型。
@@ -420,11 +418,8 @@ mod tests {
         .to_string();
         assert_eq!(mem_home(shelf.clone(), "web".into()).rows.len(), 1);
         assert_eq!(mem_side(shelf.clone()).count, 1);
-        assert!(mem_place(shelf.clone(), "gone".into()).is_none());
-        let place = mem_place(shelf.clone(), "own".into()).expect("有这个项目");
+        let place = json!({ "key": "own", "name": "api", "dir": "/src/api", "own": 3 }).to_string();
         assert!(mem_turning_on(shelf.clone()).import.contains("3 条"));
-        let spaces = HashMap::from([("/src/web".to_string(), vec!["w1".to_string()])]);
-        assert_eq!(mem_choices(shelf.clone(), spaces)[0].groups, ["w1"]);
         assert_eq!(mem_chosen(shelf.clone()), ["own"]);
         let peers = json!({ "place": "k", "name": "web", "list": [
             { "machine": "m2", "host": "dev", "name": "web", "dir": "/w", "on": true, "sure": true },
@@ -444,7 +439,10 @@ mod tests {
         let book = book.to_string();
         assert_eq!(mem_book(book.clone(), 0).lives.len(), 1);
         assert_eq!(mem_found(book.clone(), 0).len(), 1);
-        assert_eq!(mem_seat(book.clone()), "1");
+        assert_eq!(
+            (mem_seat(book.clone()).as_str(), mem_main(book.clone())),
+            ("1", false)
+        );
         assert!(mem_place_of(book).contains(r#""key":"k""#));
     }
 }

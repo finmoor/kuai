@@ -802,7 +802,18 @@
     <string name="mem_model">Model</string>
     <string name="mem_model_note">Also used when you tidy manually</string>
     <string name="mem_new">New…</string>
-    <string name="mem_off_note">Memory is turned off for this project. You can only view it.</string>
+    <string name="mem_off_note">Memory is off. You can only view it.</string>
+    <string name="mem_use">Use memory</string>
+    <string name="mem_projects">Projects</string>
+    <string name="mem_all_note">Including projects added later</string>
+    <string name="mem_skip_note">The selected projects are excluded</string>
+    <string name="mem_picked_note">Used only in the selected projects</string>
+    <string name="mem_used">Now used in this project. Takes effect after restarting the session</string>
+    <string name="mem_unused_note">Not used in this project. You can only view it.</string>
+    <string name="mem_share">Share with other projects…</string>
+    <string name="mem_no_peers">No other projects</string>
+    <string name="mem_leave">Don’t use in this project</string>
+    <string name="mem_here">This host only</string>
     <string name="mem_turn_on">Turn on…</string>
     <string name="mem_see_result">View results</string>
     <string name="mem_see">View</string>
@@ -811,7 +822,6 @@
     <string name="mem_none_kept">No archived memories</string>
     <string name="mem_last_result">Last tidying results</string>
     <string name="mem_files">Open in Files</string>
-    <string name="mem_turn_off">Turn off memory…</string>
     <string name="mem_quote">In your words</string>
     <string name="mem_unpin">Unpin</string>
     <string name="mem_pin">Pin</string>
@@ -828,6 +838,5 @@
     <string name="mem_kind">Type</string>
     <string name="mem_text">Text</string>
     <string name="mem_own_note">These are used by this program only. Turn on project memory to share one memory among all programs in this project.</string>
-    <string name="turn_on">Turn on</string>
     <string name="mem_allow">Allow…</string>
 </resources>

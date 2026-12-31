@@ -1,8 +1,6 @@
 //! 「管理此主机 › 记忆」、右侧栏点开的同一份给界面的（规则、写的字都在 [`fr_front::memory`]）。`shelf` 是 `memory.list` 回的，
 //! `book` 是 `memory.book` 回的，`place` 是它们里面的一个项目（JSON）；`now` 是现在（毫秒），`offset` 是时区比 UTC 快几分钟。
 
-use std::collections::HashMap;
-
 use fr_front::memory::{self as front, MemDraft, MemSet};
 use fr_front::sync::Clock;
 use serde::de::DeserializeOwned;
@@ -110,14 +108,6 @@ pub fn mem_turning_on(shelf: &str) -> Result<String, JsError> {
 #[wasm_bindgen]
 pub fn mem_turning_off() -> String {
     json(&front::turning_off())
-}
-
-/// 使用范围的名单能选的（`PickItem` 的数组）。`spaces`：目录 → 在哪几个工作区。
-#[wasm_bindgen]
-pub fn mem_choices(shelf: &str, spaces: &str) -> Result<String, JsError> {
-    let spaces: HashMap<String, Vec<String>> = read(spaces)?;
-    let of = |dir: &str| spaces.get(dir).cloned().unwrap_or_default();
-    Ok(json(&front::choices(&read(shelf)?, of)))
 }
 
 /// 名单里现在有的几个（编号的数组）。

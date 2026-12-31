@@ -818,7 +818,18 @@
     <string name="mem_model">使用的模型</string>
     <string name="mem_model_note">手動整理也使用此模型</string>
     <string name="mem_new">新增…</string>
-    <string name="mem_off_note">此專案未開啟記憶，內容僅供檢視。</string>
+    <string name="mem_off_note">記憶未開啟，內容僅供檢視。</string>
+    <string name="mem_use">使用記憶</string>
+    <string name="mem_projects">專案</string>
+    <string name="mem_all_note">包括以後新增的專案</string>
+    <string name="mem_skip_note">排除以下勾選的專案</string>
+    <string name="mem_picked_note">僅在以下勾選的專案中使用</string>
+    <string name="mem_used">已在此專案中使用，重啟工作階段後生效</string>
+    <string name="mem_unused_note">未在此專案中使用，內容僅供檢視。</string>
+    <string name="mem_share">與其他專案共用…</string>
+    <string name="mem_no_peers">沒有其他專案</string>
+    <string name="mem_leave">不在此專案中使用</string>
+    <string name="mem_here">僅此主機</string>
     <string name="mem_turn_on">開啟…</string>
     <string name="mem_see_result">檢視結果</string>
     <string name="mem_see">檢視</string>
@@ -827,7 +838,6 @@
     <string name="mem_none_kept">暫無封存</string>
     <string name="mem_last_result">上次整理的結果</string>
     <string name="mem_files">在檔案頁中開啟</string>
-    <string name="mem_turn_off">關閉記憶…</string>
     <string name="mem_quote">原話</string>
     <string name="mem_unpin">取消置頂</string>
     <string name="mem_pin">置頂</string>
@@ -844,6 +854,5 @@
     <string name="mem_kind">分類</string>
     <string name="mem_text">內容</string>
     <string name="mem_own_note">以下僅此程式使用。開啟後，此專案中的各程式共用一份記憶。</string>
-    <string name="turn_on">開啟</string>
     <string name="mem_allow">允許…</string>
 </resources>

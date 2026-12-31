@@ -818,7 +818,18 @@
     <string name="mem_model">사용할 모델</string>
     <string name="mem_model_note">수동 정리에도 이 모델을 사용</string>
     <string name="mem_new">새로 만들기…</string>
-    <string name="mem_off_note">이 프로젝트는 메모리가 꺼져 있습니다. 보기만 할 수 있습니다.</string>
+    <string name="mem_off_note">메모리가 꺼져 있습니다. 보기만 할 수 있습니다.</string>
+    <string name="mem_use">메모리 사용</string>
+    <string name="mem_projects">프로젝트</string>
+    <string name="mem_all_note">나중에 추가하는 프로젝트 포함</string>
+    <string name="mem_skip_note">선택한 프로젝트를 제외합니다</string>
+    <string name="mem_picked_note">선택한 프로젝트에서만 사용합니다</string>
+    <string name="mem_used">이 프로젝트에서 사용합니다. 세션을 다시 시작한 후 적용됩니다</string>
+    <string name="mem_unused_note">이 프로젝트에서 사용하지 않습니다. 보기만 할 수 있습니다.</string>
+    <string name="mem_share">다른 프로젝트와 공유…</string>
+    <string name="mem_no_peers">다른 프로젝트가 없습니다</string>
+    <string name="mem_leave">이 프로젝트에서 사용하지 않기</string>
+    <string name="mem_here">이 호스트만</string>
     <string name="mem_turn_on">켜기…</string>
     <string name="mem_see_result">결과 보기</string>
     <string name="mem_see">보기</string>
@@ -827,7 +838,6 @@
     <string name="mem_none_kept">보관된 메모리 없음</string>
     <string name="mem_last_result">마지막 정리 결과</string>
     <string name="mem_files">‘파일’에서 열기</string>
-    <string name="mem_turn_off">메모리 끄기…</string>
     <string name="mem_quote">원문</string>
     <string name="mem_unpin">고정 해제</string>
     <string name="mem_pin">고정</string>
@@ -844,6 +854,5 @@
     <string name="mem_kind">분류</string>
     <string name="mem_text">내용</string>
     <string name="mem_own_note">아래 내용은 이 프로그램만 사용합니다. 켜면 이 프로젝트의 모든 프로그램이 하나의 메모리를 공유합니다.</string>
-    <string name="turn_on">켜기</string>
     <string name="mem_allow">허용…</string>
 </resources>

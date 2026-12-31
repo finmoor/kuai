@@ -832,7 +832,18 @@
     <string name="mem_model">Modell</string>
     <string name="mem_model_note">Gilt auch beim manuellen Aufräumen</string>
     <string name="mem_new">Neu…</string>
-    <string name="mem_off_note">Für dieses Projekt sind Erinnerungen ausgeschaltet. Nur Ansicht.</string>
+    <string name="mem_off_note">Erinnerungen sind ausgeschaltet. Nur Ansicht.</string>
+    <string name="mem_use">Erinnerungen verwenden</string>
+    <string name="mem_projects">Projekte</string>
+    <string name="mem_all_note">Auch später hinzugefügte Projekte</string>
+    <string name="mem_skip_note">Die ausgewählten Projekte werden ausgeschlossen</string>
+    <string name="mem_picked_note">Wird nur in den ausgewählten Projekten verwendet</string>
+    <string name="mem_used">Wird jetzt in diesem Projekt verwendet. Wirksam nach einem Neustart der Sitzung</string>
+    <string name="mem_unused_note">In diesem Projekt nicht verwendet. Nur Ansicht.</string>
+    <string name="mem_share">Mit anderen Projekten teilen…</string>
+    <string name="mem_no_peers">Keine anderen Projekte</string>
+    <string name="mem_leave">In diesem Projekt nicht verwenden</string>
+    <string name="mem_here">Nur dieser Host</string>
     <string name="mem_turn_on">Einschalten…</string>
     <string name="mem_see_result">Ergebnis ansehen</string>
     <string name="mem_see">Anzeigen</string>
@@ -841,7 +852,6 @@
     <string name="mem_none_kept">Keine archivierten Erinnerungen</string>
     <string name="mem_last_result">Letztes Aufräumergebnis</string>
     <string name="mem_files">In „Dateien“ öffnen</string>
-    <string name="mem_turn_off">Erinnerungen ausschalten …</string>
     <string name="mem_quote">Ihre Worte</string>
     <string name="mem_unpin">Anheftung lösen</string>
     <string name="mem_pin">Anheften</string>
@@ -858,6 +868,5 @@
     <string name="mem_kind">Art</string>
     <string name="mem_text">Text</string>
     <string name="mem_own_note">Nur dieses Programm verwendet sie. Nach dem Einschalten teilen sich alle Programme in diesem Projekt dieselben Erinnerungen.</string>
-    <string name="turn_on">Einschalten</string>
     <string name="mem_allow">Zulassen…</string>
 </resources>

@@ -14,6 +14,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
@@ -30,9 +31,13 @@ import androidx.compose.ui.unit.sp
 import io.github.finmoor.kuai.R
 import io.github.finmoor.kuai.core.AiPast
 import io.github.finmoor.kuai.core.aiOneshotRule
+import io.github.finmoor.kuai.core.memChosen
+import io.github.finmoor.kuai.core.memHome
 import io.github.finmoor.kuai.core.memKinds
+import io.github.finmoor.kuai.core.memPeers
 import io.github.finmoor.kuai.core.memReady
 import io.github.finmoor.kuai.core.memSetup
+import io.github.finmoor.kuai.core.memSharing
 import io.github.finmoor.kuai.core.memTidying
 import io.github.finmoor.kuai.core.memTurningOn
 import io.github.finmoor.kuai.front.AiNow
@@ -40,9 +45,10 @@ import io.github.finmoor.kuai.front.MemDraft
 import io.github.finmoor.kuai.front.MemNote
 import io.github.finmoor.kuai.front.MemTidied
 import io.github.finmoor.kuai.front.MemWay
+import io.github.finmoor.kuai.front.PickOffer
 import kotlinx.coroutines.launch
 
-// 记忆的几个弹层和页面（清单、一个项目在 Memory.kt）：开启、整理、选程序和模型，整理结果，新建和编辑。
+// 记忆的几个弹层和页面（清单、一个项目在 Memory.kt）：开启、使用范围、与其他项目共用、整理、选程序和模型，整理结果，新建和编辑。
 
 /** 几种办法里选一个，带着各自的后果。 */
 @Composable
@@ -50,24 +56,95 @@ private fun MemWays(list: List<MemWay>, now: String, enabled: Boolean, onPick: (
     PickLine(one.title, one.code == now, sub = one.note, subLines = 3, enabled = enabled) { onPick(one.code) }
 }
 
-/** 开启一个项目的：Claude Code 已有的选怎么处理。 */
+/** 开总开关：使用范围，导不导入 Claude Code 已有的。选了「仅所选项目」的接着选。 */
 @Composable
-internal fun MemOnSheet(desk: MemDesk, place: String, live: Boolean, onDismiss: () -> Unit) {
+internal fun MemOnSheet(desk: MemDesk, live: Boolean, onDismiss: () -> Unit) {
     val scope = rememberCoroutineScope()
-    val view = remember(place) { memTurningOn(place) }
-    var how by remember { mutableStateOf(view.ways.firstOrNull()?.code ?: "none") }
+    val view = remember { memTurningOn(desk.shelf.orEmpty()) }
+    var range by remember { mutableStateOf(view.ranges.first().code) }
+    var take by remember { mutableStateOf(true) }
     var busy by remember { mutableStateOf(false) }
     var error by remember { mutableStateOf<String?>(null) }
     Sheet({ if (!busy) onDismiss() }, view.title, scroll = true) {
         SheetText(view.lead)
-        MemWays(view.ways, how, !busy) { how = it }
+        MemWays(view.ranges, range, !busy) { range = it }
+        if (view.`import`.isNotEmpty()) SwitchRow(view.`import`, take, sub = if (take) view.importOn else view.importOff, enabled = !busy) { take = it }
         ErrorLine(error)
         Btns {
             Btn(stringResource(R.string.cancel), Modifier.weight(1f), enabled = !busy, onClick = onDismiss)
-            Btn(stringResource(R.string.turn_on), Modifier.weight(1f), Kind.MAIN, enabled = live, busy = busy) {
+            Btn(view.action, Modifier.weight(1f), Kind.MAIN, enabled = live, busy = busy) {
                 busy = true
                 scope.launch {
-                    error = desk.tried { desk.core.memorySwitch(desk.host, place, true, how) }
+                    error = desk.tried { desk.core.memorySwitch(desk.host, true, range, take && view.`import`.isNotEmpty()) }
+                    busy = false
+                    if (error != null) return@launch
+                    onDismiss()
+                    if (range == "picked") desk.ranging = true
+                }
+            }
+        }
+    }
+}
+
+/** 使用范围：两种里选一种，下面是那一种的名单，勾了就存。 */
+@Composable
+internal fun MemRangeSheet(desk: MemDesk, live: Boolean, onDismiss: () -> Unit) {
+    val shelf = desk.shelf ?: return
+    val home = remember(shelf) { memHome(shelf, "") }
+    // 点了、主机还没回的：接着点的照它算
+    var put by remember(shelf) { mutableStateOf<List<String>?>(null) }
+    LaunchedEffect(desk.error) { if (desk.error != null) put = null }
+    val chosen = put ?: remember(shelf) { memChosen(shelf) }
+    val offer = remember(shelf) { desk.core.memoryChoices(desk.host, shelf) }
+    val pick = { all: Boolean -> if (all != home.all) desk.change { desk.core.memoryRange(desk.host, if (all) "all" else "picked") } }
+    Sheet(onDismiss, stringResource(R.string.mcp_range), scroll = true, steady = true) {
+        PickLine(stringResource(R.string.mcp_range_all), home.all, sub = stringResource(R.string.mem_all_note), enabled = live) { pick(true) }
+        PickLine(stringResource(R.string.mcp_range_some), !home.all, enabled = live) { pick(false) }
+        ErrorLine(desk.error)
+        Lead(stringResource(if (home.all) R.string.mem_skip_note else R.string.mem_picked_note), Modifier.padding(top = 8.dp))
+        key(home.all) {
+            ItemPick(offer, chosen, hint = stringResource(R.string.mcp_range_filter), enabled = live) { next ->
+                put = next
+                desk.change { desk.core.memoryNames(desk.host, next) }
+            }
+        }
+        Btns { Btn(stringResource(R.string.done), Modifier.weight(1f), Kind.MAIN, onClick = onDismiss) }
+    }
+}
+
+/** 与其他项目共用：几台主机上的，按主机筛，选好才存。 */
+@Composable
+internal fun MemShareSheet(desk: MemDesk, key: String, live: Boolean, onDismiss: () -> Unit) {
+    val scope = rememberCoroutineScope()
+    var peers by remember { mutableStateOf<String?>(null) }
+    var on by remember { mutableStateOf<List<String>>(emptyList()) }
+    var busy by remember { mutableStateOf(false) }
+    var error by remember { mutableStateOf<String?>(null) }
+    LaunchedEffect(key, live) {
+        if (live && peers == null) call { desk.core.memoryPeers(desk.host, key) }.fold({
+            peers = it
+            on = memPeers(it).on
+            error = null
+        }, { error = it.reason() })
+    }
+    val got = peers
+    val view = remember(got) { got?.let { memPeers(it) } }
+    Sheet({ if (!busy) onDismiss() }, view?.title ?: stringResource(R.string.mem_share).removeSuffix("…"), scroll = true, steady = true) {
+        when {
+            got == null || view == null -> if (error == null) Waiting(stringResource(R.string.reading))
+            view.items.isEmpty() -> Lead(stringResource(R.string.mem_no_peers))
+            else -> {
+                ItemPick(PickOffer(view.groups, view.items), on, hint = stringResource(R.string.mcp_range_filter), by = stringResource(R.string.host), enabled = !busy) { on = it }
+                Lead(memSharing(got, on), Modifier.padding(top = 10.dp))
+            }
+        }
+        ErrorLine(error)
+        Btns {
+            Btn(stringResource(R.string.cancel), Modifier.weight(1f), enabled = !busy, onClick = onDismiss)
+            Btn(stringResource(R.string.save), Modifier.weight(1f), Kind.MAIN, enabled = live && view != null && on.toSet() != view.on.toSet(), busy = busy) {
+                busy = true
+                scope.launch {
+                    error = desk.tried { desk.core.memoryShare(desk.host, got.orEmpty(), on) }
                     busy = false
                     if (error == null) onDismiss()
                 }

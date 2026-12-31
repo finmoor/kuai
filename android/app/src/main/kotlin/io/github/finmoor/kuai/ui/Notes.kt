@@ -44,7 +44,7 @@ import io.github.finmoor.kuai.core.Core
 import io.github.finmoor.kuai.core.NoteText
 import io.github.finmoor.kuai.core.fileAt
 import io.github.finmoor.kuai.core.memBook
-import io.github.finmoor.kuai.core.memPlaceOf
+import io.github.finmoor.kuai.core.memMain
 import io.github.finmoor.kuai.core.memoryBlocks
 import io.github.finmoor.kuai.front.MemoryPage
 import io.github.finmoor.kuai.front.MemoryRow
@@ -241,7 +241,9 @@ internal fun RulesScreen(core: Core, host: String, rules: List<RuleRow>, live: B
 internal fun MemoriesScreen(core: Core, host: String, id: String, mind: String?, live: Boolean, onBack: () -> Unit) {
     val scope = rememberCoroutineScope()
     val desk = remember(core, host) { MemDesk(core, host, scope) }
-    val able = remember(mind) { mind != null && memBook(mind, 0).project.let { !it.on && it.turn } }
+    val able = remember(mind) { mind != null && !memBook(mind, 0).project.on }
+    val said = LocalDesk.current
+    val used = stringResource(R.string.mem_used)
     // 开了：这一份不再用
     LaunchedEffect(desk.turn) { if (desk.turn > 0) onBack() }
     var page by remember { mutableStateOf<MemoryPage?>(null) }
@@ -267,7 +269,7 @@ internal fun MemoriesScreen(core: Core, host: String, id: String, mind: String?,
                 LazyColumn(Modifier.fillMaxSize(), list, pad.wideIn(maxWidth)) {
                     if (able && mind != null) item {
                         Notice(R.drawable.ic_info, stringResource(R.string.mem_own_note), kuai.mute) {
-                            TextLink(stringResource(R.string.mem_turn_on), enabled = live) { desk.opening = memPlaceOf(mind) }
+                            TextLink(stringResource(if (memMain(mind)) R.string.use else R.string.mem_turn_on), enabled = live) { desk.putToUse(mind) { said?.say(used) } }
                         }
                     }
                     if (now.rows.isEmpty()) item { Blank(R.drawable.ic_brain, stringResource(R.string.no_memories)) }
@@ -278,7 +280,7 @@ internal fun MemoriesScreen(core: Core, host: String, id: String, mind: String?,
             }
         }
     }
-    desk.opening?.let { MemOnSheet(desk, it, live) { desk.opening = null } }
+    MemSheets(desk, live)
 }
 
 /** 一条记忆：正文，「编辑」「删除」（索引不能删）。 */

@@ -818,7 +818,18 @@
     <string name="mem_model">使用するモデル</string>
     <string name="mem_model_note">手動の整理でもこのモデルを使います</string>
     <string name="mem_new">新規作成…</string>
-    <string name="mem_off_note">このプロジェクトではメモリがオフです。表示のみ可能です。</string>
+    <string name="mem_off_note">メモリがオフです。表示のみ可能です。</string>
+    <string name="mem_use">メモリを使用</string>
+    <string name="mem_projects">プロジェクト</string>
+    <string name="mem_all_note">今後追加するプロジェクトも含みます</string>
+    <string name="mem_skip_note">選択したプロジェクトを除外します</string>
+    <string name="mem_picked_note">選択したプロジェクトでのみ使用します</string>
+    <string name="mem_used">このプロジェクトで使用します。セッションの再起動後に反映されます</string>
+    <string name="mem_unused_note">このプロジェクトでは未使用です。表示のみ可能です。</string>
+    <string name="mem_share">ほかのプロジェクトと共有…</string>
+    <string name="mem_no_peers">ほかのプロジェクトはありません</string>
+    <string name="mem_leave">このプロジェクトでは使用しない</string>
+    <string name="mem_here">このホストのみ</string>
     <string name="mem_turn_on">オンにする…</string>
     <string name="mem_see_result">結果を表示</string>
     <string name="mem_see">表示</string>
@@ -827,7 +838,6 @@
     <string name="mem_none_kept">アーカイブはありません</string>
     <string name="mem_last_result">前回の整理の結果</string>
     <string name="mem_files">「ファイル」で開く</string>
-    <string name="mem_turn_off">メモリをオフにする…</string>
     <string name="mem_quote">あなたの言葉</string>
     <string name="mem_unpin">固定を解除</string>
     <string name="mem_pin">ピン留め</string>
@@ -844,6 +854,5 @@
     <string name="mem_kind">種類</string>
     <string name="mem_text">内容</string>
     <string name="mem_own_note">以下はこのプログラムだけが使います。オンにすると、このプロジェクトの各プログラムが 1 つのメモリを共有します。</string>
-    <string name="turn_on">オンにする</string>
     <string name="mem_allow">許可…</string>
 </resources>

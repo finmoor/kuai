@@ -9,7 +9,7 @@ import { fullPath } from "./filesState";
 import { Icon } from "./icons";
 import { t, tf } from "./i18n";
 import { MoreButton } from "./lay";
-import { bookPlace, bookView, memoryUrl, moreItems, Pane, tidyBook, turnOn, useBook } from "./ManageMemory";
+import { bookMain, bookPlace, bookView, memoryUrl, moreItems, Pane, putToUse, tidyBook, useBook } from "./ManageMemory";
 import { openPath } from "./openPath";
 import { PastDialog } from "./PastDialog";
 import { call, can, go, link, narrow, route } from "./state";
@@ -266,14 +266,13 @@ function MemoryDialog(props: { id: string; onClose: () => void }) {
       ))}
     </div>
   );
-  // 此项目没开 Kuai 的记忆：能改用它的
+  // 此项目没用 Kuai 的记忆：能改用它的
   const mind = can("memory") ? minds.value[id] : undefined;
-  const place = mind ? bookPlace(mind) : null;
-  const offer = place && !place.on && (
+  const offer = mind && !bookPlace(mind).on && (
     <p class="sdn">
       <span>{t("以下仅此程序使用。开启后，此项目中的各程序共用一份记忆。")}</span>
-      <button class="btn sm" disabled={file.dirty} onClick={() => (onClose(), turnOn(place, true))}>
-        {t("开启…")}
+      <button class="btn sm" disabled={file.dirty} onClick={() => (onClose(), void putToUse(mind))}>
+        {bookMain(mind) ? t("使用") : t("开启…")}
       </button>
     </p>
   );

@@ -832,7 +832,18 @@
     <string name="mem_model">Modèle</string>
     <string name="mem_model_note">Utilisé aussi pour le rangement manuel</string>
     <string name="mem_new">Créer…</string>
-    <string name="mem_off_note">La mémoire est désactivée pour ce projet. Consultation uniquement.</string>
+    <string name="mem_off_note">La mémoire est désactivée. Consultation uniquement.</string>
+    <string name="mem_use">Utiliser la mémoire</string>
+    <string name="mem_projects">Projets</string>
+    <string name="mem_all_note">Y compris les projets ajoutés plus tard</string>
+    <string name="mem_skip_note">Les projets sélectionnés sont exclus</string>
+    <string name="mem_picked_note">Utilisée uniquement dans les projets sélectionnés</string>
+    <string name="mem_used">Utilisée dans ce projet. Prend effet après le redémarrage de la session</string>
+    <string name="mem_unused_note">Non utilisée dans ce projet. Consultation uniquement.</string>
+    <string name="mem_share">Partager avec d’autres projets…</string>
+    <string name="mem_no_peers">Aucun autre projet</string>
+    <string name="mem_leave">Ne pas utiliser dans ce projet</string>
+    <string name="mem_here">Cet hôte uniquement</string>
     <string name="mem_turn_on">Activer…</string>
     <string name="mem_see_result">Voir le résultat</string>
     <string name="mem_see">Afficher</string>
@@ -841,7 +852,6 @@
     <string name="mem_none_kept">Aucune entrée archivée</string>
     <string name="mem_last_result">Résultat du dernier rangement</string>
     <string name="mem_files">Ouvrir dans Fichiers</string>
-    <string name="mem_turn_off">Désactiver la mémoire…</string>
     <string name="mem_quote">Vos mots</string>
     <string name="mem_unpin">Désépingler</string>
     <string name="mem_pin">Épingler</string>
@@ -858,6 +868,5 @@
     <string name="mem_kind">Type</string>
     <string name="mem_text">Texte</string>
     <string name="mem_own_note">Utilisée par ce programme uniquement. Une fois activée, la mémoire est partagée par tous les programmes de ce projet.</string>
-    <string name="turn_on">Activer</string>
     <string name="mem_allow">Autoriser…</string>
 </resources>

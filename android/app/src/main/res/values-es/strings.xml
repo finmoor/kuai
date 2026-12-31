@@ -832,7 +832,18 @@
     <string name="mem_model">Modelo</string>
     <string name="mem_model_note">También se usa al ordenar manualmente</string>
     <string name="mem_new">Crear…</string>
-    <string name="mem_off_note">La memoria está desactivada en este proyecto. Solo se puede ver.</string>
+    <string name="mem_off_note">La memoria está desactivada. Solo se puede ver.</string>
+    <string name="mem_use">Usar la memoria</string>
+    <string name="mem_projects">Proyectos</string>
+    <string name="mem_all_note">Incluye los proyectos que se añadan después</string>
+    <string name="mem_skip_note">Se excluyen los proyectos seleccionados</string>
+    <string name="mem_picked_note">Solo se usa en los proyectos seleccionados</string>
+    <string name="mem_used">Ya se usa en este proyecto. Se aplicará después de reiniciar la sesión</string>
+    <string name="mem_unused_note">No se usa en este proyecto. Solo se puede ver.</string>
+    <string name="mem_share">Compartir con otros proyectos…</string>
+    <string name="mem_no_peers">No hay otros proyectos</string>
+    <string name="mem_leave">No usar en este proyecto</string>
+    <string name="mem_here">Solo este host</string>
     <string name="mem_turn_on">Activar…</string>
     <string name="mem_see_result">Ver resultados</string>
     <string name="mem_see">Ver</string>
@@ -841,7 +852,6 @@
     <string name="mem_none_kept">No hay memorias archivadas</string>
     <string name="mem_last_result">Resultado del último orden</string>
     <string name="mem_files">Abrir en Archivos</string>
-    <string name="mem_turn_off">Desactivar la memoria…</string>
     <string name="mem_quote">Sus palabras</string>
     <string name="mem_unpin">Desanclar</string>
     <string name="mem_pin">Fijar</string>
@@ -858,6 +868,5 @@
     <string name="mem_kind">Tipo</string>
     <string name="mem_text">Texto</string>
     <string name="mem_own_note">Solo las usa este programa. Al activarla, todos los programas de este proyecto comparten una memoria.</string>
-    <string name="turn_on">Activar</string>
     <string name="mem_allow">Permitir…</string>
 </resources>
