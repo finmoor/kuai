@@ -1,7 +1,7 @@
 //! 清单和别的主机同步（[`fr_core::ledger`]，一条一行）：读现在在用的、照账上的换一条。
 //!
-//! 运行什么、连哪里、带给谁、密钥是一组，整组取后改的，带着改它的那台的签名。只在这台主机上的范围（没有远端的仓库、
-//! 定时任务）不往外说；AI 加的还没允许的、插件带来的不同步。
+//! 运行什么、连哪里、密钥是一组，整组取后改的；名称、不带给哪几家、哪些项目各算各的。都带着改它的那台的签名。只在
+//! 这台主机上的范围（没有远端的仓库、定时任务）不往外说；AI 加的还没允许的、插件带来的不同步。
 
 use fr_core::ledger::{self, Fields, Item, Ledger, Secret};
 use fr_core::mcp::{Kind, Server, Var};
@@ -115,6 +115,12 @@ impl Hub {
             }
         }
         (fields, home, lost)
+    }
+
+    /// 清单变没变：开着的页面据此重读。
+    pub fn mark(&self) -> String {
+        let mut kept = self.kept.locked();
+        fr_core::mcp::digest_of(&json!(kept.get().servers).to_string())
     }
 
     pub fn read_sync(&self, ledger: &Ledger, others: bool) -> Result<Home, String> {

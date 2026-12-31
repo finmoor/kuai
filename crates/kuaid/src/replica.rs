@@ -303,7 +303,12 @@ impl Replicator {
         let mut status = self.look(shared);
         // 时刻每次都在变，跟着别的一起读
         (status.peers.iter_mut()).for_each(|peer| peer.ok_at = peer.ok_at.map(|_| 0));
-        let shown = serde_json::to_string(&status).unwrap_or_default();
+        // AI 加了等着允许的不在账上，页面也要重读
+        let marks = [
+            crate::mcp::hub().map(|hub| hub.mark()),
+            crate::skills::lib().map(|lib| lib.mark()),
+        ];
+        let shown = serde_json::to_string(&(status, marks)).unwrap_or_default();
         let turn = {
             let mut state = self.state.locked();
             if state.shown == shown {

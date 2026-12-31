@@ -22,12 +22,13 @@ use serde_json::Value;
 use crate::conn::Shared;
 
 /// 归这里的几类。
-pub const CLASSES: [Class; 6] = [
+pub const CLASSES: [Class; 7] = [
     Class::Plugins,
     Class::Presets,
     Class::Notify,
     Class::Forges,
     Class::Mcp,
+    Class::Skills,
     Class::Look,
 ];
 
@@ -168,6 +169,10 @@ pub fn read(shared: &Shared, class: Class, ledger: &Ledger) -> Result<Home, Stri
             Some(hub) => hub.read_sync(ledger, others()),
             None => Ok(Home::default()),
         },
+        Class::Skills => match crate::skills::lib() {
+            Some(lib) => lib.read_sync(),
+            None => Ok(Home::default()),
+        },
         Class::Hosts | Class::Ssh => Err(String::new()),
     }
 }
@@ -191,6 +196,10 @@ pub fn apply(shared: &Shared, swap: &Swap) -> Result<Option<Fields>, Held> {
         Some(ledger::LOOK) => put_look(shared, swap),
         Some(ledger::MCP) => match crate::mcp::hub() {
             Some(hub) => hub.put_sync(swap),
+            None => Err(Held::Failed(String::new())),
+        },
+        Some(ledger::SKILL) => match crate::skills::lib() {
+            Some(lib) => lib.put_sync(swap),
             None => Err(Held::Failed(String::new())),
         },
         _ => Err(Held::Failed(String::new())),

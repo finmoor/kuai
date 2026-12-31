@@ -37,6 +37,7 @@ pub mod roll;
 pub mod send;
 pub mod servers;
 pub mod side;
+pub mod skills;
 pub mod ssh;
 pub mod sshpage;
 pub mod start;

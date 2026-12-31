@@ -2393,6 +2393,12 @@ impl Workspace {
         self.manager.read(cx).mcp().expect("没开着 MCP 页")
     }
 
+    /// 「管理此主机 › 技能」（界面测试用）。
+    #[cfg(test)]
+    pub(crate) fn skills(&self, cx: &App) -> Entity<crate::skill_page::SkillsPage> {
+        self.manager.read(cx).skills().expect("没开着技能页")
+    }
+
     /// 右侧栏当成主机回的是 `about`（界面测试用）。
     #[cfg(test)]
     pub(crate) fn told(&mut self, about: &fr_core::about::About, cx: &mut Context<Self>) {

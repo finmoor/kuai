@@ -1235,3 +1235,86 @@ fn 怎么转达都得到同一份() {
         }
     }
 }
+
+fn server(name: &str) -> Value {
+    json!({ "name": name, "run": { "url": { "url": "https://x.example.com/mcp" } } })
+}
+
+#[test]
+fn 断开时一台改名_一台关掉一家_两样都留下() {
+    let (mut pc, mut srv) = (Host::new("pc", &["srv"]), Host::new("srv", &["pc"]));
+    settle(&mut pc, &mut srv);
+    pc.set("mcp:docs", Some(server("docs")));
+    settle(&mut pc, &mut srv);
+    // 谁先谁后都一样
+    for (index, gap) in [(100, 200), (200, 100)].into_iter().enumerate() {
+        let (name, off) = (json!(format!("文档{index}")), json!([format!("pi{index}")]));
+        (pc.wall, srv.wall) = (pc.wall + gap.0, srv.wall + gap.1);
+        pc.put("mcp:docs", "name", name.clone());
+        srv.put("mcp:docs", "off", off.clone());
+        settle(&mut pc, &mut srv);
+        for host in [&pc, &srv] {
+            assert_eq!(host.get("mcp:docs").unwrap()["name"], name);
+            assert_eq!(host.get("mcp:docs").unwrap()["off"], off);
+        }
+        assert!(pc.doubts().is_empty() && srv.doubts().is_empty());
+    }
+    // 都允许了：那一组空了，也要传到
+    let mut now = srv.get("mcp:docs").unwrap().clone();
+    now.remove("off");
+    srv.set("mcp:docs", Some(json!(now)));
+    settle(&mut pc, &mut srv);
+    assert!(!pc.get("mcp:docs").unwrap().contains_key("off"));
+}
+
+#[test]
+fn 服务器放宽了带给谁_要采用() {
+    let (mut pc, mut srv) = pair();
+    settle(&mut pc, &mut srv);
+    let mut one = server("docs");
+    one["off"] = json!(["codex"]);
+    pc.set("mcp:docs", Some(one));
+    settle(&mut pc, &mut srv);
+    let mut now = srv.get("mcp:docs").unwrap().clone();
+    now.remove("off");
+    srv.set("mcp:docs", Some(json!(now)));
+    settle(&mut pc, &mut srv);
+    assert_eq!(pc.field("mcp:docs", "off"), r#"["codex"]"#);
+    assert_eq!(pc.doubts(), ["mcp:docs 改 off srv"]);
+}
+
+#[test]
+fn 以前的分组记的_当作头一次记() {
+    let (mut pc, mut srv) = (Host::new("pc", &["srv"]), Host::new("srv", &["pc"]));
+    settle(&mut pc, &mut srv);
+    pc.set("mcp:docs", Some(server("docs")));
+    pc.set("mcp:old", Some(server("old")));
+    pc.set("pre:a", Some(preset("测试", "npm test")));
+    settle(&mut pc, &mut srv);
+    let preset = srv.ledger.rows["pre:a"].clone();
+    for host in [&mut pc, &mut srv] {
+        for (key, row) in &mut host.ledger.rows {
+            if key.starts_with("mcp:") {
+                row.seals.retain(|group, _| group == "run");
+                row.seals.get_mut("run").unwrap().sig = "以前的".into();
+            }
+        }
+        host.ledger.regroup();
+        assert_eq!(host.ledger.rows.keys().collect::<Vec<_>>(), ["pre:a"]);
+    }
+    assert_eq!(srv.ledger.rows["pre:a"], preset, "别的类不动");
+    pc.wall += 500;
+    settle(&mut pc, &mut srv);
+    assert!(pc.doubts().is_empty() && srv.doubts().is_empty());
+    assert!(pc.ledger.alone.is_empty() && srv.ledger.alone.is_empty());
+    // 之后照常
+    srv.put("mcp:docs", "name", json!("文档"));
+    pc.set("mcp:old", None);
+    settle(&mut pc, &mut srv);
+    assert_eq!(pc.field("mcp:docs", "name"), r#""文档""#);
+    assert!(srv.get("mcp:old").is_none());
+    // 记好了的不再忘
+    let before = pc.ledger.clone();
+    pc.ledger.regroup();
+    assert_eq!(pc.ledger, before);
+}

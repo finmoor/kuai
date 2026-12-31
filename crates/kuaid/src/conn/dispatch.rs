@@ -656,6 +656,22 @@ pub(super) fn handle(
             };
             spawn(move || conn.reply(id, crate::mcp::answer(&method, params, from)));
         }
+        // 技能库
+        method if method.starts_with("skills.") => {
+            let conn = conn.clone();
+            let (method, params) = (method.to_string(), request.params);
+            let pid = (conn.origin.as_ref()).and_then(|peer| peer.pid);
+            spawn(move || {
+                let done = match crate::skills::lib() {
+                    None => Err(anyhow::anyhow!("starting")),
+                    Some(lib) => {
+                        let asker = pid.and_then(|pid| crate::mcp::hub()?.asker(pid));
+                        lib.request(&method, params, asker)
+                    }
+                };
+                conn.reply(id, done)
+            });
+        }
         // 通知渠道：配、测试。测试要等插件发完
         method if method.starts_with("notify.") => {
             let called = Called::new(conn, id, &request.params);

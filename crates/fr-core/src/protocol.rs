@@ -124,6 +124,7 @@ pub const CAPABILITIES: &[&str] = &[
     CAP_MCP,
     CAP_MCP_LOGIN,
     CAP_DESKTOP,
+    CAP_SKILL_LIB,
 ];
 
 /// 预设的程序和配置目录：主机上这家程序的配置目录和登录的账号（`preset.homes`）、命令是包装脚本时读出它
@@ -242,6 +243,9 @@ pub const CAP_MCP: &str = "mcp";
 
 /// 见 [`CAPABILITIES`]。
 pub const CAP_MCP_LOGIN: &str = "mcp_login";
+
+/// 见 [`CAPABILITIES`]。
+pub const CAP_SKILL_LIB: &str = "skill_lib";
 
 /// 见 [`CAPABILITIES`]。
 pub const CAP_FS_ROTATE: &str = "fs_rotate";
@@ -575,7 +579,7 @@ pub mod method {
     pub const SSH_OPEN: &str = "ssh.open";
     pub const SSH_LOAD: &str = "ssh.load";
     /// 两台主机的 kuaid 互相交换（[`crate::sync::Exchange`]）。同步的种类、字段变了就换末尾的号
-    pub const SYNC_EXCHANGE: &str = "sync.exchange.4";
+    pub const SYNC_EXCHANGE: &str = "sync.exchange.5";
     /// 登录进来的主机说自己是谁、以后凭哪把钥匙登录（[`crate::pass::Enter`]）
     pub const HOST_ENTER: &str = "host.enter";
     /// 允许、不允许一台主机登录其他主机，或者从名单里移除它（[`crate::pass::PassAsk`]）

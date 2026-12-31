@@ -21,7 +21,7 @@ const LABEL: f32 = 72.;
 const LABEL_WIDE: f32 = 104.;
 
 /// 窗口矮时内容在里面滚，按钮留在下面。
-pub(super) fn rolling(id: &'static str, room: Pixels, body: impl IntoElement) -> Stateful<Div> {
+pub(crate) fn rolling(id: &'static str, room: Pixels, body: impl IntoElement) -> Stateful<Div> {
     div()
         .id(id)
         .max_h((room - px(210.)).max(px(200.)))
@@ -29,7 +29,7 @@ pub(super) fn rolling(id: &'static str, room: Pixels, body: impl IntoElement) ->
         .child(body)
 }
 
-pub(super) fn bad_line(why: Option<SharedString>, cx: &App) -> Option<impl IntoElement + use<>> {
+pub(crate) fn bad_line(why: Option<SharedString>, cx: &App) -> Option<impl IntoElement + use<>> {
     why.map(|why| {
         div()
             .id("mcp-form-bad")

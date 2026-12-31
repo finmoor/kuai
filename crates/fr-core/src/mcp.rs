@@ -496,10 +496,7 @@ impl Server {
 
     /// 内容的摘要：运行什么、连哪里、带给谁，一处变了就不一样。
     pub fn digest(&self) -> String {
-        use sha2::{Digest as _, Sha256};
-        let text = serde_json::to_string(self).unwrap_or_default();
-        let sum = Sha256::digest(text.as_bytes());
-        sum[..12].iter().map(|byte| format!("{byte:02x}")).collect()
+        digest_of(&serde_json::to_string(self).unwrap_or_default())
     }
 
     /// 要存密钥的几个名字，客户端密钥也在里面。
@@ -685,6 +682,12 @@ pub fn wire_names<'a>(servers: impl IntoIterator<Item = &'a Server>) -> Vec<Stri
     made
 }
 
+pub fn digest_of(text: &str) -> String {
+    use sha2::{Digest as _, Sha256};
+    let sum = Sha256::digest(text.as_bytes());
+    sum[..12].iter().map(|byte| format!("{byte:02x}")).collect()
+}
+
 /// 变量名像是放密钥的。
 pub fn looks_secret(name: &str) -> bool {
     let name = name.to_ascii_uppercase();
@@ -867,10 +870,10 @@ fn command_name(command: &str, args: &[String]) -> String {
         Some(at) if at > 0 => &last[..at],
         _ => last,
     };
-    let last = last
-        .trim_end_matches(".js")
-        .trim_end_matches(".py")
-        .trim_end_matches(".ts");
+    let last = [".js", ".cjs", ".mjs", ".py", ".ts"]
+        .into_iter()
+        .find_map(|end| last.strip_suffix(end))
+        .unwrap_or(last);
     let words: Vec<&str> = (last.split(['-', '_']))
         .filter(|word| !["mcp", "server", ""].contains(word))
         .collect();

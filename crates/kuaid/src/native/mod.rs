@@ -40,7 +40,7 @@ pub mod source;
 mod steps;
 pub(crate) mod talk;
 mod trace;
-mod tree;
+pub mod tree;
 pub mod triggers;
 
 use std::collections::{HashMap, HashSet};

@@ -83,20 +83,29 @@ pub fn mcp(ctx: &Ctx, cmd: McpCmd) -> Result<()> {
             }
             let ask = Check { ids: ids.clone() };
             let after: Board = client.call_as(m::CHECK, json!(ask))?;
-            if ctx.json {
-                return out::json(&after);
-            }
             let mut table = Table::new(&[tr("编号"), tr("状态"), tr("工具")]).cap(2, 80);
+            let mut bad = 0;
             for row in &after.servers {
                 if ids.is_empty() || ids.contains(&row.server.id) {
                     let tools = match row.checked.as_ref().map(|checked| &checked.end) {
                         Some(End::Ok { tools }) => tools.join(" "),
-                        _ => String::new(),
+                        // 还没允许的不去连，不算出错
+                        _ => {
+                            bad += usize::from(row.asked.is_none());
+                            String::new()
+                        }
                     };
                     table.row(vec![row.server.id.clone(), state(row), tools]);
                 }
             }
-            table.print()
+            match ctx.json {
+                true => out::json(&after)?,
+                false => table.print()?,
+            }
+            match bad {
+                0 => Ok(()),
+                bad => Err(out::failed(tf!("{bad} 个服务无法使用", bad))),
+            }
         }
         McpCmd::Login {
             id,
@@ -244,6 +253,14 @@ fn search(ctx: &Ctx, found: &Market) -> Result<()> {
 
 /// 要添加的那一条；密钥写了名称没写值的随后问，问不了的留空。
 fn read(name: Option<String>, env: &[String], header: &[String], what: &[String]) -> Result<Entry> {
+    // 命令后面的都是它的参数，照原样留着；网址后面不该有东西，多半是写错了地方的选项
+    if let [first, _, ..] = what
+        && ["http://", "https://"]
+            .iter()
+            .any(|start| first.to_lowercase().starts_with(start))
+    {
+        return Err(out::usage(tr("网址后面不能再写内容，选项写在网址前面")));
+    }
     let text = match what {
         [one] => one.clone(),
         words => (words.iter())

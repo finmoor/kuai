@@ -1,0 +1,41 @@
+/* 管理此主机 → 技能（同电脑版 skill_page.rs）；和 MCP 页一样的用 manageMcp.css 里的 */
+.skl .ly-words .mcp-by { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 400; }
+/* 关着、可是共用目录仍会用；目录里有别人的同名技能 */
+.skl .mcp-seats .shared, .skl .mcp-seats .shared:hover:not(:disabled) { opacity: .6; }
+.skl .mcp-seats .blocked, .skl .mcp-seats .blocked:hover:not(:disabled) { opacity: 1; }
+.skl .mcp-seats :is(.shared, .blocked)::after { content: ""; position: absolute; right: 3px; top: 3px; width: 5px; height: 5px; border-radius: 50%; background: var(--act); }
+.skl .mcp-seats .blocked::after { background: var(--wait); }
+.skl-places { white-space: pre-line; overflow-wrap: anywhere; }
+.skl-source { flex: 1; min-width: 0; font: calc(12.5px * var(--k))/calc(19px * var(--k)) var(--mono); overflow-wrap: anywhere; user-select: text; }
+/* 要留意的几处 */
+.skl-finds { display: flex; flex-direction: column; gap: 8px; margin-top: 4px; font-size: calc(12.5px * var(--k)); line-height: calc(18px * var(--k)); }
+.skl-finds > div { min-width: 0; }
+.skl-finds span { display: flex; flex-wrap: wrap; align-items: baseline; gap: 0 8px; }
+.skl-finds b { font-weight: 400; color: var(--wait); }
+.skl-finds :is(button, i) { padding: 0; font: calc(12px * var(--k))/calc(18px * var(--k)) var(--mono); color: var(--mute); text-align: left; overflow-wrap: anywhere; }
+.skl-finds button:hover { color: var(--fg); }
+.skl-finds code { display: block; margin-top: 2px; padding: 4px 10px; border-radius: 7px; background: var(--code); font: calc(12px * var(--k))/calc(18px * var(--k)) var(--mono); overflow-wrap: anywhere; user-select: text; }
+/* 内容：文件列表、正文 */
+.skl-read { width: 100%; display: flex; align-items: flex-start; gap: 12px; }
+.skl-files { flex: none; width: 200px; max-height: 480px; overflow-y: auto; display: flex; flex-direction: column; gap: 1px; }
+.skl-files button { flex: none; height: 28px; padding: 0 10px; border-radius: 7px; font: calc(12px * var(--k)) var(--mono); text-align: left; direction: rtl; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.skl-files button:hover { background: var(--hov); }
+.skl-files button[aria-selected="true"] { background: var(--sel); }
+.skl-text { flex: 1; min-width: 0; padding: 12px 16px; border-radius: 14px; background: var(--field); box-shadow: var(--face); }
+.skl-text pre { margin: 0; font: calc(12.5px * var(--k))/calc(19px * var(--k)) var(--mono); white-space: pre-wrap; overflow-wrap: anywhere; user-select: text; }
+.skl-said { margin: 0; font-size: calc(13px * var(--k)); line-height: calc(20px * var(--k)); color: var(--mute); overflow-wrap: anywhere; }
+.skl-said.plain { color: var(--fg); } .skl-said.warn { color: var(--wait); } .skl-said.bad { color: var(--bad); }
+/* 对话框：内容在里面滚，按钮留在下面 */
+.skl-roll { max-height: max(200px, calc(100vh - 210px)); overflow-y: auto; display: flex; flex-direction: column; gap: 12px; margin: 0 -4px 14px; padding: 4px; }
+.skl-edit { display: flex; flex-direction: column; gap: 6px; }
+.skl-edit > small { font-size: calc(12.5px * var(--k)); color: var(--mute); overflow-wrap: anywhere; }
+.skl-take { display: flex; flex-direction: column; gap: 6px; }
+.skl-take > div:first-child { display: flex; align-items: center; gap: 8px; min-height: 32px; }
+.skl-take > div:first-child > button:first-child { flex: 1; min-width: 0; display: flex; align-items: center; gap: 6px; text-align: left; }
+.skl-take svg { flex: none; width: 14px; height: 14px; color: var(--mute); }
+.skl-take code { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font: calc(12.5px * var(--k)) var(--mono); }
+@media (max-width: 760px) {
+  .skl-read { flex-direction: column; }
+  .skl-files { width: 100%; max-height: 160px; }
+  .skl-text { width: 100%; }
+}

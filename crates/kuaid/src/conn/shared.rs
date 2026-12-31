@@ -125,6 +125,7 @@ impl Shared {
             (shared.native).load_plugins(crate::dirs::kuai_root(), machine);
             // 起程序以前：会话要带的 MCP 服务从这里来
             crate::mcp::install(shared.mcp_hub());
+            crate::skills::start(shared.skill_lib());
             start::resume(&shared);
             shared.native.start(&shared.terms);
             let weak = Arc::downgrade(&shared);
@@ -236,6 +237,26 @@ impl Shared {
 
     /// 主机上现在的预设，内置的也在里面。
     /// MCP 服务的清单，存在仓库列表旁边。
+    fn skill_lib(self: &Arc<Self>) -> Arc<crate::skills::Lib> {
+        let (weak, changed) = (Arc::downgrade(self), Arc::downgrade(self));
+        let around = crate::skills::Around {
+            programs: Box::new(move || {
+                let shared = weak.upgrade();
+                shared.map_or_else(Vec::new, |shared| {
+                    crate::skills::known(&shared.native, &shared.presets())
+                })
+            }),
+            builtin: Box::new(|| crate::skills::builtin(fr_core::i18n::lang())),
+            took: Box::new(crate::skill::forget),
+            changed: Box::new(move || {
+                if let Some(shared) = changed.upgrade() {
+                    shared.replica.changed();
+                }
+            }),
+        };
+        crate::skills::Lib::new(crate::dirs::kuai_root(), around)
+    }
+
     fn mcp_hub(self: &Arc<Self>) -> Arc<crate::mcp::Hub> {
         fn with<T: Default>(shared: &std::sync::Weak<Shared>, ask: impl FnOnce(&Shared) -> T) -> T {
             (shared.upgrade()).map_or_else(T::default, |shared| ask(&shared))

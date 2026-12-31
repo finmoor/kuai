@@ -47,12 +47,14 @@ pub enum Class {
     Forges,
     /// MCP 服务的清单（[`crate::mcp`]）
     Mcp,
+    /// 从 git 仓库装的技能（[`crate::skills`]）
+    Skills,
     /// 电脑版的外观、终端、快捷键
     Look,
 }
 
 impl Class {
-    pub const ALL: [Class; 8] = [
+    pub const ALL: [Class; 9] = [
         Class::Hosts,
         Class::Ssh,
         Class::Plugins,
@@ -60,6 +62,7 @@ impl Class {
         Class::Notify,
         Class::Forges,
         Class::Mcp,
+        Class::Skills,
         Class::Look,
     ];
 
@@ -73,6 +76,7 @@ impl Class {
             Class::Notify => "notify",
             Class::Forges => "forges",
             Class::Mcp => "mcp",
+            Class::Skills => "skills",
             Class::Look => "look",
         }
     }
@@ -96,11 +100,15 @@ pub const CHANNEL: &str = "not";
 pub const FORGE: &str = "frg";
 /// MCP 服务。
 pub const MCP: &str = "mcp";
+/// 技能，编号是名称。
+pub const SKILL: &str = "skl";
 /// 界面设置，编号是 [`crate::look::Part::id`]。
 pub const LOOK: &str = "ui";
 
 /// 插件的那组字段：从哪来、哪一次提交。
 pub const CODE: &str = "code";
+/// MCP 服务的名称那一组。
+const NAME: &str = "name";
 
 /// 一种记录。
 #[derive(Debug, PartialEq, Eq)]
@@ -117,7 +125,7 @@ pub struct Kind {
 ///
 /// 各台的这张表要一样：加了种类、字段，改了分组，`sync.exchange` 的名字跟着换（加上版本号），两边不一样的不
 /// 互相同步，等另一台也更新。
-const KINDS: [Kind; 8] = [
+const KINDS: [Kind; 9] = [
     Kind {
         id: SOURCE,
         class: Class::Plugins,
@@ -164,11 +172,19 @@ const KINDS: [Kind; 8] = [
     Kind {
         id: MCP,
         class: Class::Mcp,
-        // 带给谁也在里面：别的主机放宽了范围，和换了命令一样要核对
-        groups: &[(
-            "run",
-            &["name", "run", "vars", "client", "off", "only", "hid.*"],
-        )],
+        // 都要核对：别的主机放宽了带给谁，和换了命令一样。各算各的：一台改名、一台关掉一家，两样都留下
+        groups: &[
+            ("run", &["run", "vars", "client", "hid.*"]),
+            (NAME, &["name"]),
+            ("off", &["off"]),
+            ("only", &["only"]),
+        ],
+    },
+    Kind {
+        id: SKILL,
+        class: Class::Skills,
+        // 换了内容要核对；开关各改各的
+        groups: &[("run", &["url", "path", "branch", "commit", "tree"])],
     },
     Kind {
         id: LOOK,
@@ -623,6 +639,20 @@ pub fn name_of(fields: &Fields) -> String {
 }
 
 impl Ledger {
+    /// 读进来以后先调：MCP 的名称、带给谁原来和命令是一组，那时的签名对不上现在的分组。这一类忘掉重来，当作头一次记
+    /// （[`Self::fresh`]），各台一样的照样并上。
+    pub fn regroup(&mut self) {
+        let is = |key: &str| Kind::of(key).is_some_and(|kind| kind.id == MCP);
+        if !(self.rows.iter()).any(|(key, row)| is(key) && !row.seals.contains_key(NAME)) {
+            return;
+        }
+        self.rows.retain(|key, _| !is(key));
+        self.gone.retain(|key, _| !is(key));
+        self.held.retain(|key, _| !is(key));
+        self.nodded.retain(|key, _| !is(key));
+        self.known.remove(&Class::Mcp);
+    }
+
     /// 发下一个时间戳。
     fn next(&mut self, hand: &Hand) -> Stamp {
         self.clock = hand.wall.max(self.clock + 1);
