@@ -70,6 +70,7 @@
 - Android: Fixed a new confirmation being shown as minutes old in notifications.
 - Android: Fixed keyboards capitalizing or correcting addresses, commands and names as you type them.
 - The title bar now always shows the time in your time zone, and adds the host's time when the two differ.
+- Fixed the Linux app leaving behind an ended process each time it failed to connect to a host, which could use up the system's process limit after days of retrying.
 
 ## 3.5.0
 

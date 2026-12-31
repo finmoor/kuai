@@ -237,6 +237,17 @@ impl Link {
     }
 }
 
+/// 没连成的也从这里收：Unix 上不等它，它退出后一直留在进程表里（僵尸进程），直到 Kuai 退出。连不上的每 30 秒
+/// 重连一次，几天就把进程数用光。收过的再收一次没有影响。
+impl Drop for Link {
+    fn drop(&mut self) {
+        if let Link::Process(_) = self {
+            self.kill();
+            self.wait();
+        }
+    }
+}
+
 /// 连接底下那一段由调用方提供时，结束它、等它退出的办法。
 pub trait ExternalLink: Send + Sync {
     /// 结束它：关掉执行启动脚本的那条通道（或者整条 SSH 连接）。
@@ -4057,6 +4068,34 @@ mod tests {
             local: true,
             typed: TypedSecret::default(),
             inner,
+        }
+    }
+
+    /// 握手时被拒绝的（窗口比常驻进程旧）：转接程序结束了，也有人收尸。
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn 握手没成_转接程序不留在进程表里() {
+        let child = Command::new("sleep").arg("600").spawn().unwrap();
+        let entry = PathBuf::from(format!("/proc/{}", child.id()));
+        let refusal = Response {
+            error: Some(ApiError::new(ErrorCode::Unsupported, "old")),
+            ..Response::default()
+        };
+        let mut answer = Vec::new();
+        protocol::write_message(&mut answer, &refusal, &[]).unwrap();
+        let pipes = Pipes {
+            stdin: Box::new(std::io::sink()),
+            stdout: Box::new(std::io::Cursor::new(answer)),
+            stderr: Box::new(std::io::empty()),
+            link: Arc::new(Link::Process(Mutex::new(child))),
+        };
+        assert!(entry.exists());
+        assert!(start(pipes, None).is_err());
+        // 看着期限的线程也拿着它，过一会儿才放
+        let since = std::time::Instant::now();
+        while entry.exists() {
+            assert!(since.elapsed() < Duration::from_secs(5), "还在进程表里");
+            std::thread::sleep(Duration::from_millis(20));
         }
     }
 
