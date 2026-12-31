@@ -9,11 +9,13 @@
 
 mod claude;
 pub mod serve;
+mod sync;
 pub mod talks;
 mod tidy;
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, UNIX_EPOCH};
 
@@ -107,6 +109,8 @@ pub struct Memory {
     projects: Projects,
     around: Around,
     tidying: tidy::Tidying,
+    /// 变过几次
+    version: AtomicU64,
 }
 
 static HERE: OnceLock<Arc<Memory>> = OnceLock::new();
@@ -295,6 +299,7 @@ impl Memory {
             projects: Projects::default(),
             around,
             tidying: tidy::Tidying::default(),
+            version: AtomicU64::default(),
         }
     }
 
@@ -577,6 +582,11 @@ impl Memory {
         Ok(done)
     }
 
+    fn changed(&self) {
+        self.version.fetch_add(1, Ordering::Relaxed);
+        (self.around.changed)();
+    }
+
     /// 改完了：Claude Code 那份跟着改，告诉别处。
     fn touched(&self, one: &One) {
         if one.on
@@ -584,7 +594,7 @@ impl Memory {
         {
             crate::daemon::log(&format!("Memory for {}: {err:#}", one.name));
         }
-        (self.around.changed)();
+        self.changed();
     }
 
     /// 开、关。

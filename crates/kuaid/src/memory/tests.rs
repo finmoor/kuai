@@ -456,3 +456,67 @@ fn 整理的撤销和采用_又改过的不动() {
     assert!(bench.item("tests").is_none() && bench.item("facts").is_some());
     assert!(!bench.item("old").unwrap().archived);
 }
+
+#[test]
+fn 同步_没开的也收也报_只在本机的不报() {
+    use crate::replica::homes::{Held, Swap};
+    use fr_core::ledger::{Fields, Step};
+    let remote = |bench: &Bench| {
+        let config = "[remote \"origin\"]\n\turl = https://x.com/a/b.git\n";
+        std::fs::write(bench.home.join("app/.git/config"), config).unwrap();
+    };
+    let (here, there) = (Bench::new(), Bench::new());
+    here.open("none");
+    let args = json!({ "name": "one", "description": "One", "type": "project", "text": "First" });
+    here.tool("memory_save", args);
+    assert!(
+        here.memory.read_sync().unwrap().items.is_empty(),
+        "没有远端的不同步"
+    );
+    // 后来加了远端：接着用原来的
+    remote(&here);
+    assert_eq!(here.book().items.len(), 1);
+    let items = here.memory.read_sync().unwrap().items;
+    assert_eq!(items.len(), 1);
+
+    let put = |from: Option<Fields>, to: Option<Fields>| {
+        let step = Step {
+            key: items[0].key.clone(),
+            from,
+            to,
+            into: None,
+        };
+        let swap = Swap {
+            step: &step,
+            secrets: &BTreeMap::new(),
+            fresh: false,
+            folded: &|_| None,
+            foreign: true,
+        };
+        there.memory.put_sync(&swap)
+    };
+    let first = items[0].fields.clone();
+    assert_eq!(
+        put(None, Some(first.clone())).ok().unwrap(),
+        Some(first.clone())
+    );
+    assert_eq!(there.memory.read_sync().unwrap().items[0].fields, first);
+    assert!(matches!(put(None, Some(first.clone())), Err(Held::Moved)));
+    // 那台开了：同步来的就在里面，也给了 Claude Code
+    remote(&there);
+    assert_eq!(there.open("none").count, 1);
+    let dir = there.theirs();
+    assert!(dir.join("one.md").exists());
+    let mut second = first.clone();
+    second.insert("text".into(), json!("Second"));
+    second.insert("pinned".into(), json!(true));
+    put(Some(first), Some(second.clone())).ok().unwrap();
+    assert!(there.item("one").unwrap().pinned);
+    assert!(
+        std::fs::read_to_string(dir.join("one.md"))
+            .unwrap()
+            .contains("Second")
+    );
+    assert_eq!(put(Some(second), None).ok().unwrap(), None);
+    assert!(there.item("one").is_none() && !dir.join("one.md").exists());
+}

@@ -112,6 +112,8 @@ pub enum Cmd {
     Drop(DropCmd),
     #[command(subcommand, about = tr("给 AI 程序的 kuai 技能"))]
     Skill(SkillCmd),
+    #[command(about = tr("各 AI 程序共用的项目记忆"))]
+    Memory(MemoryArgs),
     #[command(subcommand, about = tr("插件：安装、启用，选择各 AI 程序由谁提供"))]
     Plugin(PluginCmd),
     #[command(subcommand, about = tr("通知渠道：会话等待确认、定时任务未能运行时发送到 Webhook、Telegram 等"))]
@@ -2407,4 +2409,92 @@ pub enum SkillCmd {
         #[arg(required = true, value_name = trc("参数名", "目录"), help = tr("技能目录；- 表示从标准输入读取"))]
         dirs: Vec<String>,
     },
+}
+
+// ---------- 项目记忆 ----------
+
+#[derive(Args)]
+pub struct MemoryArgs {
+    #[arg(long, global = true, value_name = trc("参数名", "目录"), help = tr("项目所在的目录，默认为当前目录"))]
+    pub dir: Option<String>,
+    #[command(subcommand)]
+    pub cmd: MemoryCmd,
+}
+
+#[derive(Subcommand)]
+pub enum MemoryCmd {
+    #[command(about = tr("列出各项目的记忆"))]
+    Projects,
+    #[command(about = tr("列出此项目的记忆"))]
+    List,
+    #[command(about = tr("在名称、说明和内容中查找，包括已归档的"))]
+    Search {
+        #[arg(required = true, value_name = trc("参数名", "关键词"))]
+        words: Vec<String>,
+    },
+    #[command(about = tr("输出一条记忆的内容"))]
+    Read {
+        #[arg(value_name = trc("参数名", "名称"))]
+        name: String,
+    },
+    #[command(about = tr("新增或修改一条记忆，内容从标准输入读取"))]
+    Save {
+        #[arg(value_name = trc("参数名", "名称"), help = tr("小写字母、数字和 -；省略时自动生成"))]
+        name: Option<String>,
+        #[arg(long, value_name = trc("参数名", "说明"), help = tr("一句话，显示在索引中"))]
+        about: String,
+        #[arg(long = "type", value_name = trc("参数名", "分类"), default_value = "project", help = tr("feedback、user、project 或 reference"))]
+        kind: String,
+        #[arg(long, value_name = trc("参数名", "内容"), help = tr("直接写出内容，不从标准输入读取"))]
+        text: Option<String>,
+        #[arg(long, value_name = trc("参数名", "版本"), help = tr("修改时填写 read 输出的版本"))]
+        rev: Option<String>,
+    },
+    #[command(about = tr("归档记忆"))]
+    Archive {
+        #[arg(required = true, value_name = trc("参数名", "名称"))]
+        names: Vec<String>,
+    },
+    #[command(about = tr("取消归档"))]
+    Restore {
+        #[arg(required = true, value_name = trc("参数名", "名称"))]
+        names: Vec<String>,
+    },
+    #[command(about = tr("删除记忆"))]
+    Remove {
+        #[arg(required = true, value_name = trc("参数名", "名称"))]
+        names: Vec<String>,
+    },
+    #[command(about = tr("开启此项目的记忆"))]
+    On {
+        #[arg(long, value_enum, default_value_t = TakeArg::None, help = tr("如何处理 Claude Code 已有的记忆"))]
+        import: TakeArg,
+    },
+    #[command(about = tr("关闭此项目的记忆，内容保留"))]
+    Off,
+    #[command(about = tr("导入 Claude Code 新增的记忆"))]
+    Import,
+    #[command(about = tr("用 AI 整理记忆"))]
+    Tidy {
+        #[arg(long, value_name = trc("参数名", "会话"), conflicts_with = "own", help = tr("仅整理此会话"))]
+        session: Option<String>,
+        #[arg(long, help = tr("仅整理已有的记忆，不读取会话"))]
+        own: bool,
+    },
+    #[command(about = tr("查看上次整理的结果"))]
+    Result,
+    #[command(about = tr("撤销上次整理的改动；不写序号撤销全部"))]
+    Undo {
+        #[arg(value_name = trc("参数名", "序号"))]
+        steps: Vec<usize>,
+    },
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, ValueEnum)]
+pub enum TakeArg {
+    /// 全部导入，再用 AI 整理
+    Tidy,
+    /// 放得进索引的使用，其余归档
+    Copy,
+    None,
 }

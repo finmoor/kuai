@@ -47,6 +47,7 @@ mod forge;
 mod form;
 mod library;
 mod mcp;
+mod memory;
 mod notify;
 mod oneshot;
 pub mod out;
@@ -292,6 +293,7 @@ fn dispatch(which: Cmd, ctx: &Ctx) -> anyhow::Result<()> {
         Cmd::Fs(cmd) => files::fs(ctx, cmd),
         Cmd::Drop(cmd) => files::drop_files(ctx, cmd),
         Cmd::Skill(cmd) => skill::skill(ctx, cmd),
+        Cmd::Memory(args) => memory::memory(ctx, args),
         Cmd::Plugin(cmd) => plugin::plugin(ctx, cmd),
         Cmd::Notify(cmd) => notify::notify(ctx, cmd),
         Cmd::Mcp(cmd) => mcp::mcp(ctx, cmd),

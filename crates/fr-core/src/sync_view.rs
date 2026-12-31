@@ -5,7 +5,7 @@ use serde::Serialize;
 
 use crate::i18n::{tr, trc};
 use crate::ledger::{
-    self, CHANNEL, Class, DEFAULT, FORGE, Fields, LOOK, MCP, PLUGIN, PRESET, SKILL, SOURCE,
+    self, CHANNEL, Class, DEFAULT, FORGE, Fields, LOOK, MCP, MEMORY, PLUGIN, PRESET, SKILL, SOURCE,
 };
 use crate::look::Part;
 use crate::replica::{FORWARD, GROUP, HOST, KEY, SERVER, SNIPPET, kinds_of};
@@ -24,6 +24,7 @@ pub fn title(class: Class) -> &'static str {
         Class::Forges => tr("托管平台"),
         Class::Mcp => "MCP",
         Class::Skills => tr("技能"),
+        Class::Memory => tr("记忆"),
         Class::Look => tr("界面"),
     }
 }
@@ -194,6 +195,7 @@ pub fn counts(store: &Store, status: &Status, class: Class) -> Vec<String> {
             some(secrets, |n| tf!("{n} 个密钥", n)),
         ],
         Class::Skills => vec![some(count(SKILL), |n| tf!("{n} 个技能", n))],
+        Class::Memory => vec![some(count(MEMORY), |n| tf!("{n} 条记忆", n))],
         Class::Look => vec![Some(tr("外观、终端、快捷键、时区").to_string())],
     };
     let all: Vec<String> = all.into_iter().flatten().collect();

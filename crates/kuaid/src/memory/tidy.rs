@@ -145,7 +145,7 @@ impl Memory {
             let made = (Instant::now(), count);
             self.tidying.counts.locked().insert(one.id.clone(), made);
             if known.is_none_or(|(_, was)| was != count) {
-                (self.around.changed)();
+                self.changed();
             }
         }
     }
@@ -193,7 +193,7 @@ impl Memory {
                 one.trouble = why.to_string();
             }
         });
-        (self.around.changed)();
+        self.changed();
     }
 
     /// `memory.tidy`。
@@ -218,7 +218,7 @@ impl Memory {
             };
             *now = Some((run, stop.clone()));
         }
-        (self.around.changed)();
+        self.changed();
         let memory = self.clone();
         std::thread::spawn(move || {
             let done = memory.work_out(&one, &ask.scope, auto, &stop);
@@ -235,7 +235,7 @@ impl Memory {
                     memory.trouble(&one, &why);
                 }
             }
-            (memory.around.changed)();
+            memory.changed();
         });
         Ok(())
     }
@@ -244,7 +244,7 @@ impl Memory {
         if let Some((run, _)) = &mut *self.tidying.now.locked() {
             (run.done, run.all) = (done, all);
         }
-        (self.around.changed)();
+        self.changed();
     }
 
     /// 从头到尾做一次；出错、取消的什么都没写。
@@ -317,7 +317,7 @@ impl Memory {
         if !batches.is_empty() {
             self.commit(one, steps, used, left)?;
         }
-        self.mark(one, marks)
+        self.reached(one, marks)
     }
 
     fn ask(
@@ -373,7 +373,7 @@ impl Memory {
     }
 
     /// 记下整理到哪了。
-    fn mark(&self, one: &One, marks: Vec<(String, (usize, u64))>) -> Result<()> {
+    fn reached(&self, one: &One, marks: Vec<(String, (usize, u64))>) -> Result<()> {
         self.kept.locked().change(|kept| {
             if let Some(one) = kept.projects.iter_mut().find(|old| old.id == one.id) {
                 one.tidied = now();

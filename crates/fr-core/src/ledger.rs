@@ -49,12 +49,14 @@ pub enum Class {
     Mcp,
     /// 从 git 仓库装的技能（[`crate::skills`]）
     Skills,
+    /// 项目记忆（[`crate::memory`]）
+    Memory,
     /// 电脑版的外观、终端、快捷键
     Look,
 }
 
 impl Class {
-    pub const ALL: [Class; 9] = [
+    pub const ALL: [Class; 10] = [
         Class::Hosts,
         Class::Ssh,
         Class::Plugins,
@@ -63,6 +65,7 @@ impl Class {
         Class::Forges,
         Class::Mcp,
         Class::Skills,
+        Class::Memory,
         Class::Look,
     ];
 
@@ -77,6 +80,7 @@ impl Class {
             Class::Forges => "forges",
             Class::Mcp => "mcp",
             Class::Skills => "skills",
+            Class::Memory => "memory",
             Class::Look => "look",
         }
     }
@@ -102,6 +106,8 @@ pub const FORGE: &str = "frg";
 pub const MCP: &str = "mcp";
 /// 技能，编号是名称。
 pub const SKILL: &str = "skl";
+/// 项目记忆，编号是「项目键的摘要-名称」。
+pub const MEMORY: &str = "mem";
 /// 界面设置，编号是 [`crate::look::Part::id`]。
 pub const LOOK: &str = "ui";
 
@@ -123,7 +129,7 @@ pub struct Kind {
 ///
 /// 各台的这张表要一样：加了种类、字段，改了分组，`sync.exchange` 的名字跟着换（加上版本号），两边不一样的不
 /// 互相同步，等另一台也更新。
-const KINDS: [Kind; 9] = [
+const KINDS: [Kind; 10] = [
     Kind {
         id: SOURCE,
         class: Class::Plugins,
@@ -181,6 +187,18 @@ const KINDS: [Kind; 9] = [
         class: Class::Skills,
         // 换了内容要核对；开关各改各的
         groups: &[("run", &["url", "path", "branch", "commit", "tree"])],
+    },
+    Kind {
+        id: MEMORY,
+        class: Class::Memory,
+        // 一条算一个改动
+        groups: &[(
+            "note",
+            &[
+                "project", "about", "kind", "text", "at", "by", "quote", "title", "archived",
+                "pinned",
+            ],
+        )],
     },
     Kind {
         id: LOOK,

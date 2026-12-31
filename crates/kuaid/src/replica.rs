@@ -307,6 +307,7 @@ impl Replicator {
         let marks = [
             crate::mcp::hub().map(|hub| hub.mark()),
             crate::skills::lib().map(|lib| lib.mark()),
+            crate::memory::here().map(|memory| memory.mark()),
         ];
         let shown = serde_json::to_string(&(status, marks)).unwrap_or_default();
         let turn = {

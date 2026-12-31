@@ -50,7 +50,7 @@ impl Memory {
         let kept = self.kept.locked().get().clone();
         for one in kept.projects.iter().filter(|one| one.on) {
             match self.align(one, false) {
-                Ok(true) => (self.around.changed)(),
+                Ok(true) => self.changed(),
                 Ok(false) => {}
                 Err(err) => crate::daemon::log(&format!("Memory for {}: {err:#}", one.name)),
             }
