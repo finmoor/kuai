@@ -2,7 +2,6 @@ package io.github.finmoor.kuai.ui
 
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -10,9 +9,9 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.Stable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -31,13 +30,12 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import io.github.finmoor.kuai.R
-import io.github.finmoor.kuai.core.McpImported
+import io.github.finmoor.kuai.core.McpAdopted
 import io.github.finmoor.kuai.core.mcpAdd
+import io.github.finmoor.kuai.core.mcpAdopting
 import io.github.finmoor.kuai.core.mcpCheck
 import io.github.finmoor.kuai.core.mcpDraftNew
-import io.github.finmoor.kuai.core.mcpImport
-import io.github.finmoor.kuai.core.mcpMarket
-import io.github.finmoor.kuai.core.mcpMarketDraft
+import io.github.finmoor.kuai.core.sourceService
 import io.github.finmoor.kuai.front.McpAllow
 import io.github.finmoor.kuai.front.McpChosen
 import io.github.finmoor.kuai.front.McpDraft
@@ -47,26 +45,18 @@ import io.github.finmoor.kuai.front.McpGroup
 import io.github.finmoor.kuai.front.McpTook
 import io.github.finmoor.kuai.front.McpVar
 import io.github.finmoor.kuai.front.Tool
-import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
-// MCP 服务怎么来的：添加（搜常用的和官方目录、粘贴）、填写的表单、导入各程序已有的、确认会话加的。清单在 Mcp.kt。
+// MCP 服务怎么来的：添加（搜常用的和各个来源、粘贴）、填写的表单、接管各程序自己配的、确认会话加的。清单在 Mcp.kt。
 
-/** 粘贴的几条里不要的、没加成的，官方目录里搜到的；输入框里的字变了重来。 */
+/** 粘贴的几条里不要的、没加成的；输入框里的字变了重来。 */
 @Stable
 internal class McpPicks {
     var skipped by mutableStateOf<Set<Int>>(emptySet())
     var failed by mutableStateOf<Map<Int, String>>(emptyMap())
-    /** 官方目录里搜到的（核心认的 JSON）；还没回来的是空的 */
-    var found by mutableStateOf<String?>(null)
-    /** 没搜成的原因 */
-    var missed by mutableStateOf<String?>(null)
 }
 
-/** 停手多久（毫秒）才去官方目录里搜 */
-private const val PAUSE = 400L
-
-/** 添加：一个输入框，搜常用的，或者粘贴网址、命令、JSON。 */
+/** 添加：一个输入框，搜常用的、各个来源里的，或者粘贴网址、命令、JSON。 */
 @Composable
 internal fun McpAddPage(
     desk: McpDesk,
@@ -74,76 +64,62 @@ internal fun McpAddPage(
     typed: String,
     onTyped: (String) -> Unit,
     picks: McpPicks,
+    shelf: SourceShelf,
     onForm: (McpDraft?) -> Unit,
+    onSources: () -> Unit,
     onDone: () -> Unit,
     onBack: () -> Unit,
 ) {
     BackHandler(onBack = onBack)
     val scope = rememberCoroutineScope()
     val view = remember(desk.board, typed) { desk.board?.let { mcpAdd(it, typed) } }
-    // 正在加哪个常用的、是不是正在加粘贴的
-    var busy by remember { mutableStateOf<String?>(null) }
-    var error by remember { mutableStateOf<String?>(null) }
+    val context = LocalContext.current
+    val scroll = rememberScrollState()
+    // 正在加粘贴的
+    var busy by remember { mutableStateOf(false) }
     val entries = view?.entries.orEmpty()
     val many = entries.size > 1
-    val query = view?.query.orEmpty().takeIf { desk.core.canMcpLogin(desk.host) }.orEmpty()
-    // 换了词，还没回来的不要了
-    LaunchedEffect(query, picks) {
-        if (query.isEmpty() || picks.found != null || picks.missed != null) return@LaunchedEffect
-        delay(PAUSE)
-        search(desk, picks, query)
-    }
-
     val on = entries.indices.filter { !entries[it].has && it !in picks.skipped }
     /** 有要填的先开表单，不然直接加；回没成的原因。 */
-    suspend fun add(index: Int, common: String): String? =
-        call { desk.core.mcpSaveNew(desk.host, typed, index.toUInt(), common) }.fold({
+    suspend fun add(index: Int): String? =
+        call { desk.core.mcpSaveNew(desk.host, typed, index.toUInt(), "") }.fold({
             desk.saved(it)
             null
         }, { it.reason() })
-    fun fill(index: Int, common: String) = onForm(mcpDraftNew(typed, index.toUInt(), common))
+    fun fill(index: Int) = onForm(mcpDraftNew(typed, index.toUInt(), ""))
     fun addPasted() {
-        if (busy != null) return
-        if (!many && entries[0].ask) return fill(0, "")
-        busy = ""
+        if (busy) return
+        if (!many && entries[0].ask) return fill(0)
+        busy = true
         scope.launch {
             var bad = false
             for (index in on) {
-                val why = add(index, "")
+                val why = add(index)
                 if (why != null) bad = true
                 picks.failed = if (why == null) picks.failed - index else picks.failed + (index to why)
             }
-            busy = null
+            busy = false
             if (!bad) onDone()
         }
     }
-    fun addCommon(name: String, ask: Boolean) {
-        if (busy != null) return
-        if (ask) return fill(0, name)
-        busy = name
-        scope.launch {
-            error = add(0, name)
-            busy = null
-            if (error == null) onDone()
-        }
-    }
     Page(
-        head = { TopBar(stringResource(R.string.mcp_add_title), onBack) },
+        head = {
+            TopBar(stringResource(R.string.mcp_add_title), onBack, trail = if (!live || !desk.core.canSources(desk.host)) null else ({
+                BarButton(R.drawable.ic_library, stringResource(R.string.sources), onClick = onSources)
+            }))
+        },
         foot = if (entries.isEmpty() || (!many && entries[0].has)) null else ({
             val text = when {
                 many -> stringResource(R.string.mcp_add_count, on.size)
                 entries[0].ask -> stringResource(R.string.mcp_add_ellipsis)
                 else -> stringResource(R.string.add)
             }
-            Btn(text, kind = Kind.MAIN, wide = true, enabled = live && on.isNotEmpty(), busy = busy != null, onClick = ::addPasted)
+            Btn(text, kind = Kind.MAIN, wide = true, enabled = live && on.isNotEmpty(), busy = busy, onClick = ::addPasted)
         }),
     ) { pad ->
-        Rolling(pad) {
-            SearchField(typed, stringResource(R.string.mcp_add_hint), type = KeyboardType.Text) {
-                onTyped(it)
-                error = null
-            }
-            ErrorLine(error ?: view?.bad)
+        Rolling(pad, scroll) {
+            SearchField(typed, stringResource(R.string.mcp_add_hint), type = KeyboardType.Text, onChange = onTyped)
+            ErrorLine(view?.bad)
             if (view == null) {
                 ErrorLine(desk.error)
                 if (desk.error == null && live) Waiting(stringResource(R.string.reading))
@@ -155,71 +131,16 @@ internal fun McpAddPage(
                     entry,
                     picked = if (many) index in on else null,
                     failed = picks.failed[index].orEmpty(),
-                    onFill = if (many && entry.blank && !entry.has && live) ({ fill(index, "") }) else null,
+                    onFill = if (many && entry.blank && !entry.has && live) ({ fill(index) }) else null,
                 ) { picks.skipped = if (index in on) picks.skipped + index else picks.skipped - index }
             }
-            if (view.none.isNotEmpty() && query.isEmpty()) Lead(view.none, Modifier.padding(top = 10.dp))
-            if (view.common.isNotEmpty()) SectionLabel(stringResource(R.string.mcp_common))
-            view.common.forEach { one ->
-                val add = if (one.has || !live) null else ({ addCommon(one.name, one.ask) })
-                RowItem(
-                    one.name,
-                    sub = listOf(one.about, one.need).filled("\n"),
-                    subLines = 3,
-                    lead = { MarkTile(one.mark) },
-                    onClick = add,
-                ) {
-                    when {
-                        one.has -> Tail(stringResource(R.string.mcp_has))
-                        busy == one.name -> Sticks(20.dp)
-                        add != null -> TextLink(stringResource(if (one.ask) R.string.mcp_add_ellipsis else R.string.add), onClick = add)
-                    }
+            if (entries.isEmpty() && view.bad.isEmpty()) {
+                ShelfList(shelf, view.query, desk.board.orEmpty(), live, scroll) { row ->
+                    val site = if (row.able || row.site.isEmpty()) null else ({ openUrl(context, row.site) })
+                    ShelfRow(row, busy = false, enabled = live, onSite = site) { onForm(sourceService(shelf.answers(), shelf.query, row.url, row.index)) }
                 }
             }
-            if (query.isNotEmpty()) {
-                MarketList(desk, picks, live, onForm) {
-                    picks.missed = null
-                    scope.launch { search(desk, picks, query) }
-                }
-            }
-        }
-    }
-}
-
-private suspend fun search(desk: McpDesk, picks: McpPicks, query: String) =
-    call { desk.core.mcpSearch(desk.host, query) }.fold({ picks.found = it }, { picks.missed = it.reason() })
-
-/** 官方目录里搜到的；正在搜、没有、没读到分开写。 */
-@Composable
-private fun MarketList(desk: McpDesk, picks: McpPicks, live: Boolean, onForm: (McpDraft?) -> Unit, onRetry: () -> Unit) {
-    val context = LocalContext.current
-    val (found, missed) = picks.found to picks.missed
-    val list = remember(desk.board, found) { found?.let { mcpMarket(desk.board.orEmpty(), it) } }
-    SectionLabel(stringResource(R.string.mcp_market))
-    when {
-        missed != null -> Notice(R.drawable.ic_triangle_alert, stringResource(R.string.read_failed, missed)) {
-            TextLink(stringResource(R.string.retry), enabled = live, onClick = onRetry)
-        }
-        list == null -> Notice(0, stringResource(R.string.mcp_market_wait), spin = true)
-        list.isEmpty() -> Lead(stringResource(R.string.mcp_market_none))
-        else -> list.forEachIndexed { index, one ->
-            val add = if (one.able && live) ({ onForm(mcpMarketDraft(found.orEmpty(), index.toUInt())) }) else null
-            RowItem(
-                one.name,
-                sub = listOf(one.publisher, one.about, one.at).filled("\n"),
-                subLines = 6,
-                lead = { MarkTile(one.mark) },
-                onClick = add,
-            ) {
-                when {
-                    one.has -> Tail(stringResource(R.string.mcp_has))
-                    add != null -> TextLink(stringResource(R.string.mcp_add_ellipsis), onClick = add)
-                    !one.able && one.site.isNotEmpty() -> Box(
-                        Modifier.tap(stringResource(R.string.mcp_market_site)) { openUrl(context, one.site) }.size(44.dp),
-                        contentAlignment = Alignment.Center,
-                    ) { Ico(R.drawable.ic_external_link, kuai.mute, 18.dp) }
-                }
-            }
+            Spacer(Modifier.height(18.dp))
         }
     }
 }
@@ -357,20 +278,19 @@ internal fun McpForm(desk: McpDesk, first: McpDraft, live: Boolean, onBack: () -
     }
 }
 
-// ---------------- 导入 ----------------
+// ---------------- 接管 ----------------
 
-/** 导入各程序已有的：逐条选，复制还是移到 Kuai，做完逐条写结果。 */
+/** 由 Kuai 接管各程序自己配的：逐个选内容、留在原处还是移过来。[only] 是只接管这一行，空着是全部。有没做成的才列结果。 */
 @Composable
-internal fun McpImportPage(desk: McpDesk, live: Boolean, onBack: () -> Unit) {
+internal fun McpAdoptPage(desk: McpDesk, only: String, live: Boolean, onBack: () -> Unit) {
     BackHandler(onBack = onBack)
     val p = kuai
     val scope = rememberCoroutineScope()
     var chosen by remember { mutableStateOf<List<McpChosen>>(emptyList()) }
-    var move by remember { mutableStateOf(false) }
     var done by remember { mutableStateOf<List<McpTook>?>(null) }
     var busy by remember { mutableStateOf(false) }
     var error by remember { mutableStateOf<String?>(null) }
-    fun send(then: (List<McpTook>) -> Unit, block: () -> McpImported) {
+    fun send(then: (List<McpTook>) -> Unit, block: () -> McpAdopted) {
         if (busy) return
         busy = true
         error = null
@@ -385,7 +305,7 @@ internal fun McpImportPage(desk: McpDesk, live: Boolean, onBack: () -> Unit) {
     val results = done
     if (results != null) {
         Page(
-            head = { TopBar(stringResource(R.string.mcp_import_result), onBack, close = true) },
+            head = { TopBar(stringResource(R.string.mcp_adopt_result), onBack, close = true) },
             foot = { FootColumn(error = error) { Btn(stringResource(R.string.done), kind = Kind.MAIN, wide = true, enabled = !busy, onClick = onBack) } },
         ) { pad ->
             Rolling(pad) {
@@ -400,7 +320,7 @@ internal fun McpImportPage(desk: McpDesk, live: Boolean, onBack: () -> Unit) {
                     ) {
                         if (one.bad) TextLink(stringResource(R.string.retry), enabled = live && !busy) {
                             send({ got -> got.firstOrNull()?.let { done = results.toMutableList().apply { set(index, it) } } }) {
-                                desk.core.mcpImportRetry(desk.host, one.pick, move)
+                                desk.core.mcpAdoptRetry(desk.host, one.pick)
                             }
                         }
                     }
@@ -410,31 +330,37 @@ internal fun McpImportPage(desk: McpDesk, live: Boolean, onBack: () -> Unit) {
         return
     }
     val board = desk.board.orEmpty()
-    val view = remember(board, chosen, move) { mcpImport(board, chosen, move) }
-    fun set(group: McpGroup, on: Boolean = group.on, pick: UInt = group.pick) {
-        chosen = chosen.filter { it.key != group.key } + McpChosen(group.key, on, pick)
+    val view = remember(board, chosen, only) { mcpAdopting(board, only, chosen) }
+    fun set(group: McpGroup, on: Boolean = group.on, pick: UInt = group.pick, stay: Boolean = group.stay) {
+        chosen = chosen.filter { it.key != group.key } + McpChosen(group.key, on, pick, stay)
     }
     Page(
-        head = { TopBar(stringResource(R.string.mcp_import_title), onBack, close = true) },
+        head = { TopBar(view.title, onBack, close = true) },
         foot = {
             FootColumn(error = error) {
-                Btn(stringResource(R.string.mcp_import_count, view.count.toInt()), kind = Kind.MAIN, wide = true, enabled = live && view.count > 0u, busy = busy) {
-                    send({ done = it }) { desk.core.mcpImportPicked(desk.host, board, chosen, move) }
+                Btn(view.action, kind = Kind.MAIN, wide = true, enabled = live && view.count > 0u, busy = busy) {
+                    send({ list -> if (list.any { it.bad }) done = list else onBack() }) { desk.core.mcpAdopt(desk.host, board, only, chosen) }
                 }
             }
         },
     ) { pad ->
         Rolling(pad) {
             view.groups.forEach { group ->
-                val only = group.choices.singleOrNull()
-                RowItem(
-                    group.name,
-                    sub = listOf(group.note, only?.at.orEmpty(), only?.vars.orEmpty()).filled("\n"),
-                    subLines = 5,
-                    lead = { CheckMark(group.on) },
-                    onClick = { set(group, on = !group.on) },
-                )
-                if (only == null) {
+                val sole = group.choices.singleOrNull()
+                if (only.isEmpty()) {
+                    RowItem(
+                        group.name,
+                        sub = listOf(group.note, sole?.at.orEmpty(), sole?.vars.orEmpty()).filled("\n"),
+                        subLines = 5,
+                        lead = { CheckMark(group.on) },
+                        onClick = { set(group, on = !group.on) },
+                    )
+                } else if (sole != null) {
+                    Mono(listOf(sole.at, sole.vars).filled("\n"))
+                } else {
+                    Lead(group.note)
+                }
+                if (sole == null) {
                     // 内容不同的几种：选一种
                     group.choices.forEachIndexed { at, choice ->
                         PickLine(
@@ -447,10 +373,17 @@ internal fun McpImportPage(desk: McpDesk, live: Boolean, onBack: () -> Unit) {
                         ) { set(group, pick = at.toUInt()) }
                     }
                 }
+                if (!group.on) return@forEach
+                if (only.isEmpty()) {
+                    Segments(group.ways.map { it.title }, group.ways.indexOfFirst { it.stay == group.stay }, Modifier.padding(start = EDGE, end = EDGE, bottom = 8.dp), small = true) {
+                        set(group, stay = group.ways[it].stay)
+                    }
+                } else {
+                    MenuSep()
+                    group.ways.forEach { way -> PickLine(way.title, on = way.stay == group.stay, sub = way.note, subLines = 4) { set(group, stay = way.stay) } }
+                }
+                if (group.why.isNotEmpty()) Lead(group.why)
             }
-            MenuSep()
-            PickLine(stringResource(R.string.copy), on = !move, sub = stringResource(R.string.mcp_copy_note), subLines = 3) { move = false }
-            PickLine(stringResource(R.string.mcp_move), on = move, sub = stringResource(R.string.mcp_move_note), subLines = 3) { move = true }
             val lines = view.drops + view.keeps
             if (lines.isNotEmpty()) Lead(lines.joinToString("\n"), Modifier.padding(top = 10.dp))
             Spacer(Modifier.height(10.dp))

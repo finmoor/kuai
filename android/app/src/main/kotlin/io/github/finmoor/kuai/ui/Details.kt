@@ -48,7 +48,6 @@ import io.github.finmoor.kuai.core.Core
 import io.github.finmoor.kuai.core.SessionProvider
 import io.github.finmoor.kuai.core.SidePlace
 import io.github.finmoor.kuai.core.memBook
-import io.github.finmoor.kuai.core.memPlaceOf
 import io.github.finmoor.kuai.core.memSeat
 import io.github.finmoor.kuai.front.AboutView
 import io.github.finmoor.kuai.front.ChatInfo
@@ -236,7 +235,7 @@ private fun ColumnScope.DetailsBody(core: Core, host: String, id: String, info: 
         SectionLabel(stringResource(R.string.mcp_servers))
         if (about.late && live) LateLine(core, host, id, able = !info.busy) { turn++ }
         about.servers.forEach { one ->
-            RowItem(one.name, lead = { MarkTile(one.mark, 22.dp, 6.dp) }, onClick = { server = one.name }) { Tail(one.state, if (one.warn) p.wait else p.mute) }
+            RowItem(one.name, sub = one.from, lead = { MarkTile(one.mark, 22.dp, 6.dp) }, onClick = { server = one.name }) { Tail(one.state, if (one.warn) p.wait else p.mute) }
         }
     }
     if (changes != null && changes.files.isNotEmpty()) {
@@ -254,19 +253,22 @@ private fun ColumnScope.DetailsBody(core: Core, host: String, id: String, info: 
     about?.servers?.firstOrNull { it.name == server }?.let { one ->
         ServerSheet(core, host, id, one, live, onDone = { turn++ }) { server = null }
     }
-    desk.opening?.let { MemOnSheet(desk, it, live) { desk.opening = null } }
+    MemSheets(desk, live)
 }
 
-/** 「记忆」：项目开着 Kuai 的记忆的写它有几条；没开的，程序自己有的写它的几条（[own]），没有的写「未开启」、点了开启。 */
+/** 「记忆」：用着 Kuai 的记忆的写它有几条；没用的，程序自己有的写它的几条（[own]），没有的写「未开启」「未在此项目中使用」，点了开、
+ * 用上。 */
 @Composable
 private fun MemoryLine(details: Details, desk: MemDesk, own: UInt?) {
     val mind = details.mind
     val on = remember(mind) { mind != null && memBook(mind, 0).project.on }
+    val said = LocalDesk.current
+    val used = stringResource(R.string.mem_used)
     val text = if (mind != null && (on || own == null || own == 0u)) memSeat(mind) else own?.toString() ?: return
     RowItem(stringResource(R.string.memories), icon = R.drawable.ic_brain, onClick = {
         when {
             mind != null && on -> details.place?.let { details.page = DetailPage.Mind(it.dir) }
-            mind != null && (own == null || own == 0u) -> desk.opening = memPlaceOf(mind)
+            mind != null && (own == null || own == 0u) -> desk.putToUse(mind) { said?.say(used) }
             else -> details.page = DetailPage.Memories
         }
     }) { Tail(text) }

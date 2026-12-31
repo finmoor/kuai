@@ -280,7 +280,7 @@ private fun Scale(levels: List<AiLevel>, at: Int, enabled: Boolean, onPick: (Str
 private const val NONE = "\u0000"
 
 /** 选项目：上面一排工作区，下面一列能搜的项目。[one]：只选一个，点了就算；不是的有「全选」。[none]：还能不选，那一行写什么，后
- * 面一句小字。[group]：打开时照哪一组列。 */
+ * 面一句小字。[group]：打开时照哪一组列。[by]：照什么分的组，不写的是工作区。 */
 @Composable
 internal fun ItemPick(
     offer: PickOffer,
@@ -289,6 +289,7 @@ internal fun ItemPick(
     one: Boolean = false,
     none: Pair<String, String>? = null,
     group: String = "",
+    by: String = "",
     enabled: Boolean = true,
     onChange: (List<String>) -> Unit,
 ) {
@@ -307,7 +308,7 @@ internal fun ItemPick(
 
     SearchField(query, hint) { query = it }
     if (offer.tabs.isNotEmpty()) {
-        SlideStrip(offer.tabs.map { StripItem(it.key, it.name, it.count.toInt()) }, at, stringResource(R.string.workspace), Modifier.padding(start = 14.dp, end = 14.dp, bottom = 6.dp)) { picked = it }
+        SlideStrip(offer.tabs.map { StripItem(it.key, it.name, it.count.toInt()) }, at, by.ifEmpty { stringResource(R.string.workspace) }, Modifier.padding(start = 14.dp, end = 14.dp, bottom = 6.dp)) { picked = it }
     }
     if (!one) {
         val tally = remember(items, found, chosen) { pickTally(items, found, chosen) }

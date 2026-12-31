@@ -10,6 +10,7 @@ use fr_core::agent::{self, Caps, TIER_STANDARD, Tier};
 use fr_core::agent_view::{tier_detail, tier_label};
 use fr_core::i18n::tr;
 use fr_core::mcp;
+use fr_core::memory;
 use fr_core::oneshot::{self, Choice, Setting};
 use fr_core::preset::Preset;
 use fr_core::program::Program;
@@ -794,13 +795,23 @@ fn known(spaces: Vec<String>) -> Vec<String> {
     spaces.into_iter().filter(|key| key != LOOSE).collect()
 }
 
-/// 使用范围选的项目（[`crate::mcp::range`] 列的那些），按工作区分；编号是项目的键。
-pub fn projects(board: &Board, shelf: &mcp::Board, chosen: &[String]) -> PickOffer {
+/// 目录在哪几个工作区。
+fn spaces(board: &Board) -> impl Fn(&str) -> Vec<String> {
     let repos = board.repo_views();
-    let spaces = |dir: &str| {
+    move |dir| {
         let repo = (repos.iter()).find(|repo| !dir.is_empty() && board.same(&repo.path, dir));
         known(repo.map_or(Vec::new(), |repo| repo.spaces.clone()))
-    };
+    }
+}
+
+/// 记忆的使用范围选的项目（[`crate::memory::choices`]），按工作区分。
+pub fn memories(board: &Board, shelf: &memory::Shelf) -> PickOffer {
+    PickOffer::new(board, crate::memory::choices(shelf, spaces(board)))
+}
+
+/// 使用范围选的项目（[`crate::mcp::range`] 列的那些），按工作区分；编号是项目的键。
+pub fn projects(board: &Board, shelf: &mcp::Board, chosen: &[String]) -> PickOffer {
+    let spaces = spaces(board);
     let listed = crate::mcp::range(shelf, Some(chosen)).projects.into_iter();
     let items = listed.map(|one| PickItem {
         groups: spaces(&one.dir),
@@ -1175,6 +1186,17 @@ mod tests {
         assert_eq!(ids, ["k-web", "k-notes", "k-api", "k-away"]);
         let offer = repos(&board);
         assert_eq!((offer.items.len(), offer.items[0].groups.len()), (3, 1));
+        let shelf = memory::Shelf {
+            projects: vec![memory::Place {
+                key: "p1".into(),
+                dir: "d:/src/web".into(),
+                count: 2,
+                ..memory::Place::default()
+            }],
+            ..memory::Shelf::default()
+        };
+        let one = &memories(&board, &shelf).items[0];
+        assert_eq!((&*one.id, &*one.groups[0]), ("p1", "w1"));
     }
 
     #[test]

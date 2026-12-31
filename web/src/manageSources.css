@@ -1,0 +1,15 @@
+/* 管理此主机 → 来源（ManageSources.tsx） */
+.pf-row.src-off > :not(.sw) { opacity: .5; }
+.pf-row .ly-words small.src-bad { white-space: normal; overflow-wrap: anywhere; user-select: text; }
+.src-add { display: flex; flex-direction: column; align-items: stretch; gap: 10px; }
+.src-url, .src-kv { display: flex; gap: 8px; }
+.src-url .field, .src-kv .field { flex: 1; min-width: 0; margin: 0; }
+.src-url .btn { flex: none; height: 32px; }
+.src-add .dbad { margin: 0; }
+.src-fold { align-self: flex-start; display: flex; align-items: center; gap: 6px; height: 24px; font-size: calc(13px * var(--k)); color: var(--mute); }
+.src-fold:hover { color: var(--fg); }
+.src-fold svg { width: 14px; height: 14px; }
+@media (max-width: 760px) {
+  .src-url { flex-wrap: wrap; }
+  .src-url .field { flex: 1 1 100%; height: 36px; }
+}

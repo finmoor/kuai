@@ -268,6 +268,11 @@ impl Host {
         json(&pick::repos(&self.board))
     }
 
+    /// 选记忆的使用范围。`shelf`：`memory.*` 回的那一份。
+    pub fn pick_memories(&self, shelf: &str) -> Result<String, JsError> {
+        Ok(json(&pick::memories(&self.board, &read(shelf)?)))
+    }
+
     /// 选使用范围的项目。`shelf`：`mcp.*` 回的那一份；`chosen`：选着的。
     pub fn pick_projects(&self, shelf: &str, chosen: Vec<String>) -> Result<String, JsError> {
         let shelf = read(shelf)?;

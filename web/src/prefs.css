@@ -6,10 +6,15 @@
 .pf-col.wide { max-width: 968px; }
 .pf-bar { flex: none; width: 100%; max-width: 728px; margin: 0 auto; padding: 6px 24px; display: flex; flex-wrap: wrap; align-items: center; gap: 10px; }
 .pf-bar.wide { max-width: 968px; }
+/* 一直在、有时不露着的一页 */
+.pf-keep { display: contents; }
+.pf-keep[hidden] { display: none; }
 /* 一组：标题、一块 */
 .pf-sec { margin-bottom: 18px; }
 .pf-h { display: flex; align-items: center; gap: 6px; min-height: 26px; font-size: var(--s); color: var(--mute); }
 .pf-h:has(.sp) { margin-bottom: 4px; }
+.pf-h > small { min-width: 0; margin-left: 4px; font-size: inherit; color: var(--dim); overflow-wrap: anywhere; }
+.pf-h > small.warn { color: var(--wait); }
 .pf-card, .pf-list { border-radius: 14px; background: var(--field); overflow: hidden; box-shadow: var(--face); }
 .pf-card > * + * { border-top: 1px solid var(--line); }
 .pf-row { display: flex; align-items: center; gap: 12px; min-height: 48px; padding: 6px 16px; white-space: nowrap; }

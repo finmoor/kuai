@@ -19,6 +19,9 @@
 .mcp-at { max-width: 420px; overflow-wrap: anywhere; font: calc(12.5px * var(--k))/calc(19px * var(--k)) var(--mono); color: var(--mute); user-select: text; }
 .mcp-prog { gap: 12px; }
 .mcp-prog > .agi, .mcp-prog > .agi > svg { width: 17px; height: 17px; }
+/* 没给用的同清单里那一排：去色变淡 */
+.mcp-prog > .agi:not(.on, .own, .fixed) { filter: grayscale(1); opacity: .24; }
+.mcp-prog > .agi:is(.absent, .unsupported) { opacity: .1; }
 .mcp-tools { display: flex; flex-wrap: wrap; gap: 6px; }
 .mcp-tools code { padding: 2px 8px; border-radius: 6px; background: var(--hov); font: calc(12px * var(--k))/calc(20px * var(--k)) var(--mono); overflow-wrap: anywhere; user-select: text; }
 /* 添加 */
@@ -69,7 +72,12 @@
 .mcp-form .ly-fnote.warn { color: var(--wait); }
 .mcp-imp { max-height: max(200px, calc(100vh - 260px)); display: flex; flex-direction: column; gap: 12px; margin-bottom: 14px; }
 .mcp-gh { display: flex; align-items: center; gap: 10px; min-height: 26px; }
-.mcp-gh small { font-size: calc(12.5px * var(--k)); color: var(--mute); }
+.mcp-gh small { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: calc(12.5px * var(--k)); color: var(--mute); }
+.mcp-gh > .btn { flex: none; }
+.mcp-imp .dopts { margin-top: 10px; }
+.mcp-imp .one > .mcp-two { margin-left: 0; }
+.mcp-why { margin: 6px 0 0; font-size: calc(12.5px * var(--k)); line-height: calc(19px * var(--k)); color: var(--mute); }
+.mcp-gh ~ .mcp-why { margin-left: 24px; }
 .mcp-cb { display: block; }
 .mcp-gh + .mcp-cb { margin-left: 24px; }
 .mcp-cb code, .mcp-what code { display: block; font: calc(12px * var(--k))/calc(18px * var(--k)) var(--mono); color: var(--mute); overflow-wrap: anywhere; }

@@ -10,7 +10,7 @@ use fr_core::skills::{
 use fr_front::skills::{
     self as front, Place, SkillAdopt, SkillAllow, SkillAsk, SkillMend, SkillOne, SkillPage,
     SkillPick, SkillRelease, SkillSide, SkillSource, SkillText, SkillTouched, SkillTyped,
-    SkillUpdate, Updated,
+    SkillUpdate, SkillWay, Updated,
 };
 use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
@@ -50,6 +50,12 @@ pub fn skill_one(shelf: String, name: String) -> Option<SkillOne> {
 #[uniffi::export]
 pub fn skill_adopting(shelf: String, paths: Vec<String>) -> Option<SkillAdopt> {
     front::adopting(&read(&shelf), &paths)
+}
+
+/// 从 `source` 加时先问放哪；不是此主机文件夹的是空的，不问。
+#[uniffi::export]
+pub fn skill_adding(source: String) -> Vec<SkillWay> {
+    front::adding(&source)
 }
 
 /// 去掉各程序自有的一行的确认。
@@ -156,15 +162,16 @@ impl Core {
         self.skills(&host, method::ADD, json!(ask))
     }
 
-    /// 看一个文件，空着是正文。`fetched` 不空的是看没装的。
+    /// 看一个文件，空着是正文。`fetched` 不空的是看没装的，`path` 不空的是看各程序自有的。
     pub fn skills_read(
         &self,
         host: String,
         fetched: String,
         name: String,
+        path: String,
         file: String,
     ) -> Result<SkillText, CoreError> {
-        let mut ask = json!({ "name": name, "file": file });
+        let mut ask = json!({ "name": name, "path": path, "file": file });
         if let Ok(fetched) = serde_json::from_str::<Fetched>(&fetched) {
             ask["key"] = json!(fetched.key);
         }

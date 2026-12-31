@@ -26,13 +26,14 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import io.github.finmoor.kuai.R
 import io.github.finmoor.kuai.core.Core
-import io.github.finmoor.kuai.core.skillAdoption
 import io.github.finmoor.kuai.core.skillAllow
+import io.github.finmoor.kuai.core.skillDropping
 import io.github.finmoor.kuai.core.skillOne
 import io.github.finmoor.kuai.core.skillPage
 import io.github.finmoor.kuai.front.SkillAct
 import io.github.finmoor.kuai.front.SkillAllow
 import io.github.finmoor.kuai.front.SkillAsk
+import io.github.finmoor.kuai.front.SkillGroup
 import io.github.finmoor.kuai.front.SkillLook
 import io.github.finmoor.kuai.front.SkillOwn
 import io.github.finmoor.kuai.front.SkillRow
@@ -43,8 +44,8 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 
-// 主机页 →「技能」（同电脑版「管理此主机」的那一页）：由 Kuai 存一份、放进各程序目录的技能。清单、单个技能在这里，添加、看
-// 内容、更新、确认在 SkillAdd.kt。写什么字、点了是什么都由核心定（fr_front::skills），这里只画、只调接口。
+// 主机页 →「技能」（同电脑版「管理此主机」的那一页）：内容只有一份，各程序目录里是指向它的链接。清单、单个技能在这里，添加、
+// 看内容、更新、确认在 SkillAdd.kt，接管、停止管理在 SkillOwn.kt。写什么字、点了是什么都由核心定（fr_front::skills），这里只画、只调接口。
 
 /** 一个要确认的：[run] 是点了确认以后。 */
 internal class SkillAsked(val ask: SkillAsk, val danger: Boolean = false, val run: () -> Unit)
@@ -52,8 +53,11 @@ internal class SkillAsked(val ask: SkillAsk, val danger: Boolean = false, val ru
 /** 要更新的一个：[changed] 是本地改过的几处，[findings] 是主机回的要留意的（空的是还没问）。 */
 internal class SkillFresh(val name: String, val changed: List<String>, val findings: String)
 
-/** 看哪个的哪个文件；[fetched] 不空的是没装的。 */
-internal class SkillPeek(val name: String, val file: String = "", val fetched: String = "")
+/** 看哪个的哪个文件；[fetched] 不空的是没装的，[path] 不空的是各程序自有的。 */
+internal class SkillPeek(val name: String, val file: String = "", val fetched: String = "", val path: String = "")
+
+/** 点不动的：没装，内容就在它的目录里。 */
+internal val SkillLook.stuck get() = this == SkillLook.ABSENT || this == SkillLook.FIXED
 
 /** 主机上的清单，几页共用。改动都回改完以后的那一份，整个换掉；没成的写原因，再读一遍。 */
 @Stable
@@ -71,6 +75,8 @@ internal class SkillDesk(val core: Core, val host: String, private val scope: Co
     var asked by mutableStateOf<SkillAsked?>(null)
     /** 开着更新的那一页 */
     var fresh by mutableStateOf<SkillFresh?>(null)
+    /** 链接被人动过、问怎么办的：技能、程序 */
+    var mending by mutableStateOf<Pair<String, String>?>(null)
 
     /** 改动一个一个来：后点的不会先到 */
     private val order = Mutex()
@@ -108,8 +114,28 @@ internal class SkillDesk(val core: Core, val host: String, private val scope: Co
         }
     }
 
-    /** 开关说的反过来。 */
-    fun flip(name: String, seat: SkillSeat) = change { core.skillsSwitch(host, name, seat.id, !seat.on) }
+    /** 开关说的反过来；链接被人动过的先问怎么办。 */
+    fun flip(name: String, seat: SkillSeat) {
+        if (seat.look == SkillLook.LOST) mending = name to seat.id else change { core.skillsSwitch(host, name, seat.id, !seat.on) }
+    }
+
+    /** 整组开、关一家：有没开的先都开。 */
+    fun flipAll(group: SkillGroup, seat: SkillSeat) {
+        val on = !seat.on || seat.note.isNotEmpty()
+        val names = group.rows.filter { row -> row.seats.any { it.id == seat.id && it.on != on && !it.look.stuck } }.map { it.name }
+        if (names.isNotEmpty()) change { names.map { core.skillsSwitch(host, it, seat.id, on) }.last() }
+    }
+
+    /** 来源里新增的技能自动加入、不再自动加入。 */
+    fun join(source: String, auto: Boolean) = change {
+        core.sourceJoin(host, source, auto)
+        core.skillsList(host)
+    }
+
+    /** 自动加入的看过了。这一回还标着「新增」，下回没有。 */
+    suspend fun seen() {
+        if (shelf.orEmpty().contains("\"fresh\":true")) call { core.skillsSeen(host, emptyList()) }
+    }
 
     /** 更新一个。改过的先选哪些换成新的；没改过的直接更新，有要留意的几处再问。 */
     fun update(name: String) {
@@ -131,9 +157,12 @@ internal class SkillDesk(val core: Core, val host: String, private val scope: Co
         }
     }
 
-    fun adopt(path: String) {
-        val ask = skillAdoption(shelf.orEmpty(), path) ?: return
-        asked = SkillAsked(ask) { change { core.skillsAdopt(host, path) } }
+    /** 去掉各程序自有的一行；链接失效的不用问。 */
+    fun drop(own: SkillOwn) {
+        val run = { change { core.skillsDrop(host, own.paths) } }
+        if (own.dead) return run()
+        val ask = skillDropping(shelf.orEmpty(), own.paths) ?: return
+        asked = SkillAsked(ask, danger = true, run)
     }
 
     fun remove(name: String) {
@@ -150,22 +179,24 @@ internal class SkillDesk(val core: Core, val host: String, private val scope: Co
 fun SkillsScreen(core: Core, host: String, live: Boolean, onBack: () -> Unit) {
     val scope = rememberCoroutineScope()
     val desk = remember(core, host) { SkillDesk(core, host, scope) }
-    // 开着哪一页：空的是清单，`add`，`s/<名称>` 是单个技能
+    // 开着哪一页：空的是清单，`add`、它里面的 `add/sources`，`s/<名称>` 是单个技能
     var at by rememberSaveable { mutableStateOf("") }
     // 添加页写着的、取回来的：看完内容回来还在
-    val adding = remember(at == "add") { SkillAdding() }
+    val adding = remember(at.startsWith("add")) { SkillAdding(SourceShelf(core, host, mcp = false, scope)) }
     var allowing by remember { mutableStateOf<SkillAllow?>(null) }
     var peek by remember { mutableStateOf<SkillPeek?>(null) }
     var changes by remember { mutableStateOf<String?>(null) }
     // 别的主机上改的同步过来、会话里加的：重读
     val turn = syncTurn(host)
     LaunchedEffect(desk, live, turn) { if (live) desk.load() }
+    LaunchedEffect(desk, desk.shelf == null) { if (desk.shelf != null) desk.seen() }
     val scroll = rememberScrollState()
     fun act(row: SkillRow) {
         when (row.act) {
             SkillAct.ALLOW -> allowing = skillAllow(desk.shelf.orEmpty(), row.name)
             SkillAct.UPDATE -> desk.update(row.name)
             SkillAct.CHANGES -> changes = row.name
+            SkillAct.MEND -> desk.mending = row.name to row.program
             SkillAct.NONE -> {}
         }
     }
@@ -176,7 +207,8 @@ fun SkillsScreen(core: Core, host: String, live: Boolean, onBack: () -> Unit) {
         seen != null -> SkillChangesPage(desk, seen, live) { changes = null }
         fresh != null -> SkillUpdatePage(desk, fresh, live) { desk.fresh = null }
         allow != null -> SkillAllowPage(desk, allow, live) { allowing = null }
-        at == "add" -> SkillAddPage(desk, adding, live, onPeek = { peek = it }) { at = "" }
+        at == "add" -> SkillAddPage(desk, adding, live, onPeek = { peek = it }, onSources = { at = "add/sources" }) { at = "" }
+        at == "add/sources" -> SourcesScreen(core, host, live) { at = "add" }
         at.startsWith("s/") -> SkillOnePage(
             desk,
             at.removePrefix("s/"),
@@ -187,9 +219,10 @@ fun SkillsScreen(core: Core, host: String, live: Boolean, onBack: () -> Unit) {
         ) { at = "" }
         else -> {
             BackHandler(onBack = onBack)
-            SkillList(desk, live, ::act, scroll, onOpen = { at = it }, onBack)
+            SkillList(desk, live, ::act, scroll, onOpen = { at = it }, onPeek = { peek = it }, onBack)
         }
     }
+    desk.mending?.let { (name, program) -> SkillMendSheet(desk, name, program, live) { desk.mending = null } }
     desk.asked?.let { one ->
         Confirm(one.ask.title, one.ask.body, one.ask.action, danger = one.danger, onDismiss = { desk.asked = null }) {
             desk.asked = null
@@ -207,11 +240,15 @@ private fun SkillList(
     act: (SkillRow) -> Unit,
     scroll: ScrollState,
     onOpen: (String) -> Unit,
+    onPeek: (SkillPeek) -> Unit,
     onBack: () -> Unit,
 ) {
     val shelf = desk.shelf
     val page = remember(shelf) { shelf?.let { skillPage(it) } }
+    // 开着的弹层：各程序自有的哪一行、正在接管的、哪个来源的那一组
     var own by remember { mutableStateOf<SkillOwn?>(null) }
+    var adopting by remember { mutableStateOf<SkillOwn?>(null) }
+    var group by remember { mutableStateOf<String?>(null) }
     LaunchedEffect(desk.error) { if (desk.error != null) scroll.animateScrollTo(0) }
     Page(head = {
         TopBar(stringResource(R.string.skills), onBack, trail = if (page == null || !live) null else ({
@@ -226,13 +263,18 @@ private fun SkillList(
                 if (desk.error == null && live) Waiting(stringResource(R.string.reading))
                 return@Rolling
             }
-            if (page.rows.isEmpty()) Lead(stringResource(R.string.skill_none))
+            if (page.rows.isEmpty() && page.groups.isEmpty()) Lead(stringResource(R.string.skill_none))
             page.rows.forEach { row -> SkillLine(row, row.name in desk.updating, live, { act(row) }) { onOpen("s/${row.name}") } }
+            page.groups.forEach { one ->
+                SectionLabel(one.title, note = one.rows.size.toString(), trail = {
+                    BarButton(R.drawable.ic_ellipsis, stringResource(R.string.more)) { group = one.id }
+                })
+                one.rows.forEach { row -> SkillLine(row, row.name in desk.updating, live, { act(row) }, inside = true) { onOpen("s/${row.name}") } }
+            }
             if (page.own.isNotEmpty()) {
                 SectionLabel(stringResource(R.string.skill_own), note = page.own.size.toString())
-                page.own.forEach { one ->
-                    RowItem(one.name, sub = one.about.ifEmpty { one.path }, lead = { MarkTile(one.mark) }, onClick = { own = one })
-                }
+                page.own.forEach { one -> OwnLine(one, live, { desk.drop(one) }) { own = one } }
+                Lead(stringResource(R.string.mcp_own_note))
             }
             if (page.cost.isNotEmpty()) {
                 SectionLabel(stringResource(R.string.skill_cost))
@@ -242,25 +284,16 @@ private fun SkillList(
         }
     }
     own?.let { one ->
-        Sheet({ own = null }, one.name, scroll = true) {
-            if (one.about.isNotEmpty()) SheetText(one.about)
-            SheetText(one.by)
-            Mono(listOf(one.path, one.link).filled("\n"))
-            if (one.movable) {
-                Btns {
-                    Btn(stringResource(R.string.skill_adopt), Modifier.weight(1f), Kind.MAIN, enabled = live) {
-                        own = null
-                        desk.adopt(one.path)
-                    }
-                }
-            }
-        }
+        SkillOwnSheet(desk, one, live, onAdopt = { adopting = one }, onPeek = onPeek) { own = null }
     }
+    adopting?.let { one -> SkillAdoptSheet(desk, one, live) { adopting = null } }
+    page?.groups?.firstOrNull { it.id == group }?.let { one -> SkillGroupSheet(desk, one, live) { group = null } }
 }
 
-/** 清单的一行：名称下面是状态，平常的写说明；右边是在用它的几家程序，有要做的换成按钮。 */
+/** 清单的一行：名称下面是状态，平常的写说明；右边是在用它的几家程序，有要做的换成按钮。[inside]：在来源的那一组里，不再写从
+ * 哪来。 */
 @Composable
-private fun SkillLine(row: SkillRow, busy: Boolean, live: Boolean, onAct: () -> Unit, onClick: () -> Unit) {
+private fun SkillLine(row: SkillRow, busy: Boolean, live: Boolean, onAct: () -> Unit, inside: Boolean = false, onClick: () -> Unit) {
     RowItem(
         row.name,
         sub = row.state.ifEmpty { row.about },
@@ -269,7 +302,8 @@ private fun SkillLine(row: SkillRow, busy: Boolean, live: Boolean, onAct: () -> 
         whole = true,
         beside = {
             val room = Modifier.weight(1f, fill = false).padding(start = 8.dp)
-            Text(row.from, color = kuai.dim, fontSize = 13.sp, maxLines = 1, overflow = TextOverflow.MiddleEllipsis, modifier = room)
+            row.tags.forEach { McpChip(it) }
+            if (!inside) Text(row.from, color = kuai.dim, fontSize = 13.sp, maxLines = 1, overflow = TextOverflow.MiddleEllipsis, modifier = room)
         },
         onClick = onClick,
     ) {
@@ -277,7 +311,7 @@ private fun SkillLine(row: SkillRow, busy: Boolean, live: Boolean, onAct: () -> 
             busy -> Sticks(20.dp)
             row.label.isNotEmpty() -> TextLink(row.label, enabled = live, onClick = onAct)
             else -> Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                val used = row.seats.filter { it.look == SkillLook.ON || it.look == SkillLook.SHARED }
+                val used = row.seats.filter { it.look == SkillLook.ON || it.look == SkillLook.FIXED || it.look == SkillLook.SHARED }
                 used.forEach { ToolIco(Tool.Program(it.id), 15.dp, faint = it.look == SkillLook.SHARED) }
             }
         }
@@ -331,6 +365,7 @@ private fun SkillOnePage(
                     if (row.asked) TextLink(row.label, enabled = live) { act(row) }
                 }
             }
+            if (row.act == SkillAct.MEND) Notice(R.drawable.ic_triangle_alert, row.state, p.wait) { TextLink(row.label, enabled = live) { act(row) } }
             if (row.about.isNotEmpty()) Lead(row.about)
             RowItem(
                 stringResource(R.string.mcp_from),
@@ -348,13 +383,13 @@ private fun SkillOnePage(
             if (!row.asked) {
                 SectionLabel(stringResource(R.string.skill_programs))
                 row.seats.forEach { seat ->
-                    val gone = seat.look == SkillLook.ABSENT
+                    val used = seat.look == SkillLook.ON || seat.look == SkillLook.FIXED
                     SwitchRow(
                         seat.name,
                         seat.on,
                         sub = seat.note.ifEmpty { null },
-                        lead = { ToolIco(Tool.Program(seat.id), 20.dp, faint = gone) },
-                        enabled = live && !gone,
+                        lead = { ToolIco(Tool.Program(seat.id), 20.dp, faint = !used) },
+                        enabled = live && !seat.look.stuck,
                     ) { desk.flip(name, seat) }
                 }
             }
@@ -362,8 +397,11 @@ private fun SkillOnePage(
         }
     }
     if (menu) {
-        Sheet({ menu = false }, name) {
-            MenuRow(R.drawable.ic_trash, stringResource(R.string.delete_ellipsis), danger = true) {
+        // 留在原处的是「停止管理…」
+        var cut by remember { mutableStateOf("") }
+        LaunchedEffect(name) { cut = call { desk.core.skillsRemoval(desk.host, desk.shelf.orEmpty(), name) }.getOrNull()?.action.orEmpty() }
+        if (cut.isNotEmpty()) Sheet({ menu = false }, name) {
+            MenuRow(R.drawable.ic_trash, "$cut…", danger = true) {
                 menu = false
                 desk.remove(name)
             }

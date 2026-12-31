@@ -1,22 +1,21 @@
 // 管理此主机 → MCP（同电脑版 fr-app/src/mcp_page.rs）：由 Kuai 启动的会话用的 MCP 服务。清单、单个服务、添加三页，
-// 添加和编辑、导入、各种确认的对话框。写什么字、点了是什么都由核心定（`fr_front::mcp`），这里只画、只调接口。
+// 添加和编辑、接管各程序自己配的、各种确认的对话框。写什么字、点了是什么都由核心定（`fr_front::mcp`），这里只画、只调接口。
 import { signal } from "@preact/signals";
 import type { ComponentChildren } from "preact";
 import { useEffect, useRef, useState } from "preact/hooks";
 import {
   mcp_add,
   mcp_added,
+  mcp_adopting,
   mcp_agree,
   mcp_allow,
   mcp_check,
   mcp_checkable,
   mcp_draft_edit,
   mcp_draft_new,
-  mcp_import,
+  mcp_dropping,
   mcp_login,
   mcp_login_client,
-  mcp_market,
-  mcp_market_draft,
   mcp_one,
   mcp_page,
   mcp_range,
@@ -29,17 +28,19 @@ import {
   mcp_sync_key,
   mcp_takeover,
   mcp_took,
+  source_service,
 } from "./core/fr_web";
 import { Disconnected, type Conn } from "./conn";
 import { lang, t, tf } from "./i18n";
 import { Icon, type Mark, ProgramIcon, Tile } from "./icons";
-import { Cell, CreateButton, FilterField, FormLine, FormNote, Strip } from "./lay";
+import { Cell, CreateButton, FilterField, FormLine, FormNote, MoreButton, Strip } from "./lay";
 import { PCheck } from "./ManagePresets";
-import { Aside, Btn, Card, Free, Line, List, ListRow, Name, Nothing, PrefPage, RefreshButton, Section, Words } from "./prefs";
+import { Aside, Btn, Card, Drop, Free, Line, List, ListRow, Name, Nothing, PrefPage, RefreshButton, Section, Words } from "./prefs";
 import { call, can, connection, core, generation, go, link, quietOn, tick } from "./state";
 import { ItemDialog, ItemNames, type PickOffer } from "./repoPick";
+import { Shelf, type ShelfNow, type ShelfRow, type ShelfSection, sources } from "./shelf";
 import { SyncButton, useSync, withAlso } from "./sync";
-import { autofocus, Cancel, confirm, copyText, Dialog, fail, menu, reason, Switch, useChanged } from "./ui";
+import { autofocus, Cancel, confirm, copyText, Dialog, fail, menu, type MenuEntry, reason, Switch, useChanged } from "./ui";
 import { offsetAt } from "./zone";
 import "./manageMcp.css";
 
@@ -71,11 +72,29 @@ interface Row {
   range: string;
   state: State;
   seats: Seat[];
+  /** 「留在 <哪个文件>」：正文在那里，不能编辑 */
+  stay: string;
+  /** 移走以后又写回去了 */
+  back: string;
+}
+interface Own {
+  name: string;
+  mark: Mark;
+  at: string;
+  by: string;
+  paths: string;
+  tag: string;
+  key: string;
+  adopt: string;
+  twin: string;
+  program: string;
+  drop: string;
 }
 interface Page {
   rows: Row[];
-  own: { name: string; mark: Mark; at: string; by: string; paths: string; tag: string }[];
-  importable: number;
+  own: Own[];
+  adoptable: number;
+  tail: string;
   writes: { program: string; name: string; path: string }[];
 }
 interface Var {
@@ -99,8 +118,6 @@ interface Range {
   text: string;
   some: boolean;
   empty: boolean;
-  projects: { key: string; name: string; place: string; on: boolean; last: boolean }[];
-  many: boolean;
   tail: string;
 }
 interface Entry {
@@ -118,19 +135,7 @@ interface Entry {
 interface Add {
   bad: string;
   entries: Entry[];
-  common: { name: string; mark: Mark; about: string; need: string; has: boolean; ask: boolean }[];
-  none: string;
   query: string;
-}
-interface Listed {
-  name: string;
-  mark: Mark;
-  publisher: string;
-  about: string;
-  at: string;
-  site: string;
-  able: boolean;
-  has: boolean;
 }
 interface Login {
   title: string;
@@ -168,19 +173,32 @@ interface Check {
   client_kept: boolean;
   client_note: string;
 }
-interface Import {
-  groups: {
-    key: string;
-    name: string;
-    mark: Mark;
-    on: boolean;
-    pick: number;
-    note: string;
-    choices: { logo: string; by: string; transport: string; at: string; vars: string; paths: string }[];
-  }[];
+/** 接管里选着的：没交给核心的照默认 */
+interface Chosen {
+  key: string;
+  on: boolean;
+  pick: number;
+  stay: boolean;
+}
+interface AdoptGroup {
+  key: string;
+  name: string;
+  mark: Mark;
+  on: boolean;
+  pick: number;
+  note: string;
+  choices: { logo: string; by: string; transport: string; at: string; vars: string; paths: string }[];
+  ways: { stay: boolean; title: string; note: string }[];
+  stay: boolean;
+  why: string;
+}
+interface Adopt {
+  title: string;
+  groups: AdoptGroup[];
   drops: string[];
   keeps: string[];
   count: number;
+  action: string;
 }
 interface Took {
   name: string;
@@ -218,7 +236,7 @@ const checking = signal<string[]>([]);
 /** 开着的对话框 */
 type Open =
   | { kind: "form"; draft: Draft; add: boolean }
-  | { kind: "import" }
+  | { kind: "adopt"; only: string }
   | { kind: "allow"; id: string }
   | { kind: "login"; id: string; name: string; begun: Begun }
   | null;
@@ -294,24 +312,39 @@ async function stopWriting(program: string): Promise<void> {
   if (ask && (await asked(ask, true))) await change("mcp.agree", { program, on: false });
 }
 
-/** 程序自己配着同名的：移到 Kuai，之后照开关来。 */
-async function takeover(id: string, seat: Seat): Promise<void> {
-  const found = read<{ view: Ask; ask: object } | null>(mcp_takeover(raw.value, id, seat.id));
-  if (!found || !(await asked(found.view))) return;
+/** 问好了再做接管、移除（`mcp.adopt`、`mcp.drop`）；没做成的写原因。 */
+async function settle(method: string, found: { view: Ask; ask: object } | null, danger = false): Promise<boolean> {
+  if (!found || !(await asked(found.view, danger))) return false;
   let done: Took[];
   try {
-    const got = await call<{ board: unknown }>("mcp.import", found.ask);
-    done = read(mcp_took(JSON.stringify(got), true));
+    const got = await call<{ board: unknown }>(method, found.ask);
+    done = read(mcp_took(JSON.stringify(got)));
     take(got.board);
   } catch (err) {
     fail(reason(err));
-    return;
+    void loadMcp();
+    return false;
   }
   const bad = done.filter((one) => one.bad);
-  if (bad.length > 0) return fail(bad.map((one) => [one.text, one.backup].filter(Boolean).join("\n")).join("\n"));
-  const now = seatsOf(id).find((one) => one.id === seat.id);
+  if (bad.length > 0) fail(bad.map((one) => [one.text, one.backup].filter(Boolean).join("\n")).join("\n"));
+  return bad.length === 0;
+}
+
+/** 程序自己配着同名的：移到 Kuai，之后照开关来。 */
+async function takeover(id: string, program: string): Promise<void> {
+  if (!(await settle("mcp.adopt", read(mcp_takeover(raw.value, id, program))))) return;
+  const now = seatsOf(id).find((one) => one.id === program);
   if (now?.look === "agree") await agree(id, now);
-  else if (now?.look === "off") await turn(id, seat.id, true);
+  else if (now?.look === "off") await turn(id, program, true);
+}
+
+/** 从各程序自己的配置里去掉一行。 */
+const drop = (own: Own) => settle("mcp.drop", read(mcp_dropping(raw.value, own.key)), true);
+
+/** 由 Kuai 接管一行：已有同名的是并过去。 */
+function adopt(own: Own): void {
+  if (own.twin) void takeover(own.twin, own.program);
+  else dialog.value = { kind: "adopt", only: own.key };
 }
 
 function seatsOf(id: string): Seat[] {
@@ -322,7 +355,7 @@ function seatsOf(id: string): Seat[] {
 function flip(id: string, seat: Seat): void {
   if (seat.look === "on" || seat.look === "off") void turn(id, seat.id, seat.look === "off");
   else if (seat.look === "agree") void agree(id, seat);
-  else if (seat.look === "own" && seat.movable) void takeover(id, seat);
+  else if (seat.look === "own" && seat.movable) void takeover(id, seat.id);
 }
 
 async function remove(id: string): Promise<void> {
@@ -524,6 +557,11 @@ function ServerRow(props: { row: Row; off: boolean }) {
           <>
             {row.name}
             {row.plugin && <i class="plg-chip">{t("插件")}</i>}
+            {row.stay && (
+              <i class="plg-chip" title={row.stay}>
+                {t("留在原处")}
+              </i>
+            )}
             {row.range && <i class="plg-chip">{row.range}</i>}
           </>
         }
@@ -533,8 +571,42 @@ function ServerRow(props: { row: Row; off: boolean }) {
         {row.state.tone === "busy" && <i class="spin sm" />}
         <span title={row.state.strip}>{row.state.text}</span>
       </Cell>
+      {row.back && (
+        <Cell tone="warn">
+          <span title={row.back}>{t("原配置中再次出现")}</span>
+        </Cell>
+      )}
       <ActButton row={row} off={off} />
       {!row.asked && <Seats row={row} off={off} />}
+    </ListRow>
+  );
+}
+
+/** 各程序自己配的一行。 */
+function OwnRow(props: { own: Own; off: boolean }) {
+  const { own, off } = props;
+  const items = (): MenuEntry[] => [{ text: own.drop, danger: true, run: () => void drop(own) }];
+  return (
+    <ListRow class="mcp-row">
+      <Tile mark={own.mark} />
+      <Words
+        title={
+          <>
+            {own.name}
+            {own.tag && <i class="plg-chip">{own.tag}</i>}
+          </>
+        }
+        small={<span class="mono">{own.at}</span>}
+      />
+      <Cell class="mcp-st">
+        <span title={own.paths}>{own.by}</span>
+      </Cell>
+      {own.adopt && (
+        <Btn disabled={off} onClick={() => adopt(own)}>
+          {own.adopt}
+        </Btn>
+      )}
+      {own.drop && <MoreButton disabled={off} items={items} />}
     </ListRow>
   );
 }
@@ -563,36 +635,23 @@ function ListPage(props: { off: boolean }) {
         <Section
           title={t("各程序自行配置")}
           count={page.own.length}
+          note={t("照常生效，不受以上开关控制")}
           side={
-            page.importable > 0 && (
-              <Btn disabled={off} onClick={() => (dialog.value = { kind: "import" })}>
-                {t("导入…")}
+            page.adoptable > 1 && (
+              <Btn disabled={off} onClick={() => (dialog.value = { kind: "adopt", only: "" })}>
+                {t("全部由 Kuai 管理…")}
               </Btn>
             )
           }
         >
           <List>
-            {page.own.map((one, at) => (
-              <ListRow key={at} class="mcp-row">
-                <Tile mark={one.mark} />
-                <Words
-                  title={
-                    <>
-                      {one.name}
-                      {one.tag && <i class="plg-chip">{one.tag}</i>}
-                    </>
-                  }
-                  small={<span class="mono">{one.at}</span>}
-                />
-                <Cell>
-                  <span title={one.paths}>{one.by}</span>
-                </Cell>
-              </ListRow>
+            {page.own.map((one) => (
+              <OwnRow key={one.key} own={one} off={off} />
             ))}
           </List>
-          <p class="pf-lead after">{t("照常生效，不受以上开关控制")}</p>
         </Section>
       )}
+      {page && <p class="pf-lead">{page.tail}</p>}
       {page && page.writes.length > 0 && (
         <Section title={t("由 Kuai 写入的配置")}>
           <Card>
@@ -714,7 +773,7 @@ function OnePage(props: { id: string; off: boolean }) {
           title={t("更多")}
           disabled={off}
           onClick={(event) =>
-            menu(event.currentTarget, [{ text: t("编辑…"), run: () => edit(id) }, { sep: true }, { text: t("删除…"), danger: true, run: () => void remove(id) }], { end: true, min: 140 })
+            menu(event.currentTarget, [...(row.stay ? [] : [{ text: t("编辑…"), run: () => edit(id) }, { sep: true as const }]), { text: t("删除…"), danger: true, run: () => void remove(id) }], { end: true, min: 140 })
           }
         >
           <Icon name="more" />
@@ -732,8 +791,26 @@ function OnePage(props: { id: string; off: boolean }) {
           </Strip>
         </div>
       )}
+      {row.back && (
+        <div class="mcp-strip">
+          <Strip icon="triangleAlert" tone="warn">
+            <span>{row.back}</span>
+            <Btn disabled={off} onClick={() => void change("mcp.mend", { id, stay: false })}>
+              {t("再次移除")}
+            </Btn>
+            <Btn tone="pri" disabled={off} onClick={() => void change("mcp.mend", { id, stay: true })}>
+              {t("改为留在原处")}
+            </Btn>
+          </Strip>
+        </div>
+      )}
       <Section title={t("连接|标题")}>
         <Card>
+          {row.stay && (
+            <Line title={t("配置")} note={t("仅此主机，改动自动生效")}>
+              <code class="mcp-at">{row.stay}</code>
+            </Line>
+          )}
           {row.plugin ? (
             <Line title={t("来源")}>
               <span>{row.at}</span>
@@ -746,7 +823,7 @@ function OnePage(props: { id: string; off: boolean }) {
           {one.vars.map((value) => (
             <Line key={value.name} title={<span class="mono">{value.name}</span>}>
               <span class={`mcp-at ${value.missing ? "warn" : ""}`}>{value.shown}</span>
-              {value.secret && !row.plugin && !row.asked && (
+              {value.secret && !row.plugin && !row.asked && !row.stay && (
                 <Btn disabled={off} onClick={() => edit(id)}>
                   {value.missing ? t("填写…") : t("更改…")}
                 </Btn>
@@ -770,7 +847,7 @@ function OnePage(props: { id: string; off: boolean }) {
           <Card>
             {row.seats.map((seat) => (
               <div key={seat.id} class="pf-line mcp-prog">
-                <ProgramIcon icon={seat.logo} />
+                <ProgramIcon icon={seat.logo} class={`agi ${seat.look}`} />
                 <Name title={seat.name} note={seat.note} />
                 <div class="pf-ctl">
                   {seat.look === "own" ? (
@@ -815,14 +892,14 @@ function OnePage(props: { id: string; off: boolean }) {
 /** 添加页的输入框里写着的：开着对话框、加完一条都还在，离开这一页才清掉 */
 const typed = signal("");
 
-/** 加粘贴的第 `index` 条，或者常用的 `common`；有要填的先开对话框，不然直接加。 */
-async function add(index: number, common: string, ask: boolean, stay: boolean): Promise<string> {
+/** 加粘贴的第 `index` 条；有要填的先开对话框，不然直接加。 */
+async function add(index: number, ask: boolean, stay: boolean): Promise<string> {
   if (ask) {
-    dialog.value = { kind: "form", draft: read(mcp_draft_new(typed.value, index, common)), add: !stay };
+    dialog.value = { kind: "form", draft: read(mcp_draft_new(typed.value, index, "")), add: !stay };
     return "";
   }
   try {
-    saved(await call("mcp.save", JSON.parse(mcp_save_new(typed.value, index, common)) as object), "");
+    saved(await call("mcp.save", JSON.parse(mcp_save_new(typed.value, index, "")) as object), "");
   } catch (err) {
     return reason(err);
   }
@@ -861,7 +938,7 @@ function Pasted(props: { entries: Entry[]; off: boolean }) {
     setBusy(true);
     let bad = false;
     for (const index of list) {
-      const why = await add(index, "", !many && entries[index].ask, stay);
+      const why = await add(index, !many && entries[index].ask, stay);
       if (why) bad = true;
       setFailed((all) => ({ ...all, [index]: why }));
     }
@@ -897,7 +974,7 @@ function Pasted(props: { entries: Entry[]; off: boolean }) {
               <Cell>{t("已添加")}</Cell>
             ) : many ? (
               entry.blank && (
-                <Btn disabled={off} onClick={() => void add(index, "", true, true)}>
+                <Btn disabled={off} onClick={() => void add(index, true, true)}>
                   {t("填写…")}
                 </Btn>
               )
@@ -913,110 +990,75 @@ function Pasted(props: { entries: Entry[]; off: boolean }) {
   );
 }
 
-/** 停手多久（毫秒）才去官方目录里搜 */
-const PAUSE = 400;
-
-/** 官方目录里搜 `query` 的结果：还没回来的 `got`、`error` 都空着。换了词，先发出去的不会盖掉后来的。 */
-function useMarket(query: string) {
-  const [found, setFound] = useState({ query: "", got: "", error: "" });
-  const turn = useRef(0);
-  const ask = async (pause: number) => {
-    const mine = ++turn.current;
-    setFound({ query, got: "", error: "" });
-    await sleep(pause);
-    if (mine !== turn.current) return;
-    const now = await call("mcp.market", { query }).then(
-      (got) => ({ query, got: JSON.stringify(got), error: "" }),
-      (err) => ({ query, got: "", error: reason(err) }),
-    );
-    if (mine === turn.current) setFound(now);
-  };
-  useEffect(() => {
-    if (query) void ask(PAUSE);
-    return () => void turn.current++;
-  }, [query]);
-  return { found: found.query === query ? found : { query, got: "", error: "" }, again: () => void ask(0) };
-}
-
-/** 官方目录里搜到的；正在搜、没有、没读到分开写。 */
-function Market(props: { query: string; off: boolean }) {
-  const { found, again } = useMarket(props.query);
-  const list = found.got ? read<Listed[]>(mcp_market(raw.value, found.got)) : [];
-  const pick = (index: number) => {
-    const draft = read<Draft | null>(mcp_market_draft(found.got, index));
+/** 来源里的一段：公开目录的写全，别的是一块块卡片。 */
+function ShelfRows(props: { section: ShelfSection; now: ShelfNow; off: boolean }) {
+  const { section, now } = props;
+  const registry = read<{ url: string; kind: string }[]>(sources.value || "[]").some((one) => one.url === section.id && one.kind === "registry");
+  const pick = (row: ShelfRow) => {
+    const draft = read<Draft | null>(source_service(now.got, now.query, row.url, row.index));
     if (draft) dialog.value = { kind: "form", draft, add: true };
   };
-  return (
-    <Section title={t("官方 MCP 目录")}>
-      <List>
-        {!found.got && !found.error && (
-          <p class="mcp-said">
-            <i class="spin sm" />
-            {t("正在搜索…")}
-          </p>
+  const act = (row: ShelfRow) =>
+    row.able ? (
+      <Btn disabled={props.off} onClick={() => pick(row)}>
+        {row.act}
+      </Btn>
+    ) : (
+      <>
+        <Cell>{row.act}</Cell>
+        {registry && row.site && (
+          <a class="btn h24" href={row.site} target="_blank" rel="noreferrer">
+            {t("打开项目网页")}
+          </a>
         )}
-        {found.error && (
-          <p class="mcp-said">
-            <span>{tf("读取失败：{err}", { err: found.error })}</span>
-            <Btn disabled={props.off} onClick={again}>
-              {t("重试")}
-            </Btn>
-          </p>
-        )}
-        {found.got && list.length === 0 && <Nothing>{t("没有匹配的服务")}</Nothing>}
-        {list.map((one, index) => (
-          <ListRow key={one.publisher} class="mcp-row tall">
-            <Tile mark={one.mark} />
-            <span class="mcp-entry">
-              <b>
-                {one.name}
-                <small class="mcp-by" title={one.publisher}>
-                  {one.publisher}
-                </small>
-              </b>
-              {one.about && <small>{one.about}</small>}
-              {one.able || one.has ? <code>{one.at}</code> : <small>{one.at}</small>}
+      </>
+    );
+  if (!registry) {
+    return (
+      <div class="mcp-cards">
+        {section.rows.map((row) => (
+          <div key={row.index} class="mcp-card">
+            <Tile mark={row.mark} />
+            <span class="ly-words" title={[row.about, row.at].filter(Boolean).join("\n")}>
+              <b>{row.name}</b>
+              <small>{row.about || row.at}</small>
             </span>
-            {one.has ? (
-              <Cell>{t("已添加")}</Cell>
-            ) : one.able ? (
-              <Btn disabled={props.off} onClick={() => pick(index)}>
-                {t("添加…")}
-              </Btn>
-            ) : (
-              one.site && (
-                <a class="btn h24" href={one.site} target="_blank" rel="noreferrer">
-                  {t("打开项目网页")}
-                </a>
-              )
-            )}
-          </ListRow>
+            {act(row)}
+          </div>
         ))}
-      </List>
-    </Section>
+      </div>
+    );
+  }
+  return (
+    <List>
+      {section.rows.map((row) => (
+        <ListRow key={row.index} class="mcp-row tall">
+          <Tile mark={row.mark} />
+          <span class="mcp-entry">
+            <b>{row.name}</b>
+            {row.about && <small>{row.about}</small>}
+            {row.at && <code>{row.at}</code>}
+          </span>
+          {act(row)}
+        </ListRow>
+      ))}
+    </List>
   );
 }
 
 function AddPage(props: { off: boolean }) {
-  const [busy, setBusy] = useState("");
+  const { off } = props;
   useEffect(() => () => void (typed.value = ""), []);
   const view = raw.value ? read<Add>(mcp_add(raw.value, typed.value)) : null;
-  const query = can("mcp_login") ? (view?.query ?? "") : "";
-  const off = props.off || busy !== "";
-  const pick = async (name: string, ask: boolean) => {
-    setBusy(ask ? "" : name);
-    const why = await add(0, name, ask, false);
-    setBusy("");
-    if (why) fail(why);
-  };
   const clear = (event: KeyboardEvent) => {
     if (event.key !== "Escape" || !typed.value) return;
     event.stopPropagation();
     typed.value = "";
   };
   const bar = <FilterField search class="mcp-find" box={autofocus} value={typed.value} placeholder={t("搜索，或粘贴网址、命令、JSON 配置")} onInput={(text) => (typed.value = text)} onKeyDown={clear} />;
+  const side = can("sources") && <Aside onClick={() => go("/manage/sources")}>{t("来源|列表")}</Aside>;
   return (
-    <PrefPage title={t("添加 MCP 服务")} onBack={() => go(HOME)} bar={bar} wide class="mcp">
+    <PrefPage title={t("添加 MCP 服务")} side={side} onBack={() => go(HOME)} bar={bar} wide class="mcp">
       {!view && (
         <List>
           <Nothing>{error.value || (link.value.phase === "live" ? t("正在读取…") : t("主机未连接"))}</Nothing>
@@ -1028,34 +1070,11 @@ function AddPage(props: { off: boolean }) {
         </Strip>
       )}
       {view && view.entries.length > 0 && <Pasted key={typed.value} entries={view.entries} off={off} />}
-      {view?.none && !query && (
-        <List>
-          <Nothing>{view.none}</Nothing>
-        </List>
+      {view && !view.bad && view.entries.length === 0 && (
+        <Shelf mcp text={view.query} have={raw.value}>
+          {(section, now) => <ShelfRows section={section} now={now} off={off} />}
+        </Shelf>
       )}
-      {view && view.common.length > 0 && (
-        <Section title={t("常用|服务")}>
-          <div class="mcp-cards">
-            {view.common.map((one) => (
-              <div key={one.name} class="mcp-card">
-                <Tile mark={one.mark} />
-                <span class="ly-words" title={[one.about, one.need].filter(Boolean).join("\n")}>
-                  <b>{one.name}</b>
-                  <small>{one.about}</small>
-                </span>
-                {one.has ? (
-                  <Cell>{t("已添加")}</Cell>
-                ) : (
-                  <Btn busy={busy === one.name} disabled={off} onClick={() => void pick(one.name, one.ask)}>
-                    {one.ask ? t("添加…") : t("添加")}
-                  </Btn>
-                )}
-              </div>
-            ))}
-          </div>
-        </Section>
-      )}
-      {query && <Market query={query} off={off} />}
     </PrefPage>
   );
 }
@@ -1406,10 +1425,10 @@ function Results(props: { list: Took[]; busy: boolean; onRetry: (at: number) => 
   );
 }
 
-/** 导入各程序已有的：逐条选，复制还是移到 Kuai，做完逐条写结果。 */
-function ImportDialog(props: { onClose: () => void }) {
-  const [chosen, setChosen] = useState<{ key: string; on: boolean; pick: number }[]>([]);
-  const [move, setMove] = useState(false);
+/** 由 Kuai 接管：逐个选内容、留在原处还是移过来。`only` 是只接管这一行，空着是全部。有没做成的才列结果。 */
+function AdoptDialog(props: { only: string; onClose: () => void }) {
+  const { only } = props;
+  const [chosen, setChosen] = useState<Chosen[]>([]);
   const [waiting, setWaiting] = useState(false);
   const [bad, setBad] = useState("");
   const [done, setDone] = useState<Took[] | null>(null);
@@ -1418,10 +1437,9 @@ function ImportDialog(props: { onClose: () => void }) {
     setWaiting(true);
     setBad("");
     try {
-      const got = await call<{ board: unknown }>("mcp.import", ask);
-      const list = read<Took[]>(mcp_took(JSON.stringify(got), move));
+      const got = await call<{ board: unknown }>("mcp.adopt", ask);
       saved(got.board, "");
-      return list;
+      return read<Took[]>(mcp_took(JSON.stringify(got)));
     } catch (err) {
       setBad(reason(err));
       return null;
@@ -1431,11 +1449,11 @@ function ImportDialog(props: { onClose: () => void }) {
   };
   if (done) {
     const retry = async (at: number) => {
-      const got = await send(JSON.parse(mcp_retry(JSON.stringify(done[at].pick), move)) as object);
+      const got = await send(read(mcp_retry(JSON.stringify(done[at].pick))));
       if (got?.[0]) setDone(done.map((one, index) => (index === at ? got[0] : one)));
     };
     return (
-      <Dialog title={t("导入结果")} onClose={props.onClose} width={560} closable={!waiting} class="mdlg mcp-dlg">
+      <Dialog title={t("接管结果")} onClose={props.onClose} width={560} closable={!waiting} class="mdlg mcp-dlg">
         <Results list={done} busy={waiting} onRetry={(at) => void retry(at)} />
         {bad && <p class="dbad">{bad}</p>}
         <div class="dbtns">
@@ -1446,30 +1464,42 @@ function ImportDialog(props: { onClose: () => void }) {
       </Dialog>
     );
   }
-  const { view, ask } = read<{ view: Import; ask: object }>(mcp_import(raw.value, JSON.stringify(chosen), move));
-  const set = (key: string, part: { on?: boolean; pick?: number }) => {
-    const now = view.groups.find((one) => one.key === key);
-    if (now) setChosen((all) => [...all.filter((one) => one.key !== key), { key, on: now.on, pick: now.pick, ...part }]);
+  const { view, ask } = read<{ view: Adopt; ask: object }>(mcp_adopting(raw.value, only, JSON.stringify(chosen)));
+  const set = (group: AdoptGroup, part: Partial<Chosen>) =>
+    setChosen((all) => [...all.filter((one) => one.key !== group.key), { key: group.key, on: group.on, pick: group.pick, stay: group.stay, ...part }]);
+  const run = async () => {
+    const list = await send(ask);
+    if (!list) return;
+    if (list.some((one) => one.bad)) setDone(list);
+    else props.onClose();
   };
-  const ways: [boolean, string, string][] = [
-    [false, t("复制"), t("原程序继续使用自身配置，其他程序使用 Kuai 中的")],
-    [true, t("移到 Kuai"), t("从原程序的配置中移除并备份，不经 Kuai 启动时无法使用")],
-  ];
+  const one = only !== "";
   return (
-    <Dialog title={t("导入已有的配置")} onClose={props.onClose} width={560} closable={!waiting} changed={chosen.length > 0} class="mdlg mcp-dlg">
+    <Dialog title={view.title} onClose={props.onClose} width={560} closable={!waiting} changed={chosen.length > 0} class="mdlg mcp-dlg">
       <div class="mcp-imp">
         {view.groups.map((group) => (
-          <div key={group.key}>
-            <div class="mcp-gh">
-              <PCheck label={group.name} on={group.on} onChange={(on) => set(group.key, { on })} />
-              <small>{group.note}</small>
-            </div>
+          <div key={group.key} class={one ? "one" : ""}>
+            {one ? (
+              group.choices.length > 1 && <p class="mcp-why">{group.note}</p>
+            ) : (
+              <div class="mcp-gh">
+                <PCheck label={group.name} on={group.on} disabled={waiting} onChange={(on) => set(group, { on })} />
+                <small title={group.note}>{group.note}</small>
+                <Drop
+                  label={group.name}
+                  text={group.ways.find((way) => way.stay === group.stay)?.title}
+                  disabled={waiting || !group.on}
+                  min={300}
+                  items={() => group.ways.map((way) => ({ text: way.title, desc: way.note, on: way.stay === group.stay, run: () => set(group, { stay: way.stay }) }))}
+                />
+              </div>
+            )}
             {group.choices.length === 1 ? (
               <ChoiceBody choice={group.choices[0]} />
             ) : (
               <div class="mcp-two">
                 {group.choices.map((choice, at) => (
-                  <button key={at} type="button" class={at === group.pick ? "on" : ""} aria-pressed={at === group.pick} disabled={!group.on} onClick={() => set(group.key, { pick: at })}>
+                  <button key={at} type="button" class={at === group.pick ? "on" : ""} aria-pressed={at === group.pick} disabled={waiting || !group.on} onClick={() => set(group, { pick: at })}>
                     <span>
                       <ProgramIcon icon={choice.logo} />
                       {choice.by}
@@ -1479,39 +1509,43 @@ function ImportDialog(props: { onClose: () => void }) {
                 ))}
               </div>
             )}
+            {one && (
+              <div class="dopts" role="radiogroup">
+                {group.ways.map((way) => (
+                  <button key={way.title} type="button" role="radio" aria-checked={way.stay === group.stay} class={`dopt ${way.stay === group.stay ? "on" : ""}`} disabled={waiting} onClick={() => set(group, { stay: way.stay })}>
+                    <i class="radio" />
+                    <span>
+                      <b>{way.title}</b>
+                      <small>{way.note}</small>
+                    </span>
+                  </button>
+                ))}
+              </div>
+            )}
+            {group.why && group.on && <p class="mcp-why">{group.why}</p>}
           </div>
         ))}
+        {(view.drops.length > 0 || view.keeps.length > 0) && (
+          <div class="mcp-drops">
+            {[...view.drops, ...view.keeps].map((line, at) => (
+              <span key={at}>{line}</span>
+            ))}
+          </div>
+        )}
       </div>
-      <div class="dopts" role="radiogroup">
-        {ways.map(([take, title, note]) => (
-          <button key={title} type="button" role="radio" aria-checked={take === move} class={`dopt ${take === move ? "on" : ""}`} onClick={() => setMove(take)}>
-            <i class="radio" />
-            <span>
-              <b>{title}</b>
-              <small>{note}</small>
-            </span>
-          </button>
-        ))}
-      </div>
-      {(view.drops.length > 0 || view.keeps.length > 0) && (
-        <div class="mcp-drops">
-          {[...view.drops, ...view.keeps].map((line, at) => (
-            <span key={at}>{line}</span>
-          ))}
-        </div>
-      )}
       {bad && <p class="dbad">{bad}</p>}
       <div class="dbtns">
         <Cancel disabled={waiting} />
-        <button class="btn pri" disabled={waiting || view.count === 0} onClick={() => void send(ask).then((list) => list && setDone(list))}>
-          {tf("导入 {n} 个", { n: view.count })}
+        <button class="btn pri" disabled={waiting || view.count === 0} onClick={() => void run()}>
+          {waiting && <i class="spin" />}
+          {view.action}
         </button>
       </div>
     </Dialog>
   );
 }
 
-function ChoiceBody(props: { choice: Import["groups"][number]["choices"][number] }) {
+function ChoiceBody(props: { choice: AdoptGroup["choices"][number] }) {
   const { choice } = props;
   return (
     <span class="mcp-cb" title={choice.paths}>
@@ -1579,8 +1613,8 @@ function Dialogs() {
   switch (now?.kind) {
     case "form":
       return <FormDialog draft={now.draft} add={now.add} onClose={close} />;
-    case "import":
-      return <ImportDialog onClose={close} />;
+    case "adopt":
+      return <AdoptDialog only={now.only} onClose={close} />;
     case "allow":
       return <AllowDialog id={now.id} onClose={close} />;
     case "login":

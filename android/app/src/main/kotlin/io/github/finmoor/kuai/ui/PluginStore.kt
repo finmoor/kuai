@@ -59,7 +59,6 @@ import io.github.finmoor.kuai.front.StoreAct
 import io.github.finmoor.kuai.front.StoreAsk
 import io.github.finmoor.kuai.front.StoreRow
 import io.github.finmoor.kuai.front.StoreTag
-import io.github.finmoor.kuai.front.StoreView
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.update
@@ -246,31 +245,20 @@ internal fun StoreList(
     }
 }
 
-/** 一排小牌：来源（几个插件源时才有，点了选）在前，后面是各个用途，各带几个。 */
+/** 几个来源时上面一排是来源；下面一排小牌是各个用途，各带几个。 */
 @Composable
 internal fun StoreTags(tags: List<StoreTag>, sources: List<StoreTag>, now: String, source: String, onTag: (String) -> Unit, onSource: (String) -> Unit = {}) {
     val p = kuai
-    var picking by remember { mutableStateOf(false) }
+    if (sources.isNotEmpty()) {
+        SlideStrip(sources.map { StripItem(it.id, it.label, it.count.toInt()) }, source, stringResource(R.string.source), Modifier.padding(start = 18.dp, top = 8.dp, end = 18.dp), onSource)
+    }
     Row(
         Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(start = 18.dp, top = 10.dp, end = 18.dp, bottom = 8.dp),
         horizontalArrangement = Arrangement.spacedBy(2.dp),
     ) {
-        sources.firstOrNull { it.id == source }?.let { from ->
-            Tag(from.label, from.id.isNotEmpty(), Modifier.widthIn(max = 220.dp), trail = { Ico(R.drawable.ic_chevron_down, p.dim, size = 15.dp) }) { picking = true }
-        }
         tags.forEach { tag ->
             val on = tag.id == now
             Tag(tag.label, on, trail = { Text(tag.count.toString(), color = if (on) p.mute else p.dim, fontSize = 13.sp, maxLines = 1) }) { onTag(tag.id) }
-        }
-    }
-    if (picking) {
-        PickSheet(stringResource(R.string.plugin_sources), onDismiss = { picking = false }) {
-            sources.forEach { one ->
-                PickLine(one.label, on = one.id == source, lines = 3, trail = { if (one.id.isNotEmpty()) Tail(one.count.toString()) }) {
-                    picking = false
-                    onSource(one.id)
-                }
-            }
         }
     }
 }

@@ -207,15 +207,6 @@ pub fn plugin_store_failed(listing: &str, err: &str) -> Result<String, JsError> 
     Ok(json(&listing))
 }
 
-/// 「插件源」里的各行（[`store::source_rows`]）。
-#[wasm_bindgen]
-pub fn plugin_sources(listing: &str, plugins: &str, here: &str) -> Result<String, JsError> {
-    let listing = serde_json::from_str(listing).map_err(bad)?;
-    let plugins = serde_json::from_str(plugins).map_err(bad)?;
-    let here = serde_json::from_str(here).map_err(bad)?;
-    Ok(json(&store::source_rows(&listing, &plugins, &here)))
-}
-
 /// 插件 `name` 的介绍（[`store::intro_view`]）；`source` 是哪个插件源里的（地址、名字都行），空的先看装着
 /// 的；`intro` 是 `plugin.store.show` 回的，还没回来是空的。
 #[wasm_bindgen]

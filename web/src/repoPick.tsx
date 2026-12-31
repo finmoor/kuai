@@ -33,6 +33,8 @@ interface Picking {
   /** 打开时照哪一组列 */
   group?: string;
   onGroup?: (key: string) => void;
+  /** 照什么分的组；不写的是工作区 */
+  by?: string;
   /** 接在最下面的 */
   foot?: ComponentChildren;
 }
@@ -123,7 +125,7 @@ export function ItemPick(props: Picking) {
       {offer.tabs.length > 0 && (
         <SlideStrip
           chips
-          label={t("工作区")}
+          label={props.by ?? t("工作区")}
           now={group}
           items={offer.tabs.map((tab) => ({ key: tab.key, text: tab.name, count: tab.count }))}
           onPick={(next) => {
