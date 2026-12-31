@@ -34,6 +34,7 @@ import { PCheck } from "./ManagePresets";
 import { DiffFile } from "./PluginBlocks";
 import { Aside, Btn, Card, Line, List, ListRow, Name, Nothing, PrefPage, Section } from "./prefs";
 import { Shelf, type ShelfNow, type ShelfRow } from "./shelf";
+import { openDir } from "./openPath";
 import { call, can, core, generation, go, link, tick } from "./state";
 import { SyncButton, useSync, withAlso } from "./sync";
 import { autofocus, Cancel, Check, confirm, Dialog, fail, menu, type MenuEntry, reason, Switch } from "./ui";
@@ -306,6 +307,14 @@ async function drop(own: Own): Promise<void> {
   if (own.dead || (ask && (await confirm({ ...ask, danger: true })))) await change("skills.drop", { paths: own.paths });
 }
 
+/** 有新版的都更新。要问的留到最后，先问头一个，其余的在各自那一行上点。 */
+async function updateAll(names: string[]): Promise<void> {
+  const mine = left;
+  const asks = names.filter((name) => (oneOf(name)?.changed.length ?? 0) > 0);
+  for (const name of names.filter((name) => !asks.includes(name))) await update(name);
+  if (asks[0] && !dialog.value && mine === left) await update(asks[0]);
+}
+
 /** 更新一个。改过的先选哪些换成新的；没改过的直接更新，有要留意的几处再问。 */
 async function update(name: string): Promise<void> {
   if (updating.value.includes(name)) return;
@@ -538,6 +547,7 @@ function GroupPart(props: { group: Group; off: boolean }) {
     const release = read<Release | null>(skill_releasing(raw.value, group.id, ""));
     return [
       ...(group.joins ? [{ text: t("自动加入新增的技能"), on: group.auto, run: () => void joins(group) }, { sep: true as const }] : []),
+      ...(group.at ? [{ text: t("在文件页中打开"), run: () => void openDir(group.at, true) }, { sep: true as const }] : []),
       ...(release ? [{ text: `${release.action}…`, danger: true, run: () => void (dialog.value = { kind: "release", source: group.id }) }] : []),
     ];
   };
@@ -631,9 +641,15 @@ function ListPage(props: { off: boolean }) {
   const page = raw.value ? read<Page>(skill_page(raw.value)) : null;
   // 自动加入的看过一次就不再标「新增」
   useEffect(() => () => seen(), []);
+  const newer = page ? [...page.rows, ...page.groups.flatMap((group) => group.rows)].filter((row) => row.act === "update").map((row) => row.name) : [];
   const side = (
     <>
       <SyncButton of="skills" />
+      {newer.length > 1 && (
+        <Aside busy={updating.value.length > 0} disabled={off || updating.value.length > 0} onClick={() => void updateAll(newer)}>
+          {tf("全部更新 {n}", { n: newer.length })}
+        </Aside>
+      )}
       <Aside busy={checking.value} disabled={off || !page || checking.value} onClick={() => void check([])}>
         {t("检查更新")}
       </Aside>

@@ -65,6 +65,14 @@ fn failed(why: impl Into<String>) -> End {
     End::Failed { why: why.into() }
 }
 
+/// 请求没发出去的。界面在前面写着「无法连接：」，`fr_plugin::curl` 给的开头那几个字不重复。
+fn unreached(why: String) -> End {
+    let rest = ["无法连接 ", "Cannot reach "]
+        .iter()
+        .find_map(|start| why.strip_prefix(start));
+    failed(rest.unwrap_or(&why))
+}
+
 /// 回答里的错误。
 fn wrong(message: &Value) -> Option<End> {
     let error = message.get("error").filter(|error| !error.is_null())?;
@@ -131,7 +139,7 @@ fn over_http(to: &To) -> End {
     };
     let (got, first) = match ask(&hello(1), "", "") {
         Ok(done) => done,
-        Err(why) => return failed(why),
+        Err(why) => return unreached(why),
     };
     match got.status {
         200..300 if !first.is_null() => {}
@@ -198,7 +206,7 @@ fn over_sse(to: &To) -> End {
         Ok(401) => End::Login,
         Ok(0) => failed(tr("对方没有按 MCP 协议回应")),
         Ok(status) => failed(format!("HTTP {status}")),
-        Err(why) => failed(why),
+        Err(why) => unreached(why),
     }
 }
 
@@ -345,7 +353,10 @@ mod tests {
         assert_eq!(run(&at(&url, "k2")), End::Ok { tools });
         assert_eq!(run(&at(&url, "")), End::Login);
         let nobody = run(&at("http://127.0.0.1:9/mcp", ""));
-        assert!(matches!(nobody, End::Failed { .. }), "{nobody:?}");
+        let End::Failed { why } = nobody else {
+            panic!("{nobody:?}")
+        };
+        assert!(why.starts_with("127.0.0.1:"), "{why}");
     }
 
     #[test]

@@ -7387,5 +7387,6 @@
   "接管结果": "Résultat",
   "与 {name} 共用": "Partagée avec {name}",
   "与 {n} 个项目共用": "Partagée avec {n} {n|projet|projets}",
-  "{host} 上的 {name}": "{name} sur {host}"
+  "{host} 上的 {name}": "{name} sur {host}",
+  "全部更新 {n}": "Tout mettre à jour ({n})"
 }
