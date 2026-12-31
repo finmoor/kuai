@@ -583,3 +583,43 @@ fn 另用一个主目录时_不动用户在用的技能目录() {
     let mine = Path::new("/home/me/.kuai-dev/a/.claude/skills");
     assert_eq!(at(own, theirs), mine);
 }
+
+#[test]
+fn 两套配置用链接共用一份_算放了_只列一条() {
+    let link = |target: &Path, at: &Path| {
+        #[cfg(windows)]
+        crate::junction::create(target, at).unwrap();
+        #[cfg(unix)]
+        std::os::unix::fs::symlink(target, at).unwrap();
+    };
+    let mut bench = Bench::new();
+    let at = bench.dir.clone();
+    let around = Around {
+        programs: Box::new(move || {
+            let mut all = known(&at);
+            all[0].places.push(vec![at.join("claude-f")]);
+            all
+        }),
+        builtin: Box::new(|| "---\nname: kuai\ndescription: builtin\n---\n".into()),
+        took: Box::new(|_| {}),
+        changed: Box::new(|| {}),
+    };
+    bench.lib = Lib::new(bench.dir.join(".kuai-2"), around);
+    bench.write("claude/mine/SKILL.md", &skill("mine", ""));
+    std::fs::create_dir_all(bench.at("claude-f")).unwrap();
+    link(
+        &bench.at("claude").join("mine"),
+        &bench.at("claude-f").join("mine"),
+    );
+    assert!(bench.read("claude-f/mine/SKILL.md").is_some());
+    let own = bench.lib.shelf().own;
+    let listed: Vec<(&str, bool)> = (own.iter())
+        .map(|one| (one.name.as_str(), one.link.is_empty()))
+        .collect();
+    assert_eq!(listed, [("mine", true)]);
+    bench.ask(m::ADOPT, json!({ "path": own[0].path })).unwrap();
+    let row = bench.row("mine");
+    assert!(row.blocked.is_empty(), "{:?}", row.blocked);
+    assert_eq!(row.seen["claude"], Seen::On);
+    assert!(bench.lib.shelf().own.is_empty());
+}
