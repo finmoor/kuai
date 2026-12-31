@@ -257,6 +257,14 @@ fn 导入_原件不动_以后新增的再补() {
     std::fs::write(own.join("a.md"), file("About a", "feedback", "Text a3")).unwrap();
     import();
     assert!(bench.item("a").unwrap().about == "mine" && bench.item("a-2").unwrap().clash);
+
+    // 关了再开：关着的时候新写的还看得出来
+    bench
+        .ask(method::SWITCH, json!({ "dir": bench.app(), "on": false }))
+        .unwrap();
+    std::fs::write(own.join("d.md"), file("About d", "project", "Text d")).unwrap();
+    let place = bench.open("none");
+    assert_eq!((place.again, place.fresh), (true, 2));
 }
 
 #[test]
@@ -446,7 +454,10 @@ fn 整理的撤销和采用_又改过的不动() {
         made.steps.iter().map(|step| step.state).collect::<Vec<_>>()
     };
     use StepState::{Asked, Done, Moved, Undone};
+    let place = bench.book().place;
+    assert_eq!((place.news, place.asked), (3, 1));
     let shown = bench.ask(method::TIDIED, json!({ "key": key })).unwrap();
+    assert_eq!(bench.book().place.news, 0, "看过了");
     let shown: Tidied = serde_json::from_value(shown).unwrap();
     assert!(shown.steps[0].state == Asked && shown.used > 0);
     assert_eq!(undo(vec![0], true), [Done, Done, Done]);

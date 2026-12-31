@@ -533,6 +533,8 @@ pub struct Place {
     /// 在这台主机上的哪个目录；没有的空着
     pub dir: String,
     pub on: bool,
+    /// 这台主机上以前开过：再开接着用，不重新问导不导入
+    pub again: bool,
     /// 使用中的几条，归档的几条
     pub count: usize,
     pub archived: usize,
@@ -548,6 +550,10 @@ pub struct Place {
     pub talks: usize,
     /// 上次整理的时候（Unix 秒）；没整理过是 0
     pub tidied: u64,
+    /// 上次整理改了几处（连等着采用的），人还没看过；看过了是 0
+    pub news: usize,
+    /// 上次整理里还等着采用的几条
+    pub asked: usize,
     /// 上次整理没做完的原因
     #[serde(skip_serializing_if = "String::is_empty")]
     pub trouble: String,
@@ -607,9 +613,14 @@ pub struct Ask {
 #[serde(default)]
 pub struct Book {
     pub place: Place,
+    /// 各条的文件在哪个目录
+    pub files: String,
     pub items: Vec<Item>,
     /// Claude Code 写了、像有密钥没收进来的：文件名、第几行
     pub held: Vec<(String, usize)>,
+    /// 同 [`Shelf::run`]：正在整理的可能是别的项目
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub run: Option<Run>,
 }
 
 /// 一条，不带正文。

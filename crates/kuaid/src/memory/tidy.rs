@@ -182,12 +182,12 @@ impl Memory {
             scope: Scope::New,
             ..Tidy::default()
         };
-        if let Err(err) = self.launch(ask, true) {
+        if let Err(err) = self.launch(ask, true, false) {
             self.trouble(&one, &format!("{err:#}"));
         }
     }
 
-    fn trouble(&self, one: &One, why: &str) {
+    pub(super) fn trouble(&self, one: &One, why: &str) {
         self.kept.locked().apply(|kept| {
             if let Some(one) = kept.projects.iter_mut().find(|old| old.id == one.id) {
                 one.trouble = why.to_string();
@@ -196,12 +196,8 @@ impl Memory {
         self.changed();
     }
 
-    /// `memory.tidy`。
-    pub fn begin(self: &Arc<Self>, ask: Tidy) -> Result<()> {
-        self.launch(ask, false)
-    }
-
-    fn launch(self: &Arc<Self>, ask: Tidy, auto: bool) -> Result<()> {
+    /// 开始整理。`first`：刚导入的，取消了要说一声没整理。
+    pub(super) fn launch(self: &Arc<Self>, ask: Tidy, auto: bool, first: bool) -> Result<()> {
         let one = self.find(&ask.key, &ask.dir)?;
         if !one.on {
             return Err(refuse(ErrorCode::Conflict, tr("此项目未开启记忆")));
@@ -228,9 +224,10 @@ impl Memory {
                 Ok(()) => memory.count_talks(),
                 Err(err) => {
                     let stopped = stop.load(Ordering::Relaxed);
-                    let why = match stopped {
-                        true => String::new(),
-                        false => tf!("整理未完成：{err}", err = format!("{err:#}")),
+                    let why = match (stopped, first) {
+                        (true, true) => tr("已导入，未整理").to_string(),
+                        (true, false) => String::new(),
+                        _ => tf!("整理未完成：{err}", err = format!("{err:#}")),
                     };
                     memory.trouble(&one, &why);
                 }
@@ -368,6 +365,11 @@ impl Memory {
         }
         made.after = tokens(&self.whole(one).index().0);
         self.keep_tidied(one, &made)?;
+        self.kept.locked().change(|kept| {
+            if let Some(one) = kept.projects.iter_mut().find(|old| old.id == one.id) {
+                one.news = made.steps.len();
+            }
+        })?;
         self.touched(one);
         Ok(())
     }

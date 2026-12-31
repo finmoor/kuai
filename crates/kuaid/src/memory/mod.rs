@@ -58,6 +58,8 @@ struct One {
     /// 在这台主机上的主仓库；别处同步来的空着
     dir: String,
     on: bool,
+    /// 开过
+    opened: bool,
     /// Claude Code 自己目录里的文件，导入过的、选了不导的
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     took: BTreeMap<String, Took>,
@@ -65,6 +67,8 @@ struct One {
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     marks: BTreeMap<String, (usize, u64)>,
     tidied: u64,
+    /// 上次整理改了几处，人还没看过
+    news: usize,
     #[serde(skip_serializing_if = "String::is_empty")]
     trouble: String,
 }
@@ -139,7 +143,7 @@ pub fn start(memory: Arc<Memory>) {
 pub fn answer(method: &str, params: Value, by: Option<&str>) -> Result<Value> {
     let memory = here().ok_or_else(|| refuse(ErrorCode::Unsupported, tr("不支持的方法")))?;
     if method == api::method::TIDY {
-        memory.begin(read(params)?)?;
+        memory.launch(read(params)?, false, false)?;
         return Ok(serde_json::to_value(memory.shelf())?);
     }
     memory.request(method, params, by)
@@ -460,6 +464,7 @@ impl Memory {
             name: one.name.clone(),
             dir: one.dir.clone(),
             on: one.on,
+            again: one.opened,
             count: whole.live().len(),
             archived: whole.notes.len() - whole.live().len(),
             tokens: tokens(&text),
@@ -472,6 +477,10 @@ impl Memory {
             },
             talks: self.tidying.waiting(&one.id),
             tidied: one.tidied,
+            news: one.news,
+            asked: (self.tidied(one).steps.iter())
+                .filter(|step| step.state == StepState::Asked)
+                .count(),
             trouble: one.trouble.clone(),
             alone: project::is_own(&one.key),
         }
@@ -500,6 +509,7 @@ impl Memory {
         }
         Book {
             place: self.place(one, &(self.around.claude)()),
+            files: crate::dirs::shown(&self.dir(one).join("notes").to_string_lossy()),
             items: (notes.into_iter())
                 .map(|note| {
                     let archived = whole.state.archived.contains(&note.name);
@@ -519,6 +529,7 @@ impl Memory {
                 })
                 .collect(),
             held: self.held(one),
+            run: self.tidying.run(),
         }
     }
 
@@ -603,13 +614,15 @@ impl Memory {
         if one.on == ask.on {
             return Ok(());
         }
-        one.on = ask.on;
+        let again = one.opened;
+        (one.on, one.opened) = (ask.on, one.opened || ask.on);
         self.keep(&one)?;
-        if ask.on {
+        // 关着的时候 Claude Code 又写了的，留给人自己导入
+        if ask.on && !(again && ask.take == Take::None) {
             self.import(&mut one, ask.take)?;
         }
         self.touched(&one);
-        // 导入了再整理；整理不了的（没有能用的程序）写在这个项目上，不算没开成
+        // 导入了再整理；正整理着别的项目的，写在这个项目上，不算没开成
         if ask.on
             && ask.take == Take::Tidy
             && let Some(here) = here()
@@ -618,7 +631,9 @@ impl Memory {
                 key: one.key.clone(),
                 ..Tidy::default()
             };
-            here.begin(ask)?;
+            if here.launch(ask, false, true).is_err() {
+                self.trouble(&one, tr("已导入，未整理"));
+            }
         }
         Ok(())
     }
@@ -758,7 +773,12 @@ impl Memory {
             m::CANCEL => self.tidying.cancel(),
             m::TIDIED => {
                 let ask: Ask = read(params)?;
-                let one = self.find(&ask.key, &ask.dir)?;
+                let mut one = self.find(&ask.key, &ask.dir)?;
+                if by.is_none() && one.news > 0 {
+                    one.news = 0;
+                    self.keep(&one)?;
+                    self.changed();
+                }
                 return Ok(serde_json::to_value(self.tidied(&one))?);
             }
             m::UNDO => {
