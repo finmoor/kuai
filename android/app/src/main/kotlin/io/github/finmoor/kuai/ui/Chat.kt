@@ -142,7 +142,14 @@ import java.time.format.DateTimeFormatter
 private class Failure(val text: String, val swap: Boolean)
 
 /** 核心推来的行、状态、连接（在 Rust 的线程上写）。主机 [host] 上会话 [id]（[sub] 不空的是它的子任务）的一页用一份。 */
-private class ChatFeed(private val app: Kuai, private val host: String, private val id: String, private val sub: String) : ChatListener {
+private class ChatFeed(
+    private val app: Kuai,
+    private val host: String,
+    private val id: String,
+    private val sub: String,
+    /** 没发出去的退回这里 */
+    private val draft: Draft,
+) : ChatListener {
     val rows = MutableStateFlow<List<ChatRow>>(emptyList())
     val info = MutableStateFlow<ChatInfo?>(null)
     val phase = MutableStateFlow<TermPhase>(TermPhase.Connecting)
@@ -150,7 +157,7 @@ private class ChatFeed(private val app: Kuai, private val host: String, private 
     /** 「在此对话中搜索」：查找栏上画的，有匹配的各条 */
     val finds = MutableStateFlow<Pair<FindLook, Set<String>>?>(null)
 
-    /** 没发出去的按它存 */
+    /** 正在传的按它存 */
     private val box = boxOf(host, id, sub)
 
     // 以下只在主线程上动
@@ -158,8 +165,8 @@ private class ChatFeed(private val app: Kuai, private val host: String, private 
     /** 这一页关掉了：没做成的写在应用的提示里 */
     var gone = false
     private var turns = 0u
-    /** 交出去、还不知道成没成的：第几次 → 带的图片、文件 */
-    private val sending = HashMap<UInt, List<Picked>>()
+    /** 交出去、还不知道成没成的：第几次 → 哪一条 */
+    private val sending = HashMap<UInt, Draft.Handed>()
     /** 正在发的带文件的一条 */
     @Volatile private var upload: Upload? = null
     /** 文件还在打开：这一页关掉了，交给核心以后才放下对话 */
@@ -168,7 +175,7 @@ private class ChatFeed(private val app: Kuai, private val host: String, private 
     // 发消息、回答：没成的，写的字和图片、文件退回草稿里（这一页关掉了也退）
     fun send(handle: ChatHandle, text: String, picked: List<Picked>) {
         val turn = ++turns
-        sending[turn] = picked
+        sending[turn] = draft.hand(text, picked)
         val images = picked.filterIsInstance<Picked.Image>().map { it.input }
         val docs = picked.filterIsInstance<Picked.Doc>()
         if (docs.isEmpty()) {
@@ -222,7 +229,7 @@ private class ChatFeed(private val app: Kuai, private val host: String, private 
     }
 
     override fun taken(turn: UInt) {
-        main.post { sending.remove(turn) }
+        main.post { sending.remove(turn)?.let { draft.settle(it, back = false) } }
     }
 
     override fun uploading(turn: UInt, index: UInt, sent: ULong, total: ULong) {
@@ -232,8 +239,8 @@ private class ChatFeed(private val app: Kuai, private val host: String, private 
 
     override fun unsent(turn: UInt, text: String, message: String, swap: Boolean) {
         main.post {
-            if (text.isNotEmpty()) ChatDrafts.restore(box, text)
-            sending.remove(turn)?.let { pickedOf(box).addAll(0, it) }
+            if (text.isNotEmpty()) draft.restore(text)
+            sending.remove(turn)?.let { draft.settle(it, back = true) }
             uploaded(turn)
             // 自己取消的没有原因
             if (message.isNotEmpty()) say(message, swap, text)
@@ -322,7 +329,7 @@ private class Calm {
     }
 }
 
-/** 主机 [host] 上会话 [id] 的输入框里没发出去的（字、图片、文件、正在传的）按哪个键存；[sub] 不空的是它的子任务的，各存各的。 */
+/** 主机 [host] 上会话 [id] 正在传的按哪个键存；[sub] 不空的是它的子任务的，各存各的。 */
 private fun boxOf(host: String, id: String, sub: String) = if (sub.isEmpty()) "$host/$id" else "$host/$id/$sub"
 
 /** 各会话正在发的带文件的那一条（[boxOf] →）：离开这一页接着传，回来还看得到。只在主线程上动。 */
@@ -528,7 +535,10 @@ fun ChatBody(
 ) {
     val p = kuai
     val app = LocalContext.current.applicationContext as Kuai
-    val feed = remember(host, id, sub) { ChatFeed(app, host, id, sub) }
+    val still = run || asleep || outside != null
+    // 输入框里没发出去的
+    val kept = remember(host, id, sub) { if (still) Draft() else app.drafts.of(host, id, sub) }
+    val feed = remember(host, id, sub) { ChatFeed(app, host, id, sub, kept) }
     val handle = remember(host, id, sub) {
         when {
             outside != null -> core.openOutsideChat(host, outside, sub, feed)
@@ -536,7 +546,6 @@ fun ChatBody(
             else -> core.openChat(host, id, sub, feed)
         }
     }
-    val still = run || asleep || outside != null
     val main = sub.isEmpty()
     val box = boxOf(host, id, sub)
     // 看着子任务时主对话还在下面，这两样归它
@@ -555,9 +564,8 @@ fun ChatBody(
     val open = remember(host, id) { mutableStateMapOf<String, Boolean>() }
     val shots = remember(handle) { Shots(handle::image) }
     LaunchedEffect(shots, phase is TermPhase.Live) { if (phase is TermPhase.Live) shots.turn++ }
-    var draft by rememberSaveable(host, id) { mutableStateOf("") }
-    // 没发的图片、文件：离开会话再回来还在（只在内存里，不进保存的状态：图片大）
-    val picked = remember(box) { pickedOf(box) }
+    var draft by kept::text
+    val picked = kept.picked
     val upload = uploads[box]
     val desk = LocalDesk.current
     // 插件的命令正在做：不再发
@@ -565,14 +573,6 @@ fun ChatBody(
     // 子任务的对话里没有命令：都是对主对话的
     val commands = if (main) info?.commands.orEmpty() else emptyList()
     val typing = if (still) null else rememberTyping(core, host, id, draft, commands, asking = !main || info?.asks?.isNotEmpty() == true)
-    // 别处往输入框里改的（插件接的字、没发成退回来的）
-    if (!still) {
-        DisposableEffect(box) {
-            val edit = { change: (String) -> String -> draft = change(draft) }
-            ChatDrafts.attach(box, edit)
-            onDispose { ChatDrafts.detach(box, edit) }
-        }
-    }
     val list = rememberLazyListState()
     val scope = rememberCoroutineScope()
     // 在最下面时，新内容来了跟着滚到底
@@ -791,6 +791,8 @@ fun ChatBody(
         } else {
             // 上一条的文件还在传：传完再发，不抢到它前面
             if (upload != null || info?.say == false) return@send
+            // 读不回来的不悄悄少掉：重新选，或者去掉以后再发
+            picked.firstNotNullOfOrNull { it as? Picked.Lost }?.let { return@send feed.note(app.getString(R.string.attach_unreadable, it.name)) }
             feed.send(handle, draft.trim(), picked.toList())
             picked.clear()
         }

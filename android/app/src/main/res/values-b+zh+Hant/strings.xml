@@ -163,6 +163,7 @@
     <string name="file_moved">移動</string>
     <string name="attach_any">新增圖片或檔案</string>
     <string name="attach_unreadable">無法讀取 %s</string>
+    <string name="attach_again">需重新選擇</string>
     <string name="deny_and_send">拒絕併傳送</string>
     <string name="close">關閉</string>
     <string name="kind_chat">對話</string>

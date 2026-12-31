@@ -95,6 +95,71 @@ class NewTest : Flow() {
     }
 
     @Test
+    fun 没发的字和附件_应用被系统结束_都还在_读不回来的写出来() {
+        Host.photo("e2e-photo.png")
+        Host.push("e2e-gone.txt", "马上删掉")
+        Host.push("e2e-notes.txt", "会议记录")
+        val term = Host.chat("第一句话")
+        open()
+        tap("第一句话")
+        reads("收到：第一句话")
+        attach("图片")
+        pickPhoto()
+        see("移除")
+        for (name in listOf("e2e-gone.txt", "e2e-notes.txt")) {
+            attach("文件")
+            pickFile(name)
+            see(name)
+        }
+        type("第一行\n第二行")
+        reopen()
+        tap("第一句话")
+        holds("字还在") { box().text == "第一行\n第二行" }
+        holds("三件都在") { device.findObjects(By.desc("移除")).size == 3 && shows("e2e-gone.txt") && shows("e2e-notes.txt") }
+        check(!shows("需重新选择")) { "读得回来的写成了读不回来" }
+
+        Host.unpush("e2e-gone.txt")
+        reopen()
+        tap("第一句话")
+        see("需重新选择")
+        see("e2e-notes.txt")
+        shot("草稿里读不回来的")
+        holds("输入框能用了", 40) { box().isEnabled }
+        send()
+        see("无法读取 e2e-gone.txt")
+        check("第二行" !in Host.said(term)) { "少了一件就发出去了" }
+        device.findObjects(By.desc("移除"))[1].click()
+        gone("e2e-gone.txt")
+        send()
+        holds("替身都收到了", 30) { Host.said(term).lines().last().let { "第一行⏎第二行" in it && "e2e-notes" in it } }
+        reads("收到：第一行", 30)
+
+        // 发出去的不再回来
+        reopen()
+        tap("第一句话")
+        reads("收到：第一行")
+        holds("输入框能用了", 40) { box().isEnabled }
+        check("第一行" !in box().text && !shows("移除")) { "发出去的又回到了输入框" }
+    }
+
+    @Test
+    fun 没发成的_字和附件退回输入框() {
+        Host.push("e2e-gone.txt", "马上删掉")
+        val term = Host.chat("第一句话")
+        open()
+        tap("第一句话")
+        attach("文件")
+        pickFile("e2e-gone.txt")
+        see("e2e-gone.txt")
+        type("看这个文件")
+        Host.unpush("e2e-gone.txt")
+        send()
+        see("无法读取 e2e-gone.txt")
+        holds("字和文件都退回来了") { box().text == "看这个文件" && shows("e2e-gone.txt") }
+        check("看这个文件" !in Host.said(term)) { "少了文件就发出去了" }
+    }
+
+    @Test
     fun 新建会话时附图片() {
         Host.photo("e2e-photo.png")
         open()
@@ -114,7 +179,7 @@ class NewTest : Flow() {
 
     private fun sendWith(text: String) {
         type(text)
-        tap("发送")
+        send()
         reads("收到：", 30)
     }
 

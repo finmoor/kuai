@@ -167,6 +167,7 @@
     <string name="file_moved">Verschoben</string>
     <string name="attach_any">Bilder oder Dateien anhängen</string>
     <string name="attach_unreadable">%s kann nicht gelesen werden</string>
+    <string name="attach_again">Erneut auswählen</string>
     <string name="deny_and_send">Ablehnen und senden</string>
     <string name="close">Schließen</string>
     <string name="kind_chat">Chat</string>

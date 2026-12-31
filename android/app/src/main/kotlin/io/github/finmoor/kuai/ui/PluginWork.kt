@@ -109,33 +109,6 @@ internal sealed class Follow(val host: String) {
 /** 提示的标题：菜单、按钮上表示还要填的「…」不带。 */
 private fun titled(name: String) = name.removeSuffix("…")
 
-/** 改对话输入框里的草稿：开着的直接改，没开着的先记着，打开时再改。键是「主机/会话」。只在主线程上用。 */
-internal object ChatDrafts {
-    private val open = HashMap<String, ((String) -> String) -> Unit>()
-    private val waiting = HashMap<String, (String) -> String>()
-
-    /** 在后面接一段，中间空一行（同电脑版）。 */
-    fun append(key: String, text: String) = change(key) { if (it.isBlank()) text else it.trimEnd() + "\n\n" + text }
-
-    /** 没发出去的退回来：之后又写了的排在它后面。 */
-    fun restore(key: String, text: String) = change(key) { now -> listOf(text, now).filter { it.isNotBlank() }.joinToString("\n") }
-
-    fun attach(key: String, edit: ((String) -> String) -> Unit) {
-        open[key] = edit
-        waiting.remove(key)?.let(edit)
-    }
-
-    fun detach(key: String, edit: ((String) -> String) -> Unit) {
-        if (open[key] === edit) open.remove(key)
-    }
-
-    private fun change(key: String, change: (String) -> String) {
-        open[key]?.let { return it(change) }
-        val before = waiting[key]
-        waiting[key] = if (before == null) change else ({ change(before(it)) })
-    }
-}
-
 /**
  * 插件做完以后要办的都经它，一台主机一份（[LocalDesk]）：离开了原来那一页也照办。要跳过去的几样由 App 给。
  */
@@ -219,7 +192,7 @@ internal class PluginDesk(
         val talk = here?.second ?: (row?.talk == true && (row.chatFirst || show == SessionShow.CHAT))
         if (row != null && here == null && !stay) toSession(into.session)
         if (talk) {
-            ChatDrafts.append("$host/${into.session}", into.text)
+            app.drafts.of(host, into.session).append(into.text)
         } else {
             call { core.insertText(host, into.session, into.text) }.onFailure { say(it.reason(), bad = true) }
         }

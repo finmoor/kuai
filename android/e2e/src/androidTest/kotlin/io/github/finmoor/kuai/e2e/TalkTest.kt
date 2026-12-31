@@ -1,6 +1,5 @@
 package io.github.finmoor.kuai.e2e
 
-import android.os.SystemClock
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -10,16 +9,6 @@ class TalkTest : Flow() {
         open()
         tap(name)
         reads("收到：$name")
-    }
-
-    /** 键盘还在升起时按钮跟着挪：不动了再点。 */
-    private fun send() {
-        var last = see("发送").visibleBounds
-        holds("「发送」不挪了") {
-            SystemClock.sleep(300)
-            see("发送").visibleBounds.let { now -> (now == last).also { last = now } }
-        }
-        tap("发送")
     }
 
     /** 确认卡片刚弹出来的一小会儿点了不算（防误点）。 */
@@ -104,6 +93,37 @@ class TalkTest : Flow() {
     }
 
     @Test
+    fun 没发出去的话_主对话和子任务的各算各的_转屏_应用被结束都还在() {
+        Host.chat("spawn kuaihelper", "派活")
+        open()
+        tap("派活")
+        type("主对话的")
+        // 键盘开着时子任务那一行收起来了
+        device.pressBack()
+        tapPart("kuaihelper · ")
+        see("给子任务发消息 · @ 文件")
+        type("子任务的")
+        try {
+            device.setOrientationLandscape()
+            holds("转屏以后还在", 30) { box().text == "子任务的" }
+        } finally {
+            device.setOrientationPortrait()
+        }
+        reopen()
+        // 系统有时记着停在哪一页，有时从首页开始
+        val side = "子任务的"
+        holds("回到这个会话", 30) { shows(side) || mentions("kuaihelper · ") || run { if (shows("派活")) tap("派活"); false } }
+        if (shows(side)) {
+            tap("返回")
+            holds("主对话的还在") { box().text == "主对话的" }
+        } else {
+            holds("主对话的还在") { box().text == "主对话的" }
+            tapPart("kuaihelper · ")
+            holds("子任务的还在") { box().text == side }
+        }
+    }
+
+    @Test
     fun 子任务的对话_能发消息_能停下() {
         val term = Host.chat("spawn kuaihelper", "派活")
         open()
@@ -111,7 +131,7 @@ class TalkTest : Flow() {
         tapPart("kuaihelper · ")
         see("给子任务发消息 · @ 文件")
         type("看看 b.txt")
-        tap("发送")
+        send()
         holds("话到了子任务那里") { "看看 b.txt" in Host.side(term, "kuaihelper") }
         check("看看 b.txt" !in Host.said(term)) { "发到主对话去了" }
         tap("停止")

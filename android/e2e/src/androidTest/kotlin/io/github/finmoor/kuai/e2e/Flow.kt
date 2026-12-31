@@ -54,6 +54,17 @@ abstract class Flow {
         context.startActivity(intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
     }
 
+    /** 回到桌面，应用在后台被系统结束，再打开。 */
+    protected fun reopen() {
+        val before = pid()
+        device.pressHome()
+        Host.stopApp()
+        open()
+        holds("换了一个进程") { pid().let { it.isNotEmpty() && it != before } }
+    }
+
+    private fun pid() = device.executeShellCommand("pidof $KUAI").trim()
+
     /** 字、读屏的名字正好是 `name` 的。 */
     private fun exact(name: String) = Pattern.compile(Pattern.quote(name), Pattern.DOTALL)
 
@@ -131,6 +142,16 @@ abstract class Flow {
         holds("输入框能用了", 40) { box().isEnabled }
         box().click()
         holds("输入框里是「$text」") { box().text == text || run { box().text = text; false } }
+    }
+
+    /** 键盘还在升起时按钮跟着挪：不动了再点。 */
+    protected fun send() {
+        var last = see("发送").visibleBounds
+        holds("「发送」不挪了") {
+            SystemClock.sleep(300)
+            see("发送").visibleBounds.let { now -> (now == last).also { last = now } }
+        }
+        tap("发送")
     }
 
     protected fun back() {

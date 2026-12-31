@@ -429,6 +429,12 @@ impl Board {
         self.arrived
     }
 
+    /// 有哪些会话，列表里不列的（定时任务的、远程页的）也在里面。
+    pub fn ids(&self) -> Vec<String> {
+        let id = |item: &Listed| item.info.term.clone();
+        self.listed.iter().map(id).collect()
+    }
+
     /// 列表里的这个会话。
     pub fn info(&self, id: &str) -> Option<&TermInfo> {
         self.listed
@@ -1772,6 +1778,18 @@ mod tests {
         assert_eq!(board.away_count(true), 0);
         assert!(board.seen.contains_key("t1"));
         assert!(board.tell_seen().is_empty(), "只是这边的设置");
+    }
+
+    #[test]
+    fn 会话的编号_列表里不列的也在里面() {
+        let mut board = Board::new(false);
+        let ssh = TermInfo {
+            kind: SessionKind::Ssh,
+            ..session("t2", "")
+        };
+        board.set_sessions(vec![session("t1", "/work/a"), ssh]);
+        assert_eq!(board.shown().count(), 1);
+        assert_eq!(board.ids(), ["t1", "t2"]);
     }
 
     #[test]

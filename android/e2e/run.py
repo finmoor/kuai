@@ -461,6 +461,12 @@ def push(name, text, **_):
     return {}
 
 
+def unpush(name, **_):
+    """下载目录里的那个文件删掉。"""
+    shell(f'rm -f /sdcard/Download/{name}; content call --uri content://media --method scan_file --arg /sdcard/Download/{name}', check=False)
+    return {}
+
+
 def put(local, there):
     adb('push', local, there)
     shell(f'content call --uri content://media --method scan_file --arg {there}', check=False)
@@ -482,7 +488,7 @@ def stop_app(**_):
 
 
 ACTIONS = {'fresh': fresh, 'line': line, 'kuai': do_kuai, 'read': read, 'write': write, 'pixels': pixels, 'said': said, 'side': side,
-           'photo': photo, 'push': push, 'stop_app': stop_app, 'name': name}
+           'photo': photo, 'push': push, 'unpush': unpush, 'stop_app': stop_app, 'name': name}
 
 
 class Bridge(http.server.BaseHTTPRequestHandler):
