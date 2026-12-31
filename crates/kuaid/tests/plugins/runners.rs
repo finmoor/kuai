@@ -290,7 +290,19 @@ fn end(pid: &str) -> bool {
     } else {
         &["-9"]
     });
-    cmd.arg(pid).output().unwrap().status.success()
+    let ended = cmd.arg(pid).output().unwrap().status.success();
+    // 信号发出去了还没退干净的，连上去会被断开
+    let there = || {
+        let asked = Command::new("kill").args(["-0", pid]).output();
+        cfg!(unix) && asked.is_ok_and(|told| told.status.success())
+    };
+    for _ in 0..50 {
+        if !there() {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    ended
 }
 
 #[test]
