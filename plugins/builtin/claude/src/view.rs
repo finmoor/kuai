@@ -495,6 +495,10 @@ fn overhead(rows: &[Row], cols: usize) -> Option<usize> {
     let top = (foot.saturating_sub(BOX_ROWS)..foot)
         .rev()
         .find(|&at| rule(&rows[at].text))?;
+    // 上一次运行留在屏幕上的（没信任目录就退出了）：下面又有启动时的那几行
+    if (rows[foot..input].iter()).any(|row| row.text.contains(BANNER)) {
+        return None;
+    }
     let line = rows[top].text.trim_end();
     // 框里的字都缩进；顶格的是对话，框已经关了
     let inside =
@@ -1112,6 +1116,9 @@ struct Menu {
     cancel: bool,
 }
 
+/// 启动时画的头一行，后面是版本号
+const BANNER: &str = "Claude Code v";
+
 /// 要不要信任这个目录，两项：不信任（退出）、信任。下面是路径和这一句
 const TRUST: &str = "Trust this folder?";
 const TRUST_WHY: &str = "Files here can run code";
@@ -1445,9 +1452,7 @@ fn spinner_like(text: &str) -> bool {
 /// 开头那几行写的模型：`Claude Code v…` 的下一行。只认这一处，别处长得像的不算（用户自己配的状态
 /// 行也常以模型名开头）。滚出屏幕了是 None。
 fn banner_model(rows: &[Row]) -> Option<String> {
-    let at = rows
-        .iter()
-        .position(|row| row.text.contains("Claude Code v"))?;
+    let at = rows.iter().position(|row| row.text.contains(BANNER))?;
     term_text::claude_model(rows.get(at + 1..at + 2)?)
 }
 
@@ -1887,6 +1892,29 @@ mod tests {
         let seen = show(&rule, "  tab to preview · esc to cancel");
         assert_eq!((seen.screen, seen.can_send), (ScreenKind::Terminal, false));
         assert_eq!(seen.ask.kind, "dialog");
+
+        // 没信任就退出了、又起了一次：上一次的框还留在屏幕上
+        let left = [
+            &*rule,
+            " Trust this folder?",
+            "",
+            " ❯ No, exit",
+            "   Yes, I trust this folder",
+            "",
+            " enter to confirm · esc to cancel",
+            "",
+            "Claude Code didn't start because this folder isn't trusted.",
+            "$ claude",
+            " ▐▛███▛█   Claude Code v2.1.358",
+            "▝▜██████▀  Haiku 5.5 · Claude Max",
+            "",
+            &rule,
+            "❯ ",
+            &rule,
+            "  ⏵⏵ bypass permissions on (shift+tab to cycle)",
+        ];
+        let seen = view(&screen(&left));
+        assert_eq!((seen.screen, seen.can_send), (ScreenKind::Input, true));
 
         // 回答里引用的缩进两格
         let quoted = format!("  {}", "─".repeat(156));
