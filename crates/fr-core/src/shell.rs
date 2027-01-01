@@ -557,6 +557,18 @@ pub struct Installed {
     pub args: Vec<String>,
 }
 
+/// 设置里选着的 `id` 这台上没有时，Windows 主机叫它什么；别的系统才有的是 None：Windows 上本来就用自动。
+pub fn windows_name(id: &str) -> Option<&str> {
+    match id {
+        "pwsh" => Some("PowerShell 7"),
+        "powershell" => Some("Windows PowerShell"),
+        "cmd" => Some(crate::i18n::tr("命令提示符")),
+        "git-bash" => Some("Git Bash"),
+        "" | "bash" | "zsh" | "fish" | "sh" | "login" => None,
+        id => Some(id),
+    }
+}
+
 /// `git` 带着的 Git Bash：git 在 `…\Git\cmd` 里，bash 在旁边的 `bin` 里。从 Git Bash 里起的 kuaid，PATH 里
 /// 找到的是 `…\Git\mingw64\bin` 下的 git。
 #[cfg_attr(not(windows), allow(dead_code))]

@@ -20,6 +20,8 @@ export interface TermPrefs {
   lastLine: boolean;
   /** 终端里的 AI 程序连着对话时，打开会话先显示终端还是对话 */
   sessionShow: "terminal" | "chat";
+  /** Windows 主机上的终端用哪个 shell（`term.shells` 里的编号）；空的是自动 */
+  shell: string;
 }
 
 export const SIZE = { def: 13, min: 9, max: 24 };
@@ -38,6 +40,7 @@ export const TERM_DEFAULTS: TermPrefs = {
   ctrlV: false,
   lastLine: false,
   sessionShow: "chat",
+  shell: "",
 };
 
 const KEY = "kuai.term.prefs2";
@@ -66,6 +69,7 @@ function load(): TermPrefs {
     ctrlV: saved.ctrlV === true,
     lastLine: saved.lastLine === true,
     sessionShow: saved.sessionShow === "terminal" ? "terminal" : "chat",
+    shell: typeof saved.shell === "string" ? saved.shell : "",
   };
 }
 

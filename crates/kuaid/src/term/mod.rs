@@ -28,6 +28,8 @@ mod starts;
 mod tall;
 mod tree;
 
+#[cfg(windows)]
+pub use shells::lacking_shell;
 pub use shells::{choose_shell, default_shell, installed_shells};
 
 use crate::sync::{CondvarExt as _, LockExt as _};

@@ -27,6 +27,14 @@ pub(super) fn chosen_shell() -> Option<Vec<String>> {
     Some(std::iter::once(program).chain(shell.args).collect())
 }
 
+/// 设置里选的那个这台没装：它叫什么。
+#[cfg(windows)]
+pub fn lacking_shell() -> Option<String> {
+    let id = CHOSEN.locked().clone();
+    let name = shell::windows_name(&id)?;
+    (!find_all(None).iter().any(|one| one.id == id)).then(|| name.to_string())
+}
+
 /// 照起插件用的 PATH 找：常驻进程自己的可能是登录以前的。
 fn find_all(login: Option<&Path>) -> Vec<Installed> {
     let path = crate::native::search_path()

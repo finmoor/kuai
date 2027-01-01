@@ -802,8 +802,27 @@ impl SettingsPage {
                     .into_iter()
                     .map(|shell| (shell.id.into(), shell.label.into())),
             );
+            // 在别的主机上选的，这台没有：照样写着
+            let picked = app.read(cx).settings.terminal_shell.clone();
+            if !picked.is_empty() && !options.iter().any(|(id, _)| *id == *picked) {
+                let name = fr_core::shell::windows_name(&picked).unwrap_or(&picked);
+                options.push((picked.clone().into(), name.to_string().into()));
+            }
+            let about = match cfg!(windows) {
+                true => tr("仅对新终端生效，用于所有 Windows 主机。"),
+                false => tr("仅对新终端生效。远程主机上的仓库使用其登录 shell。"),
+            };
+            let state = app.read(cx);
+            let lacking = (state.machine(fr_ui::machines::LOCAL))
+                .map(|one| {
+                    let me = state.machine_id(fr_ui::machines::LOCAL);
+                    fr_core::sync_view::shell_note(&one.store, me)
+                })
+                .filter(|lacking| !lacking.is_empty());
+            let about = [Some(about.to_string()), lacking];
+            let about: Vec<String> = about.into_iter().flatten().collect();
             SettingItem::new(
-                tr("本机仓库的终端"),
+                tr("默认 shell"),
                 SettingField::dropdown(
                     options,
                     move |cx| match get.read(cx).settings.terminal_shell.as_str() {
@@ -821,7 +840,7 @@ impl SettingsPage {
                     },
                 ),
             )
-            .description(tr("仅对新终端生效。远程主机上的仓库使用其登录 shell。"))
+            .description(about.join("\n"))
         };
         SettingPage::new(tr("终端"), IconName::SquareTerminal)
             .description(tr("改动立即作用于所有已打开的终端。"))

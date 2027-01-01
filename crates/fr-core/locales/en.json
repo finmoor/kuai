@@ -423,7 +423,6 @@
   "将删除本地标签 {name}，远程标签不受影响。": "The local tag {name} will be deleted. The remote tag will not be affected.",
   "本机": "This computer",
   "本机 kuaid": "Local kuaid",
-  "本机仓库的终端": "Terminal for local repositories",
   "标签|分组": "Tags",
   "标签名称，例如 v1.0.0": "Tag name, e.g. v1.0.0",
   "标记为已解决": "Mark as resolved",
@@ -1543,7 +1542,6 @@
   "添加预设": "Add preset",
   "添加预设…": "Add preset…",
   "管理预设…": "Manage presets…",
-  "保存在各主机上": "Stored on each host",
   "来源": "Source",
   "相同": "Same",
   "继续上次的对话": "Continue last conversation",
@@ -7332,5 +7330,8 @@
   "尚未添加 {names} 的登录公钥，需要管理员权限": "The login key for {names} has not been added yet: administrator rights are required",
   "尚未删除 {names} 的登录公钥，需要管理员权限": "The login key for {names} has not been removed yet: administrator rights are required",
   "将依次登录以下主机，登录信息只保存在各自主机上。": "You will sign in to each host below in turn. Each host keeps its own sign-in.",
-  "全部登录…": "Sign in on all…"
+  "全部登录…": "Sign in on all…",
+  "默认 shell": "Default shell",
+  "仅对新终端生效，用于所有 Windows 主机。": "Applies to new terminals on all Windows hosts.",
+  "{hosts} 未安装，使用自动。": "Not installed on {hosts}, which use the automatic choice."
 }

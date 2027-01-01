@@ -423,7 +423,6 @@
   "将删除本地标签 {name}，远程标签不受影响。": "Le tag local {name} sera supprimé. Le tag distant restera inchangé.",
   "本机": "Cet ordinateur",
   "本机 kuaid": "kuaid local",
-  "本机仓库的终端": "Terminal des dépôts locaux",
   "标签|分组": "Tags",
   "标签名称，例如 v1.0.0": "Nom du tag, p. ex. v1.0.0",
   "标记为已解决": "Marquer comme résolu",
@@ -1543,7 +1542,6 @@
   "添加预设": "Ajouter un préréglage",
   "添加预设…": "Ajouter un préréglage…",
   "管理预设…": "Gérer les préréglages…",
-  "保存在各主机上": "Enregistrés sur chaque hôte",
   "来源": "Source",
   "相同": "Identique",
   "继续上次的对话": "Reprendre la dernière conversation",
@@ -7332,5 +7330,8 @@
   "尚未添加 {names} 的登录公钥，需要管理员权限": "La clé de connexion de {names} n’a pas encore été ajoutée : des droits d’administrateur sont nécessaires",
   "尚未删除 {names} 的登录公钥，需要管理员权限": "La clé de connexion de {names} n’a pas encore été supprimée : des droits d’administrateur sont nécessaires",
   "将依次登录以下主机，登录信息只保存在各自主机上。": "Vous vous connecterez tour à tour sur chaque hôte ci-dessous. Chaque hôte conserve sa propre connexion.",
-  "全部登录…": "Se connecter partout…"
+  "全部登录…": "Se connecter partout…",
+  "默认 shell": "Shell par défaut",
+  "仅对新终端生效，用于所有 Windows 主机。": "S'applique aux nouveaux terminaux sur tous les hôtes Windows.",
+  "{hosts} 未安装，使用自动。": "Non installé sur {hosts} ; le choix automatique y est utilisé."
 }

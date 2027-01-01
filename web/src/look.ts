@@ -75,6 +75,7 @@ const BOUNDS: Bound[] = [
   termFlag("terminal", ["copy_on_select"], "copyOnSelect"),
   term("terminal", ["right_click"], "rightClick", (value) => value, (value) => (value === "menu" ? "menu" : "paste")),
   termFlag("terminal", ["ctrl_v_to_program"], "ctrlV"),
+  term("terminal", ["shell"], "shell", (value) => value, text),
   termFlag("notify", ["term_alerts", "last_line"], "lastLine"),
   { part: "zone", path: ["zone"], get: () => picked.value || undefined, set: (value) => pickZone(text(value)) },
   ...ENTRIES.filter((entry) => entry.scope !== "fixed").map(

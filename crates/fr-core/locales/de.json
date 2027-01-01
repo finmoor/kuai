@@ -423,7 +423,6 @@
   "将删除本地标签 {name}，远程标签不受影响。": "Der lokale Tag {name} wird gelöscht. Der Remote-Tag bleibt unverändert.",
   "本机": "Dieser Computer",
   "本机 kuaid": "Lokaler kuaid",
-  "本机仓库的终端": "Terminal für lokale Repositorys",
   "标签|分组": "Tags",
   "标签名称，例如 v1.0.0": "Tag-Name, z. B. v1.0.0",
   "标记为已解决": "Als gelöst markieren",
@@ -1543,7 +1542,6 @@
   "添加预设": "Voreinstellung hinzufügen",
   "添加预设…": "Voreinstellung hinzufügen…",
   "管理预设…": "Voreinstellungen verwalten…",
-  "保存在各主机上": "Auf dem jeweiligen Host gespeichert",
   "来源": "Quelle",
   "相同": "Identisch",
   "继续上次的对话": "Letztes Gespräch fortsetzen",
@@ -7332,5 +7330,8 @@
   "尚未添加 {names} 的登录公钥，需要管理员权限": "Der Anmeldeschlüssel von {names} wurde noch nicht hinzugefügt: Administratorrechte sind erforderlich",
   "尚未删除 {names} 的登录公钥，需要管理员权限": "Der Anmeldeschlüssel von {names} wurde noch nicht entfernt: Administratorrechte sind erforderlich",
   "将依次登录以下主机，登录信息只保存在各自主机上。": "Sie melden sich nacheinander auf den folgenden Hosts an. Jeder Host speichert seine eigene Anmeldung.",
-  "全部登录…": "Auf allen anmelden…"
+  "全部登录…": "Auf allen anmelden…",
+  "默认 shell": "Standard-Shell",
+  "仅对新终端生效，用于所有 Windows 主机。": "Gilt für neue Terminals auf allen Windows-Hosts.",
+  "{hosts} 未安装，使用自动。": "Auf {hosts} nicht installiert; dort gilt die automatische Auswahl."
 }

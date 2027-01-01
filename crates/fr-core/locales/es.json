@@ -423,7 +423,6 @@
   "将删除本地标签 {name}，远程标签不受影响。": "Se eliminará la etiqueta local {name}. La etiqueta remota no se verá afectada.",
   "本机": "Este equipo",
   "本机 kuaid": "kuaid local",
-  "本机仓库的终端": "Terminal para repositorios locales",
   "标签|分组": "Etiquetas",
   "标签名称，例如 v1.0.0": "Nombre de la etiqueta, p. ej., v1.0.0",
   "标记为已解决": "Marcar como resuelto",
@@ -1543,7 +1542,6 @@
   "添加预设": "Añadir preajuste",
   "添加预设…": "Añadir preajuste…",
   "管理预设…": "Gestionar preajustes…",
-  "保存在各主机上": "Se guardan en cada host",
   "来源": "Origen",
   "相同": "Idéntico",
   "继续上次的对话": "Continuar la última conversación",
@@ -7332,5 +7330,8 @@
   "尚未添加 {names} 的登录公钥，需要管理员权限": "Aún no se ha añadido la clave de acceso de {names}: se necesitan permisos de administrador",
   "尚未删除 {names} 的登录公钥，需要管理员权限": "Aún no se ha eliminado la clave de acceso de {names}: se necesitan permisos de administrador",
   "将依次登录以下主机，登录信息只保存在各自主机上。": "Iniciará sesión en cada uno de estos hosts por turno. Cada host guarda su propio inicio de sesión.",
-  "全部登录…": "Iniciar sesión en todos…"
+  "全部登录…": "Iniciar sesión en todos…",
+  "默认 shell": "Shell predeterminado",
+  "仅对新终端生效，用于所有 Windows 主机。": "Se aplica a los terminales nuevos en todos los hosts Windows.",
+  "{hosts} 未安装，使用自动。": "No está instalado en {hosts}; allí se usa la opción automática."
 }

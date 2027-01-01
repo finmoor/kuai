@@ -726,7 +726,7 @@ pub fn settings_group() -> SettingGroup {
             .label(tr("管理预设…"))
             .on_click(|_, _, cx| open_manage(cx))
     });
-    let row = SettingItem::new(tr("预设"), manage).description(tr("保存在各主机上"));
+    let row = SettingItem::new(tr("预设"), manage);
     SettingGroup::new().title(tr("新建终端")).item(row)
 }
 

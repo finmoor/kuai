@@ -32,6 +32,11 @@ pub fn look(shared: &Shared) -> Option<Lacks> {
     {
         lacks.insert(ledger::key(ledger::MCP, &id), lack);
     }
+    #[cfg(windows)]
+    if let Some(name) = crate::term::lacking_shell() {
+        let key = ledger::key(ledger::LOOK, fr_core::look::Part::Terminal.id());
+        lacks.insert(key, Lack::new(Why::Program, name));
+    }
     Some(lacks)
 }
 

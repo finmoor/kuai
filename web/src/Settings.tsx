@@ -4,7 +4,7 @@ import { signal } from "@preact/signals";
 import { Fragment, type ComponentChildren } from "preact";
 import { useEffect } from "preact/hooks";
 import type { Me } from "./api";
-import { auto_fetch_choices, auto_fetch_label, core_version, term_palette } from "./core/fr_web";
+import { auto_fetch_choices, auto_fetch_label, core_version, shell_name, term_palette } from "./core/fr_web";
 import { Icon } from "./icons";
 import { languageOptions } from "./languages";
 import { ZoneDrop } from "./HostClock";
@@ -91,6 +91,22 @@ function termReset(key: keyof TermPrefs): (() => void) | undefined {
 /** 终端设置里的一个开关。 */
 function termSwitch(key: "blink" | "copyOnSelect" | "ctrlV" | "lastLine", label: string, note?: string): Item {
   return { label, note, reset: termReset(key), control: () => <Switch small label={label} on={termPrefs.value[key]} onChange={(on) => setTermPrefs({ [key]: on })} /> };
+}
+
+/** 连着的这台 Windows 主机上装着的 shell：编号、名称。 */
+const shells = signal<[string, string][]>([]);
+
+/** 新终端用哪个 shell。在别的主机上选的、这台没有的照样写着。 */
+function ShellPick() {
+  const now = termPrefs.value.shell;
+  useEffect(() => {
+    call<{ shells: { id: string; label: string }[] }>("term.shells").then(
+      (got) => (shells.value = got.shells.map((one) => [one.id, one.label])),
+      () => undefined,
+    );
+  }, [generation.value]);
+  const listed = shells.value.some(([id]) => id === now) || !now ? shells.value : [...shells.value, [now, shell_name(now)] as [string, string]];
+  return <Choice label={t("默认 shell")} options={[["", t("自动")], ...listed]} value={now} onPick={(shell) => setTermPrefs({ shell })} />;
 }
 
 /** 选字体：每一项用它自己的字体显示；存着的这台电脑上没有的照样列出来。`first` 是空着时叫什么。 */
@@ -263,6 +279,21 @@ function pages(me: Me): Page[] {
             termSwitch("ctrlV", t("Ctrl+V 交给程序"), t("启用后，使用 Ctrl+Shift+V 或 Shift+Insert 粘贴。")),
           ],
         },
+        ...(shook?.os === "windows"
+          ? [
+              {
+                title: t("新建终端"),
+                items: [
+                  {
+                    label: t("默认 shell"),
+                    note: [t("仅对新终端生效，用于所有 Windows 主机。"), core()?.shell_note()].filter(Boolean).join("\n"),
+                    reset: termReset("shell"),
+                    control: () => <ShellPick />,
+                  },
+                ],
+              },
+            ]
+          : []),
       ],
     },
     {

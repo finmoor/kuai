@@ -199,6 +199,12 @@ pub fn provider_rows(by: &str) -> Result<String, JsError> {
     Ok(json(&rows))
 }
 
+/// Windows 上的 shell `id` 叫什么。
+#[wasm_bindgen]
+pub fn shell_name(id: &str) -> String {
+    fr_core::shell::windows_name(id).unwrap_or(id).to_string()
+}
+
 /// 插件页、AI 程序页的提供方：`plugin.list`（和各个改动）回的（JSON）算成 [`fr_core::plugins::View`]。
 #[wasm_bindgen]
 pub fn plugins_view(list: &str) -> Result<String, JsError> {
@@ -2479,6 +2485,11 @@ impl Host {
         let span = serde_json::from_str(span).map_err(bad)?;
         let (store, me) = (self.board.store(), self.board.machine());
         Ok(json(&fr_front::sync::host_tags(store, me, key, &span)))
+    }
+
+    /// 设置里选的 shell 哪几台没装；都有的是空的。
+    pub fn shell_note(&self) -> String {
+        fr_core::sync_view::shell_note(self.board.store(), self.board.machine())
     }
 
     /// 用在哪几台里有没有连着的这台。

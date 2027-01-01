@@ -21,6 +21,7 @@
 - Plugin settings that differ between hosts, such as file paths, have one box per host. Fill them in for all hosts in one place, including hosts that are offline.
 - Prompts saved with the Prompts plugin are shared by all your hosts. Plugins can share their own data the same way.
 - Allowing Kuai to write Antigravity's MCP settings file now applies to all your hosts.
+- The default shell for Windows hosts can also be chosen in the browser, and Settings says which hosts do not have it installed.
 - Presets can appear only in right-click menus, without being listed under New Terminal.
 - `kuai sync` now only has `status` and `now`. Use `--hosts` with `kuai preset add`, `kuai preset set` and `kuai plugin enable` to choose hosts.
 - Open a host's desktop, terminal or files without switching the window to it. Click the icon next to a host in the host menu: Windows hosts open their desktop, other hosts a terminal, in a tab in the title bar. Switching pages or hosts keeps the connection; closing the tab ends it.

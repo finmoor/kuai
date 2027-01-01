@@ -207,6 +207,19 @@ pub fn used_on(tags: &[Tag], span: &Span) -> String {
     }
 }
 
+/// 设置里选的 shell 哪几台没装、照自动的来；都有的是空的。各台报在「终端」那一部分下。
+pub fn shell_note(store: &Store, me: &str) -> String {
+    let key = crate::ledger::key(LOOK, Part::Terminal.id());
+    let lacking: Vec<String> = (tags(store, me, &key, &Span::every()).into_iter())
+        .filter(|tag| tag.lack.is_some())
+        .map(|tag| tag.name)
+        .collect();
+    match lacking.is_empty() {
+        true => String::new(),
+        false => tf!("{hosts} 未安装，使用自动。", hosts = lacking.join(tr("、"))),
+    }
+}
+
 /// 还没换上的一条，写在它那一类的列表里。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct Odd {
@@ -382,5 +395,24 @@ mod tests {
         );
         let default = (tr("默认预设").into(), tr("正在同步…").into(), false);
         assert_eq!(texts(Class::Presets), [default]);
+    }
+
+    #[test]
+    fn 选的_shell_没装的几台写明() {
+        let _zh = crate::i18n::scoped(Some(crate::i18n::Lang::Zh));
+        let mut store = Store {
+            servers: vec![server("s2", "b", "m2"), server("s3", "a", "m3")],
+            ..Default::default()
+        };
+        store.replica.members = [("m2", "b"), ("m3", "a")]
+            .map(|(machine, name)| (machine.to_string(), member(name, "x")))
+            .into();
+        assert_eq!(shell_note(&store, "m1"), "");
+        for machine in ["m2", "m3"] {
+            let lack = Lack::new(crate::lack::Why::Program, "PowerShell 7");
+            let member = store.replica.members.get_mut(machine).unwrap();
+            member.lacks.insert("ui:terminal".into(), lack);
+        }
+        assert_eq!(shell_note(&store, "m1"), "a、b 未安装，使用自动。");
     }
 }
