@@ -2106,6 +2106,25 @@ fn forwarded(client: &mut Client, params: Value) -> (u64, u16) {
     (id, port as u16)
 }
 
+/// 点名要一个空着的端口，写进 `params`，开起来。挑好以后转眼被别的程序占了的，换一个再要。
+fn wanted(client: &mut Client, params: &mut Value) -> u16 {
+    for _ in 0..10 {
+        let port = spare_port();
+        params["listen"] = json!(port);
+        let id = client.send("host.forward", params.clone(), &[]);
+        let (opened, _) = client.next();
+        assert_eq!(opened.id, id);
+        match opened.error {
+            None => {
+                assert_eq!(opened.result.unwrap()["port"], port);
+                return port;
+            }
+            Some(error) => assert_eq!(error.code, ErrorCode::Conflict, "{}", error.message),
+        }
+    }
+    panic!("十个端口都被占着");
+}
+
 /// 转的是另一台 kuaid 开出来、只听 127.0.0.1 的端口（`ipv4`）：直接连这个地址，不写 localhost。
 #[test]
 fn 端口转发_转另一台_kuaid_开的端口时连_127_0_0_1() {
@@ -2148,12 +2167,10 @@ fn 端口转发_开起来回本机端口_接得通_取消就停() {
     wait_until("不再听", || !echoed(port));
 
     // 点名要的端口：空着就用它；被占着、又不许换的报错，不起 ssh
-    let wanted = spare_port();
     let mut strict = ask.clone();
-    (strict["listen"], strict["strict"]) = (json!(wanted), json!(true));
-    let (_, port) = forwarded(&mut a, strict.clone());
-    assert_eq!(port, wanted);
-    assert!(echoed(port));
+    strict["strict"] = json!(true);
+    let wanted = wanted(&mut a, &mut strict);
+    assert!(echoed(wanted));
     let taken = failed(&mut a, "host.forward", strict.clone());
     assert_eq!(taken.code, ErrorCode::Conflict);
     assert!(
