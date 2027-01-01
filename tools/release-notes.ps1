@@ -1,8 +1,8 @@
 # 从 CHANGELOG.md 里取出一个版本的那一节（不含标题行），发版时当发布说明。预览版取「Unreleased」那一节里
 # 上一个预览版（版本号可以不同）以后新加的条目。
 #
-# 用法：pwsh tools/release-notes.ps1 1.8.0
-param([Parameter(Mandatory)] [string] $Version)
+# 用法：pwsh tools/release-notes.ps1 1.8.0，加 -Chinese 取 CHANGELOG.zh-CN.md 里同样的那几条
+param([Parameter(Mandatory)] [string] $Version, [switch] $Chinese)
 $ErrorActionPreference = 'Stop'
 [Console]::OutputEncoding = [System.Text.Encoding]::UTF8
 $root = Split-Path $PSScriptRoot -Parent
@@ -21,6 +21,15 @@ $preview = $Version.Contains('-')
 $title = $preview ? 'Unreleased' : $Version
 $section = @(Get-Section $lines $title)
 if (-not ($section -match '\S')) { throw "CHANGELOG.md 里没有「## $title」这一节" }
+# 中文的逐条对应：第几条就是第几条，按条换过去
+$pairs = @{}
+if ($Chinese) {
+    $zh = @(Get-Section (Get-Content -Encoding utf8 (Join-Path $root 'CHANGELOG.zh-CN.md')) ($preview ? '未发布' : $Version))
+    $marks = { $_.StartsWith('- ') -or $_.StartsWith('### ') }
+    $from, $to = @($section | Where-Object $marks), @($zh | Where-Object $marks)
+    if ($from.Count -ne $to.Count) { throw "CHANGELOG.zh-CN.md 的「$title」有 $($to.Count) 条，英文有 $($from.Count) 条" }
+    for ($i = 0; $i -lt $from.Count; $i++) { $pairs[$from[$i]] = $to[$i] }
+}
 if ($preview) {
     # 上一个预览版：预览版的标签照版本号排，这个前面的那一个（这个的标签可能还没打）
     $tags = @(git -C $root tag --list 'v*-*' --sort=version:refname)
@@ -38,7 +47,11 @@ if ($preview) {
             if ($heading) { $section += @('', $heading, ''); $heading = '' }
             $section += $line
         }
-        if (-not $section) { $section = @('- Bug fixes and improvements.') }
+        if (-not $section) {
+            $section = @('- Bug fixes and improvements.')
+            $pairs[$section[0]] = '- 修复问题，改进体验'
+        }
     }
 }
+if ($Chinese) { $section = @($section | ForEach-Object { $pairs[$_] ?? $_ }) }
 ($section -join "`n").Trim()

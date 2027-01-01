@@ -1326,7 +1326,7 @@ impl SettingsPage {
                     .icon(Icon::new(IconName::ExternalLink))
                     .label(tr("打开"))
                     .on_click(|_, window, cx| {
-                        let url = format!("{}/blob/main/CHANGELOG.md", update::repo_url());
+                        let url = update::changelog_url();
                         let result = fr_ui::shell::open_url(&url);
                         fr_ui::shell::report(result, window, cx);
                     })

@@ -1,9 +1,10 @@
 # Changelog
 
-[Download releases](https://github.com/finmoor/kuai/releases)
+[简体中文](CHANGELOG.zh-CN.md) · [Download releases](https://github.com/finmoor/kuai/releases)
 
 <!-- Write new entries in English, one user-visible change per "- " line.
      Prefix Android-specific changes with "Android: " so the mobile app lists them first.
+     Write the same entry, in the same place, in CHANGELOG.zh-CN.md.
      tools/release-notes.ps1 reads Unreleased for previews and the version heading for stable releases. -->
 
 ## Unreleased

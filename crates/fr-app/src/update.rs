@@ -42,7 +42,7 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, SystemTime};
 
 use anyhow::{Context as _, Result, anyhow, bail};
-use fr_core::i18n::tr;
+use fr_core::i18n::{Lang, lang, tr};
 use fr_core::tf;
 use fr_ui::app_state::AppState;
 use fr_ui::settings::UpdateChannel;
@@ -119,6 +119,15 @@ pub fn repo_url() -> String {
     format!("https://github.com/{REPO}")
 }
 
+/// 更新记录，照界面的语言。
+pub fn changelog_url() -> String {
+    let file = match lang() {
+        Lang::Zh | Lang::ZhHant => "CHANGELOG.zh-CN.md",
+        _ => "CHANGELOG.md",
+    };
+    format!("{}/blob/main/{file}", repo_url())
+}
+
 /// GitHub 上的一个版本。
 #[derive(Clone, Debug, PartialEq)]
 pub struct Release {
@@ -127,6 +136,8 @@ pub struct Release {
     pub date: Option<String>,
     /// 发布说明里的要点
     pub notes: Vec<String>,
+    /// 中文的发布说明在哪（附件 [`CHINESE_NOTES`]），3.6.0 起有
+    pub chinese: Option<String>,
     pub asset: Asset,
 }
 
@@ -884,8 +895,38 @@ fn agent(body_timeout: Duration) -> ureq::Agent {
     })
 }
 
-/// GitHub 上这条通道最新的版本。还没发过版（404）、没有 Windows 的发布包，都当作没有。
+/// 中文的发布说明：发布时另传的附件，和正文里的英文逐条对应。
+const CHINESE_NOTES: &str = "release-notes.zh-CN.md";
+
+/// 同 [`find_latest`]；比正在运行的新、界面是中文的，要点换成中文的，取不到照旧用英文的。
 fn fetch_latest(channel: UpdateChannel) -> Result<Option<Release>> {
+    let mut found = find_latest(channel)?;
+    if let Some(release) = found.as_mut().filter(|one| one.version > current_version())
+        && matches!(lang(), Lang::Zh | Lang::ZhHant)
+        && let Some(url) = &release.chinese
+    {
+        match get_text(url) {
+            Ok(text) => in_chinese(release, &text),
+            Err(err) => log::warn!("Could not read the Chinese release notes: {err:#}"),
+        }
+    }
+    Ok(found)
+}
+
+fn in_chinese(release: &mut Release, text: &str) {
+    let chinese = notes(text);
+    if !chinese.is_empty() {
+        release.notes = chinese;
+    }
+}
+
+fn get_text(url: &str) -> Result<String> {
+    let mut response = agent(Duration::from_secs(15)).get(url).call()?;
+    Ok(response.body_mut().read_to_string()?)
+}
+
+/// GitHub 上这条通道最新的版本。还没发过版（404）、没有 Windows 的发布包，都当作没有。
+fn find_latest(channel: UpdateChannel) -> Result<Option<Release>> {
     let kind = kind();
     // GitHub 的「最新」不算预览版
     if channel == UpdateChannel::Stable {
@@ -945,6 +986,9 @@ fn parse_release(mut release: GhRelease, kind: Kind, channel: UpdateChannel) -> 
         Kind::Deb => find(is_deb),
         Kind::AppImage => find(is_appimage),
     }?;
+    let chinese = (release.assets.iter())
+        .find(|asset| asset.name == CHINESE_NOTES)
+        .map(|asset| asset.browser_download_url.clone());
     let asset = release.assets.swap_remove(index);
     let sha256 = asset
         .digest
@@ -955,6 +999,7 @@ fn parse_release(mut release: GhRelease, kind: Kind, channel: UpdateChannel) -> 
         version,
         date: release.published_at.map(|d| d.chars().take(10).collect()),
         notes: notes(release.body.as_deref().unwrap_or("")),
+        chinese,
         asset: Asset {
             name: asset.name,
             url: asset.browser_download_url,
@@ -1910,7 +1955,7 @@ mod tests {
         EXE, GhAsset, GhRelease, KEPT_PREFIX, Kind, PACKAGE_SUFFIX, READY_MARK, SETUP_EXE, Swap,
         Version, common_top, extract, install_tag, stage_single, swap_in, verify_staged, writable,
     };
-    use super::{UpdateChannel, parse_release, plain};
+    use super::{UpdateChannel, in_chinese, parse_release, plain};
     use std::fs::{self, File};
     use std::io::Write as _;
     use std::path::PathBuf;
@@ -1954,6 +1999,22 @@ mod tests {
     }
 
     #[test]
+    fn 中文的发布说明_取到了才换() {
+        let name = package("3.6.0");
+        let assets = [("release-notes.zh-CN.md", None), (name.as_str(), None)];
+        let mut release = parse_release(gh("v3.6.0", &assets), Kind::Portable, STABLE).unwrap();
+        assert_eq!(
+            release.chinese.as_deref(),
+            Some("https://github.com/x/release-notes.zh-CN.md")
+        );
+        let english = release.notes.clone();
+        in_chinese(&mut release, "Not Found");
+        assert_eq!(release.notes, english);
+        in_chinese(&mut release, "- 新增 `kuai task stop`\n- 安卓：修复\n");
+        assert_eq!(release.notes, ["新增 kuai task stop", "安卓：修复"]);
+    }
+
+    #[test]
     fn 认出发布包和校验值() {
         let name = package("1.8.0");
         let release = parse_release(
@@ -1970,6 +2031,7 @@ mod tests {
         assert_eq!(release.asset.sha256.as_deref(), Some("abcd"));
         assert_eq!(release.date.as_deref(), Some("2026-11-20"));
         assert_eq!(release.notes, ["点一下升级：见 说明", "修了 kuaid 的问题"]);
+        assert_eq!(release.chinese, None);
         assert_eq!(
             release.page(),
             "https://github.com/finmoor/kuai/releases/tag/v1.8.0"
@@ -2015,6 +2077,7 @@ mod tests {
             version: Version::parse(version).unwrap(),
             date: None,
             notes: Vec::new(),
+            chinese: None,
             asset: Asset {
                 name: package(version),
                 url: String::new(),

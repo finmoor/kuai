@@ -10,7 +10,7 @@
   <a href="https://github.com/finmoor/kuai/releases/latest"><strong>下载 Kuai</strong></a> ·
   <a href="#快速开始">快速开始</a> ·
   <a href="#连接与权限">连接与权限</a> ·
-  <a href="CHANGELOG.md">更新记录</a> ·
+  <a href="CHANGELOG.zh-CN.md">更新记录</a> ·
   <a href="README.md">English</a>
 </p>
 

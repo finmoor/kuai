@@ -32,6 +32,7 @@ async fn 更新小牌放不下时只留图标_关闭按钮不被挤出去(cx: &m
                 .unwrap(),
                 date: None,
                 notes: Vec::new(),
+                chinese: None,
                 asset: Asset {
                     name: String::new(),
                     url: String::new(),

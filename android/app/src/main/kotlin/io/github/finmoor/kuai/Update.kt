@@ -47,6 +47,8 @@ class Updater(private val app: Kuai) {
         val url: String,
         val size: Long,
         val sha256: String?,
+        /** 中文的发布说明在哪（附件），3.6.0 起有 */
+        val chinese: String?,
     )
 
     sealed interface Phase {
@@ -138,7 +140,7 @@ class Updater(private val app: Kuai) {
         _check.value = Check.Running
         checking = scope.launch {
             try {
-                val found = latest()
+                val found = latest()?.let(::inChinese)
                 val now = System.currentTimeMillis()
                 checkedAt = now
                 // 正在下、正在装的那一版不换掉
@@ -268,9 +270,32 @@ class Updater(private val app: Kuai) {
             .reduceOrNull { best, one -> if (newer(one.version, best.version)) one else best }
     }
 
+    /** 界面是中文的，要点换成附件里中文的那份（和英文逐条对应）；没有、取不到照旧用英文的。 */
+    private fun inChinese(release: Release): Release {
+        val url = release.chinese
+        if (url == null || app.resources.configuration.locales[0].language != "zh") return release
+        val (phone, other) = try {
+            split(read(open(url)))
+        } catch (e: IOException) {
+            Log.w(Kuai.TAG, "Could not read the Chinese release notes", e)
+            return release
+        }
+        return if (phone.isEmpty() && other.isEmpty()) release else release.copy(phone = phone, other = other)
+    }
+
+    /** 发布说明里的要点：手机的、别的。 */
+    private fun split(text: String): Pair<List<String>, List<String>> {
+        val (phone, other) = notes(text).partition(phonePrefix::containsMatchIn)
+        return phone.map { it.replaceFirst(phonePrefix, "") } to other
+    }
+
     private fun ask(path: String): String {
         val conn = open("$API/repos/$REPO/$path")
         conn.setRequestProperty("Accept", "application/vnd.github+json")
+        return read(conn)
+    }
+
+    private fun read(conn: HttpURLConnection): String {
         try {
             if (conn.responseCode != HttpURLConnection.HTTP_OK) throw IOException("HTTP ${conn.responseCode}")
             return conn.inputStream.bufferedReader().use { it.readText() }
@@ -287,13 +312,14 @@ class Updater(private val app: Kuai) {
         if (!newer(version, current)) return null
         val assets = json.getJSONArray("assets")
         val name = "kuai-android-$version.apk"
-        val asset = (0 until assets.length()).map { assets.getJSONObject(it) }.firstOrNull { it.optString("name") == name }
-            ?: return null
-        val (phone, other) = notes(json.optString("body")).partition(phonePrefix::containsMatchIn)
+        val all = (0 until assets.length()).map { assets.getJSONObject(it) }
+        val asset = all.firstOrNull { it.optString("name") == name } ?: return null
+        val (phone, other) = split(json.optString("body"))
         return Release(
             version = version,
-            phone = phone.map { it.replaceFirst(phonePrefix, "") },
+            phone = phone,
             other = other,
+            chinese = all.firstOrNull { it.optString("name") == CHINESE_NOTES }?.optString("browser_download_url"),
             page = json.optString("html_url").ifEmpty { "https://github.com/$REPO/releases/tag/v$version" },
             url = asset.getString("browser_download_url"),
             size = asset.optLong("size"),
@@ -397,6 +423,7 @@ class Updater(private val app: Kuai) {
         private const val API = "https://api.github.com"
         private const val REPO = "finmoor/kuai"
         private const val DIR = "update"
+        private const val CHINESE_NOTES = "release-notes.zh-CN.md"
         private const val SKIPPED = "skipped"
         private const val AUTO_CHECK = "auto_check"
         private const val WIFI_DOWNLOAD = "wifi_download"

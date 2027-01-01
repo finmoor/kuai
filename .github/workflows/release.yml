@@ -344,6 +344,8 @@ jobs:
         run: |
           # 只放 CHANGELOG 里的条目；装哪个包、怎么装见 README
           ./tools/release-notes.ps1 $env:TAG.TrimStart('v') | Set-Content -Encoding utf8NoBOM notes.md
+          # 中文的另传一个附件：界面是中文的 Kuai 提示更新时读它
+          ./tools/release-notes.ps1 $env:TAG.TrimStart('v') -Chinese | Set-Content -Encoding utf8NoBOM dist/release-notes.zh-CN.md
 
       - name: 传到 GitHub Releases
         shell: pwsh
@@ -351,7 +353,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           $files = 'kuai-*-windows-x64-setup.exe', 'kuai-*-windows-x64.zip', 'kuai-*-linux-x64.tar.gz',
-            'kuai_*_amd64.deb', 'kuai-*-linux-x64.AppImage', 'kuai-android-*.apk' | ForEach-Object {
+            'kuai_*_amd64.deb', 'kuai-*-linux-x64.AppImage', 'kuai-android-*.apk', 'release-notes.zh-CN.md' | ForEach-Object {
             $file = Get-ChildItem dist -Filter $_ | Select-Object -First 1
             if (-not $file) { throw "缺 $_" }
             $file.FullName

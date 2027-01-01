@@ -372,7 +372,7 @@ function pages(me: Me): Page[] {
               },
             ]
           : []),
-        { title: t("更新"), items: [{ label: t("更新记录"), control: () => <OpenLink url={`${REPO}/blob/main/CHANGELOG.md`} /> }] },
+        { title: t("更新"), items: [{ label: t("更新记录"), control: () => <OpenLink url={`${REPO}/blob/main/${lang.value.startsWith("zh") ? "CHANGELOG.zh-CN.md" : "CHANGELOG.md"}`} /> }] },
         {
           title: t("支持"),
           items: [
