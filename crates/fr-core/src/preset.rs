@@ -592,9 +592,16 @@ pub fn kept(store: &crate::store::Store) -> Vec<Preset> {
     ordered(list, &store.preset_order)
 }
 
-/// 照 `order`（编号）排；没写到的跟在它原来前面那个后面。
+/// 照 `order`（编号）排；没写到的跟在它原来前面那个后面。自己加的没写到，是几台各加各的、刚合到一起：各台手里的先后不一样，
+/// 放最后，照编号排。
 fn ordered(list: Vec<Preset>, order: &[String]) -> Vec<Preset> {
+    if order.is_empty() {
+        return list;
+    }
     let at = |preset: &Preset| order.iter().position(|id| *id == preset.id);
+    let stray = |preset: &Preset| preset.id.starts_with(CUSTOM) && at(preset).is_none();
+    let (mut strays, list): (Vec<_>, Vec<_>) = list.into_iter().partition(stray);
+    strays.sort_by(|a, b| a.id.cmp(&b.id));
     let mut last = None;
     let mut ranked: Vec<(Option<usize>, Preset)> = (list.into_iter())
         .map(|preset| {
@@ -603,7 +610,8 @@ fn ordered(list: Vec<Preset>, order: &[String]) -> Vec<Preset> {
         })
         .collect();
     ranked.sort_by_key(|(rank, _)| *rank);
-    ranked.into_iter().map(|(_, preset)| preset).collect()
+    let ranked = ranked.into_iter().map(|(_, preset)| preset);
+    ranked.chain(strays).collect()
 }
 
 /// 换成 `list` 这一份以后各台共用的先后：别的主机才有的（`before` 里没有、`order` 里写着的）跟在它前面那个后面。
@@ -1307,9 +1315,16 @@ mod tests {
         let ids = |list: &[Preset]| -> Vec<String> { list.iter().map(|p| p.id.clone()).collect() };
         let all = ["a", "b", "c", "d"].map(|id| preset(&format!("custom-{id}"), id, id));
         let order = ["custom-c", "acme/pi", "custom-a"].map(String::from);
-        // 没写到的跟在原来前面那个后面；头几个就没写到的在最前
+        // 自己加的没写到：在最后，照编号，和手里的先后无关
         let now = ordered(all.to_vec(), &order);
-        assert_eq!(ids(&now), ["custom-c", "custom-d", "custom-a", "custom-b"]);
+        assert_eq!(ids(&now), ["custom-c", "custom-a", "custom-b", "custom-d"]);
+        let mut other = all.to_vec();
+        other.reverse();
+        assert_eq!(ids(&ordered(other, &order)), ids(&now));
+        // 别的没写到：跟在原来前面那个后面
+        let mut more = all.to_vec();
+        more.insert(3, preset("acme/new", "new", "new"));
+        assert_eq!(ids(&ordered(more, &order))[..2], ["custom-c", "acme/new"]);
         assert_eq!(ids(&ordered(all.to_vec(), &[])), ids(&all));
         // 删了 a：别的主机才有的还在 c 后面
         let left = vec![all[3].clone(), all[2].clone()];
