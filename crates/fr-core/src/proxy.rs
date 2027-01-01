@@ -1,11 +1,16 @@
-//! 主机的代理（[`crate::store::Store::proxy`]）：Kuai 在这台主机上启动的终端、对话会话的程序和 git
-//! 经它访问网络。只认 HTTP 代理（`http://主机:端口`）。SSH 不经过它：系统的 ssh 不认这几个变量。
+//! 主机的代理（[`crate::store::Store::proxy`]）：这台主机上的 Kuai 和它启动的程序经它访问网络。只认 HTTP
+//! 代理（`http://主机:端口`）。SSH 不经过它：系统的 ssh 不认这几个变量。
 //!
 //! - 环境变量（[`apply`]）：`HTTP_PROXY`、`HTTPS_PROXY` 设成它，Linux 上小写的也设（curl、git 只认小写
 //!   的 `http_proxy`，原有的小写值不换掉会盖过新值）；`NO_PROXY` 在原有的值上补本机地址（[`LOCAL`]）。
+//! - kuaid、桌面端自己的环境里没有它：读到、改了设置时用 [`follow`] 记下，自己发的请求照 [`followed`]，起的
+//!   git、curl、插件、MCP 服务带上 [`overlay`]。加新的联网的地方也从这两处取，不然就漏了。桌面端的在
+//!   `fr_ui::http`。
 //! - 就绪：代理的端口连得上（kuaid 的 `proxy` 模块）。只说明代理在听，节点是否可用由程序自己报错。
 //! - 等代理（[`Wait`]）：设了代理、还没就绪时，带命令的新建会话、对话会话、定时任务先等它，就绪后才
 //!   启动；界面上写「等待代理就绪」。
+
+use std::sync::RwLock;
 
 use anyhow::Result;
 use serde::{Deserialize, Serialize};
@@ -135,7 +140,6 @@ pub fn vars(proxy: &Proxy, existing: &[&str], lower: bool) -> Vec<(String, Strin
 
 /// 把代理设进环境变量列表 `env`：原有的这几个（不分大小写）去掉，换成 [`vars`] 的。
 pub fn apply(env: &mut Vec<(String, String)>, proxy: &Proxy, windows: bool) {
-    let is_ours = |key: &str| NAMES.iter().any(|name| key.eq_ignore_ascii_case(name));
     let existing: Vec<String> = env
         .iter()
         .filter(|(key, _)| key.eq_ignore_ascii_case("NO_PROXY"))
@@ -143,8 +147,62 @@ pub fn apply(env: &mut Vec<(String, String)>, proxy: &Proxy, windows: bool) {
         .collect();
     let existing: Vec<&str> = existing.iter().map(String::as_str).collect();
     let set = vars(proxy, &existing, !windows);
-    env.retain(|(key, _)| !is_ours(key));
+    env.retain(|(key, _)| !is_var(key));
     env.extend(set);
+}
+
+/// 这个进程经哪个代理，见 [`follow`]
+static FOLLOWED: RwLock<Option<Proxy>> = RwLock::new(None);
+
+/// 换掉这个进程用的代理；`None` 是不设，照进程原有的环境。
+pub fn follow(proxy: Option<&Proxy>) {
+    *FOLLOWED.write().unwrap_or_else(|e| e.into_inner()) = proxy.cloned();
+}
+
+/// [`follow`] 记下的那个。
+pub fn followed() -> Option<Proxy> {
+    (FOLLOWED.read().unwrap_or_else(|e| e.into_inner())).clone()
+}
+
+/// 起程序时盖在这个进程的环境上的变量：`own` 加上代理的（[`followed`]，没有就是 `own`）。`own` 里写了代理的照它
+/// 自己的；`NO_PROXY` 接在 `own` 的、这个进程的后面。
+pub fn overlay(own: Vec<(String, String)>) -> Vec<(String, String)> {
+    overlaid(followed().as_ref(), own, environment(), cfg!(windows))
+}
+
+/// 这个进程的环境里写了代理。
+pub fn inherited() -> bool {
+    environment().any(|(key, _)| names_proxy(&key))
+}
+
+fn environment() -> impl Iterator<Item = (String, String)> {
+    std::env::vars_os()
+        .filter_map(|(key, value)| Some((key.into_string().ok()?, value.into_string().ok()?)))
+}
+
+fn overlaid(
+    proxy: Option<&Proxy>,
+    mut own: Vec<(String, String)>,
+    here: impl Iterator<Item = (String, String)>,
+    windows: bool,
+) -> Vec<(String, String)> {
+    let Some(proxy) = proxy.filter(|_| !own.iter().any(|(key, _)| names_proxy(key))) else {
+        return own;
+    };
+    // `apply` 把几份 `NO_PROXY` 接成一份
+    own.extend(here.filter(|(key, _)| key.eq_ignore_ascii_case("NO_PROXY")));
+    apply(&mut own, proxy, windows);
+    own
+}
+
+/// 变量 `key` 说的是用哪个代理。
+fn names_proxy(key: &str) -> bool {
+    is_var(key) && !key.eq_ignore_ascii_case("NO_PROXY")
+}
+
+/// 设代理时会换掉的变量。
+pub fn is_var(key: &str) -> bool {
+    NAMES.iter().any(|name| key.eq_ignore_ascii_case(name))
 }
 
 /// 一次在等代理（终端里要输入的命令、对话会话的程序、定时任务的一次运行）。
@@ -269,6 +327,36 @@ mod tests {
         let names: Vec<&str> = env.iter().map(|(key, _)| key.as_str()).collect();
         assert_eq!(names, ["HTTP_PROXY", "HTTPS_PROXY", "NO_PROXY"]);
         assert_eq!(env[2].1, "localhost,127.0.0.1,::1");
+    }
+
+    #[test]
+    fn 盖在自己环境上的_自己写了代理的不动_不经代理的接在一起() {
+        let proxy = Proxy::parse("http://127.0.0.1:7890").unwrap();
+        let pair = |(key, value): (&str, &str)| (key.to_string(), value.to_string());
+        let here = || [("PATH", "/bin"), ("No_Proxy", "corp.lan")].map(pair);
+        let over = |proxy: Option<&Proxy>, own: &[(&str, &str)], windows| {
+            let own = own.iter().copied().map(pair).collect();
+            overlaid(proxy, own, here().into_iter(), windows)
+        };
+        let local = "localhost,127.0.0.1,::1";
+        let made = over(Some(&proxy), &[("TOKEN", "x"), ("NO_PROXY", "db")], true);
+        let no_proxy = format!("db,corp.lan,{local}");
+        let wanted = [
+            ("TOKEN", "x"),
+            ("HTTP_PROXY", "http://127.0.0.1:7890"),
+            ("HTTPS_PROXY", "http://127.0.0.1:7890"),
+            ("NO_PROXY", no_proxy.as_str()),
+        ];
+        assert_eq!(made, wanted.map(pair));
+        // 大小写两种都认的系统上两种都设
+        assert_eq!(over(Some(&proxy), &[], false).len(), 6);
+        // 自己写了代理的、没设代理的原样
+        for (proxy, own) in [
+            (Some(&proxy), ("https_proxy", "http://other:1")),
+            (None, ("NO_PROXY", "db")),
+        ] {
+            assert_eq!(over(proxy, &[own], false), [pair(own)]);
+        }
     }
 
     #[test]

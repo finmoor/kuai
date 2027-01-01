@@ -39,7 +39,7 @@ use crate::term::{Size, ViewTerm};
 const GAP: Duration = Duration::from_millis(100);
 /// 没变化时隔这么久看一眼插件还在不在
 const LOOK: Duration = Duration::from_millis(300);
-/// 开发模式的：隔这么久看一次目录变没变
+/// 隔这么久看一次代理变没变，开发模式的还看目录
 const RELOAD: Duration = Duration::from_secs(1);
 /// 插件退出了，第几次再开之前先等多久；都不成就算打不开
 const RETRY: [Duration; 3] = [
@@ -293,7 +293,7 @@ impl Native {
         loop {
             match self.watch_view(&mut opened, stopped, show) {
                 Left::Closed => return Ok(()),
-                // 开发模式改了文件：不算退出
+                // 改了代理、开发模式改了文件：不算退出
                 Left::Reload => tries = 0,
                 Left::Quit => {
                     if since.elapsed() >= STEADY {
@@ -430,8 +430,9 @@ impl Native {
             if !alive && opened.terminal.is_none() {
                 return Left::Quit;
             }
-            if let Some(running) = (running.as_ref()).filter(|one| alive && !one.stamp.is_empty())
-                && looked.elapsed() >= RELOAD
+            if looked.elapsed() >= RELOAD
+                && let Some(running) =
+                    (running.as_ref()).filter(|one| alive && (!one.stamp.is_empty() || one.dated()))
             {
                 looked = Instant::now();
                 let now = self.0.plugins.get(&page.plugin);

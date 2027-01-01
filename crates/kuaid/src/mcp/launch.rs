@@ -578,13 +578,14 @@ impl Hub {
                 made.refused.push((title, tr("登录已过期").into()));
                 continue;
             }
-            // Windows 上 `npx` 这些是 `.cmd`，有的程序起不了
+            // Windows 上 `npx` 这些是 `.cmd`，有的程序起不了；设了代理的，有的程序不把代理变量传给它（Codex）
+            let proxied = crate::proxy::current().is_some();
             let through = one.server.id == memory::SERVICE
                 || signed.is_some()
                 || one.server.guarded()
                 || one.offered.is_some()
                 || one.stay.is_some()
-                || (one.server.is_cmd() && cfg!(windows));
+                || (one.server.is_cmd() && (cfg!(windows) || proxied));
             // 旧的 SSE 传输 Kuai 不代发
             let sse = matches!(one.server.kind, Kind::Url { sse: true, .. });
             if sse && (!carrier.sse || through) {

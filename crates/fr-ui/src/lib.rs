@@ -25,6 +25,7 @@ pub mod forge_site;
 pub mod graph_paint;
 pub mod history;
 pub mod hooks;
+pub mod http;
 pub mod images;
 pub mod instance;
 pub mod keymap;

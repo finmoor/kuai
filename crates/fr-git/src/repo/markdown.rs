@@ -107,11 +107,7 @@ fn fetch_web_image(uri: &str) -> Option<(ImageFormat, Vec<u8>)> {
     if uri.len() > 5 && uri[..5].eq_ignore_ascii_case("data:") {
         return data_image(&uri[5..]);
     }
-    let agent: ureq::Agent = ureq::Agent::config_builder()
-        .timeout_global(Some(Duration::from_secs(20)))
-        .user_agent(format!("Kuai/{}", env!("CARGO_PKG_VERSION")))
-        .build()
-        .into();
+    let agent = fr_ui::http::agent(|config| config.timeout_global(Some(Duration::from_secs(20))));
     let mut response = agent.get(uri).call().ok()?;
     let mime = response
         .headers()

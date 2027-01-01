@@ -85,6 +85,8 @@ const RETRY: [Duration; 3] = [
     Duration::from_secs(60),
     Duration::from_secs(300),
 ];
+/// 代理改了、要换的：这么久没人用才停它，刚取走、还没发请求的不落空
+const SETTLED: Duration = Duration::from_millis(50);
 /// 起来不到这么久就自己退了的，也算没起来
 const QUICK: Duration = Duration::from_secs(30);
 
@@ -105,6 +107,15 @@ impl Openers {
     pub fn of(&self, kind: &str, name: &str) -> Option<&Offer> {
         offers::opener(&self.offers, &self.picks, name).filter(|one| one.what.kind() == kind)
     }
+}
+
+/// 起着的为什么要换一个。
+#[derive(Clone, Copy, PartialEq)]
+enum Stale {
+    /// 开发模式的：目录变了，照新的代码重起
+    Files,
+    /// 代理改了
+    Proxy,
 }
 
 /// `kuaid agent-impl <名字>`：当这一家的插件进程，在标准输入输出上服务到读到头。
@@ -1306,8 +1317,8 @@ impl Plugins {
         let lock = || self.running.lock().unwrap_or_else(|e| e.into_inner());
         let alive = || lock().get(name).filter(|found| found.alive()).cloned();
         let old = match alive() {
-            // 开发模式的：目录变了，照新的代码重起
-            Some(found) if self.outdated(&found, name) => Some(found.instance),
+            Some(found) if self.outdated(&found, name) => Some((found.instance, Stale::Files)),
+            Some(found) if self.rerouted(&found) => Some((found.instance, Stale::Proxy)),
             Some(found) => {
                 found.touch();
                 return Ok(found);
@@ -1319,7 +1330,7 @@ impl Plugins {
         let _starting = starting.lock().unwrap_or_else(|e| e.into_inner());
         // 等的时候别人把它起来了就用那一个
         match alive() {
-            Some(found) if Some(found.instance) == old => {
+            Some(found) if old == Some((found.instance, Stale::Files)) => {
                 crate::daemon::log(&format!(
                     "Restarting plugin {name} because its files changed"
                 ));
@@ -1327,6 +1338,15 @@ impl Plugins {
                 lock().remove(name);
                 found.stop();
                 self.refresh();
+            }
+            // 等的时候又用上了的，下次再换
+            Some(found) if old == Some((found.instance, Stale::Proxy)) && self.rerouted(&found) => {
+                crate::daemon::log(&format!(
+                    "Restarting plugin {name} because the proxy changed"
+                ));
+                found.note(|| tr("代理已更改，重新启动").to_string());
+                lock().remove(name);
+                found.stop();
             }
             Some(found) => {
                 found.touch();
@@ -1410,6 +1430,11 @@ impl Plugins {
         }
         *checked = Instant::now();
         self.store.dev_stamp(name).as_deref() != Some(running.stamp.as_str())
+    }
+
+    /// 起它以后改了、清了代理，现在停得下来。正在做事的、有连接和文件开着的先不换，等它们完了。
+    fn rerouted(&self, running: &Running) -> bool {
+        running.dated() && running.idle() >= SETTLED && !self.opens.held_in(running.instance)
     }
 
     // ---------- 装、确认、选（`plugin.*`） ----------
@@ -1569,17 +1594,14 @@ impl Plugins {
         }
     }
 
-    /// 要一直跑着的（清单 `resident`）、能用而没起着的：起它，歇着的（[`Self::resting`]）不起。握手可能
-    /// 等很久（[`HANDSHAKE`]），另起线程，不挡着调用的人。
+    /// 要一直跑着的（清单 `resident`）、能用而没起着的：起它，歇着的（[`Self::resting`]）不起。代理改了的也要换
+    /// （[`Self::get`]）：没有人来取它。握手可能等很久（[`HANDSHAKE`]），另起线程，不挡着调用的人。
     fn keep_residents(self: &Arc<Self>) {
-        let wanted: Vec<String> = {
-            let running = self.running.lock().unwrap_or_else(|e| e.into_inner());
-            (self.known().iter())
-                .filter(|one| one.usable && one.manifest.resident)
-                .map(|one| one.manifest.name.clone())
-                .filter(|name| !running.get(name).is_some_and(|found| found.alive()))
-                .collect()
-        };
+        let wanted: Vec<String> = (self.known().iter())
+            .filter(|one| one.usable && one.manifest.resident)
+            .map(|one| one.manifest.name.clone())
+            .filter(|name| self.up(name).is_none_or(|found| self.rerouted(&found)))
+            .collect();
         for name in wanted {
             let lock = self.start_lock(&name);
             let starting = matches!(lock.try_lock(), Err(TryLockError::WouldBlock));
@@ -1928,6 +1950,8 @@ impl Plugins {
     /// 心跳，顺带结束没人用的。隔 [`BEAT`] 调用一次；`used` 是有会话在用的插件；有东西开着的
     /// （[`Opens`]）也不算没人用。
     pub fn beat(self: &Arc<Self>, used: &HashSet<String>) {
+        // 别处直接改了状态文件的，这时看到
+        crate::proxy::current();
         self.keep_residents();
         let opens = self.opens.used();
         let residents: HashSet<String> = (self.known().iter())
@@ -1953,10 +1977,9 @@ impl Plugins {
             .map(|(name, _)| name.clone())
             .collect();
         let gone: Vec<Arc<Running>> = (running.extract_if(|name, plugin| {
-            if used.contains(name) || opens.contains(name) || residents.contains(name) {
-                plugin.touch();
-            }
-            plugin.alive() && (plugin.idle() >= IDLE || !plugin.ping())
+            // 不记成刚用过：代理改了要换的，看的是真的闲没闲着（[`Self::rerouted`]）
+            let kept = used.contains(name) || opens.contains(name) || residents.contains(name);
+            plugin.alive() && (!kept && plugin.idle() >= IDLE || !plugin.ping())
         }))
         .map(|(_, plugin)| plugin)
         .collect();

@@ -44,6 +44,16 @@ struct Entry {
 }
 
 impl Entry {
+    /// 插件停一下就断了：连接、打开着的文件。页面、面板自己会重新打开，在单独的进程里的不受影响。
+    fn fragile(&self) -> bool {
+        !self.apart && !["page", "panel"].contains(&self.kind)
+    }
+
+    /// 命令行看过的压缩包：看一眼就走了，留着只为下次快。
+    fn glanced(&self) -> bool {
+        self.kind == "files" && self.client == Some(Client::Cli)
+    }
+
     /// 换成这样。`None` 的不变。
     fn show(&mut self, key: &str, web: Option<WebPage>, state: Option<(Up, String)>) {
         let web = web.filter(|web| self.web.as_ref() != Some(web));
@@ -123,16 +133,15 @@ impl Opens {
             .collect()
     }
 
-    /// 插件 `plugin`（现在的进程是 `instance`）开着的，停用、更新它就关了的那些。命令行看过的压缩包不算：看一眼
-    /// 就走了，留着只为下次快；插件重起过、等下次用到才再开的也不算。
+    /// 插件 `plugin`（现在的进程是 `instance`）开着的，停用、更新它就关了的那些。命令行看过的压缩包不算；插件重起
+    /// 过、等下次用到才再开的也不算。
     pub fn using(&self, plugin: &str, instance: Option<u64>) -> Vec<UsingItem> {
-        let glanced = |one: &&Entry| one.kind == "files" && one.client == Some(Client::Cli);
         let gone = |one: &&Entry| {
             one.instance != 0 && Some(one.instance) != instance && one.reopen.is_none()
         };
         (self.table().values())
             .filter(|one| one.plugin == plugin && !one.apart)
-            .filter(|one| !glanced(one) && !gone(one))
+            .filter(|one| !one.glanced() && !gone(one))
             .map(|one| UsingItem {
                 kind: one.kind.to_string(),
                 name: one.name.clone(),
@@ -141,11 +150,17 @@ impl Opens {
             .collect()
     }
 
-    /// 插件 `plugin` 有停一下就断了的：连接、打开着的文件。页面、面板自己会重新打开，不算。
+    /// 插件 `plugin` 有停一下就断了的（[`Entry::fragile`]），正要打开的也算。
     pub fn held(&self, plugin: &str) -> bool {
         (self.table().values())
             .filter(|one| one.plugin == plugin && !one.apart)
-            .any(|one| one.busy || !["page", "panel"].contains(&one.kind))
+            .any(|one| one.busy || one.fragile())
+    }
+
+    /// 同 [`Self::held`]，只看已经开在进程 `instance` 里的。
+    pub fn held_in(&self, instance: u64) -> bool {
+        (self.table().values())
+            .any(|one| one.instance == instance && one.fragile() && !one.glanced())
     }
 
     /// 跟着 `key` 这一样的网页：现在在哪，插件重起后换到哪（退出了、还没重新开时端口是 0）；关了就

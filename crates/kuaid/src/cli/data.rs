@@ -1187,7 +1187,7 @@ pub fn proxy(ctx: &Ctx, cmd: ProxyCmd) -> Result<()> {
     };
     outln!("{line}");
     if store.opencode_standalone {
-        outln!("{}", tr("OpenCode：以 --standalone 启动"));
+        outln!("{}", tr("终端中的 OpenCode：以 --standalone 启动"));
     }
     Ok(())
 }

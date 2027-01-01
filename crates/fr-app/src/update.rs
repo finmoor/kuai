@@ -875,15 +875,13 @@ fn wait_before_next(failures: usize) -> Duration {
     }
 }
 
-/// HTTP 客户端。代理照环境变量 HTTPS_PROXY、ALL_PROXY 走（ureq 默认就读）。
 fn agent(body_timeout: Duration) -> ureq::Agent {
-    ureq::Agent::config_builder()
-        .timeout_connect(Some(Duration::from_secs(15)))
-        .timeout_recv_response(Some(Duration::from_secs(30)))
-        .timeout_recv_body(Some(body_timeout))
-        .user_agent(format!("Kuai/{}", env!("CARGO_PKG_VERSION")))
-        .build()
-        .into()
+    fr_ui::http::agent(|config| {
+        config
+            .timeout_connect(Some(Duration::from_secs(15)))
+            .timeout_recv_response(Some(Duration::from_secs(30)))
+            .timeout_recv_body(Some(body_timeout))
+    })
 }
 
 /// GitHub 上这条通道最新的版本。还没发过版（404）、没有 Windows 的发布包，都当作没有。

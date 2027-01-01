@@ -55,6 +55,8 @@ mod pages;
 mod paste;
 #[path = "plugins/plain.rs"]
 mod plain;
+#[path = "plugins/proxy.rs"]
+mod proxy;
 #[path = "plugins/rules.rs"]
 mod rules;
 #[path = "plugins/runners.rs"]

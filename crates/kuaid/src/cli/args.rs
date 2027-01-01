@@ -769,7 +769,7 @@ pub enum ProxyCmd {
     },
     #[command(about = tr("清除代理"))]
     Clear,
-    #[command(about = tr("设置 OpenCode 是否以 --standalone 启动，设有代理时生效"))]
+    #[command(about = tr("设置终端中的 OpenCode 是否以 --standalone 启动，设有代理时生效"))]
     Opencode {
         #[arg(value_name = "yes|no")]
         on: Toggle,

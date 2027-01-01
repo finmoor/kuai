@@ -165,10 +165,16 @@ pub fn answer(method: &str, params: Value, from: From) -> Result<Value> {
         let ask = serde_json::from_value(params)
             .map_err(|err| refuse(ErrorCode::BadRequest, tf!("参数无效：{err}", err = err)))?;
         let mut opened = hub.open(&ask, None)?;
-        // 网址型的由这里代发：地址、请求头不给出去
-        if let Kind::Url { url, .. } = &mut opened.kind {
-            url.clear();
-            opened.env.clear();
+        match &mut opened.kind {
+            // 网址型的由这里代发：地址、请求头不给出去
+            Kind::Url { url, .. } => {
+                url.clear();
+                opened.env.clear();
+            }
+            Kind::Cmd { .. } => {
+                let own = opened.env.clone().into_iter().collect();
+                opened.proxied = crate::proxy::cover(own).into_iter().collect();
+            }
         }
         return Ok(serde_json::to_value(opened)?);
     }
@@ -788,7 +794,7 @@ impl Hub {
                 kind: offered.kind.clone(),
                 env: offered.env.clone(),
                 dir: offered.dir.clone(),
-                token: None,
+                ..Default::default()
             });
         }
         let values = self.values();
@@ -838,8 +844,7 @@ impl Hub {
             name: one.server.name.clone(),
             kind,
             env,
-            dir: String::new(),
-            token: None,
+            ..Default::default()
         })
     }
 

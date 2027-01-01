@@ -245,7 +245,8 @@ fn run_command(one: &Opened, name: &str, args: &[String]) -> End {
         Ok(made) => made,
         Err(command) => return End::NoCommand { command },
     };
-    made.stdin(Stdio::piped())
+    made.envs(crate::proxy::cover(one.env.clone().into_iter().collect()))
+        .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
     if one.dir.is_empty() {

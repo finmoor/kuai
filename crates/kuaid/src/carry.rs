@@ -45,7 +45,7 @@ impl Line {
 pub(crate) enum Way {
     /// 用户的命令
     Own,
-    /// 恢复时插件拼的，还连着原来那个后台服务（OpenCode）：不改成单独起一个
+    /// 开成对话的、恢复时还连着对话的：对话在共用的后台服务里（OpenCode），不改成单独起一个
     Linked,
     /// 运行环境包好的
     Boxed,

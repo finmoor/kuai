@@ -1147,7 +1147,7 @@ pub(super) fn handle(
                     if params.ops.iter().any(rerouted) {
                         shared.sync_forwards(None);
                     }
-                    // 代理改了：git 马上换，新开的会话用新的
+                    // 代理改了：git、自己发的请求马上换，插件用到时换，新开的会话用新的
                     if params.ops.iter().any(|op| {
                         matches!(op, Op::SetProxy { .. } | Op::SetOpencodeStandalone { .. })
                     }) {

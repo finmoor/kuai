@@ -211,7 +211,7 @@ export function DaemonSection() {
           </Line>
         )}
         {view.proxy && (
-          <Line below title={t("代理|标题")} note={t("终端、对话会话和 Git 经此代理访问网络，SSH 除外；对新建的会话生效。")}>
+          <Line below title={t("代理|标题")} note={t("此主机上的 Kuai 及其启动的程序经此代理访问网络，SSH 除外；对新建的会话生效。")}>
             <div class="mdae-proxy">
               <input
                 class="field"
@@ -229,7 +229,7 @@ export function DaemonSection() {
               {proxyState && <span class="mdae-ps">{proxyState}</span>}
               {saved && (
                 <Check
-                  label={t("OpenCode 也经此代理（以 --standalone 启动）")}
+                  label={t("终端中的 OpenCode 也经此代理（以 --standalone 启动）")}
                   on={view.proxy.opencode_standalone}
                   onChange={(on) => void (!busy && apply(JSON.parse(host.set_opencode_standalone(on))))}
                 />

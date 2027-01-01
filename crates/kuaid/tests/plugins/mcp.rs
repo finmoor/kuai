@@ -150,3 +150,63 @@ fn 自己加的_密钥另外存_只认自己配置文件的先问() {
     home.kuai(&["mcp", "remove", "docs", "--yes"]);
     assert_eq!(names(), ["mine"]);
 }
+
+/// 把环境里的代理写进文件就退出，不说 MCP。
+const TELL: &str = r#"
+const { HTTPS_PROXY, NO_PROXY, NODE_USE_ENV_PROXY } = process.env;
+const said = [HTTPS_PROXY, NO_PROXY, NODE_USE_ENV_PROXY];
+require("node:fs").writeFileSync(process.argv[2], JSON.stringify(said));
+"#;
+
+#[test]
+fn 主机设了代理_会话里的服务也经它_程序传了代理的照它的() {
+    let Some(mut home) = Home::new() else { return };
+    script(&home, "node");
+    bin_first(&mut home);
+    let one = starts::Starts::at(home);
+    let home = &one.home;
+    let proxy = proxy::through(home);
+    let file = home.dir.join("said.json");
+    let tell = home.write("tell.js", TELL);
+    let add = ["mcp", "add", "--name"];
+    home.kuai(&[&add[..], &["Tell", "node", &tell, &file.to_string_lossy()]].concat());
+    // 带密钥的由 Kuai 代发，别的程序自己连
+    let far = ["Far", "--header", "Authorization=Bearer x"];
+    home.kuai(&[&add[..], &far, &["http://mcp.invalid/mcp"]].concat());
+    let said = || -> Value {
+        let text = std::fs::read_to_string(&file).unwrap();
+        std::fs::remove_file(&file).unwrap();
+        serde_json::from_str(&text).unwrap()
+    };
+    let ours = json!([proxy.url, "localhost,127.0.0.1,::1", "1"]);
+    home.run(&["mcp", "check", "tell"]);
+    assert_eq!(said(), ours);
+
+    let term = one.open(&script(home, &one.command), "开始");
+    home.talking(&term, "idle");
+    let made = config(home, &term);
+    let args = |name: &str| -> Vec<&str> {
+        let args = made["mcpServers"][name]["args"].as_array().unwrap();
+        args.iter().map(|arg| arg.as_str().unwrap()).collect()
+    };
+    // Codex 不把代理变量传给 MCP 服务：用主机设的
+    home.run(&args("tell"));
+    assert_eq!(said(), ours);
+    // Claude Code 传，里面可能是预设另写的
+    let mut passed = home.command();
+    passed
+        .args(args("tell"))
+        .env("HTTPS_PROXY", "http://127.0.0.1:1");
+    assert!(
+        passed
+            .stdin(Stdio::null())
+            .output()
+            .unwrap()
+            .status
+            .success()
+    );
+    assert_eq!(said()[0], "http://127.0.0.1:1");
+    // 网址型的由常驻进程代发
+    home.typed(&args("far"), ASKS);
+    proxy::until(&proxy, "POST http://mcp.invalid/mcp");
+}

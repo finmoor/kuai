@@ -27,11 +27,6 @@ encoding_rs.workspace = true
 similar = "2"
 # 文件页、图片对比读图片的宽高
 image.workspace = true
-# Markdown 预览：下网址上的图片
-ureq.workspace = true
-# 只为统一特性，代码不用：ureq 用的 rustls 带着 zeroize，fr-app 升级用的 zip 打开了它的 derive。
-# 单编 fr-git 时也开着，才和 fr-app 共用一份依赖（见 fr-ui 的 Cargo.toml）
-zeroize = { version = "1.9", features = ["derive"] }
 
 [dev-dependencies]
 gpui-kit = { workspace = true, features = ["test-support"] }

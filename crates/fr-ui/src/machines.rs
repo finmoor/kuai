@@ -571,6 +571,7 @@ impl AppState {
         store.lay_own(self.local_machine.as_deref());
         self.machines
             .insert(LOCAL.to_string(), Machine::new(store, cfg!(windows)));
+        self.sync_proxy();
         self.refresh_servers(true, cx);
         let mut ops = Vec::new();
         // 每台电脑至少有一个工作区
@@ -927,7 +928,7 @@ impl AppState {
             cx.notify();
         }
         if machine == LOCAL {
-            self.sync_git_proxy();
+            self.sync_proxy();
             // 还没存成：移除了的主机名下记的映射、标签页先留着，存成了再清（见 `store_arrived`）
             self.refresh_servers(false, cx);
         }
@@ -1149,10 +1150,11 @@ impl AppState {
         self.settle(LOCAL);
     }
 
-    /// 本机仓库的 git 在这个进程里运行：跟着本机存的代理（远程仓库的 git 由那台的常驻进程带上）。
-    fn sync_git_proxy(&self) {
+    /// 这个进程自己联网的（本机仓库的 git、检查更新、网址上的图片）跟着本机存的代理；别的主机上的由那台的常驻进程
+    /// 带上。
+    fn sync_proxy(&self) {
         let proxy = (self.machines.get(LOCAL)).and_then(|machine| machine.store.proxy());
-        fr_core::git::set_proxy(proxy.as_ref());
+        fr_core::proxy::follow(proxy.as_ref());
     }
 
     // ---- 预设（见 `presets.rs`） ----
@@ -1344,15 +1346,13 @@ impl AppState {
         machine.store = store;
         machine.live = true;
         machine.heard = heard;
-        if key == LOCAL {
-            fr_core::git::set_proxy(machine.store.proxy().as_ref());
-        }
         if key == LOCAL && machine.store.workspaces.is_empty() {
             // 每台电脑至少有一个工作区（别的电脑删光了也补一个）
             let op = default_workspace(&machine.store);
             self.apply(LOCAL, vec![op], cx);
         }
         if key == LOCAL {
+            self.sync_proxy();
             self.refresh_servers(true, cx);
             self.sync_look(cx);
         }

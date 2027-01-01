@@ -1,7 +1,9 @@
 //! 这台主机的代理（写法和环境变量见 `fr_core::proxy`）：现在设的是哪个、就绪没有、等它就绪。
 //!
 //! - 设的值在状态文件里（`workspaces.json` 的 `proxy`、`opencode_standalone`）。起程序时现取：文件变了
-//!   才重新解析（桌面端在常驻进程不可用时会直接改文件），顺带换掉 git 带的代理（`fr_core::git::set_proxy`）。
+//!   才重新解析（桌面端在常驻进程不可用时会直接改文件），顺带记给 git、curl 用（[`fr_core::proxy::follow`]）。
+//! - 起终端、运行环境里的程序用 [`add_env`]；另装的插件、MCP 服务用 [`cover`]。插件起来以后改了代理的，
+//!   用到时换一个进程（`Plugins::get`）。
 //! - 就绪：代理的端口连得上。结果存一小会儿（连上的 [`PROBE_KEPT`]，连不上的 [`PROBE_RETRY`]），几处
 //!   同时在等时不各连各的；代理刚起来时不会因为存着的「连不上」多等。
 //! - 等（[`wait_ready`]）：带命令的新建会话、对话会话、定时任务、用量重置后的自动继续在启动前调。
@@ -69,7 +71,7 @@ pub fn timed_out(proxy: &str) -> String {
     )
 }
 
-/// 常驻进程启动时：用哪个状态文件，先读一次（git 带上代理）。
+/// 常驻进程启动时：用哪个状态文件，先读一次。
 pub fn init(path: PathBuf) {
     let _ = FILE.set(path);
     refresh();
@@ -86,8 +88,8 @@ pub fn current() -> Option<Proxy> {
     setting().proxy
 }
 
-/// 设了代理，并且选了 OpenCode 以 `--standalone` 启动：kuaid 输入 OpenCode 的命令、列它的模型时
-/// 加上（[`fr_core::task::standalone`]）。
+/// 设了代理，并且选了 OpenCode 以 `--standalone` 启动：kuaid 输入终端里 OpenCode 的命令、列它的模型时
+/// 加上（[`fr_core::task::standalone`]）。开成对话的不加（`carry::Way::Linked`）。
 pub fn opencode_standalone() -> bool {
     let setting = setting();
     setting.proxy.is_some() && setting.opencode_standalone
@@ -117,7 +119,7 @@ fn setting() -> Setting {
         proxy: store.proxy(),
         opencode_standalone: store.opencode_standalone,
     };
-    fr_core::git::set_proxy(setting.proxy.as_ref());
+    fr_core::proxy::follow(setting.proxy.as_ref());
     *cache = Some((modified, len, setting.clone()));
     setting
 }
@@ -127,6 +129,18 @@ pub fn add_env(env: &mut Vec<(String, String)>) {
     if let Some(proxy) = current() {
         fr_core::proxy::apply(env, &proxy, cfg!(windows));
     }
+}
+
+/// 起插件、MCP 服务时盖在这个进程的环境上的变量：`own` 加上现在设的代理（[`fr_core::proxy::overlay`]）。
+pub fn cover(own: Vec<(String, String)>) -> Vec<(String, String)> {
+    const NODE: &str = "NODE_USE_ENV_PROXY";
+    let set = current().is_some();
+    let mut env = fr_core::proxy::overlay(own);
+    if set && !env.iter().any(|(key, _)| key == NODE) {
+        // Node.js 的 fetch 默认不看代理变量，设了这个才看（22.21、24.5 起）
+        env.push((NODE.into(), "1".into()));
+    }
+    env
 }
 
 /// 开 shell 时带的代理是 `opened`，现在是 [`current`]：不一样时（等的时候改了、清了）这个 shell 的环境要改

@@ -74,7 +74,11 @@ fn start(opened: &Opened, name: &str, args: &[String]) -> i32 {
             return 127;
         }
     };
+    // 程序传了代理变量的（Claude Code，里面可能是预设另写的）照它的，没传的（Codex）用主机设的
+    let passed = fr_core::proxy::inherited();
+    let given = |name: &str| passed && fr_core::proxy::is_var(name);
     command
+        .envs(opened.proxied.iter().filter(|(name, _)| !given(name)))
         .stdin(Stdio::inherit())
         .stdout(Stdio::inherit())
         .stderr(Stdio::inherit());

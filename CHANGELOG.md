@@ -111,6 +111,9 @@
 - Scheduled tasks now continue by themselves when the host restarts in the middle of a run, for example to install Windows updates. A few minutes after startup, Kuai reopens the same AI session and asks it to finish. Steps that were already done are not repeated.
 - Fixed a scheduled run cut off by a restart being shown as completed. When it cannot be continued, or the task is set to skip missed runs, it is now shown as Interrupted and you are notified.
 - Fixed the host being allowed to sleep while an AI session waits for its own background work, such as a long render or build. Development servers left running do not keep it awake.
+- The host proxy now also covers MCP servers, searches for skills and MCP servers, Kuai updates, and web images in Markdown previews.
+- Changing or clearing the proxy now applies to plugins that are already running. A plugin with an open connection or file switches once it is closed.
+- Fixed new OpenCode chats staying at Starting when OpenCode was set to launch with `--standalone` through the proxy. That option now applies only to OpenCode in terminals.
 
 ## 3.5.0
 

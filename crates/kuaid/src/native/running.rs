@@ -13,6 +13,7 @@ use fr_core::exec::Tree;
 use fr_core::form;
 use fr_core::i18n::tr;
 use fr_core::plugins::LogKind;
+use fr_core::proxy::Proxy;
 use fr_core::tf;
 use fr_core::uses::Uses;
 use fr_plugin::manifest::{Manifest, Os};
@@ -130,6 +131,8 @@ pub struct Running {
     pub instance: u64,
     /// 开发模式的：起它时目录的样子（`Installed::dev_stamp`）；别的是空的
     pub stamp: String,
+    /// 起它时设的代理：它的环境里是这个
+    pub proxy: Option<Proxy>,
     /// 什么时候起来的
     pub started: Instant,
     /// 上次看目录变没变是什么时候
@@ -141,7 +144,7 @@ pub struct Running {
     dead: AtomicBool,
     pings: AtomicU64,
     used: Mutex<Instant>,
-    /// 交给了它、还没答的几个请求
+    /// 几个正用着它：交给了它、还没答的请求，[`InUse`]
     working: AtomicU32,
     /// 插件发来、等着取的
     inbox: Arc<Inbox>,
@@ -170,6 +173,30 @@ impl Drop for Working<'_> {
     fn drop(&mut self) {
         self.0.touch();
         self.0.working.fetch_sub(1, Ordering::SeqCst);
+    }
+}
+
+/// 拿着它做一件分几步的事（发话、换模型）：两步之间也不算闲，不会被停下换掉。
+pub struct InUse(Arc<Running>);
+
+impl InUse {
+    pub fn new(running: Arc<Running>) -> InUse {
+        running.working.fetch_add(1, Ordering::SeqCst);
+        InUse(running)
+    }
+}
+
+impl std::ops::Deref for InUse {
+    type Target = Arc<Running>;
+
+    fn deref(&self) -> &Arc<Running> {
+        &self.0
+    }
+}
+
+impl Drop for InUse {
+    fn drop(&mut self) {
+        drop(Working(&self.0));
     }
 }
 
@@ -203,6 +230,8 @@ impl Running {
     ) -> Result<Arc<Running>, RpcError> {
         let name = manifest.name.clone();
         let inbox: Arc<Inbox> = Arc::default();
+        // 先取再起：起的时候改了的，下次用到时再换一个，不会漏
+        let proxy = crate::proxy::current();
         hide(&host, &manifest.settings, &start.settings);
         let (peer, child, host) = match origin {
             Origin::Builtin { agent } => {
@@ -271,6 +300,7 @@ impl Running {
             colors: manifest.colors(),
             instance: NEXT.fetch_add(1, Ordering::Relaxed),
             stamp: start.stamp,
+            proxy,
             started: Instant::now(),
             checked: Mutex::new(Instant::now()),
             peer,
@@ -479,7 +509,12 @@ impl Running {
         *self.used.lock().unwrap_or_else(|e| e.into_inner()) = Instant::now();
     }
 
-    /// 闲了多久；还有请求没答的不算闲。
+    /// 起它以后改了、清了代理。
+    pub fn dated(&self) -> bool {
+        self.proxy != fr_core::proxy::followed()
+    }
+
+    /// 闲了多久；正用着的不算闲。
     pub fn idle(&self) -> Duration {
         match self.working.load(Ordering::SeqCst) {
             0 => (self.used.lock().unwrap_or_else(|e| e.into_inner())).elapsed(),
@@ -810,13 +845,7 @@ fn external(manifest: &Manifest, dir: &Path, start: &Start) -> Result<Command, R
     }
     command.env("KUAI_PLUGIN_DIR", dir);
     equip(&mut command, start);
-    let mut env = Vec::new();
-    crate::proxy::add_env(&mut env);
-    if !env.is_empty() {
-        // Node.js 的 fetch 默认不看代理变量，设了这个才看（22.21、24.5 起）
-        env.push(("NODE_USE_ENV_PROXY".into(), "1".into()));
-    }
-    command.envs(env);
+    command.envs(crate::proxy::cover(Vec::new()));
     Ok(command)
 }
 
@@ -899,9 +928,7 @@ fn spawn_builtin(
     command.args(["agent-impl", name]);
     equip(&mut command, start);
     // 要联网的（通知渠道）照主机设的代理走
-    let mut env = Vec::new();
-    crate::proxy::add_env(&mut env);
-    command.envs(env);
+    command.envs(fr_core::proxy::overlay(Vec::new()));
     spawn_process(command, name, inbox, host)
 }
 

@@ -3396,7 +3396,7 @@ fn type_first_now(
     shell: &[String],
     within: &mut Within,
 ) {
-    let Some((typed, paste)) = first_line(session, first, name, shell, within) else {
+    let Some((typed, paste)) = first_line(session, first, Way::Own, name, shell, within) else {
         return;
     };
     if type_line(session, typed.line)
@@ -3407,9 +3407,11 @@ fn type_first_now(
 }
 
 /// 等代理、等提示符，回要输入哪一行；提示词要另外粘贴的带着它。等代理时取消了、会话结束了的是 None。
+/// `way`：没包运行环境的照它改。
 pub(crate) fn first_line(
     session: &Arc<Session>,
     first: fr_core::protocol::TermLaunch,
+    way: Way,
     name: &str,
     shell: &[String],
     within: &mut Within,
@@ -3428,7 +3430,7 @@ pub(crate) fn first_line(
     let wrapped = session.wrapped();
     let way = match wrapped {
         Some(_) => Way::Boxed,
-        None => Way::Own,
+        None => way,
     };
     let who = For::Term(&session.id);
     let launch = prepare(&first.launch, &session.cwd, way, who).carrying(&first.prompt);

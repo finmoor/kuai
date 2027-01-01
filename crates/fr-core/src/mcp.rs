@@ -493,6 +493,9 @@ pub struct Opened {
     /// 命令型的环境变量，密钥也在里面。网址型的空着：由 kuaid 代发
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub env: BTreeMap<String, String>,
+    /// `env` 加上主机设的代理。命令型的才有
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub proxied: BTreeMap<String, String>,
     /// 在哪个目录里运行：插件自带的是插件的目录，别的空着，照程序的
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub dir: String,

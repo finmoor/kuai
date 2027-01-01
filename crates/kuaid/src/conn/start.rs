@@ -18,7 +18,7 @@ use fr_plugin::proto::{Plan, Ref};
 
 use super::requests::{term_env, term_source};
 use super::*;
-use crate::carry::Line;
+use crate::carry::{Line, Way};
 use crate::deliver::{Typed, finished, last_words, taken};
 use crate::native::runners::{Boxed, Want};
 use crate::native::{Native, Picks};
@@ -795,7 +795,7 @@ impl Typist<'_> {
                     let first = self.kept.first.clone();
                     let shell = &self.kept.begin.shell;
                     let within = &mut self.kept.within;
-                    match first_line(&self.session, first, "", shell, within) {
+                    match first_line(&self.session, first, Way::Linked, "", shell, within) {
                         Some((typed, paste)) => {
                             // 改过的命令带不了第一句话：也由 kuaid 拿着
                             if paste.is_some() {

@@ -374,6 +374,41 @@ fn 新开工作树的对话_启动计划照工作树的目录问_问不成的删
     assert_eq!(git(&code, &["branch", "--list", "two"]), "");
 }
 
+/// 对话在 OpenCode 共用的后台服务里：选了以 `--standalone` 启动的也不加，加了就连不上对话，一直停在「正在启动」。
+#[test]
+fn 选了以_standalone_启动_opencode_的对话不加_终端里的照旧() {
+    let Some(mut home) = Home::new() else { return };
+    let server = Server::new(|_| (200, json!({ "version": "2.4.0", "data": {} })));
+    let state = home.dir.join("xdg-state").to_string_lossy().into_owned();
+    let service = json!({ "url": server.url, "password": "x" });
+    home.write("xdg-state/opencode/service.json", &service.to_string());
+    home.env.push(("XDG_STATE_HOME".into(), state));
+    let file = home.dir.join("argv");
+    let tell = r#"const at = require("node:path").join(__dirname, "../../../argv");
+require("node:fs").appendFileSync(at, `${process.argv.slice(2).join(" ")}\n`);"#;
+    let command = fake_program(&mut home, "opencode", tell);
+    home.kuai(&["proxy", "set", &server.url]);
+    home.kuai(&["proxy", "opencode", "yes"]);
+    let started = |at: usize| {
+        home.wait("启动了", || {
+            let all = std::fs::read_to_string(&file).ok()?;
+            all.lines().nth(at).map(str::to_string)
+        })
+    };
+    let cwd = home.dir.to_string_lossy();
+    let open = json!({
+        "agent": "opencode", "command": command, "cwd": cwd, "key": "对话", "text": "第一句",
+    });
+    home.api("chat.open", open);
+    let chat = started(0);
+    assert!(
+        chat.contains("--session ses") && !chat.contains("--standalone"),
+        "{chat}"
+    );
+    home.kuai(&["session", "new", "-q", "--cwd", &cwd, "--", &command]);
+    assert!(started(1).contains("--standalone"));
+}
+
 #[test]
 fn 等代理时取消_第一句话留着_重新启动后接着等() {
     let Some(starts) = Starts::new() else { return };

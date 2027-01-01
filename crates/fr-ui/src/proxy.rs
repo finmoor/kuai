@@ -246,7 +246,7 @@ impl Render for ProxyField {
             .child(crate::prefs::name(
                 trc("标题", "代理").into(),
                 Some(
-                    tr("终端、对话会话和 Git 经此代理访问网络，SSH 除外；对新建的会话生效。")
+                    tr("此主机上的 Kuai 及其启动的程序经此代理访问网络，SSH 除外；对新建的会话生效。")
                         .into(),
                 ),
                 cx,
@@ -266,7 +266,7 @@ impl Render for ProxyField {
                 this.child(
                     Checkbox::new("proxy-opencode")
                         .small()
-                        .label(tr("OpenCode 也经此代理（以 --standalone 启动）"))
+                        .label(tr("终端中的 OpenCode 也经此代理（以 --standalone 启动）"))
                         .checked(opencode_standalone(self.app.read(cx), &self.key))
                         .on_click(cx.listener(|this, checked: &bool, _, cx| {
                             this.set_opencode(*checked, cx)

@@ -3,7 +3,7 @@
 use super::*;
 
 /// `kuai plugin view … --watch --json`：一行一块。丢掉就是关。
-struct Viewing {
+pub(super) struct Viewing {
     child: std::process::Child,
     lines: Receiver<Value>,
     /// 现在画着的整份
@@ -11,7 +11,7 @@ struct Viewing {
 }
 
 impl Viewing {
-    fn new(home: &Home, args: &[&str]) -> Viewing {
+    pub(super) fn new(home: &Home, args: &[&str]) -> Viewing {
         let mut child = (home.command().args(["plugin", "view"]).args(args))
             .args(["--watch", "--json"])
             .stdin(Stdio::null())
@@ -42,7 +42,7 @@ impl Viewing {
     }
 
     /// 收到画着的里有 `text` 为止。
-    fn until(&mut self, text: &str) {
+    pub(super) fn until(&mut self, text: &str) {
         while !self.now.to_string().contains(text) {
             self.next(text);
         }

@@ -27,7 +27,7 @@ pub(super) use later::Listed;
 
 use super::super::images::{is_path, split};
 use super::{Core, Talk, now_ms};
-use crate::native::running::Running;
+use crate::native::running::{InUse, Running};
 use crate::sync::LockExt as _;
 use crate::term::{Session, Stretch, Writing};
 
@@ -630,13 +630,13 @@ impl Talk {
         Ok(())
     }
 
-    pub(super) fn hands(&self) -> Result<(Arc<Session>, Arc<Running>)> {
+    pub(super) fn hands(&self) -> Result<(Arc<Session>, InUse)> {
         let session = (self.session()).ok_or_else(|| anyhow!(tr("终端已结束")))?;
         let plugin = (self.plugin(Group::Screen, true)).map_err(|err| match err {
             Some(err) => unsure(&err.said()),
             None => unsure(tr("该程序暂不支持在对话中操作，请切换到终端")),
         })?;
-        Ok((session, plugin))
+        Ok((session, InUse::new(plugin)))
     }
 
     /// 一次只做一个往终端里写的动作；正要换程序的等着（见 [`Session::writing`]）。

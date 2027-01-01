@@ -1,7 +1,7 @@
 //! 让主机上的 curl 发一次 HTTP 请求：kuaid 只依赖纯 Rust 的库，不带 TLS。
 //!
-//! 地址、请求头、内容从标准输入给它，不进命令行：别的程序看得到命令行，它们里面有令牌。代理照环境变量走（kuaid
-//! 起插件时设好）。不跟跳转，要跟的自己跟：令牌不能带到别的地址去。
+//! 地址、请求头、内容从标准输入给它，不进命令行：别的程序看得到命令行，它们里面有令牌。代理照环境变量走：插件的
+//! 进程起来就带着，kuaid 自己发的在这里带上（[`proxy::overlay`]）。不跟跳转，要跟的自己跟：令牌不能带到别的地址去。
 
 use std::io::{BufRead, BufReader, Read, Write as _};
 use std::process::{ChildStdout, Command, Stdio};
@@ -9,6 +9,7 @@ use std::sync::{Arc, mpsc};
 use std::time::{Duration, Instant};
 
 use fr_core::exec::{Killer, Tree};
+use fr_core::proxy;
 
 use crate::program::{self, How, Why};
 use crate::rpc::RpcError;
@@ -67,8 +68,13 @@ impl FromIterator<(String, String)> for Headers {
 /// 发一次，等它答完。连不上、没回答、答得太大的报错，别的状态码自己看。
 pub fn send(ask: &Ask) -> Reply<Answer> {
     let host = ask.host;
+    let proxy = proxy::overlay(Vec::new());
+    let proxy: Vec<(&str, &str)> = (proxy.iter())
+        .map(|(k, v)| (k.as_str(), v.as_str()))
+        .collect();
     let how = How {
         input: config(ask)?,
+        env: &proxy,
         limit: ask.limit,
         most: ask.most,
         ..How::default()
@@ -193,6 +199,7 @@ pub fn open(ask: &Ask, method: &str, hold: &mut dyn FnMut(Killer)) -> Reply<Open
     let mut command = Command::new(program::find("curl", &path).ok_or_else(missing)?);
     command
         .args(["-q", "--config", "-"])
+        .envs(proxy::overlay(Vec::new()))
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
