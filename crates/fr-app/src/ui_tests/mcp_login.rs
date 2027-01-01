@@ -6,7 +6,7 @@ use std::io::{BufRead as _, BufReader, Read as _, Write as _};
 use std::net::{TcpListener, TcpStream};
 use std::sync::{Arc, Mutex};
 
-use fr_core::mcp::Signed;
+use fr_core::mcp::{Board, Signed};
 use fr_core::oauth;
 use gpui_kit::{App, Window};
 use serde_json::{Value, json};
@@ -27,6 +27,8 @@ struct State {
     closed: bool,
     /// 用户在那边撤销了
     over: bool,
+    /// 先发的令牌也认：几台主机各有一对
+    all: bool,
     /// 换令牌时用的哪个客户端
     client: String,
     revoked: String,
@@ -74,7 +76,9 @@ fn answer(mut stream: TcpStream, base: &str, state: &Mutex<State>) -> std::io::R
     from.read_exact(&mut body)?;
     let mut state = state.lock().unwrap();
     let made = state.made;
-    let known = made > 0 && !state.over && bearer == format!("Bearer a{made}");
+    let first_ok = if state.all { 1 } else { made };
+    let known = !state.over && made > 0;
+    let known = known && (first_ok..=made).any(|nth| bearer == format!("Bearer a{nth}"));
     let mut asks = String::new();
     let (status, said) = match first.split(' ').nth(1).unwrap_or_default() {
         "/mcp" if !known => {
@@ -173,7 +177,11 @@ async fn agreed(cx: &mut TestAppContext, handle: AnyWindowHandle, state: &Shared
     assert_eq!(cx.opened_url(), before, "点了才开浏览器");
     click(cx, handle, "mcp-login-open");
     let url = cx.opened_url().filter(|url| Some(url) != before.as_ref());
-    let url = url.expect("没开浏览器");
+    accept(&url.expect("没开浏览器"), state)
+}
+
+/// 人在授权页 `url` 上点了同意：跳去的网址。
+fn accept(url: &str, state: &Shared) -> String {
     let asked = fields(url.split_once('?').unwrap().1);
     state.lock().unwrap().challenge = asked["code_challenge"].clone();
     format!(
@@ -306,6 +314,73 @@ async fn 登录_过期了重新登录_粘贴网址_退出(cx: &mut TestAppContex
     assert_eq!(done.revoked, format!("r{}", done.made));
     drop(done);
     assert_eq!(kept(&ui, "notes").unwrap().signed, None);
+    ui.finish(cx);
+}
+
+#[gpui_kit::test]
+async fn 几台主机依次登录_一台一行_各退各的(cx: &mut TestAppContext) {
+    let mut ui = Ui::new(cx);
+    ui.own_home();
+    let server = ui.server();
+    let (handle, ws, app) = ui.workspace(Ui::settings(), cx);
+    ui.local_ready(&app, cx).await;
+    ui.kuai(&["host", "add", "server", "ops@server", "-q"]);
+    let (base, state) = serve(false);
+    state.lock().unwrap().all = true;
+    begin(&ui, &base, handle, &ws, cx).await;
+    let host = |window: &Window, at: usize| label(window, ("mcp-host-state", at));
+    let step = |window: &Window, at: usize| label(window, ("mcp-login-host", at));
+
+    // 那台还没检查过：打开这一页就检查，横幅里不再写一遍
+    click(cx, handle, ("mcp-row", 0usize));
+    until(cx, handle, "两台都要登录", |window, _| {
+        host(window, 0) == "需要登录"
+            && host(window, 1) == "需要登录"
+            && ready(window, "mcp-login-all")
+            && ready(window, ("mcp-host-login", 1usize))
+            && !shown(window, "mcp-strip")
+    })
+    .await;
+    click(cx, handle, "mcp-login-all");
+    let back = agreed(cx, handle, &state).await;
+    in_window(cx, handle, |window, _| {
+        assert!(step(window, 0).ends_with("等待登录…"), "{}", dump(window));
+        assert_eq!(step(window, 1), "server 未登录");
+        assert!(!shown(window, "mcp-login-waits"));
+    });
+    // 第一台好了，接着开第二台的
+    let before = cx.opened_url();
+    jump(&back);
+    until(cx, handle, "轮到第二台", |window, _| {
+        step(window, 0).ends_with("已登录") && step(window, 1) == "server 等待登录…"
+    })
+    .await;
+    let url = cx.opened_url().filter(|url| Some(url) != before.as_ref());
+    jump(&accept(&url.expect("没开第二台的浏览器"), &state));
+    until(cx, handle, "两台都登录好了", |window, cx| {
+        gone(window, cx)
+            && host(window, 0) == "2 个工具"
+            && host(window, 1) == "2 个工具"
+            && !shown(window, "mcp-login-all")
+            && ready(window, ("mcp-host-logout", 1usize))
+    })
+    .await;
+    assert_eq!(kept(&ui, "notes").unwrap().signed, Some(Signed::In));
+
+    // 退出那台的，这台的还在；清单上这台能用，也给「登录…」
+    click(cx, handle, ("mcp-host-logout", 1usize));
+    until(cx, handle, "只退了那台", |window, _| {
+        host(window, 1) == "需要登录" && host(window, 0) == "2 个工具"
+    })
+    .await;
+    assert_eq!(kept(&ui, "notes").unwrap().signed, Some(Signed::In));
+    let there: Board = serde_json::from_str(&server.kuai(&["api", "mcp.list", "{}"])).unwrap();
+    assert_eq!(there.servers[0].signed, None);
+    click(cx, handle, "mcp-back");
+    until(cx, handle, "清单上", |window, _| {
+        label(window, ("mcp-state", 0usize)) == "2 个工具" && ready(window, ("mcp-act", 0usize))
+    })
+    .await;
     ui.finish(cx);
 }
 

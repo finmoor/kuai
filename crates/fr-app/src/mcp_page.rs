@@ -1,8 +1,9 @@
 //! 「设置 → MCP」（同网页 `ManageMcp.tsx`）：由 Kuai 启动的会话用的 MCP 服务。清单、单个服务在这里，添加页在
-//! `add`，添加和编辑、接管、确认的对话框在 `dialogs`，登录的在 `login`。
+//! `add`，添加和编辑、接管、确认的对话框在 `dialogs`，登录的在 `login`，各台主机上怎样在 `places`。
 //!
 //! 写什么字、点了是什么都由 [`fr_front::mcp`] 定，这里只画、只调接口：改动都回改完以后的整份 [`Board`]，整个换掉。
 
+use std::collections::HashSet;
 use std::rc::Rc;
 use std::sync::Weak;
 
@@ -11,8 +12,8 @@ use fr_core::i18n::{tr, trc};
 use fr_core::mcp::{Adopt, Adopted, Agree, Board, Check, Mend, Range, Switch as Turn, method};
 use fr_core::protocol::CAP_MCP;
 use fr_front::mcp::{
-    self, McpAct, McpAsk, McpLook, McpOne, McpOwn, McpRange, McpRow, McpSeat, McpSide, McpState,
-    McpTone, McpVar,
+    self, McpAct, McpAsk, McpElse, McpLook, McpOne, McpOwn, McpPlace, McpRange, McpRow, McpSeat,
+    McpSide, McpState, McpTone, McpVar,
 };
 use fr_front::pick::PickItem;
 use fr_front::sync::Clock;
@@ -42,6 +43,7 @@ use crate::by_host::{ByHost, HostPick, Part, Words};
 mod add;
 mod dialogs;
 mod login;
+mod places;
 
 pub(crate) use add::find_field;
 pub(crate) use dialogs::{bad_line, rolling};
@@ -66,8 +68,10 @@ pub struct McpPage {
     error: Option<String>,
     /// 正在检查哪几个
     checking: Vec<String>,
-    /// 正在问去哪登录、退出登录的是哪个
-    signing: Option<String>,
+    /// 正在问去哪登录、退出登录的是哪个，在哪台上
+    signing: Option<(String, String)>,
+    /// 服务的页面开着以来，自己检查过的几台
+    probed: HashSet<String>,
     /// 读和改一个一个来：后点的不会先到
     order: Rc<Mutex<()>>,
     /// 有一次读排着，还没开始
@@ -132,6 +136,7 @@ impl McpPage {
             error: None,
             checking: Vec::new(),
             signing: None,
+            probed: HashSet::new(),
             order: Rc::default(),
             queued: false,
             seen: None,
@@ -168,6 +173,7 @@ impl McpPage {
     fn show(&mut self, id: &str, cx: &mut Context<Self>) {
         self.at = At::One(id.to_string());
         self.ranging = Ranging::default();
+        self.probed.clear();
         cx.notify();
     }
 
@@ -559,15 +565,21 @@ impl McpPage {
 
     // ---------- 小件 ----------
 
+    /// 在主机 `key` 上登录、退出登录着 `id`。
+    fn signing_is(&self, id: &str, key: &str) -> bool {
+        let same = |(one, on): &(String, String)| one == id && on == key;
+        self.signing.as_ref().is_some_and(same)
+    }
+
     /// 状态旁边的按钮。
     fn act_button(
         &self,
         at: usize,
         row: &McpRow,
+        act: McpAct,
         off: bool,
         cx: &mut Context<Self>,
     ) -> Option<Button> {
-        let act = row.state.act;
         let label = match act {
             McpAct::None => return None,
             McpAct::Allow => tr("确认…"),
@@ -577,7 +589,8 @@ impl McpPage {
             McpAct::Login => tr("登录…"),
         };
         let id = row.id.clone();
-        let busy = act == McpAct::Login && self.signing.as_ref() == Some(&id);
+        let signing = self.signing.as_ref().is_some_and(|(one, _)| *one == id);
+        let busy = act == McpAct::Login && signing;
         Some(
             prefs::button(("mcp-act", at), label)
                 .when(act != McpAct::Retry, |button| button.primary())
@@ -659,14 +672,24 @@ impl McpPage {
         prefs::nothing(text, cx)
     }
 
-    fn server_row(&self, at: usize, row: &McpRow, off: bool, cx: &mut Context<Self>) -> AnyElement {
+    /// 一行，`other` 是别的主机上的。
+    fn server_row(
+        &self,
+        at: usize,
+        row: &McpRow,
+        other: McpElse,
+        off: bool,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
         let look = Look::of(cx);
         let id = row.id.clone();
         let from = (!row.plugin.is_empty()).then(|| tr("插件").to_string());
         let range = Some(row.range.clone()).filter(|range| !range.is_empty());
         let stay = (!row.stay.is_empty()).then(|| tr("留在原处").to_string());
         let only = Some(row.only.clone()).filter(|only| !only.is_empty());
-        let chips = from.into_iter().chain(stay).chain(only).chain(range);
+        let usable = Some(other.usable).filter(|usable| !usable.is_empty());
+        let chips =
+            (from.into_iter().chain(stay).chain(only)).chain(usable.into_iter().chain(range));
         let chips = chips.map(|text| chip(text, look));
         let back = (!row.back.is_empty()).then(|| {
             let (text, tip) = (tr("原配置中再次出现"), SharedString::from(row.back.clone()));
@@ -678,7 +701,11 @@ impl McpPage {
                 .child(text)
                 .tooltip(move |window, cx| ui::tip(tip.clone(), window, cx))
         });
-        let act = self.act_button(at, row, off, cx);
+        let act = match row.state.act {
+            McpAct::None if other.login => McpAct::Login,
+            act => act,
+        };
+        let act = self.act_button(at, row, act, off, cx);
         let seats = (!row.asked).then(|| self.seats(at, row, off, cx));
         prefs::list_row(("mcp-row", at), cx)
             .test_support()
@@ -707,23 +734,25 @@ impl McpPage {
         let able = board.map(mcp::checkable).unwrap_or_default();
         let busy = !self.checking.is_empty();
         let idle = off || busy || able.is_empty();
-        let buttons =
-            h_flex()
-                .flex_none()
-                .gap(px(6.))
-                .child(
-                    lay::refresh("mcp-check", busy, cx)
-                        .tooltip(tr("检查连接"))
-                        .disabled(idle)
-                        .on_click(cx.listener(move |this, _, window, cx| {
-                            this.check(able.clone(), window, cx)
-                        })),
-                )
-                .child(
-                    lay::create("mcp-add", tr("添加…"))
-                        .disabled(off || page.is_none())
-                        .on_click(cx.listener(|this, _, window, cx| this.open_add(window, cx))),
-                );
+        let mates = self.mates(cx);
+        let many = !mates.is_empty();
+        let buttons = h_flex()
+            .flex_none()
+            .gap(px(6.))
+            .child(
+                lay::refresh("mcp-check", busy, cx)
+                    .tooltip(tr("检查连接"))
+                    .disabled(idle)
+                    .on_click(cx.listener(move |this, _, window, cx| match many {
+                        true => this.check_all(None, window, cx),
+                        false => this.check(able.clone(), window, cx),
+                    })),
+            )
+            .child(
+                lay::create("mcp-add", tr("添加…"))
+                    .disabled(off || page.is_none())
+                    .on_click(cx.listener(|this, _, window, cx| this.open_add(window, cx))),
+            );
         let note = tr("由 Kuai 启动的会话使用以下服务");
         let head = lay::page_head("MCP", note, buttons, cx);
         let mut rows: Vec<AnyElement> = Vec::new();
@@ -735,8 +764,15 @@ impl McpPage {
                 if page.rows.is_empty() {
                     rows.push(prefs::nothing(tr("暂无 MCP 服务"), cx));
                 }
-                let servers = page.rows.iter().enumerate();
-                rows.extend(servers.map(|(at, row)| self.server_row(at, row, off, cx)));
+                let others: Vec<McpElse> = self.placed(&mates, cx, |places| {
+                    (page.rows.iter())
+                        .map(|row| mcp::elsewhere(row, places))
+                        .collect()
+                });
+                let servers = page.rows.iter().zip(others).enumerate();
+                rows.extend(
+                    servers.map(|(at, (row, other))| self.server_row(at, row, other, off, cx)),
+                );
             }
         }
         parts.push(prefs::section(None, prefs::list(rows, cx), cx).into_any_element());
@@ -768,7 +804,7 @@ impl McpPage {
         let page = mcp::there(self.board.as_ref()?, name, &self.checking);
         let off = !self.live(cx);
         let rows: Vec<AnyElement> = (page.rows.iter().enumerate())
-            .map(|(at, row)| self.server_row(at, row, off, cx))
+            .map(|(at, row)| self.server_row(at, row, Default::default(), off, cx))
             .collect();
         (!rows.is_empty())
             .then(|| prefs::section(None, prefs::list(rows, cx), cx).into_any_element())
@@ -906,7 +942,15 @@ impl McpPage {
         let look = Look::of(cx);
         let row = &one.row;
         let id = row.id.clone();
-        let busy = row.state.tone == McpTone::Busy;
+        // 几台主机的：登录、重试在「主机」里，一台一行
+        let mates = match row.everywhere {
+            true => self.mates(cx),
+            false => Vec::new(),
+        };
+        let many = !mates.is_empty();
+        let checking = |place: &McpPlace| place.checking.contains(&id);
+        let busy = row.state.tone == McpTone::Busy
+            || self.placed(&mates, cx, |places| places.iter().any(checking));
         let again = id.clone();
         let buttons = (!row.asked).then(|| {
             h_flex()
@@ -916,8 +960,9 @@ impl McpPage {
                     lay::refresh("mcp-check", busy, cx)
                         .tooltip(tr("检查连接"))
                         .disabled(off || busy)
-                        .on_click(cx.listener(move |this, _, window, cx| {
-                            this.check(vec![again.clone()], window, cx)
+                        .on_click(cx.listener(move |this, _, window, cx| match many {
+                            true => this.check_all(Some(&again), window, cx),
+                            false => this.check(vec![again.clone()], window, cx),
                         })),
                 )
                 .child(match row.plugin.is_empty() {
@@ -937,15 +982,16 @@ impl McpPage {
             cx,
         );
         let mut parts: Vec<AnyElement> = Vec::new();
-        if !row.state.strip.is_empty() {
+        let below = many && matches!(row.state.act, McpAct::Login | McpAct::Retry);
+        if !row.state.strip.is_empty() && !below {
             let icon = match (row.asked, row.state.tone) {
                 (true, _) => IconName::ShieldAlert,
                 (false, McpTone::Bad) => IconName::CircleX,
                 _ => IconName::TriangleAlert,
             };
-            let act = self.act_button(0, row, off, cx);
+            let act = self.act_button(0, row, row.state.act, off, cx);
             parts.push(
-                lay::strip(icon, tone(&row.state, look), cx)
+                lay::strip(icon, shade(row.state.tone, look), cx)
                     .mb(px(16.))
                     .child(
                         div()
@@ -965,8 +1011,11 @@ impl McpPage {
             parts.push(self.back_strip(row, off, cx));
         }
         let title = trc("标题", "连接").into();
-        let card = self.render_link(&one, off, cx);
+        let card = self.render_link(&one, many, off, cx);
         parts.push(prefs::section(Some(title), card, cx).into_any_element());
+        if many {
+            parts.push(self.render_mates(&id, &mates, window, cx));
+        }
         if !row.asked {
             let title = tr("由 Kuai 启动时使用").into();
             let seats = self.render_seats(row, off, cx);
@@ -1041,8 +1090,8 @@ impl McpPage {
             .into_any_element()
     }
 
-    /// 命令或网址，环境变量、请求头。
-    fn render_link(&self, one: &McpOne, off: bool, cx: &mut Context<Self>) -> Div {
+    /// 命令或网址，环境变量、请求头；登录着的，`many`（几台主机）时写在「主机」里。
+    fn render_link(&self, one: &McpOne, many: bool, off: bool, cx: &mut Context<Self>) -> Div {
         let look = Look::of(cx);
         let row = &one.row;
         let mut rows: Vec<AnyElement> = vec![match row.plugin.is_empty() {
@@ -1091,7 +1140,7 @@ impl McpPage {
                 .child(var.name.clone());
             prefs::line_of(name, control).into_any_element()
         }));
-        if !one.signed.is_empty() {
+        if !one.signed.is_empty() && !many {
             rows.push(self.login_line(one, off, cx));
         }
         prefs::card(rows, cx)
@@ -1101,7 +1150,7 @@ impl McpPage {
     fn login_line(&self, one: &McpOne, off: bool, cx: &mut Context<Self>) -> AnyElement {
         let look = Look::of(cx);
         let (id, expired) = (one.row.id.clone(), one.expired);
-        let busy = self.signing.as_ref() == Some(&id);
+        let busy = self.signing_is(&id, &self.key);
         let (name, label, color) = match expired {
             true => ("mcp-signin", tr("登录…"), look.warning),
             false => ("mcp-signout", tr("退出登录"), look.muted),
@@ -1483,8 +1532,8 @@ fn named(
         )
 }
 
-fn tone(state: &McpState, look: Look) -> Hsla {
-    match state.tone {
+fn shade(tone: McpTone, look: Look) -> Hsla {
+    match tone {
         McpTone::Plain | McpTone::Busy => look.muted,
         McpTone::Warn => look.warning,
         McpTone::Bad => look.danger,
@@ -1501,7 +1550,7 @@ fn state_cell(at: usize, state: &McpState, look: Look) -> AnyElement {
         .flex_shrink(1.)
         .min_w(px(84.))
         .max_w(px(260.))
-        .text_color(tone(state, look))
+        .text_color(shade(state.tone, look))
         .when(state.tone == McpTone::Busy, |cell| {
             cell.child(fr_ui::marks::sticks(13.))
         })

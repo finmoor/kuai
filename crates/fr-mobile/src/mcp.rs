@@ -16,8 +16,8 @@ use fr_core::oauth;
 use fr_core::protocol::{CAP_MCP, CAP_MCP_LOGIN};
 use fr_core::store::now_ms;
 use fr_front::mcp::{
-    self as front, McpAdd, McpAdopt, McpAllow, McpAsk, McpCheck, McpChosen, McpDraft, McpLogin,
-    McpOne, McpPage, McpPick, McpRange, McpSide, McpTook,
+    self as front, McpAdd, McpAdopt, McpAllow, McpAsk, McpCheck, McpChosen, McpDraft, McpElse,
+    McpHost, McpLogin, McpOne, McpPage, McpPick, McpPlace, McpRange, McpSide, McpSteps, McpTook,
 };
 use fr_front::pick::{self, PickOffer};
 use fr_front::sync::Clock;
@@ -55,6 +55,68 @@ pub fn mcp_page(board: String, checking: Vec<String>) -> McpPage {
 #[uniffi::export]
 pub fn mcp_there(board: String, host: String, checking: Vec<String>) -> McpPage {
     front::there(&read(&board), &host, &checking)
+}
+
+/// 一台主机和它的清单（[`McpPlace`]）；没读到的是 None。
+#[derive(Debug, Clone, PartialEq, uniffi::Record)]
+pub struct McpSpot {
+    pub name: String,
+    pub board: Option<String>,
+    pub checking: Vec<String>,
+    /// 没连着时写什么，连着的是空的
+    pub note: String,
+}
+
+/// 一个服务在各台主机上：「主机」的各行、依次登录第几台、哪几台还没检查过。
+#[derive(Debug, Clone, PartialEq, uniffi::Record)]
+pub struct McpHosts {
+    pub list: Vec<McpHost>,
+    pub logins: Vec<u32>,
+    pub unchecked: Vec<bool>,
+}
+
+/// 各台的清单交给 `tell`。
+fn placed<T>(spots: &[McpSpot], tell: impl FnOnce(&[McpPlace]) -> T) -> T {
+    let boards: Vec<Option<Board>> = (spots.iter())
+        .map(|spot| spot.board.as_deref().map(read))
+        .collect();
+    let places: Vec<McpPlace> = (spots.iter().zip(&boards))
+        .map(|(spot, board)| McpPlace {
+            name: &spot.name,
+            board: board.as_ref(),
+            checking: &spot.checking,
+            note: &spot.note,
+        })
+        .collect();
+    tell(&places)
+}
+
+#[uniffi::export]
+pub fn mcp_hosts(id: String, spots: Vec<McpSpot>) -> McpHosts {
+    placed(&spots, |places| McpHosts {
+        list: front::hosts(&id, places),
+        logins: front::logins(&id, places),
+        unchecked: (places.iter())
+            .map(|place| front::unchecked(&id, place))
+            .collect(),
+    })
+}
+
+/// 清单的各行，别的主机上的事（[`front::elsewhere`]），先后同 [`mcp_page`] 的。
+#[uniffi::export]
+pub fn mcp_elsewhere(board: String, spots: Vec<McpSpot>) -> Vec<McpElse> {
+    let rows = front::page(&read(&board), &[]).rows;
+    placed(&spots, |places| {
+        (rows.iter())
+            .map(|row| front::elsewhere(row, places))
+            .collect()
+    })
+}
+
+/// 登录的那一页写的字、列的几台（[`front::steps`]）。
+#[uniffi::export]
+pub fn mcp_steps(text: String, names: Vec<String>, at: u32, opened: bool) -> McpSteps {
+    front::steps(&text, &names, at, opened)
 }
 
 /// 主机页那一行写的：几个、要人处理的。

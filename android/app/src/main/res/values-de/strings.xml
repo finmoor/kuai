@@ -774,6 +774,7 @@
     <string name="mcp_late">Änderungen werden nach einem Neustart der Sitzung wirksam</string>
     <string name="restart_session">Sitzung neu starten</string>
     <string name="mcp_login_ellipsis">Anmelden …</string>
+    <string name="mcp_login_all">Auf allen anmelden…</string>
     <string name="mcp_logout">Abmelden</string>
     <string name="mcp_login_wait">Warten auf Anmeldung…</string>
     <string name="mcp_login_again">Neu beginnen</string>

@@ -744,6 +744,7 @@
     <string name="mcp_late">Changes take effect after restarting the session</string>
     <string name="restart_session">Restart session</string>
     <string name="mcp_login_ellipsis">Sign in…</string>
+    <string name="mcp_login_all">Sign in on all…</string>
     <string name="mcp_logout">Sign out</string>
     <string name="mcp_login_wait">Waiting for sign-in…</string>
     <string name="mcp_login_again">Start again</string>

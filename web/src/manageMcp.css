@@ -44,12 +44,20 @@
 .mcp-said > span { flex: 1; min-width: 0; overflow-wrap: anywhere; }
 .mcp-said.bare { min-height: 0; padding: 0; color: var(--fg); }
 .mcp-signed { font-size: calc(13px * var(--k)); color: var(--mute); }
-.mcp-signed.warn { color: var(--wait); }
+.mcp-signed.warn { color: var(--wait); } .mcp-signed.bad { color: var(--bad); }
+.mcp-signed > .spin { margin-right: 6px; }
 /* 登录 */
 .mcp-login { display: flex; flex-direction: column; gap: 14px; }
 .mcp-login .dbody { margin: 0; }
 .mcp-login :is(label, .mcp-lab) { display: flex; flex-direction: column; gap: 6px; font-size: calc(13px * var(--k)); line-height: calc(19px * var(--k)); }
 .mcp-login :is(label, .mcp-lab) > span:first-child { color: var(--mute); }
+.mcp-steps { display: flex; flex-direction: column; gap: 8px; padding: 10px 12px; border-radius: 10px; background: var(--code); font-size: calc(13px * var(--k)); line-height: calc(20px * var(--k)); }
+.mcp-steps > div { display: flex; align-items: center; gap: 8px; color: var(--mute); }
+.mcp-steps > .now { color: var(--fg); }
+.mcp-steps i { flex: none; width: 14px; height: 14px; display: grid; place-items: center; }
+.mcp-steps svg { width: 14px; height: 14px; }
+.mcp-steps span { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.mcp-steps small { flex: none; font-size: inherit; color: var(--mute); }
 .mcp-back { display: flex; gap: 6px; }
 .mcp-back .field { flex: 1; min-width: 0; }
 .mcp-addr { display: flex; align-items: center; gap: 6px; padding: 5px 5px 5px 12px; border-radius: 10px; background: var(--code); }

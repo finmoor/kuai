@@ -740,6 +740,7 @@
     <string name="mcp_late">更改在重启会话后生效</string>
     <string name="restart_session">重启会话</string>
     <string name="mcp_login_ellipsis">登录…</string>
+    <string name="mcp_login_all">全部登录…</string>
     <string name="mcp_logout">退出登录</string>
     <string name="mcp_login_wait">等待登录…</string>
     <string name="mcp_login_again">重新开始</string>

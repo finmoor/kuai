@@ -3,6 +3,8 @@
 //!
 //! 主机只认发起登录的那条连接，没成的那一次也不能再用：断开、没登录成以后给「重新开始」。关窗口、断开、重新开始都停下
 //! 收回调的，让出端口。
+//!
+//! 登录信息只存在各台主机上：几台都要登录的依次来（[`Turn`]），一台成了自动开下一台的浏览器。
 
 use std::sync::Arc;
 use std::time::Duration;
@@ -11,7 +13,7 @@ use fr_core::callback::{self, Listening, Stop};
 use fr_core::i18n::tr;
 use fr_core::mcp::{Board, Logging, Login, LoginEnd, method};
 use fr_core::oauth;
-use fr_front::mcp::{self, McpLogin};
+use fr_front::mcp::{self, McpLogin, McpStep, McpSteps};
 use fr_ui::leave::{self, Filling, Leave};
 use futures::channel::oneshot;
 use gpui_kit::component::dialog::DialogFooter;
@@ -23,6 +25,18 @@ use super::*;
 const PATIENCE: Duration = Duration::from_secs(600);
 /// 停下收回调的以后多久端口才空出来
 const FREED: Duration = Duration::from_millis(250);
+/// 刚填的客户端同步到下一台：多久看一次、看几次
+const SYNCED: (Duration, u32) = (Duration::from_secs(1), 8);
+
+/// 依次登录的一台。
+#[derive(Clone)]
+pub(super) struct Turn {
+    /// 只有一台主机时是空的
+    pub name: SharedString,
+    pub key: String,
+    /// 那台的那份页面
+    pub page: Entity<McpPage>,
+}
 
 /// 正在本机收回调；丢掉就停。
 struct Hearing {
@@ -78,8 +92,23 @@ impl McpPage {
             .is_some_and(|conn| conn.can(fr_core::protocol::CAP_MCP_LOGIN))
     }
 
-    /// 「登录…」：问好了再开窗口。
+    /// 「登录…」：要登录的几台依次来。
     pub(super) fn login(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) {
+        let turns = self.turns(id, cx);
+        self.sign(id, turns, window, cx);
+    }
+
+    /// 依次登录 `turns` 里的几台：第一台问好了再开窗口。
+    pub(super) fn sign(
+        &mut self,
+        id: &str,
+        turns: Vec<Turn>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(first) = turns.first().cloned() else {
+            return;
+        };
         let board = self.board.iter().flat_map(|board| &board.servers);
         let name = board
             .filter(|row| row.server.id == id)
@@ -89,16 +118,19 @@ impl McpPage {
             return;
         };
         let id = id.to_string();
-        self.signing = Some(id.clone());
+        self.signing = Some((id.clone(), first.key));
         cx.notify();
-        let ask = self.begin(&id, cx);
+        let ask = match first.page == cx.entity() {
+            true => self.begin(&id, cx),
+            false => first.page.read(cx).begin(&id, cx),
+        };
         cx.spawn_in(window, async move |this, cx| {
             let got = ask.await;
             this.update_in(cx, |this, window, cx| {
                 this.signing = None;
                 cx.notify();
                 match got {
-                    Ok(begun) => this.login_dialog(id, name, begun, window, cx),
+                    Ok(begun) => this.login_dialog(id, name, turns, begun, window, cx),
                     Err(why) => window.push_notification(fr_ui::failure::from_text(&why), cx),
                 }
             })
@@ -111,7 +143,7 @@ impl McpPage {
         if self.signing.is_some() {
             return;
         }
-        self.signing = Some(id.to_string());
+        self.signing = Some((id.to_string(), self.key.clone()));
         let ask = json!({ "id": id });
         self.change(method::LOGOUT, ask, window, cx, |this, _, _, _| {
             this.signing = None;
@@ -123,13 +155,13 @@ impl McpPage {
         &mut self,
         id: String,
         name: String,
+        turns: Vec<Turn>,
         begun: Begun,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let page = cx.entity();
         let app = self.app.clone();
-        let form = cx.new(|cx| LoginDialog::new(page, app, id, name, begun, window, cx));
+        let form = cx.new(|cx| LoginDialog::new(turns, app, id, name, begun, window, cx));
         let leave = {
             let form = form.clone();
             Leave::new(move |cx| form.read(cx).filling(cx))
@@ -177,7 +209,12 @@ impl McpPage {
 }
 
 struct LoginDialog {
-    page: Entity<McpPage>,
+    /// 依次登录的几台，`at` 是正在登录的
+    turns: Vec<Turn>,
+    at: usize,
+    /// 上一台刚成：问好了自动开浏览器，还没同步到客户端的最多再问几次
+    next: bool,
+    left: u32,
     id: String,
     name: String,
     conn: Arc<Connection>,
@@ -201,7 +238,7 @@ struct LoginDialog {
 
 impl LoginDialog {
     fn new(
-        page: Entity<McpPage>,
+        turns: Vec<Turn>,
         app: Entity<AppState>,
         id: String,
         name: String,
@@ -215,7 +252,10 @@ impl LoginDialog {
         let heard = [&back, &client, &secret].map(|input| cx.subscribe(input, Self::typed));
         let watch = cx.observe(&app, Self::follow);
         let mut form = Self {
-            page,
+            turns,
+            at: 0,
+            next: false,
+            left: 0,
             id,
             name,
             conn: begun.conn.clone(),
@@ -235,6 +275,19 @@ impl LoginDialog {
         };
         form.put(begun, window, cx);
         form
+    }
+
+    /// 正在登录的那台的页面。
+    fn page(&self) -> &Entity<McpPage> {
+        &self.turns[self.at].page
+    }
+
+    /// 收下那台回的清单。
+    fn take(&self, board: Board, cx: &mut App) {
+        self.page().update(cx, |page, cx| {
+            page.put(board);
+            cx.notify();
+        });
     }
 
     fn typed(&mut self, _: Entity<InputState>, event: &InputEvent, cx: &mut Context<Self>) {
@@ -285,7 +338,7 @@ impl LoginDialog {
 
     /// 断开了、换了一条连接：主机不再认这一次。
     fn follow(&mut self, app: Entity<AppState>, cx: &mut Context<Self>) {
-        let now = app.read(cx).live_conn(&self.page.read(cx).key);
+        let now = app.read(cx).live_conn(&self.turns[self.at].key);
         let same = now.is_some_and(|now| Arc::ptr_eq(&now, &self.conn));
         if !same && !self.over && !self.waiting && !self.view.client {
             self.lost(tr("主机未连接"), cx);
@@ -360,11 +413,14 @@ impl LoginDialog {
             cx.notify();
             match got {
                 Ok(board) => {
-                    window.close_dialog(cx);
-                    this.page.update(cx, |page, cx| {
-                        page.put(board);
-                        cx.notify();
-                    });
+                    this.take(board, cx);
+                    if this.at + 1 == this.turns.len() {
+                        return window.close_dialog(cx);
+                    }
+                    this.at += 1;
+                    this.opened = false;
+                    (this.next, this.left) = (true, SYNCED.1);
+                    this.again(window, cx);
                 }
                 // 还能再粘贴一次，粘错了的主机还等着；收回调的也留着
                 Err(why) => {
@@ -382,12 +438,17 @@ impl LoginDialog {
             Some(_) => FREED,
             None => Duration::ZERO,
         };
+        self.ask(pause, window, cx);
+    }
+
+    /// 过 `pause` 问正在登录的那台。
+    fn ask(&mut self, pause: Duration, window: &mut Window, cx: &mut Context<Self>) {
         self.waiting = true;
         self.bad = None;
         cx.notify();
         cx.spawn_in(window, async move |this, cx| {
             cx.background_executor().timer(pause).await;
-            let ask = this.update(cx, |this, cx| this.page.read(cx).begin(&this.id, cx));
+            let ask = this.update(cx, |this, cx| this.page().read(cx).begin(&this.id, cx));
             let Ok(ask) = ask else { return };
             let got = ask.await;
             this.update_in(cx, |this, window, cx| this.began(got, window, cx))
@@ -397,10 +458,25 @@ impl LoginDialog {
     }
 
     fn began(&mut self, got: Result<Begun, String>, window: &mut Window, cx: &mut Context<Self>) {
-        self.waiting = false;
+        let filled = !self.client.read(cx).value().trim().is_empty();
         match got {
-            Ok(begun) => self.put(begun, window, cx),
-            Err(why) => self.lost(&why, cx),
+            // 在上一台填的客户端还没同步过来
+            Ok(begun) if begun.started.needs_client && filled && self.left > 0 => {
+                self.left -= 1;
+                return self.ask(SYNCED.0, window, cx);
+            }
+            Ok(begun) => {
+                self.waiting = false;
+                let next = std::mem::take(&mut self.next);
+                self.put(begun, window, cx);
+                if next && !self.view.client {
+                    self.go(window, cx);
+                }
+            }
+            Err(why) => {
+                self.waiting = false;
+                self.lost(&why, cx);
+            }
         }
     }
 
@@ -411,7 +487,7 @@ impl LoginDialog {
         if client.is_empty() {
             return;
         }
-        let page = self.page.read(cx);
+        let page = self.page().read(cx);
         let board = page.board.as_ref();
         let save = board.and_then(|board| mcp::login_client(board, &self.id, &client, &secret));
         let Some(save) = save else {
@@ -427,10 +503,7 @@ impl LoginDialog {
             cx.notify();
             match got {
                 Ok(board) => {
-                    this.page.update(cx, |page, cx| {
-                        page.put(board);
-                        cx.notify();
-                    });
+                    this.take(board, cx);
                     this.again(window, cx);
                 }
                 Err(why) => this.bad = Some(why.into()),
@@ -493,7 +566,9 @@ impl LoginDialog {
     fn render_paste(&self, cx: &mut Context<Self>) -> Div {
         let look = Look::of(cx);
         let blank = self.back.read(cx).value().trim().is_empty();
-        let waits = self.opened && self.hearing.is_some() && !self.over;
+        // 几台的写在那台的一行里
+        let alone = self.turns.len() == 1;
+        let waits = alone && self.opened && self.hearing.is_some() && !self.over;
         let waits = waits.then(|| {
             let text = tr("等待登录…");
             h_flex()
@@ -544,6 +619,46 @@ impl LoginDialog {
                 ),
         )
     }
+
+    /// 写着的字，和依次登录的几台各到哪一步（只有一台的不画）。
+    fn render_steps(&self, cx: &App) -> (String, Option<Div>) {
+        let look = Look::of(cx);
+        let names: Vec<String> = (self.turns.iter())
+            .map(|turn| turn.name.to_string())
+            .collect();
+        let opened = self.opened && !self.over;
+        let McpSteps { text, list } = mcp::steps(&self.view.text, &names, self.at as u32, opened);
+        let step = |(at, one): (usize, McpStep)| {
+            let mark = match (one.done, one.now && opened) {
+                (true, _) => ui::icon(IconName::Check)
+                    .size(px(14.))
+                    .text_color(look.muted)
+                    .into_any_element(),
+                (_, true) => fr_ui::marks::sticks(14.).into_any_element(),
+                _ => div().into_any_element(),
+            };
+            let said = format!("{} {}", one.name, one.text);
+            h_flex()
+                .id(("mcp-login-host", at))
+                .test_support()
+                .aria_label(said)
+                .gap(px(8.))
+                .when(!one.now, |line| line.text_color(look.muted))
+                .child(h_flex().flex_none().size(px(14.)).child(mark))
+                .child(div().flex_1().min_w_0().truncate().child(one.name))
+                .child(div().flex_none().text_color(look.muted).child(one.text))
+        };
+        let list = (!list.is_empty()).then(|| {
+            v_flex()
+                .gap(px(8.))
+                .px(px(12.))
+                .py(px(10.))
+                .rounded(px(10.))
+                .bg(ui::tones(cx).sheet)
+                .children(list.into_iter().enumerate().map(step))
+        });
+        (text, list)
+    }
 }
 
 impl Render for LoginDialog {
@@ -552,6 +667,7 @@ impl Render for LoginDialog {
             true => self.render_client(cx),
             false => self.render_paste(cx),
         };
+        let (text, steps) = self.render_steps(cx);
         v_flex()
             .gap(px(14.))
             .text_size(ui::text_px(13.))
@@ -560,10 +676,11 @@ impl Render for LoginDialog {
                 div()
                     .id("mcp-login-text")
                     .test_support()
-                    .aria_label(self.view.text.clone())
+                    .aria_label(text.clone())
                     .whitespace_normal()
-                    .child(self.view.text.clone()),
+                    .child(text),
             )
+            .children(steps)
             .child(body)
             .children(bad_line(self.bad.clone(), cx))
     }

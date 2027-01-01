@@ -126,6 +126,33 @@ class AgentTest : Flow() {
     }
 
     @Test
+    fun 服务在各台主机上怎样_一台一行_离线的写未连接() {
+        // 谁也连不上的地址：各台都写无法连接
+        Host.kuai("mcp", "add", "--name", "docs", "http://127.0.0.1:9/mcp")
+        val server = Host.kuai("host", "add", "study", "ops@server", "-q").substringAfterLast('\n').trim()
+        fun there() = JSONObject(Host.other("api", "mcp.list", "{}")).getJSONArray("servers").objects()
+        try {
+            holds("那台也有了", 30) { there().isNotEmpty() }
+            settings("MCP")
+            downTo("docs")
+            tap("docs")
+            // 打开就检查，那台也检查
+            downTo("study")
+            holds("那台检查过了", 40) { there().first().has("checked") }
+            reads("无法连接", 30)
+            see("重试", 30)
+            shot("服务在各台主机上")
+            Host.study(up = false)
+            reads("未连接", 40)
+            shot("一台离线")
+        } finally {
+            Host.study(up = true)
+            Host.kuai("host", "delete", server, "--yes")
+            Host.kuai("mcp", "remove", "docs", "--yes")
+        }
+    }
+
+    @Test
     fun 添加来源_从里面添加技能_移除() {
         settings("技能")
         tap("添加技能", 30)

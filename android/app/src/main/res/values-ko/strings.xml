@@ -760,6 +760,7 @@
     <string name="mcp_late">변경 사항은 세션을 다시 시작한 후 적용됩니다</string>
     <string name="restart_session">세션 다시 시작</string>
     <string name="mcp_login_ellipsis">로그인…</string>
+    <string name="mcp_login_all">모두 로그인…</string>
     <string name="mcp_logout">로그아웃</string>
     <string name="mcp_login_wait">로그인 대기 중…</string>
     <string name="mcp_login_again">다시 시작</string>

@@ -119,6 +119,7 @@
 - Fixed new OpenCode chats staying at Starting when OpenCode was set to launch with `--standalone` through the proxy. That option now applies only to OpenCode in terminals.
 - Choosing Other in a question now lets you type the answer right below it.
 - Windows hosts delete the login key of a removed host on their own while another host is connected to them. Otherwise, the notice names the host whose key still needs administrator rights.
+- An MCP server's page shows how it does on each host, such as a missing command or a sign-in that is still needed. Sign in on all hosts in one go.
 
 ## 3.5.0
 

@@ -14,6 +14,8 @@ import {
   mcp_draft_edit,
   mcp_draft_new,
   mcp_dropping,
+  mcp_elsewhere,
+  mcp_hosts,
   mcp_login,
   mcp_login_client,
   mcp_one,
@@ -25,6 +27,7 @@ import {
   mcp_save,
   mcp_save_new,
   mcp_side,
+  mcp_steps,
   mcp_takeover,
   mcp_there,
   mcp_took,
@@ -69,6 +72,8 @@ interface Row {
   mark: Mark;
   at: string;
   plugin: string;
+  /** 各台主机都有的：几台时列「主机」一段 */
+  everywhere: boolean;
   asked: boolean;
   range: string;
   state: State;
@@ -241,7 +246,7 @@ type Open =
   | { kind: "form"; draft: Draft; add: boolean }
   | { kind: "adopt"; only: string; desk: Desk }
   | { kind: "allow"; id: string }
-  | { kind: "login"; id: string; name: string; begun: Begun }
+  | { kind: "login"; id: string; name: string; turns: Turn[]; begun: Begun }
   | null;
 const dialog = signal<Open>(null);
 
@@ -265,6 +270,8 @@ const here: Desk = {
   call,
   take,
   load: loadMcp,
+  link: connection,
+  can,
 };
 
 /** 左栏写的：几个、要人处理的（写在点上）。 */
@@ -295,6 +302,63 @@ async function check(ids: string[]): Promise<void> {
 }
 
 const checkable = () => mcp_checkable(raw.value);
+
+// ---------- 各台主机 ----------
+
+/** 别的主机上正在检查哪几个 */
+const afar = signal<Record<string, string[]>>({});
+
+const checkingAt = (host: Host) => (host.me ? checking.value : (afar.value[host.id] ?? []));
+
+/** 同 [`check`]，在 `host` 那台上。 */
+async function checkAt(host: Host, ids: string[]): Promise<void> {
+  if (host.me) return check(ids);
+  const { desk, id } = host;
+  const fresh = ids.filter((one) => !checkingAt(host).includes(one));
+  if (!desk || fresh.length === 0) return;
+  afar.value = { ...afar.value, [id]: [...checkingAt(host), ...fresh] };
+  try {
+    desk.take(await desk.call("mcp.check", { ids: fresh }));
+  } catch (err) {
+    fail(reason(err));
+    void desk.load();
+  } finally {
+    afar.value = { ...afar.value, [id]: checkingAt(host).filter((one) => !fresh.includes(one)) };
+  }
+}
+
+/** 连着的各台都检查：`only` 是哪一个，没给的是能检查的全部。 */
+function checkAll(hosts: Host[], only?: string): void {
+  for (const host of hosts) {
+    if (!host.desk?.raw) continue;
+    const ids = mcp_checkable(host.desk.raw);
+    void checkAt(host, only === undefined ? ids : ids.filter((id) => id === only));
+  }
+}
+
+/** 各台的清单，交给核心（`McpPlace`）。 */
+const placesOf = (hosts: Host[]) => JSON.stringify(hosts.map((host) => ({ name: host.name, board: host.desk?.raw ?? "", checking: checkingAt(host), note: host.note })));
+
+/** 一个服务在各台主机上：「主机」的各行、依次登录第几台、哪几台还没检查过 */
+interface Hosts {
+  list: HostLine[];
+  logins: number[];
+  unchecked: boolean[];
+}
+interface HostLine {
+  name: string;
+  note: string;
+  text: string;
+  tone: State["tone"];
+  live: boolean;
+  act: State["act"];
+  signed: boolean;
+}
+/** 清单的一行要说的别的主机的事 */
+interface Else {
+  usable: string;
+  login: boolean;
+}
 
 /** 加好、改好以后回来的那一份：收下，检查新来的（`id` 是改的那个）。 */
 function saved(board: unknown, id: string): void {
@@ -400,6 +464,12 @@ interface Ear {
   wait: string;
 }
 
+/** 依次登录的一台；只有一台主机时名称是空的。 */
+interface Turn {
+  name: string;
+  desk: Desk;
+}
+
 /** 开始了的一次登录。主机只认发起它的那条连接。 */
 interface Begun {
   live: Conn;
@@ -412,6 +482,16 @@ const NEARBY = ["127.0.0.1", "localhost", "[::1]"].includes(location.hostname);
 
 /** 停下收回调的以后多久端口才空出来 */
 const FREED = 300;
+/** 刚填的客户端同步到下一台：最多再问几次，一秒一次 */
+const SYNCED = 8;
+
+/** 登录的窗口里的一台 */
+interface Step {
+  name: string;
+  text: string;
+  done: boolean;
+  now: boolean;
+}
 
 const sleep = (ms: number) => new Promise((done) => window.setTimeout(done, ms));
 
@@ -436,9 +516,9 @@ function hush(ear: Ear): void {
   void ear.conn.call("mcp.callback.stop", { wait: ear.wait }).then(close, close);
 }
 
-/** 问主机去哪登录，要连网。 */
-async function begin(id: string): Promise<Begun> {
-  const live = connection();
+/** 问 `desk` 那台去哪登录，要连网。 */
+async function begin(id: string, desk: Desk): Promise<Begun> {
+  const live = desk.link?.();
   if (!live) throw new Disconnected();
   const ear = await listen();
   try {
@@ -453,19 +533,23 @@ async function begin(id: string): Promise<Begun> {
   }
 }
 
-/** 正在问去哪登录、退出登录的是哪个 */
+/** 正在问去哪登录、退出登录的是哪个；「主机」里一台一行的，后面跟着哪台（[`signingAt`]） */
 const signing = signal("");
+const signingAt = (id: string, host: Host) => `${id} ${host.id}`;
 /** 离开这一页几次了：问到一半走开的不再弹窗口 */
 let left = 0;
 
-/** 「登录…」：问好了再开窗口。 */
-async function login(row: Row): Promise<void> {
+/** 「登录…」：要登录的几台依次来，第一台问好了再开窗口。`only` 是只登录这一台。 */
+async function login(row: Row, hosts: Host[], only?: Host): Promise<void> {
   if (signing.value) return;
-  signing.value = row.id;
+  signing.value = only ? signingAt(row.id, only) : row.id;
   const mine = left;
+  const wanted = only ? [only] : row.everywhere && hosts.length > 1 ? read<Hosts>(mcp_hosts(row.id, placesOf(hosts))).logins.map((at) => hosts[at]!) : [];
+  const turns = wanted.flatMap(({ name, desk }): Turn[] => (desk?.can?.("mcp_login") ? [{ name, desk }] : []));
+  if (turns.length === 0) turns.push({ name: "", desk: here });
   try {
-    const begun = await begin(row.id);
-    if (mine === left) dialog.value = { kind: "login", id: row.id, name: row.name, begun };
+    const begun = await begin(row.id, turns[0]!.desk);
+    if (mine === left) dialog.value = { kind: "login", id: row.id, name: row.name, turns, begun };
     else if (begun.ear) hush(begun.ear);
   } catch (err) {
     fail(reason(err));
@@ -474,10 +558,16 @@ async function login(row: Row): Promise<void> {
   }
 }
 
-async function logout(id: string): Promise<void> {
+async function logout(id: string, host?: Host): Promise<void> {
   if (signing.value) return;
-  signing.value = id;
-  await change("mcp.logout", { id });
+  signing.value = host ? signingAt(id, host) : id;
+  const desk = host?.desk ?? here;
+  try {
+    desk.take(await desk.call("mcp.logout", { id }));
+  } catch (err) {
+    fail(reason(err));
+    void desk.load();
+  }
   signing.value = "";
 }
 
@@ -485,14 +575,14 @@ async function logout(id: string): Promise<void> {
 
 const tone = (state: State) => (state.tone === "warn" || state.tone === "bad" ? state.tone : undefined);
 
-/** 状态旁边的按钮。 */
-function ActButton(props: { row: Row; off: boolean }) {
-  const { row, off } = props;
+/** 状态旁边的按钮；`login`：别的主机上要登录。 */
+function ActButton(props: { row: Row; off: boolean; hosts: Host[]; login?: boolean }) {
+  const { row, off, hosts } = props;
   const click = (run: () => void) => (event: MouseEvent) => {
     event.stopPropagation();
     run();
   };
-  switch (row.state.act) {
+  switch (row.state.act === "none" && props.login ? "login" : row.state.act) {
     case "allow":
       return (
         <Btn tone="pri" disabled={off} onClick={click(() => (dialog.value = { kind: "allow", id: row.id }))}>
@@ -513,7 +603,7 @@ function ActButton(props: { row: Row; off: boolean }) {
       );
     case "login":
       return can("mcp_login") ? (
-        <Btn tone="pri" busy={signing.value === row.id} disabled={off || signing.value !== ""} onClick={click(() => void login(row))}>
+        <Btn tone="pri" busy={signing.value === row.id} disabled={off || signing.value !== ""} onClick={click(() => void login(row, hosts))}>
           {t("登录…")}
         </Btn>
       ) : null;
@@ -562,9 +652,9 @@ function Vars(props: { list: Var[] }) {
 
 // ---------- 清单 ----------
 
-/** `host`：别的主机上的，点开到那台上改。 */
-function ServerRow(props: { row: Row; off: boolean; host?: Host }) {
-  const { row, off, host } = props;
+/** `host`：别的主机上的，点开到那台上改；`other` 是各台都有的，别的主机上怎样。 */
+function ServerRow(props: { row: Row; off: boolean; host?: Host; hosts?: Host[]; other?: Else }) {
+  const { row, off, host, hosts, other } = props;
   return (
     <ListRow class="mcp-row" onClick={() => (host ? void switchHost(host.chain, host.name, pageOf(row.id)) : go(pageOf(row.id)))}>
       <Tile mark={row.mark} />
@@ -579,6 +669,7 @@ function ServerRow(props: { row: Row; off: boolean; host?: Host }) {
               </i>
             )}
             {row.only && <i class="plg-chip">{row.only}</i>}
+            {other?.usable && <i class="plg-chip">{other.usable}</i>}
             {row.range && <i class="plg-chip">{row.range}</i>}
           </>
         }
@@ -593,7 +684,7 @@ function ServerRow(props: { row: Row; off: boolean; host?: Host }) {
           <span title={row.back}>{t("原配置中再次出现")}</span>
         </Cell>
       )}
-      {!host && <ActButton row={row} off={off} />}
+      {!host && <ActButton row={row} off={off} hosts={hosts ?? []} login={other?.login} />}
       {!row.asked && <Seats row={row} off={off} still={Boolean(host)} />}
     </ListRow>
   );
@@ -632,9 +723,16 @@ function ListPage(props: { off: boolean }) {
   const { off } = props;
   const page = raw.value ? read<Page>(mcp_page(raw.value, checking.value)) : null;
   const hosts = useHosts("mcp.list", "mcp", here);
+  const many = hosts.length > 1;
+  const others = page && many ? read<Record<string, Else>>(mcp_elsewhere(raw.value, placesOf(hosts))) : {};
   const side = (
     <>
-      <RefreshButton busy={checking.value.length > 0} title={t("检查连接")} disabled={off || !page || checking.value.length > 0 || checkable().length === 0} onClick={() => void check(checkable())} />
+      <RefreshButton
+        busy={checking.value.length > 0}
+        title={t("检查连接")}
+        disabled={off || !page || checking.value.length > 0 || checkable().length === 0}
+        onClick={() => (many ? checkAll(hosts) : void check(checkable()))}
+      />
       <CreateButton text={t("添加…")} disabled={off || !page} onClick={() => go(`${HOME}/add`)} />
     </>
   );
@@ -645,7 +743,7 @@ function ListPage(props: { off: boolean }) {
           {!page && <Nothing>{error.value || (link.value.phase === "live" ? t("正在读取…") : t("主机未连接"))}</Nothing>}
           {page && error.value && <Nothing>{error.value}</Nothing>}
           {page?.rows.length === 0 && <Nothing>{t("暂无 MCP 服务")}</Nothing>}
-          {page?.rows.map((row) => <ServerRow key={row.id} row={row} off={off} />)}
+          {page?.rows.map((row) => <ServerRow key={row.id} row={row} off={off} hosts={hosts} other={others[row.id]} />)}
         </List>
       </Section>
       {hosts.map((host) => {
@@ -770,10 +868,65 @@ function RangeCard(props: { id: string; only: string[] | null; off: boolean }) {
   );
 }
 
+/** 「主机」：一台一行，登录、重试、退出登录都在那台上做。 */
+function HostLines(props: { row: Row; hosts: Host[]; all: Hosts }) {
+  const { row, hosts } = props;
+  const { list, logins } = props.all;
+  // 几台都要登录的一次点完
+  const every = logins.length > 1 && can("mcp_login") && (
+    <Btn busy={signing.value === row.id} disabled={signing.value !== ""} onClick={() => void login(row, hosts)}>
+      {t("全部登录…")}
+    </Btn>
+  );
+  return (
+    <Section title={t("主机")} side={every}>
+      <Card>
+        {hosts.map((host, at) => {
+          const line = list[at]!;
+          const able = host.desk?.can?.("mcp_login") ?? false;
+          const busy = signing.value === signingAt(row.id, host);
+          return (
+            <Line key={host.id} title={line.name} note={line.note} off={!line.live}>
+              <span class={`mcp-signed ${line.tone}`}>
+                {line.tone === "busy" && <i class="spin sm" />}
+                {line.text}
+              </span>
+              {line.act === "login" && able && (
+                <Btn busy={busy} disabled={signing.value !== ""} onClick={() => void login(row, hosts, host)}>
+                  {t("登录…")}
+                </Btn>
+              )}
+              {line.act === "retry" && <Btn onClick={() => void checkAt(host, [row.id])}>{t("重试")}</Btn>}
+              {line.act === "none" && line.signed && able && (
+                <Btn busy={busy} disabled={signing.value !== ""} onClick={() => void logout(row.id, host)}>
+                  {t("退出登录")}
+                </Btn>
+              )}
+            </Line>
+          );
+        })}
+      </Card>
+    </Section>
+  );
+}
+
 function OnePage(props: { id: string; off: boolean }) {
   const { id, off } = props;
   const now = Date.now();
   const one = raw.value ? read<One | null>(mcp_one(raw.value, id, checking.value, now, offsetAt(now))) : null;
+  const mates = useHosts("mcp.list", "mcp", here);
+  // 几台主机的：登录、重试在「主机」里，一台一行
+  const hosts = one?.row.everywhere && mates.length > 1 ? mates : [];
+  const all = hosts.length > 0 ? read<Hosts>(mcp_hosts(id, placesOf(hosts))) : null;
+  // 这一页开着：连着、还没检查过的各台检查一次
+  const probed = useRef(new Set<string>());
+  const fresh = hosts.filter((host, at) => all?.unchecked[at] && !probed.current.has(host.id));
+  useEffect(() => {
+    for (const host of fresh) {
+      probed.current.add(host.id);
+      void checkAt(host, [id]);
+    }
+  }, [fresh.map((host) => host.id).join()]);
   const gone = raw.value !== "" && one === null;
   useEffect(() => {
     if (gone) go(HOME, true);
@@ -789,10 +942,11 @@ function OnePage(props: { id: string; off: boolean }) {
     );
   }
   const { row } = one;
-  const busy = row.state.tone === "busy";
+  const busy = row.state.tone === "busy" || hosts.some((host) => checkingAt(host).includes(id));
+  const below = all !== null && (row.state.act === "login" || row.state.act === "retry");
   const side = !row.asked && (
     <>
-      <RefreshButton busy={busy} title={t("检查连接")} disabled={off || busy} onClick={() => void check([id])} />
+      <RefreshButton busy={busy} title={t("检查连接")} disabled={off || busy} onClick={() => (all ? checkAll(hosts, id) : void check([id]))} />
       {row.plugin ? (
         <Aside onClick={() => go("/manage/plugins")}>{t("管理插件")}</Aside>
       ) : (
@@ -811,11 +965,11 @@ function OnePage(props: { id: string; off: boolean }) {
   );
   return (
     <PrefPage title={row.name} note={one.note} side={side} onBack={() => go(HOME)} class="mcp">
-      {row.state.strip && (
+      {row.state.strip && !below && (
         <div class="mcp-strip">
           <Strip icon={row.asked ? "shieldAlert" : row.state.tone === "bad" ? "circleX" : "triangleAlert"} tone={tone(row.state)}>
             <span>{row.state.strip}</span>
-            <ActButton row={row} off={off} />
+            <ActButton row={row} off={off} hosts={hosts} />
           </Strip>
         </div>
       )}
@@ -858,11 +1012,11 @@ function OnePage(props: { id: string; off: boolean }) {
               )}
             </Line>
           ))}
-          {one.signed && (
+          {one.signed && !all && (
             <Line title={t("登录")}>
               <span class={`mcp-signed ${one.expired ? "warn" : ""}`}>{one.signed}</span>
               {can("mcp_login") && (
-                <Btn busy={signing.value === id} disabled={off || signing.value !== ""} onClick={() => void (one.expired ? login(row) : logout(id))}>
+                <Btn busy={signing.value === id} disabled={off || signing.value !== ""} onClick={() => void (one.expired ? login(row, []) : logout(id))}>
                   {one.expired ? t("登录…") : t("退出登录")}
                 </Btn>
               )}
@@ -870,6 +1024,7 @@ function OnePage(props: { id: string; off: boolean }) {
           )}
         </Card>
       </Section>
+      {all && <HostLines row={row} hosts={hosts} all={all} />}
       {!row.asked && (
         <Section title={t("由 Kuai 启动时使用")}>
           <Card>
@@ -1260,8 +1415,13 @@ function FormDialog(props: { draft: Draft; add: boolean; onClose: () => void }) 
 /**
  * 登录：写明要去的网站，人点了才开浏览器；跳回来的那一下由本机收，没收到的粘贴网址。服务只认事先登记的客户端时，先填客户端，
  * 存好接着登录。主机只认发起的那条连接，没成的那一次也不能再用：断开、没登录成以后给「重新开始」。
+ *
+ * 登录信息只存在各台主机上：几台都要登录的依次来（`turns`），一台成了接着问下一台，浏览器由人再点一下（自己开的会被拦下）。
  */
-function LoginDialog(props: { id: string; name: string; begun: Begun; onClose: () => void }) {
+function LoginDialog(props: { id: string; name: string; turns: Turn[]; begun: Begun; onClose: () => void }) {
+  const { turns } = props;
+  const [at, setAt] = useState(0);
+  const { desk } = turns[at]!;
   const [now, setNow] = useState(props.begun);
   const [opened, setOpened] = useState(false);
   const [waiting, setWaiting] = useState(false);
@@ -1295,19 +1455,29 @@ function LoginDialog(props: { id: string; name: string; begun: Begun; onClose: (
   const finish = async (url: string) => {
     if (busy.current) return;
     const done = await run(async () => {
-      take(await now.live.call("mcp.login.finish", { login: now.started.login, url }));
-      props.onClose();
+      desk.take(await now.live.call("mcp.login.finish", { login: now.started.login, url }));
+      if (at + 1 === turns.length) props.onClose();
     });
-    if (!done && !gone.current) setOver(true);
+    if (gone.current) return;
+    if (!done) return setOver(true);
+    if (at + 1 === turns.length) return;
+    setAt(at + 1);
+    setOpened(false);
+    await again(turns[at + 1]!.desk, SYNCED);
   };
-  const again = async () => {
+  /** 重新问一次去哪登录。`wait`：刚在上一台填的客户端还没同步到这一台的，最多再问几次 */
+  const again = async (to = desk, wait = 0) => {
     if (busy.current) return;
     const done = await run(async () => {
       if (now.ear) {
         setNow({ ...now, ear: null });
         await sleep(FREED);
       }
-      const next = await begin(props.id);
+      let next = await begin(props.id, to);
+      for (let left = wait; left > 0 && next.started.needs_client && client && !gone.current; left--) {
+        await sleep(1000);
+        next = await begin(props.id, to);
+      }
       if (gone.current) return void (next.ear && hush(next.ear));
       setNow(next);
       setOpened(false);
@@ -1318,9 +1488,9 @@ function LoginDialog(props: { id: string; name: string; begun: Begun; onClose: (
   };
   const save = async () => {
     if (busy.current || !client.trim()) return;
-    const ask = read<object | null>(mcp_login_client(raw.value, props.id, client, secret));
+    const ask = read<object | null>(mcp_login_client(desk.raw, props.id, client, secret));
     if (!ask) return setBad(t("此服务由插件提供，无法填写客户端"));
-    if (await run(async () => take(await call("mcp.save", ask)))) await again();
+    if (await run(async () => desk.take(await desk.call("mcp.save", ask)))) await again();
   };
 
   useEffect(() => () => void (gone.current = true), []);
@@ -1345,7 +1515,7 @@ function LoginDialog(props: { id: string; name: string; begun: Begun; onClose: (
   }, [now]);
   // 断开了、换了一条连接：主机不再认这一次
   void generation.value;
-  const lost = link.value.phase !== "live" || connection() !== now.live;
+  const lost = link.value.phase !== "live" || desk.link?.() !== now.live;
   useEffect(() => {
     if (!lost || busy.current || view.client) return;
     if (now.ear) setNow({ ...now, ear: null });
@@ -1353,11 +1523,23 @@ function LoginDialog(props: { id: string; name: string; begun: Begun; onClose: (
     setBad(t("主机未连接"));
   }, [lost]);
 
+  const { text, list: steps } = read<{ text: string; list: Step[] }>(mcp_steps(view.text, turns.map((turn) => turn.name), at, opened && !over));
   const paste = () => back.trim() && void finish(back.trim());
   return (
     <Dialog title={view.title} onClose={props.onClose} width={480} closable={!waiting} pinned changed={view.client && (client !== "" || secret !== "")} class="mdlg mcp-dlg">
       <div class="mcp-login">
-        <p class="dbody">{view.text}</p>
+        <p class="dbody">{text}</p>
+        {steps.length > 0 && (
+          <div class="mcp-steps">
+            {steps.map((step) => (
+              <div key={step.name} class={step.now ? "now" : ""}>
+                <i>{step.done ? <Icon name="check" /> : step.now && opened && !over ? <b class="spin sm" /> : null}</i>
+                <span>{step.name}</span>
+                <small>{step.text}</small>
+              </div>
+            ))}
+          </div>
+        )}
         {view.client ? (
           <>
             <div class="mcp-lab">
@@ -1380,7 +1562,7 @@ function LoginDialog(props: { id: string; name: string; begun: Begun; onClose: (
           </>
         ) : (
           <>
-            {opened && now.ear && !over && (
+            {steps.length === 0 && opened && now.ear && !over && (
               <p class="mcp-said bare">
                 <i class="spin sm" />
                 {t("等待登录…")}
@@ -1651,7 +1833,7 @@ function Dialogs() {
     case "allow":
       return <AllowDialog id={now.id} onClose={close} />;
     case "login":
-      return <LoginDialog id={now.id} name={now.name} begun={now.begun} onClose={close} />;
+      return <LoginDialog id={now.id} name={now.name} turns={now.turns} begun={now.begun} onClose={close} />;
     default:
       return null;
   }

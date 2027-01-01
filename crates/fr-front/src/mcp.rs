@@ -64,6 +64,8 @@ pub struct McpState {
     pub text: String,
     /// 单个服务那一页上的横幅：后面接着写怎么办。平常的（通了、没检查过）是空的
     pub strip: String,
+    /// 横幅里怎么办的那一句
+    pub how: String,
     pub act: McpAct,
 }
 
@@ -116,6 +118,8 @@ pub struct McpRow {
     pub at: String,
     /// 由这个插件提供：只有开关和「管理插件」
     pub plugin: String,
+    /// 各台主机都有的，几台时列「主机」一段。插件提供的、留在原处的、还没允许的各台本来就不一样
+    pub everywhere: bool,
     /// 等着人确认：不画程序图标，不检查
     pub asked: bool,
     /// 只在几个项目里用的：「仅 mochi-web」。所有项目的是空的
@@ -243,6 +247,7 @@ fn state(board: &Board, row: &Row, checking: &[String]) -> McpState {
             strip: text.clone(),
             text,
             act: McpAct::Allow,
+            ..McpState::default()
         };
     }
     if row.stay.as_ref().is_some_and(|at| at.gone) {
@@ -267,6 +272,7 @@ fn state(board: &Board, row: &Row, checking: &[String]) -> McpState {
             true => text.clone(),
             false => sentences([tf!("{reason}。", reason = text).as_str(), how]),
         },
+        how: how.into(),
         text,
         act,
     };
@@ -391,6 +397,7 @@ fn row(board: &Board, row: &Row, checking: &[String]) -> McpRow {
             name => tf!("由插件「{name}」提供", name),
         },
         plugin: row.plugin.clone(),
+        everywhere: row.plugin.is_empty() && row.stay.is_none() && row.asked.is_none(),
         asked: row.asked.is_some(),
         range: match &server.only {
             None => String::new(),
@@ -1798,6 +1805,9 @@ pub fn market_draft(one: &Listed) -> Option<McpDraft> {
     }
     Some(made)
 }
+
+mod places;
+pub use places::*;
 
 #[cfg(test)]
 #[path = "mcp_tests.rs"]

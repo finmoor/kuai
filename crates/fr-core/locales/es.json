@@ -7330,5 +7330,7 @@
   "请在上方回答": "Responde arriba",
   "更新公钥": "Actualizar claves",
   "尚未添加 {names} 的登录公钥，需要管理员权限": "Aún no se ha añadido la clave de acceso de {names}: se necesitan permisos de administrador",
-  "尚未删除 {names} 的登录公钥，需要管理员权限": "Aún no se ha eliminado la clave de acceso de {names}: se necesitan permisos de administrador"
+  "尚未删除 {names} 的登录公钥，需要管理员权限": "Aún no se ha eliminado la clave de acceso de {names}: se necesitan permisos de administrador",
+  "将依次登录以下主机，登录信息只保存在各自主机上。": "Iniciará sesión en cada uno de estos hosts por turno. Cada host guarda su propio inicio de sesión.",
+  "全部登录…": "Iniciar sesión en todos…"
 }

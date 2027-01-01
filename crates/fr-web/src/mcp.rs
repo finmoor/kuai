@@ -4,8 +4,8 @@
 use fr_core::mcp::{Adopted, Board, Entry, Logging};
 use fr_front::mcp::{self as front, McpAllow, McpChosen, McpDraft, McpPick};
 use fr_front::sync::Clock;
-use serde::Serialize;
 use serde::de::DeserializeOwned;
+use serde::{Deserialize, Serialize};
 use serde_json::json as value;
 use wasm_bindgen::prelude::*;
 
@@ -29,6 +29,68 @@ pub fn mcp_page(board: &str, checking: Vec<String>) -> Result<String, JsError> {
 #[wasm_bindgen]
 pub fn mcp_there(board: &str, host: &str, checking: Vec<String>) -> Result<String, JsError> {
     told(board, |board| front::there(board, host, &checking))
+}
+
+/// 一台主机和它的清单（[`front::McpPlace`]）；`board` 是那台回的那一份，没读到的是空的。
+#[derive(Deserialize)]
+struct Place {
+    name: String,
+    board: String,
+    checking: Vec<String>,
+    note: String,
+}
+
+/// 各台的清单 `places`（JSON）交给 `tell`。
+fn placed<T: Serialize>(
+    places: &str,
+    tell: impl FnOnce(&[front::McpPlace]) -> T,
+) -> Result<String, JsError> {
+    let places: Vec<Place> = read(places)?;
+    let boards: Vec<Option<Board>> = (places.iter())
+        .map(|place| match place.board.as_str() {
+            "" => Ok(None),
+            board => read(board).map(Some),
+        })
+        .collect::<Result<_, _>>()?;
+    let all: Vec<_> = (places.iter().zip(&boards))
+        .map(|(place, board)| front::McpPlace {
+            name: &place.name,
+            board: board.as_ref(),
+            checking: &place.checking,
+            note: &place.note,
+        })
+        .collect();
+    Ok(json(&tell(&all)))
+}
+
+/// 一个服务在各台主机上：「主机」一段的各行、依次登录哪几台、哪几台还没检查过。
+#[wasm_bindgen]
+pub fn mcp_hosts(id: &str, places: &str) -> Result<String, JsError> {
+    placed(places, |places| {
+        let fresh = places.iter().map(|place| front::unchecked(id, place));
+        value!({
+            "list": front::hosts(id, places),
+            "logins": front::logins(id, places),
+            "unchecked": fresh.collect::<Vec<_>>(),
+        })
+    })
+}
+
+/// 清单的各行，别的主机上的事（[`front::elsewhere`]）：编号 → 写什么。
+#[wasm_bindgen]
+pub fn mcp_elsewhere(board: &str, places: &str) -> Result<String, JsError> {
+    let board: Board = read(board)?;
+    placed(places, |places| {
+        let said = (front::page(&board, &[]).rows.into_iter())
+            .map(|row| (row.id.clone(), front::elsewhere(&row, places)));
+        said.collect::<std::collections::BTreeMap<_, _>>()
+    })
+}
+
+/// 登录的窗口里的字、列的几台（[`front::McpSteps`]）。
+#[wasm_bindgen]
+pub fn mcp_steps(text: &str, names: Vec<String>, at: u32, opened: bool) -> String {
+    json(&front::steps(text, &names, at, opened))
 }
 
 /// 左栏的个数、点（[`front::McpSide`]）。

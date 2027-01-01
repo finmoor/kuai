@@ -774,6 +774,7 @@
     <string name="mcp_late">Los cambios se aplicarán después de reiniciar la sesión</string>
     <string name="restart_session">Reiniciar la sesión</string>
     <string name="mcp_login_ellipsis">Iniciar sesión…</string>
+    <string name="mcp_login_all">Iniciar sesión en todos…</string>
     <string name="mcp_logout">Cerrar sesión</string>
     <string name="mcp_login_wait">Esperando el inicio de sesión…</string>
     <string name="mcp_login_again">Volver a empezar</string>

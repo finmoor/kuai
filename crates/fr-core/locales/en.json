@@ -7330,5 +7330,7 @@
   "请在上方回答": "Answer above",
   "更新公钥": "Update keys",
   "尚未添加 {names} 的登录公钥，需要管理员权限": "The login key for {names} has not been added yet: administrator rights are required",
-  "尚未删除 {names} 的登录公钥，需要管理员权限": "The login key for {names} has not been removed yet: administrator rights are required"
+  "尚未删除 {names} 的登录公钥，需要管理员权限": "The login key for {names} has not been removed yet: administrator rights are required",
+  "将依次登录以下主机，登录信息只保存在各自主机上。": "You will sign in to each host below in turn. Each host keeps its own sign-in.",
+  "全部登录…": "Sign in on all…"
 }

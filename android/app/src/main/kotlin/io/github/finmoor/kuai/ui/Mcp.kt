@@ -15,6 +15,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.Stable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -29,6 +30,7 @@ import androidx.compose.ui.unit.sp
 import io.github.finmoor.kuai.R
 import io.github.finmoor.kuai.core.Core
 import io.github.finmoor.kuai.core.McpAdopted
+import io.github.finmoor.kuai.core.McpSpot
 import io.github.finmoor.kuai.core.mcpAdd
 import io.github.finmoor.kuai.core.mcpAdded
 import io.github.finmoor.kuai.core.mcpAgree
@@ -36,6 +38,8 @@ import io.github.finmoor.kuai.core.mcpAllow
 import io.github.finmoor.kuai.core.mcpCheckable
 import io.github.finmoor.kuai.core.mcpDraftEdit
 import io.github.finmoor.kuai.core.mcpDropping
+import io.github.finmoor.kuai.core.mcpElsewhere
+import io.github.finmoor.kuai.core.mcpHosts
 import io.github.finmoor.kuai.core.mcpOne
 import io.github.finmoor.kuai.core.mcpPage
 import io.github.finmoor.kuai.core.mcpRange
@@ -45,6 +49,8 @@ import io.github.finmoor.kuai.front.McpAct
 import io.github.finmoor.kuai.front.McpAllow
 import io.github.finmoor.kuai.front.McpAsk
 import io.github.finmoor.kuai.front.McpDraft
+import io.github.finmoor.kuai.front.McpElse
+import io.github.finmoor.kuai.front.McpHost
 import io.github.finmoor.kuai.front.McpLook
 import io.github.finmoor.kuai.front.McpOne
 import io.github.finmoor.kuai.front.McpOwn
@@ -201,6 +207,13 @@ internal class McpDesk(val core: Core, val host: String, internal val scope: Cor
     }
 }
 
+/** 各台的清单，交给核心。 */
+@Composable
+private fun spotsOf(desks: List<HostDesk<McpDesk>>): List<McpSpot> {
+    val off = stringResource(R.string.not_connected)
+    return desks.map { McpSpot(it.name, it.desk.board, it.desk.checking, if (it.live) "" else off) }
+}
+
 /** 不空的几段连起来。 */
 internal fun List<String>.filled(by: String = " · ") = filter { it.isNotEmpty() }.joinToString(by)
 
@@ -238,7 +251,7 @@ fun McpScreen(core: Core, host: String, live: Boolean, onPlugins: () -> Unit, on
             McpAct.ALLOW -> allowing = mcpAllow(desk.board.orEmpty(), row.id)
             McpAct.FILL -> form = mcpDraftEdit(desk.board.orEmpty(), row.id)
             McpAct.RETRY -> desk.check(listOf(row.id))
-            McpAct.LOGIN -> signing = McpSignIn(desk, row.id, row.name)
+            McpAct.LOGIN -> signing = McpSignIn(listOf(one), row.id, row.name)
             McpAct.NONE -> {}
         }
     }
@@ -247,7 +260,7 @@ fun McpScreen(core: Core, host: String, live: Boolean, onPlugins: () -> Unit, on
     val own = adopting
     when {
         own != null -> McpAdoptPage(desk, own, now.live) { adopting = null }
-        sign != null -> McpLoginPage(sign, now.live) { signing = null }
+        sign != null -> McpLoginPage(sign) { signing = null }
         // 好几条里的一条填好了还留在添加页，加完剩下的
         draft != null -> McpForm(desk, draft, now.live, onBack = { form = null }) {
             form = null
@@ -256,12 +269,12 @@ fun McpScreen(core: Core, host: String, live: Boolean, onPlugins: () -> Unit, on
         at == "add" -> McpAddPage(desk, live, typed, { typed = it }, picks, shelf, onForm = { form = it }, onSources = { at = "add/sources" }, onDone = ::home, onBack = ::home)
         at == "add/sources" -> SourcesScreen(core, host, live) { at = "add" }
         at.startsWith("s/") -> McpOnePage(
-            desk,
+            now,
+            desks,
             at.removePrefix("s/"),
-            now.live,
             { act(it) },
             onEdit = { form = it },
-            onLogin = { signing = McpSignIn(desk, it.id, it.name) },
+            onLogin = { row, hosts -> signing = McpSignIn(hosts, row.id, row.name) },
             onPlugins,
             onBack = ::home,
         )
@@ -352,10 +365,15 @@ private fun McpList(
                 return@Rolling
             }
             if (page.rows.isEmpty()) Lead(stringResource(R.string.mcp_none))
+            val spots = spotsOf(desks)
+            val others = remember(board, spots) { mcpElsewhere(board.orEmpty(), spots) }
             desks.forEach { host ->
                 // 别的主机上只有那台能用的，接在后面
                 val there = if (host == main) page else remember(host.desk.board, host.name, host.desk.checking) { host.desk.board?.let { mcpThere(it, host.name, host.desk.checking) } }
-                there?.rows?.forEach { row -> McpLine(host.desk, row, host.live, { act(host, row) }) { onOpen(host, "s/${row.id}") } }
+                there?.rows?.forEachIndexed { at, row ->
+                    val other = if (host == main) others.getOrNull(at) else null
+                    McpLine(host.desk, row, other, host.live, { act(host, row) }) { onOpen(host, "s/${row.id}") }
+                }
             }
             var owns = false
             ByHost(desks, stringResource(R.string.mcp_own), stringResource(R.string.mcp_own_none)) { host ->
@@ -401,12 +419,12 @@ private fun McpList(
     }
 }
 
-/** 清单的一行：状态写在名称下面，右边是在用它的几家程序；待确认的是「确认…」。 */
+/** 清单的一行：状态写在名称下面，右边是在用它的几家程序；待确认的是「确认…」。[other] 是别的主机上的。 */
 @Composable
-private fun McpLine(desk: McpDesk, row: McpRow, live: Boolean, onAct: () -> Unit, onClick: () -> Unit) {
+private fun McpLine(desk: McpDesk, row: McpRow, other: McpElse?, live: Boolean, onAct: () -> Unit, onClick: () -> Unit) {
     RowItem(
         row.name,
-        sub = listOf(if (row.back.isEmpty()) row.state.text else stringResource(R.string.mcp_back), row.range).filled(),
+        sub = listOf(if (row.back.isEmpty()) row.state.text else stringResource(R.string.mcp_back), other?.usable.orEmpty(), row.range).filled(),
         subColor = if (row.back.isEmpty()) toneColor(row.state.tone) else kuai.wait,
         subLead = if (row.state.tone == McpTone.BUSY) ({ Sticks(14.dp) }) else null,
         lead = { MarkTile(row.mark) },
@@ -446,17 +464,18 @@ internal fun Mono(text: String) {
 
 @Composable
 private fun McpOnePage(
-    desk: McpDesk,
+    at: HostDesk<McpDesk>,
+    desks: List<HostDesk<McpDesk>>,
     id: String,
-    live: Boolean,
     act: (McpRow) -> Unit,
     onEdit: (McpDraft?) -> Unit,
-    onLogin: (McpRow) -> Unit,
+    onLogin: (McpRow, List<HostDesk<McpDesk>>) -> Unit,
     onPlugins: () -> Unit,
     onBack: () -> Unit,
 ) {
     BackHandler(onBack = onBack)
     val p = kuai
+    val (desk, live) = at.desk to at.live
     val board = desk.board
     val one = remember(board, desk.checking, id) { board?.let { mcpOne(it, id, desk.checking, zoneMinutes()) } }
     var menu by remember { mutableStateOf(false) }
@@ -468,19 +487,33 @@ private fun McpOnePage(
     LaunchedEffect(desk.error) { if (desk.error != null) scroll.animateScrollTo(0) }
     val row = one?.row
     val mine = row != null && row.plugin.isEmpty() && !row.asked
+    // 几台主机的：登录、重试在「主机」里，一台一行
+    val many = desks.size > 1 && row?.everywhere == true
+    val spots = spotsOf(desks)
+    val hosts = remember(id, spots, many) { if (many) mcpHosts(id, spots) else null }
+    // 这一页开着：连着、还没检查过的各台检查一次
+    val probed = remember(id) { HashSet<String>() }
+    LaunchedEffect(hosts?.unchecked) {
+        hosts?.unchecked?.forEachIndexed { nth, fresh -> if (fresh && probed.add(desks[nth].id)) desks[nth].desk.check(listOf(id)) }
+    }
+    val busy = row?.state?.tone == McpTone.BUSY || many && desks.any { id in it.desk.checking }
+    val check = {
+        if (many) desks.forEach { one -> if (one.live && id in one.desk.board?.let { mcpCheckable(it) }.orEmpty()) one.desk.check(listOf(id)) } else desk.check(listOf(id))
+    }
     Page(head = {
         TopBar(row?.name.orEmpty(), onBack, sub = one?.note, trail = if (row == null || row.asked || !live) null else ({
-            BarButton(R.drawable.ic_refresh_cw, stringResource(R.string.mcp_check), busy = row.state.tone == McpTone.BUSY) { desk.check(listOf(id)) }
+            BarButton(R.drawable.ic_refresh_cw, stringResource(R.string.mcp_check), busy = busy) { check() }
             if (mine) BarButton(R.drawable.ic_ellipsis, stringResource(R.string.more)) { menu = true }
         }))
     }) { pad ->
         Rolling(pad, scroll) {
-            ErrorLine(desk.error)
+            if (many) desks.forEach { ErrorLine(it.desk.error) } else ErrorLine(desk.error)
             if (one == null || row == null) {
                 if (desk.error == null && live) Waiting(stringResource(R.string.reading))
                 return@Rolling
             }
-            if (row.state.strip.isNotEmpty()) {
+            val below = many && (row.state.act == McpAct.LOGIN || row.state.act == McpAct.RETRY)
+            if (row.state.strip.isNotEmpty() && !below) {
                 val bad = row.state.tone == McpTone.BAD
                 Notice(if (bad) R.drawable.ic_circle_x else R.drawable.ic_triangle_alert, row.state.strip, if (bad) p.bad else p.wait) {
                     val text = actText(desk, row.state)
@@ -509,12 +542,18 @@ private fun McpOnePage(
                     onClick = if (open) ({ onEdit(mcpDraftEdit(desk.board.orEmpty(), id)) }) else null,
                 ) { if (open) Tail(stringResource(if (value.missing) R.string.mcp_fill else R.string.mcp_change)) }
             }
-            if (one.signed.isNotEmpty()) {
+            if (hosts != null) {
+                // 几台都要登录的一次点完
+                val all = hosts.logins.map { desks[it.toInt()] }.filter { desk.core.canMcpLogin(it.desk.host) }
+                val trail = @Composable { TextLink(stringResource(R.string.mcp_login_all)) { onLogin(row, all) } }
+                SectionLabel(stringResource(R.string.hosts), trail = trail.takeIf { all.size > 1 })
+                desks.zip(hosts.list).forEach { (host, line) -> key(host.id) { HostLine(host, line, id) { onLogin(row, listOf(host)) } } }
+            } else if (one.signed.isNotEmpty()) {
                 RowItem(stringResource(R.string.sign_in_state), sub = one.signed, subColor = if (one.expired) p.wait else null) {
                     when {
                         !desk.core.canMcpLogin(desk.host) -> {}
                         desk.leaving -> Sticks(20.dp)
-                        one.expired -> TextLink(stringResource(R.string.mcp_login_ellipsis), enabled = live) { onLogin(row) }
+                        one.expired -> TextLink(stringResource(R.string.mcp_login_ellipsis), enabled = live) { onLogin(row, listOf(at)) }
                         else -> TextLink(stringResource(R.string.mcp_logout), enabled = live) { desk.logout(id) }
                     }
                 }
@@ -548,6 +587,27 @@ private fun McpOnePage(
     if (tools) {
         Sheet({ tools = false }, stringResource(R.string.mcp_tools), scroll = true) {
             one.tools.forEach { Text(it, color = p.fg, fontSize = 14.sp, lineHeight = 21.sp, fontFamily = FontFamily.Monospace, modifier = Modifier.padding(horizontal = EDGE, vertical = 5.dp)) }
+        }
+    }
+}
+
+/** 「主机」的一行：登录、重试、退出登录都在那台上做。 */
+@Composable
+private fun HostLine(host: HostDesk<McpDesk>, line: McpHost, id: String, onLogin: () -> Unit) {
+    val desk = host.desk
+    val able = host.live && desk.core.canMcpLogin(desk.host)
+    RowItem(
+        line.name,
+        sub = listOf(line.text, line.note).filled(),
+        subLines = 3,
+        subColor = toneColor(line.tone),
+        subLead = if (line.tone == McpTone.BUSY) ({ Sticks(14.dp) }) else null,
+    ) {
+        when {
+            line.act == McpAct.LOGIN -> if (able) TextLink(stringResource(R.string.mcp_login_ellipsis), onClick = onLogin)
+            line.act == McpAct.RETRY -> TextLink(stringResource(R.string.retry)) { desk.check(listOf(id)) }
+            desk.leaving -> Sticks(20.dp)
+            line.signed && able -> TextLink(stringResource(R.string.mcp_logout)) { desk.logout(id) }
         }
     }
 }

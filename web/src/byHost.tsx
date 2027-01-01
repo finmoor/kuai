@@ -21,6 +21,9 @@ export interface Desk {
   /** 换上主机回的 */
   take(got: unknown): void;
   load(): Promise<void>;
+  /** 到那台的连接，断开时没有；登录要认住同一条 */
+  link?(): Conn | null;
+  can?(cap: string): boolean;
 }
 
 export interface Host {
@@ -110,6 +113,8 @@ class Peer {
       },
       call,
       take,
+      link: () => (this.state.value === "live" ? this.conn : null),
+      can: (cap) => this.can(cap),
       load: () => call(method).then(take, (err) => console.warn(`${method}: ${reason(err)}`)),
     };
   }

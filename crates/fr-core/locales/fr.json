@@ -7330,5 +7330,7 @@
   "请在上方回答": "Répondez ci-dessus",
   "更新公钥": "Mettre à jour les clés",
   "尚未添加 {names} 的登录公钥，需要管理员权限": "La clé de connexion de {names} n’a pas encore été ajoutée : des droits d’administrateur sont nécessaires",
-  "尚未删除 {names} 的登录公钥，需要管理员权限": "La clé de connexion de {names} n’a pas encore été supprimée : des droits d’administrateur sont nécessaires"
+  "尚未删除 {names} 的登录公钥，需要管理员权限": "La clé de connexion de {names} n’a pas encore été supprimée : des droits d’administrateur sont nécessaires",
+  "将依次登录以下主机，登录信息只保存在各自主机上。": "Vous vous connecterez tour à tour sur chaque hôte ci-dessous. Chaque hôte conserve sa propre connexion.",
+  "全部登录…": "Se connecter partout…"
 }

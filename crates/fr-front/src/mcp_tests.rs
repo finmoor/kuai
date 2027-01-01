@@ -904,3 +904,105 @@ fn 目录里的_不能自动添加的_要填的带说明() {
     assert_eq!(save(&shown, &draft), Err("请填写 PG_URL".into()));
     assert!(market_draft(&found[1]).is_none());
 }
+
+/// 几台主机各自的清单；没连着的给 None。
+fn on<'a>(all: &'a [(&'a str, Option<Board>)]) -> Vec<McpPlace<'a>> {
+    let place = |(name, board): &'a (&'a str, Option<Board>)| McpPlace {
+        name,
+        board: board.as_ref(),
+        checking: &[],
+        note: if board.is_some() { "" } else { "未连接" },
+    };
+    all.iter().map(place).collect()
+}
+
+#[test]
+fn 一个服务在各台主机上_写几个工具或缺什么() {
+    let pg = || server("a", "pg", cmd("uvx", &["db"]));
+    let tools = |n: usize| End::Ok {
+        tools: vec!["t".into(); n],
+    };
+    let lost = End::NoCommand {
+        command: "uvx".into(),
+    };
+    let why = "connection refused".to_string();
+    let all = [
+        ("desk", Some(board(vec![end(pg(), tools(3))]))),
+        ("dev", Some(board(vec![end(pg(), lost)]))),
+        ("nas", Some(board(vec![end(pg(), End::Failed { why })]))),
+        ("new", Some(board(Vec::new()))),
+        ("off", None),
+    ];
+    let places = on(&all);
+    let list = hosts("a", &places);
+    let said: Vec<_> = (list.iter())
+        .map(|host| (&*host.text, &*host.note, host.act, host.live))
+        .collect();
+    assert_eq!(
+        said,
+        [
+            ("3 个工具", "", McpAct::None, true),
+            ("未找到命令 uvx", "请在此主机上安装 uv", McpAct::Retry, true),
+            ("无法连接", "connection refused", McpAct::Retry, true),
+            ("尚未同步", "", McpAct::None, true),
+            ("未连接", "", McpAct::None, false),
+        ]
+    );
+    // 连不上可能只是一时的，不算用不了
+    let pg_row = page(&all[0].1.clone().unwrap(), &[]).rows.remove(0);
+    let usable = |places: &[McpPlace]| elsewhere(&pg_row, places).usable;
+    assert_eq!(usable(&places), "仅 desk、nas 可用");
+    assert_eq!(usable(&places[..1]), "");
+    // 没检查过的不知道能不能用
+    let fresh = Some(board(vec![pg()]));
+    let unknown = McpPlace {
+        board: fresh.as_ref(),
+        ..places[0]
+    };
+    assert_eq!(usable(&[places[1], unknown]), "");
+    let same = [places[1], places[1]];
+    assert_eq!(usable(&same), "", "都用不了：状态里写着");
+    // 刚加的，那台还没检查过
+    let fresh = [("desk", Some(board(vec![pg()])))];
+    assert!(unchecked("a", &on(&fresh)[0]) && !unchecked("a", &places[0]));
+}
+
+#[test]
+fn 依次登录要登录的几台_没检查过的也算() {
+    let linear = || server("l", "Linear", url("https://mcp.linear.app/mcp"));
+    let signed = |signed: Signed| Row {
+        signed: Some(signed),
+        ..self::linear()
+    };
+    let mut signed_in = signed(Signed::In);
+    signed_in.server.id = "l".into();
+    let mut expired = signed(Signed::Expired);
+    expired.server.id = "l".into();
+    let all = [
+        ("desk", Some(board(vec![signed_in]))),
+        ("dev", Some(board(vec![end(linear(), End::Login)]))),
+        ("nas", Some(board(vec![linear()]))),
+        ("old", Some(board(vec![expired]))),
+        ("off", None),
+    ];
+    let places = on(&all);
+    assert_eq!(logins("l", &places), [1, 2, 3]);
+    let list = hosts("l", &places);
+    assert!(list[0].signed && !list[1].signed && !list[3].signed);
+    assert_eq!((&*list[3].text, list[3].act), ("登录已过期", McpAct::Login));
+    // 哪台都没说过要登录：没检查过的不算
+    assert_eq!(logins("l", &places[2..3]), [0u32; 0]);
+
+    let names = ["dev".to_string(), "nas".to_string()];
+    let said = |at, opened| -> Vec<String> {
+        let all = steps("", &names, at, opened).list.into_iter();
+        all.map(|one| format!("{}{}", one.text, if one.now { "*" } else { "" }))
+            .collect()
+    };
+    assert_eq!(said(0, false), ["未登录*", "未登录"]);
+    assert_eq!(said(1, true), ["已登录", "等待登录…*"]);
+    assert!(
+        steps("", &names[..1], 0, true).list.is_empty(),
+        "只有一台不列"
+    );
+}
