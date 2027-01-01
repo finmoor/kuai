@@ -996,6 +996,23 @@ pub fn system_hosts(all: &str, current: &str) -> Result<String, JsError> {
     Ok(json(&fr_front::system::hosts(&all, current)))
 }
 
+/// 「概览」的走势（[`fr_front::uses::TrendView`]）：`trend` 是 `system.trend` 的结果，`total` 是内存一共多少（还不知道
+/// 是 0）。
+#[wasm_bindgen]
+pub fn trend_view(trend: &str, span: &str, total: f64) -> Result<String, JsError> {
+    let trend = serde_json::from_str(trend).map_err(bad)?;
+    let span = serde_json::from_value(span.into()).map_err(bad)?;
+    Ok(json(&fr_front::uses::trend(&trend, span, total as u64)))
+}
+
+/// 走势能选的范围：`[[编号, 名称, 隔多少毫秒再要一次], …]`。
+#[wasm_bindgen]
+pub fn trend_spans() -> String {
+    use fr_front::uses::{again, span_name};
+    let all = fr_core::system::Span::ALL.map(|span| (span, span_name(span), again(span)));
+    json(&all)
+}
+
 /// 网速走势的点（`[横, 纵]` 的数组，JSON），见 [`fr_front::system::trend`]。
 #[wasm_bindgen]
 pub fn net_trend(rates: &[f64], kept: usize) -> String {
@@ -1827,6 +1844,27 @@ impl Host {
     pub fn session_actions(&self, id: &str, caps: Vec<String>) -> Option<String> {
         start::session_actions(&self.board, id, |cap| caps.iter().any(|one| one == cap))
             .map(|actions| json(&actions))
+    }
+
+    /// 「概览」里谁在占着（[`fr_front::uses::UsesView`]）：`uses` 是 `system.uses` 的一份，`info` 是最近一份
+    /// `system.watch`（没有是空的），`look` 是搜的、点开的（[`fr_front::uses::Look`]）。
+    pub fn uses_view(
+        &self,
+        uses: &str,
+        info: &str,
+        look: &str,
+        caps: Vec<String>,
+    ) -> Result<String, JsError> {
+        let uses = serde_json::from_str(uses).map_err(bad)?;
+        let look = serde_json::from_str(look).map_err(bad)?;
+        let info: Option<fr_core::system::SystemInfo> = match info {
+            "" => None,
+            info => Some(serde_json::from_str(info).map_err(bad)?),
+        };
+        let can = |cap: &str| caps.iter().any(|one| one == cap);
+        let tag = |term: &str| self.board.tag(term, can);
+        let mem = info.map(|info| info.mem);
+        Ok(json(&fr_front::uses::view(&uses, mem, &look, tag)))
     }
 
     /// 新建页的选项：预设、仓库、工作区。

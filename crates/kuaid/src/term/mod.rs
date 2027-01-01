@@ -16,7 +16,7 @@ pub mod host;
 pub mod hosted;
 #[cfg(target_os = "linux")]
 pub mod keep;
-mod programs;
+pub(crate) mod programs;
 #[cfg(unix)]
 pub mod pty;
 pub mod screen;
@@ -2862,6 +2862,13 @@ impl Registry {
 
     pub(crate) fn all(&self) -> Vec<Arc<Session>> {
         self.0.sessions.locked().values().cloned().collect()
+    }
+
+    /// 各会话的编号和它的 shell 的进程号；程序已经结束的没有。
+    pub fn shells(&self) -> Vec<(String, u32)> {
+        let all = self.all().into_iter();
+        all.filter_map(|session| Some((session.id.clone(), session.shell_pid()?)))
+            .collect()
     }
 
     /// 会话列表，还没填名字的（见 [`Self::sessions`]）。

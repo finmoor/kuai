@@ -427,6 +427,25 @@ impl Board {
         self.listed.iter().map(id).collect()
     }
 
+    /// 「概览」里这个会话叫什么、在做什么；不在列表里是 None。`can`：主机有这个能力。
+    pub fn tag(&self, id: &str, can: impl Fn(&str) -> bool) -> Option<crate::uses::SessionTag> {
+        let item = self.listed.iter().find(|item| item.info.term == id)?;
+        let info = &item.info;
+        let place = match info.ssh.is_some() {
+            true => String::new(),
+            false => match self.place(&self.dir_of(&info.key, &info.cwd), &[]) {
+                (GroupKind::Scratch, _) => String::new(),
+                (kind, key) => self.name_of(kind, &key),
+            },
+        };
+        let side = self.row(item, true, Moment::now(), now_ms()).side;
+        Some(crate::uses::SessionTag {
+            icon: side.icon,
+            color: side.color,
+            ..crate::uses::SessionTag::of(info, shown(info), place, can)
+        })
+    }
+
     /// 列表里的这个会话。
     pub fn info(&self, id: &str) -> Option<&TermInfo> {
         self.listed

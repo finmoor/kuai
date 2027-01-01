@@ -246,6 +246,18 @@ pub fn listening() -> HashSet<u32> {
     sockets.filter(|s| s.listening).map(|s| s.pid).collect()
 }
 
+/// 在听着的口：端口、是不是只听回环地址、哪个进程。同一个进程在几个地址上听的是几项。
+pub fn listeners() -> Vec<(u16, bool, u32)> {
+    let loopback = |address: [u8; 16]| {
+        let address = std::net::Ipv6Addr::from(address);
+        (address.to_ipv4_mapped()).map_or(address.is_loopback(), |v4| v4.is_loopback())
+    };
+    (connections().into_iter())
+        .filter(|s| s.listening)
+        .map(|s| (s.local.1, loopback(s.local.0), s.pid))
+        .collect()
+}
+
 /// 现在监听着的口和连着的 TCP 连接。
 fn connections() -> Vec<Socket> {
     const IPV4: u32 = 2;

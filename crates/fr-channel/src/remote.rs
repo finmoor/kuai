@@ -2103,6 +2103,28 @@ impl Connection {
         self.samples(m::SYSTEM_WATCH, json!(SystemAsk::default()))
     }
 
+    /// 各个进程、在听着的端口，约 2 秒一份；`all` 连同不是会话里的进程。没有 [`fr_core::protocol::CAP_USES`] 的主机
+    /// 不要问，下面两个也是。
+    pub fn system_uses(&self, all: bool) -> crate::Samples<fr_core::system::Uses> {
+        self.samples(m::SYSTEM_USES, json!(fr_core::system::UsesAsk { all }))
+    }
+
+    /// 占用的走势。
+    pub fn system_trend(
+        &self,
+        span: fr_core::system::Span,
+    ) -> BoxFuture<'static, Result<fr_core::system::Trend>> {
+        let ask = json!(fr_core::system::TrendAsk { span });
+        let call = self.call(m::SYSTEM_TREND, ask, Vec::new());
+        async move { parsed(call.await?.0) }.boxed()
+    }
+
+    /// 结束一个进程，等它退出。
+    pub fn system_end(&self, ask: fr_core::system::EndAsk) -> BoxFuture<'static, Result<()>> {
+        let call = self.call(m::SYSTEM_END, json!(ask), Vec::new());
+        async move { call.await.map(|_| ()) }.boxed()
+    }
+
     /// 同上，只有系统、CPU、内存、磁盘。
     pub fn system_brief(&self) -> crate::Samples<SystemInfo> {
         let ask = SystemAsk {

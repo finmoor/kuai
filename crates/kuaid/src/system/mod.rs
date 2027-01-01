@@ -1,7 +1,8 @@
 //! 主机信息（[`SystemInfo`]）：这台电脑自己的由 [`watch`] 量，名单里各台主机的由 [`hosts`] 去问。
 //! 经 ssh 量别的主机（[`crate::sshx::load`]）读的是同样的几份文件，解析也在这里（[`text`]）。
 //!
-//! 有人看着才量：一个请求一个线程，取消就停。
+//! 有人看着才量：一个请求一个线程，取消就停。走势除外，常驻进程一直记着（[`past`]）。各个进程和端口是哪个会话的
+//! 在 [`uses`]。
 
 pub mod gpu;
 pub mod hosts;
@@ -13,8 +14,10 @@ mod local;
 mod local;
 #[cfg(windows)]
 pub use local::desktop_port;
+pub mod past;
 #[cfg_attr(windows, allow(dead_code))]
 pub mod text;
+pub mod uses;
 
 use std::collections::HashMap;
 use std::time::{Duration, Instant};
@@ -76,6 +79,12 @@ struct Meter {
     procs: Option<HashMap<(u32, u64), u64>>,
 }
 
+/// 一次读到的：CPU 忙的、闲的，和各个进程。
+pub struct Scan {
+    cpu: Option<(u64, u64)>,
+    procs: Vec<Proc>,
+}
+
 /// 一个进程读到的样子。
 pub struct Proc {
     pid: u32,
@@ -112,25 +121,32 @@ impl Meter {
         })
     }
 
-    /// 占 CPU、内存最多的各 [`TOP`] 个，合成一份。要在 [`Self::cpu`] 之后。
-    fn top(&mut self, procs: Vec<Proc>) -> Vec<Process> {
+    /// 各个进程占整机的百分之几，一位小数。头一次没有。要在 [`Self::cpu`] 之后。
+    fn shares(&mut self, procs: &[Proc]) -> Vec<Option<f64>> {
         let used = |one: &Proc| ((one.pid, one.start), one.used);
         let last = self.procs.replace(procs.iter().map(used).collect());
         let span = self.span as f64;
-        let mut all: Vec<Process> = (procs.into_iter())
+        (procs.iter())
             .map(|one| {
-                let cpu = (last.as_ref()).filter(|_| span > 0.).map(|last| {
+                (last.as_ref()).filter(|_| span > 0.).map(|last| {
                     // 上一次还没有的是这段时间里新起的
                     let before = last.get(&(one.pid, one.start)).copied().unwrap_or(0);
                     let share = one.used.saturating_sub(before) as f64 / span * 100.;
                     (share.min(100.) * 10.).round() / 10.
-                });
-                Process {
-                    pid: one.pid,
-                    name: one.name,
-                    cpu,
-                    mem: one.mem,
-                }
+                })
+            })
+            .collect()
+    }
+
+    /// 占 CPU、内存最多的各 [`TOP`] 个，合成一份。要在 [`Self::cpu`] 之后。
+    fn top(&mut self, procs: Vec<Proc>) -> Vec<Process> {
+        let shares = self.shares(&procs);
+        let mut all: Vec<Process> = (procs.into_iter().zip(shares))
+            .map(|(one, cpu)| Process {
+                pid: one.pid,
+                name: one.name,
+                cpu,
+                mem: one.mem,
             })
             .collect();
         let cpu = |one: &Process| one.cpu.unwrap_or(0.);
@@ -162,6 +178,14 @@ mod local {
         pub fn sample(&mut self) -> SystemInfo {
             SystemInfo::default()
         }
+    }
+
+    pub fn pulse() -> Option<super::past::Pulse> {
+        None
+    }
+
+    pub fn scan() -> Option<super::Scan> {
+        None
     }
 }
 

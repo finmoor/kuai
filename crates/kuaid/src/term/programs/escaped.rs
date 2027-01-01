@@ -23,6 +23,7 @@
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::time::Duration;
 
+use super::whose::Marks;
 use super::{
     ANCESTRY, Behind, HELPER_GRACE, MARK, Procs, SHARED, headless, plain, process_args, win,
 };
@@ -284,22 +285,56 @@ impl Escaped {
     }
 }
 
-/// `shell` 那个终端里，起它的 shell 已经退了的后台命令（`nohup … &` 这样起的，从终端的 shell 往下找不到）在做
-/// 什么。没有标记的（以前的版本开的终端）看不出，算没有。
-pub fn loose(procs: &Procs, shell: u32) -> Behind {
-    let Some((mark, since)) = procs.mark(shell).zip(win::created(shell)) else {
-        return Behind::None;
-    };
-    let Some(host) = mark.split_once('-').and_then(|(pid, _)| pid.parse().ok()) else {
-        return Behind::None;
-    };
-    let at = Place {
+/// `shell` 是哪个终端。没有标记的（以前的版本开的）是 None。
+fn place(procs: &Procs, shell: u32) -> Option<Place> {
+    let (mark, since) = procs.mark(shell).zip(win::created(shell))?;
+    let host = mark.split_once('-')?.0.parse().ok()?;
+    Some(Place {
         host,
         shell,
         since,
         mark,
+    })
+}
+
+/// 见 [`super::whose::owners`]。
+pub fn owners(procs: &Procs, shells: &[u32], marks: &mut Marks) -> HashMap<u32, u32> {
+    for ((pid, born), mark) in marks.drain() {
+        if win::created(pid) == Some(born) {
+            procs.marks.locked().insert(pid, mark);
+        }
+    }
+    let places: Vec<Result<Place, u32>> = (shells.iter())
+        .map(|shell| place(procs, *shell).ok_or(*shell))
+        .collect();
+    let since = places.iter().flatten().map(|at| at.since).min();
+    let all = looks(procs, since.unwrap_or(u64::MAX));
+    let mut found = HashMap::new();
+    for at in places {
+        let (shell, pids) = match at {
+            Ok(at) => {
+                let marked = |pid: u32| procs.mark(pid).as_deref() == Some(&at.mark[..]);
+                let pids = ours(&all, &at, &[], &HashMap::new(), marked, win::msys);
+                (at.shell, pids.into_iter().collect())
+            }
+            Err(shell) => (shell, super::descendants(procs, shell)),
+        };
+        found.extend(pids.into_iter().chain([shell]).map(|pid| (pid, shell)));
+    }
+    let read = std::mem::take(&mut *procs.marks.locked());
+    marks.extend(
+        (read.into_iter()).filter_map(|(pid, mark)| Some(((pid, win::created(pid)?), mark))),
+    );
+    found
+}
+
+/// `shell` 那个终端里，起它的 shell 已经退了的后台命令（`nohup … &` 这样起的，从终端的 shell 往下找不到）在做
+/// 什么。没有标记的（以前的版本开的终端）看不出，算没有。
+pub fn loose(procs: &Procs, shell: u32) -> Behind {
+    let Some(at) = place(procs, shell) else {
+        return Behind::None;
     };
-    let all = looks(procs, since);
+    let all = looks(procs, at.since);
     let marked = |pid: u32| procs.mark(pid).as_deref() == Some(&at.mark[..]);
     let found = ours(&all, &at, &[], &HashMap::new(), marked, win::msys);
     let linked: HashSet<u32> = (super::descendants(procs, shell).into_iter())

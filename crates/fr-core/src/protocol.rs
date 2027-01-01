@@ -61,6 +61,7 @@ pub const API: u32 = 1;
 /// - `plugin_shots`：插件的配图（[`crate::library::Item::shots`]、`plugin.store.shot`）
 /// - `notify`：通知渠道（`notify.*`，见 [`crate::notice`]）和定时任务的触发器（`task.triggers`）
 /// - `system`：主机信息（`system.watch`，见 [`crate::system`]）
+/// - `uses`：占用的走势、各个进程和端口、结束进程（`system.trend`、`system.uses`、`system.end`）
 /// - `shells`：列出能选的 shell（[`crate::shell::LIST`]）；插件的 `@` 候选、链接识别（`plugin.mention`、
 ///   `plugin.link.*`）
 /// - `steps`：定时任务的步骤、任务种类（`task.kinds`、`task.step`，见 [`crate::steps`]）
@@ -114,6 +115,7 @@ pub const CAPABILITIES: &[&str] = &[
     CAP_PLUGIN_SHOTS,
     CAP_NOTIFY,
     CAP_SYSTEM,
+    CAP_USES,
     CAP_SHELLS,
     CAP_STEPS,
     CAP_RUNNERS,
@@ -152,6 +154,9 @@ pub const CAP_DESKTOP: &str = "desktop";
 
 /// 见 [`CAPABILITIES`]。
 pub const CAP_SYSTEM: &str = "system";
+
+/// 见 [`CAPABILITIES`]。
+pub const CAP_USES: &str = "uses";
 
 /// 见 [`CAPABILITIES`]。
 pub const CAP_SHELLS: &str = "shells";
@@ -592,6 +597,12 @@ pub mod method {
 
     /// 主机信息（[`super::SystemAsk`]）：隔几秒一份，取消为止
     pub const SYSTEM_WATCH: &str = "system.watch";
+    /// 走势（[`crate::system::TrendAsk`] → [`crate::system::Trend`]）
+    pub const SYSTEM_TREND: &str = "system.trend";
+    /// 各个进程、在听着的端口（[`crate::system::UsesAsk`]）：约 2 秒一份 [`crate::system::Uses`]，取消为止
+    pub const SYSTEM_USES: &str = "system.uses";
+    /// 结束一个进程（[`crate::system::EndAsk`]）
+    pub const SYSTEM_END: &str = "system.end";
     /// 这台自己的远程桌面（没有参数 → [`crate::rdp::DesktopInfo`]）
     pub const DESKTOP_INFO: &str = "desktop.info";
 

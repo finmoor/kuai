@@ -59,7 +59,7 @@ pub(crate) use hosts::touch;
 use hosts::{
     connect_host, forward_host, host_secret, net_open, open_ssh, reach_host, relay_reach,
     sftp_request, ssh_forward_request, ssh_import_request, ssh_key_request, ssh_load_request,
-    ssh_pair_request, system_watch, test_host,
+    ssh_pair_request, system_uses, system_watch, test_host,
 };
 pub(crate) use requests::refind_git;
 use requests::{

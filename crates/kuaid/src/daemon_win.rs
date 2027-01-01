@@ -156,6 +156,9 @@ struct Handoff {
     /// 休眠的会话里正在恢复、没接上的
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pending: Vec<Pending>,
+    /// 占用的走势
+    #[serde(default)]
+    past: crate::system::past::Past,
     #[serde(default)]
     sessions: Vec<HandoffSession>,
 }
@@ -490,6 +493,7 @@ pub fn run(resume: Option<&str>) -> Result<()> {
     crate::replica::start(&shared);
     crate::sources::start(&shared);
     crate::warm::start(&shared);
+    crate::system::past::start();
     // 存着「开着」的端口转发起来（要密码的用存着的，不问人）
     shared.sync_forwards(None);
     crate::web::Web::apply(&shared);
@@ -637,6 +641,7 @@ fn write_handoff(
         host_token: host_token.to_string(),
         next_term,
         pending,
+        past: crate::system::past::give(),
         sessions: frozen
             .iter()
             .map(|f| HandoffSession {
@@ -704,6 +709,7 @@ fn read_handoff(path: &Path) -> Result<(Handoff, Vec<Vec<u8>>)> {
 fn adopt(terms: &Registry, handoff: Handoff, dumps: Vec<Vec<u8>>, host_token: &str) -> usize {
     terms.set_next(handoff.next_term);
     terms.set_pending(handoff.pending);
+    crate::system::past::take(handoff.past);
     let mut adopted = 0;
     let cards = card::dir();
     for (session, dump) in handoff.sessions.into_iter().zip(dumps) {

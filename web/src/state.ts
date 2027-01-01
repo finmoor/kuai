@@ -427,6 +427,14 @@ export function sessionActions(id: string): SessionActions | null {
   return text ? (JSON.parse(text) as SessionActions) : null;
 }
 
+/** 「概览」里谁在占着，见核心的 `Host.uses_view`；还没连上是 null。 */
+export function usesView(uses: string, info: string, look: string): string | null {
+  return host?.uses_view(uses, info, look, hello?.capabilities ?? []) ?? null;
+}
+
+/** 这台主机的 Kuai 版本；还没连上是空的。 */
+export const hostVersion = () => hello?.version ?? "";
+
 /** 主机现在所有会话的名字（开新会话排序号用）。 */
 export async function listedKeys(): Promise<string> {
   const list = await call<{ items: { key: string }[] }>("session.list");

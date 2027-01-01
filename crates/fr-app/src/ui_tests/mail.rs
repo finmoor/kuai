@@ -54,6 +54,8 @@ async fn 会话号点了复制_来信是卡片_点会话号打开_编号能改(
         label(window, "hub-head-number") == ours
     })
     .await;
+    // 标题、图标还会来，顶栏停稳了再点
+    until(cx, handle, "顶栏停稳", settled("hub-head-number")).await;
     in_window(cx, handle, |window, cx| window.click("hub-head-number", cx));
     let copied = cx.read_from_clipboard().and_then(|item| item.text());
     assert_eq!(copied.as_deref(), Some(ours.as_str()));

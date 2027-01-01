@@ -129,7 +129,7 @@ pub struct Extra {
     pub procs: Vec<Proc>,
 }
 
-fn words(text: &str) -> HashSet<String> {
+pub fn words(text: &str) -> HashSet<String> {
     text.split_whitespace().map(str::to_string).collect()
 }
 
@@ -173,7 +173,7 @@ fn model(text: &str) -> String {
 }
 
 /// `/proc/stat` 里各核相加的（忙，闲），和有几个核。
-fn stat(text: &str) -> (Option<(u64, u64)>, u32) {
+pub fn stat(text: &str) -> (Option<(u64, u64)>, u32) {
     let mut total = None;
     let mut cores = 0;
     for line in text.lines() {
@@ -199,7 +199,7 @@ fn stat(text: &str) -> (Option<(u64, u64)>, u32) {
 
 /// `/proc/meminfo`：内存、交换（没有交换的是 None）。能用的看 `MemAvailable`，老内核没有它就用空闲加
 /// 缓存。
-fn memory(text: &str) -> (Usage, Option<Usage>) {
+pub fn memory(text: &str) -> (Usage, Option<Usage>) {
     let field = |key: &str| {
         text.lines().find_map(|line| {
             let (name, value) = line.split_once(':')?;
@@ -234,7 +234,7 @@ fn load(text: &str) -> Option<[f64; 3]> {
 
 /// `/proc/net/dev` 里 `nics` 这几块合起来收了、发了多少；`nics` 空着（容器里没有真的网卡）时除了
 /// `lo` 都算。
-fn traffic(text: &str, nics: &HashSet<String>) -> Option<(u64, u64)> {
+pub fn traffic(text: &str, nics: &HashSet<String>) -> Option<(u64, u64)> {
     let mut sum = None;
     for line in text.lines() {
         let Some((name, rest)) = line.split_once(':') else {

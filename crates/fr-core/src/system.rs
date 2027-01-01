@@ -1,6 +1,9 @@
 //! 主机信息：系统、CPU、内存、磁盘、网络、显卡、占用最多的进程。`system.watch`（kuaid 量自己这台）和
 //! `ssh.load`（经 ssh 量远程页的主机）给的是同一份。
 //!
+//! 「概览」另要三样（能力 [`crate::protocol::CAP_USES`]）：最近一段时间的走势（[`Trend`]）、各个进程和在听着的端口
+//! （[`Uses`]，写着是哪个会话里的）、结束一个进程（[`EndAsk`]）。
+//!
 //! 大小是字节，网速是每秒字节，百分比都是占整机的。读不到的不写。
 
 use serde::{Deserialize, Serialize};
@@ -36,6 +39,9 @@ pub struct SystemInfo {
     /// 那台主机的钟：在哪个时区
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub clock: Option<crate::tasks::Clock>,
+    /// 内网地址，出网的那个在最前
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub addrs: Vec<String>,
     /// 开机多少秒了
     #[serde(default, skip_serializing_if = "is_zero")]
     pub uptime: u64,
@@ -170,6 +176,126 @@ pub struct Process {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cpu: Option<f64>,
     pub mem: u64,
+}
+
+/// 走势看多久的。
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum Span {
+    #[default]
+    #[serde(rename = "5m")]
+    Minutes,
+    #[serde(rename = "1h")]
+    Hour,
+    #[serde(rename = "24h")]
+    Day,
+}
+
+impl Span {
+    pub const ALL: [Span; 3] = [Span::Minutes, Span::Hour, Span::Day];
+
+    /// 一共多少秒
+    pub fn secs(self) -> u64 {
+        match self {
+            Span::Minutes => 5 * 60,
+            Span::Hour => 60 * 60,
+            Span::Day => 24 * 60 * 60,
+        }
+    }
+
+    /// 隔多少秒一个点
+    pub fn every(self) -> u64 {
+        match self {
+            Span::Minutes => 5,
+            Span::Hour => 30,
+            Span::Day => 5 * 60,
+        }
+    }
+}
+
+/// `system.trend` 的参数。
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TrendAsk {
+    #[serde(default)]
+    pub span: Span,
+}
+
+/// 最近一段时间的走势。kuaid 一直记着，只在内存里（升级时交接）。
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct Trend {
+    /// 最后一个点是什么时候（Unix 秒）
+    pub end: u64,
+    /// 隔多少秒一个点
+    pub every: u64,
+    /// 老的在前；那会儿没有量（kuaid 没在跑、电脑睡着）的是 None
+    pub points: Vec<Option<Point>>,
+}
+
+/// 走势里的一个点：CPU 百分之几、用了多少内存（字节）、下行、上行（每秒字节）。点多，写成数组。
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Point(pub u32, pub u64, pub u64, pub u64);
+
+/// `system.uses` 的参数。结果是一直不结束的流，约 2 秒一块 [`Uses`]。
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct UsesAsk {
+    /// 连同不是会话里的进程
+    #[serde(default)]
+    pub all: bool,
+}
+
+/// 谁在占着这台主机。
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct Uses {
+    /// 一共多少个进程
+    pub count: u32,
+    /// 会话里的，[`UsesAsk::all`] 时是全部
+    #[serde(default)]
+    pub procs: Vec<Running>,
+    /// 在听着的 TCP 端口
+    #[serde(default)]
+    pub ports: Vec<Listening>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct Running {
+    /// 0 是看不到是哪个进程（别的用户的端口）
+    pub pid: u32,
+    /// 启动的时刻，单位随系统；结束它时照样带回去，认得出编号被别的进程用了
+    #[serde(default)]
+    pub started: u64,
+    #[serde(default)]
+    pub name: String,
+    /// node、python 这类运行的是哪个脚本：只有文件名，不写命令行（里面可能有密钥）
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub script: String,
+    /// 占整机的百分之几，一位小数
+    #[serde(default)]
+    pub cpu: f64,
+    #[serde(default)]
+    pub mem: u64,
+    /// 哪个会话起的（编号）
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub term: String,
+    /// 不能结束：别的用户的、系统的、Kuai 自己的
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub fixed: bool,
+}
+
+/// 在听着的一个端口。
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct Listening {
+    pub port: u16,
+    /// 只有这台主机自己连得上（听的是回环地址）
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub local: bool,
+    pub by: Running,
+}
+
+/// `system.end` 的参数：结束一个进程。
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct EndAsk {
+    pub pid: u32,
+    /// 同 [`Running::started`]
+    pub started: u64,
 }
 
 /// `system.watch` 的参数。结果是一直不结束的流：平时一块一份 [`SystemInfo`]，带 `hosts` 的一块一份

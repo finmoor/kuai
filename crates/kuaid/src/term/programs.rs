@@ -17,6 +17,7 @@
 pub mod escaped;
 #[cfg(any(target_os = "linux", test))]
 pub mod left;
+pub mod whose;
 
 use fr_core::program::Program;
 
@@ -516,7 +517,7 @@ fn holds_any(pid: u32, sockets: &std::collections::HashSet<String>) -> bool {
 
 /// `socket:[123]` 里的号。
 #[cfg(any(target_os = "linux", test))]
-fn socket_of(link: &str) -> Option<&str> {
+pub fn socket_of(link: &str) -> Option<&str> {
     link.strip_prefix("socket:[")?.strip_suffix(']')
 }
 
@@ -859,6 +860,18 @@ pub fn process_started(pid: u32) -> Option<u64> {
 #[cfg(windows)]
 pub fn process_image(pid: u32) -> Option<String> {
     win::image(pid)
+}
+
+/// 结束 `born` 那时启动的进程 `pid`。已经退了的、打不开的是 false。
+#[cfg(windows)]
+pub fn end(pid: u32, born: u64) -> bool {
+    win::end(pid, born)
+}
+
+/// `born` 那时启动的进程 `pid` 还在跑。
+#[cfg(windows)]
+pub fn running_still(pid: u32, born: u64) -> bool {
+    win::running(pid, born)
 }
 
 /// 有没有一个在跑的 `exe` 是 `since` 以后启动的。
@@ -1227,7 +1240,7 @@ struct Known {
 
 /// node（bun、deno）照这个命令行运行时跑的是哪个 npm 装的命令（`args` 的第一个是它自己）。
 #[cfg(any(windows, target_os = "linux", test))]
-fn command_of(args: &[String]) -> Option<String> {
+pub fn command_of(args: &[String]) -> Option<String> {
     if let Some(known) = KNOWN.locked().iter().find(|known| known.args == args)
         && (known.name.is_some() || known.at.elapsed() < RETRY)
     {
@@ -1250,7 +1263,7 @@ fn command_of(args: &[String]) -> Option<String> {
 
 /// 运行的脚本：跳过前面的选项（值写在下一个参数里的连值一起跳）。`-e`、`-p` 这类直接给代码的没有脚本。
 #[cfg(any(windows, target_os = "linux", test))]
-fn script_of(args: &[String]) -> Option<&str> {
+pub fn script_of(args: &[String]) -> Option<&str> {
     const VALUED: &[&str] = &[
         "-r",
         "--require",
@@ -1567,6 +1580,23 @@ mod win {
             let ended = alive && born(process) == Some(at) && TerminateProcess(process, 1) != 0;
             CloseHandle(process);
             ended
+        }
+    }
+
+    /// `at` 那时启动的进程 `pid` 还在跑。
+    pub fn running(pid: u32, at: u64) -> bool {
+        const STILL_ACTIVE: u32 = 259;
+        // SAFETY: 句柄用完关掉
+        unsafe {
+            let process = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid);
+            if process.is_null() {
+                return false;
+            }
+            let mut code = 0;
+            let alive = GetExitCodeProcess(process, &mut code) != 0 && code == STILL_ACTIVE;
+            let same = born(process) == Some(at);
+            CloseHandle(process);
+            alive && same
         }
     }
 

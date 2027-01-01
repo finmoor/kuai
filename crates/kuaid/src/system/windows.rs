@@ -28,7 +28,8 @@ use windows_sys::Win32::System::Threading::{
 use windows_sys::Win32::System::WindowsProgramming::DRIVE_FIXED;
 
 use super::gpu::Gpus;
-use super::{Meter, Proc};
+use super::past::Pulse;
+use super::{Meter, Proc, Scan};
 
 pub struct Machine {
     brief: bool,
@@ -97,6 +98,21 @@ impl Machine {
         info.top = self.meter.top(procs());
         info
     }
+}
+
+pub fn pulse() -> Option<Pulse> {
+    Some(Pulse {
+        cpu: cpu_times(),
+        mem: memory(),
+        net: traffic(),
+    })
+}
+
+pub fn scan() -> Option<Scan> {
+    Some(Scan {
+        cpu: cpu_times(),
+        procs: procs(),
+    })
 }
 
 fn wide(text: &str) -> Vec<u16> {

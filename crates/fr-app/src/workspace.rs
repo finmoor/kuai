@@ -496,6 +496,18 @@ impl Workspace {
                     }
                     this.open_host_section(crate::manager::Section::Conn, window, cx)
                 }
+                ManagerEvent::Session(id) => {
+                    let row = this.board.read(cx).row(id);
+                    match row {
+                        // 远程页的会话在远程页
+                        Some(row) if row.ssh.is_some() => this.show_ssh(window, cx),
+                        Some(row) => this.go_to_terminal_anywhere(&row, None, window, cx),
+                        None => window.push_notification(
+                            fr_ui::failure::from_text(tr("会话已结束")),
+                            cx,
+                        ),
+                    }
+                }
                 ManagerEvent::RunCommand(start) => {
                     this.show_terms(window, cx);
                     let start = start.clone();

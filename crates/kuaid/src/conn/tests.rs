@@ -304,6 +304,7 @@ fn 握手和未知方法() {
         protocol::CAP_PLUGIN_SHOTS,
         protocol::CAP_NOTIFY,
         protocol::CAP_SYSTEM,
+        protocol::CAP_USES,
         protocol::CAP_SHELLS,
         protocol::CAP_STEPS,
         protocol::CAP_RUNNERS,

@@ -1,24 +1,34 @@
-// 主机信息：各台主机的占用（标题栏右边的在 HostStatus.tsx）、主机菜单每行的占用、「管理此主机 › 概览」、SSH 主机的「负载」。数由 kuaid 量，只在看得见
+// 主机信息：各台主机的占用（标题栏右边的在 HostStatus.tsx，「管理此主机 › 概览」在 Overview.tsx）、主机菜单每行的占用、SSH 主机的「负载」。数由 kuaid 量，只在看得见
 // 时才要；写成什么字、哪里换颜色由核心定（`fr_front::system`）。
-import type { ComponentChildren, RefObject } from "preact";
+import type { RefObject } from "preact";
 import { useEffect, useRef, useState } from "preact/hooks";
 import { computed, signal } from "@preact/signals";
 import { system_hosts, system_view } from "./core/fr_web";
 import type { Conn, Stream } from "./conn";
 import { Icon } from "./icons";
 import { lang, t, tf } from "./i18n";
-import { can, connection, generation, hostName, link, quietOn, via } from "./state";
+import { can, connection, generation, link, quietOn, via } from "./state";
 import { reason } from "./ui";
 import { Bar as LoadBar, type Part } from "./marks";
-import { Lead, PrefPage } from "./prefs";
 import "./host.css";
 
-interface Meter {
+export interface Meter {
   name: string;
   percent: number | null;
   size: string;
   pair: string;
+  /** 「可用 12.8 GB」 */
+  free: string;
   high: boolean;
+}
+
+/** 「此主机」里的一项 */
+export interface HostFact {
+  name: string;
+  values: string[];
+  note: string;
+  copy: boolean;
+  tip: string;
 }
 
 interface ProcessRow {
@@ -44,6 +54,7 @@ export interface InfoView {
   gpus: { name: string; temp: string; percent: number | null; mem: Meter }[];
   by_cpu: ProcessRow[];
   by_mem: ProcessRow[];
+  facts: HostFact[];
   heavy: string[];
 }
 
@@ -69,7 +80,7 @@ interface HostsView {
 const RETRY = 15_000;
 
 /** 元素看得见（在屏幕里、标签页在前面）。 */
-function useSeen(el: RefObject<HTMLElement | null>): boolean {
+export function useSeen(el: RefObject<HTMLElement | null>): boolean {
   const [seen, setSeen] = useState(false);
   useEffect(() => {
     if (!el.current) return;
@@ -176,12 +187,12 @@ export function useWatch(ask: Watch | null, got: (sample: string) => void, also:
 
 export const per = (part: number | null | undefined) => (part == null ? "—" : `${part}%`);
 
-/** 一条：名称、横条、（百分比）、用了多少。`wide` 时单列一栏百分比，不然写在提示里。 */
-function Bar(props: { part: Part; label: string; meter?: Meter | null; percent?: number | null; value?: string; wide?: boolean; mono?: boolean; tip?: string }) {
-  const { label, meter, wide } = props;
+/** 一条：名称、横条、用了多少，百分比写在提示里。 */
+function Bar(props: { part: Part; label: string; meter?: Meter | null; percent?: number | null; value?: string; mono?: boolean; tip?: string }) {
+  const { label, meter } = props;
   const part = props.percent ?? meter?.percent ?? null;
-  const value = props.value ?? (meter?.size || (wide ? "" : "—"));
-  const tip = props.tip ?? (!wide && part !== null ? tf("{name} 已用 {n}%", { name: label, n: part }) : undefined);
+  const value = props.value ?? (meter?.size || "—");
+  const tip = props.tip ?? (part !== null ? tf("{name} 已用 {n}%", { name: label, n: part }) : undefined);
   return (
     <div class={`ldr hi-bar p-${props.part} ${meter?.high ? "warn" : ""}`} title={tip}>
       <span class={`ldl ${props.mono ? "mono" : ""}`} title={label}>
@@ -190,7 +201,6 @@ function Bar(props: { part: Part; label: string; meter?: Meter | null; percent?:
       <span class="ldbar">
         <i style={{ width: `${part ?? 0}%` }} />
       </span>
-      {wide && <span class="hi-pc">{per(part)}</span>}
       <span class="ldv">{value}</span>
     </div>
   );
@@ -211,10 +221,9 @@ function keep(past: Sample[], percent: number | null): Sample[] {
   return [...past.filter(([at]) => now - at <= SPAN), [now, percent]];
 }
 
-/** CPU 曲线：最近 5 分钟，右边是现在，横轴照收到的时刻。`marks`：带刻度，指着看某一刻。 */
-function Curve(props: { past: Sample[]; marks?: boolean }) {
-  const { past, marks } = props;
-  const [aim, setAim] = useState<number | null>(null);
+/** CPU 曲线：最近 5 分钟，右边是现在，横轴照收到的时刻。 */
+function Curve(props: { past: Sample[] }) {
+  const { past } = props;
   const end = past.length > 0 ? past[past.length - 1][0] : 0;
   const x = (at: number) => 300 - ((end - at) / SPAN) * 300;
   const runs: Sample[][] = [];
@@ -225,26 +234,8 @@ function Curve(props: { past: Sample[]; marks?: boolean }) {
   }
   const line = (run: Sample[]) => run.map(([at, part]) => `${x(at).toFixed(1)},${(100 - part).toFixed(1)}`).join(" L");
   const drawn = runs.filter((run) => run.length > 1);
-  // 指着的那一刻最近的一份
-  const wanted = aim === null ? null : end - (1 - aim) * SPAN;
-  const near = wanted === null ? undefined : past.reduce<Sample | undefined>((best, one) => (!best || Math.abs(one[0] - wanted) < Math.abs(best[0] - wanted) ? one : best), undefined);
-  const hit = near && wanted !== null && Math.abs(near[0] - wanted) <= GAP / 2 ? near : undefined;
-  const ago = hit ? Math.round((end - hit[0]) / 1000) : 0;
-  const when = ago === 0 ? t("现在") : ago < 60 ? tf("{n} 秒前", { n: ago }) : tf("{m} 分 {s} 秒前", { m: Math.floor(ago / 60), s: ago % 60 });
-  const left = hit ? x(hit[0]) / 3 : 0;
   return (
-    <div
-      class={`hi-plot ${marks ? "big" : ""}`}
-      title={marks ? undefined : t("最近 5 分钟")}
-      onPointerMove={(event) => {
-        if (!marks) return;
-        const box = event.currentTarget.getBoundingClientRect();
-        setAim(Math.min(1, Math.max(0, (event.clientX - box.left) / box.width)));
-      }}
-      onPointerLeave={() => setAim(null)}
-    >
-      {marks && <span class="hi-y">100%</span>}
-      {marks && <span class="hi-y half">50%</span>}
+    <div class="hi-plot" title={t("最近 5 分钟")}>
       <svg viewBox="0 0 300 100" preserveAspectRatio="none" role="img" aria-label={t("最近 5 分钟的 CPU 占用")}>
         {drawn.map((run) => (
           <path key={`a${run[0][0]}`} class="hi-area" d={`M${x(run[0][0]).toFixed(1)},100 L${line(run)} L${x(run[run.length - 1][0]).toFixed(1)},100 Z`} />
@@ -253,12 +244,6 @@ function Curve(props: { past: Sample[]; marks?: boolean }) {
           <path key={`l${run[0][0]}`} class="hi-line" d={`M${line(run)}`} />
         ))}
       </svg>
-      {hit && <i class="hi-cross" style={{ left: `${left}%` }} />}
-      {hit && (
-        <span class="hi-tip" style={left > 60 ? { right: `${100 - left}%` } : { left: `${left}%` }}>
-          {hit[1]}% · {when}
-        </span>
-      )}
     </div>
   );
 }
@@ -295,134 +280,21 @@ export function BySeg(props: { by: By; onChange: (by: By) => void }) {
   );
 }
 
-/** 占用最多的几个进程；还没读到时占着位置。`pid`：放得下时才有这一列。 */
-export function Processes(props: { info: InfoView | null; by: By; pid?: boolean }) {
+/** 占用最多的几个进程；还没读到时占着位置。 */
+export function Processes(props: { info: InfoView | null; by: By }) {
   const rows: (ProcessRow | null)[] = props.info ? (props.by === "cpu" ? props.info.by_cpu : props.info.by_mem) : Array(5).fill(null);
   return (
-    <div class={`hi-procs ${props.pid ? "pid" : ""}`}>
-      {props.pid && (
-        <div class="hi-proc h">
-          <span class="nm">{t("名称")}</span>
-          <span>PID</span>
-          <span>CPU</span>
-          <span>{t("内存")}</span>
-        </div>
-      )}
+    <div class="hi-procs">
       {rows.map((row, index) => (
         <div key={row?.pid ?? index} class="hi-proc">
           <span class="nm" title={row?.name}>
             {row?.name}
           </span>
-          {props.pid && <span>{row?.pid}</span>}
           <span class={props.by === "cpu" ? "on" : ""}>{row?.cpu}</span>
           <span class={props.by === "mem" ? "on" : ""}>{row?.mem}</span>
         </div>
       ))}
     </div>
-  );
-}
-
-// ---------- 概览 ----------
-
-function Tile(props: { class?: string; head: ComponentChildren; children?: ComponentChildren }) {
-  return (
-    <section class={`hi-tile ${props.class ?? ""}`}>
-      <header>{props.head}</header>
-      {props.children}
-    </section>
-  );
-}
-
-/** 「管理此主机 › 概览」：约 2 秒一份，离开就停。 */
-export function OverviewSection() {
-  void lang.value;
-  const live = link.value.phase === "live";
-  const page = useRef<HTMLDivElement>(null);
-  const seen = useSeen(page);
-  const [sample, setSample] = useState<string | null>(null);
-  const [past, setPast] = useState<Sample[]>([]);
-  const [by, setBy] = useState<By>("cpu");
-  useWatch(seen && live ? { method: "system.watch", params: {} } : null, (text) => {
-    setSample(text);
-    setPast((old) => keep(old, infoOf(text, "").cpu));
-  });
-  const info = sample ? infoOf(sample, hostName()) : null;
-  // 分区名长短不一：各条从同一处开始
-  const label = Math.min(120, Math.max(40, Math.max(0, ...(info?.disks ?? []).map((one) => one.name.length)) * 8));
-  return (
-    <PrefPage title={t("概览")} note={live ? (info ? info.system.join(" · ") : t("正在读取…")) : undefined} back="/manage" wide box={page}>
-      {!live ? (
-        <Lead>{t("主机未连接")}</Lead>
-      ) : (
-        <div class="hi-tiles">
-          <Tile
-            class="cpu"
-            head={
-              <>
-                <b>CPU</b>
-                <small title={info?.cpu_model}>{info?.cpu_model}</small>
-                <span class="hi-big">{per(info?.cpu)}</span>
-              </>
-            }
-          >
-            <Curve past={past} marks />
-            {info && info.load.length > 0 && (
-              <div class="hi-load" title={t("最近 1、5、15 分钟")}>
-                <span>{t("平均负载")}</span>
-                {info.load.map((one, index) => (
-                  <i key={index}>{one}</i>
-                ))}
-              </div>
-            )}
-          </Tile>
-          <Tile class="mem" head={<b>{t("内存")}</b>}>
-            <Bar part="mem" label={t("已用")} meter={info?.mem} wide />
-            {info?.swap && <Bar part="mem" label={info.swap.name} meter={info.swap} wide />}
-          </Tile>
-          <Tile
-            class="flow"
-            head={
-              <>
-                <b>{t("网络")}</b>
-                <Flow info={info} />
-              </>
-            }
-          />
-          <Tile class={`disk ${info?.gpus.length ? "" : "last"}`} head={<b>{t("磁盘")}</b>}>
-            <div style={{ "--lab": `${label}px` }}>
-              {info ? info.disks.map((one) => <Bar part="disk" key={one.name} label={one.name} meter={one} wide mono />) : <Bar part="disk" label="" wide />}
-            </div>
-          </Tile>
-          {info?.gpus.map((gpu, index) => (
-            <Tile
-              key={index}
-              class="gpu"
-              head={
-                <>
-                  <b>{t("显卡")}</b>
-                  <small title={gpu.name}>{gpu.name}</small>
-                  <span class="hi-deg">{gpu.temp}</span>
-                </>
-              }
-            >
-              <Bar part="gpu" label={t("占用")} percent={gpu.percent} wide />
-              <Bar part="gpu" label={gpu.mem.name} meter={gpu.mem} wide />
-            </Tile>
-          ))}
-          <Tile
-            class="top"
-            head={
-              <>
-                <b>{t("占用最多的进程")}</b>
-                <BySeg by={by} onChange={setBy} />
-              </>
-            }
-          >
-            <Processes info={info} by={by} pid />
-          </Tile>
-        </div>
-      )}
-    </PrefPage>
   );
 }
 

@@ -763,23 +763,53 @@ pub(super) fn system_watch(shared: &Arc<Shared>, conn: &Arc<Conn>, request: Requ
     let (shared, conn) = (shared.clone(), conn.clone());
     spawn(move || {
         let stopped = || flag.load(Ordering::Relaxed);
-        // 收得慢的只要最新一份
-        let push = |info: Value| {
-            let round = Response {
-                id,
-                chunk: true,
-                result: Some(info),
-                ..Default::default()
-            };
-            conn.out.push_latest(id, &round, &[]);
-        };
+        let push = |info: Value| push_latest(&conn, id, info);
+        let addrs = || shared.facts.get().addrs;
         let supported = match ask.hosts {
             Some(hosts) => {
                 crate::system::hosts::watch(&shared, hosts, &stopped, &mut |all| push(json!(all)));
                 true
             }
-            None => crate::system::watch(ask.brief, &stopped, &mut |info| push(json!(info))),
+            None => crate::system::watch(ask.brief, &stopped, &mut |mut info| {
+                if !ask.brief {
+                    info.addrs = addrs();
+                }
+                push(json!(info));
+            }),
         };
+        conn.running.locked().remove(&id);
+        conn.reply(id, Ok(json!({ "supported": supported })));
+    });
+}
+
+/// 一直量着的流里的一份；收得慢的只要最新一份。
+fn push_latest(conn: &Conn, id: u64, part: Value) {
+    let round = Response {
+        id,
+        chunk: true,
+        result: Some(part),
+        ..Default::default()
+    };
+    conn.out.push_latest(id, &round, &[]);
+}
+
+/// `system.uses`（见 [`crate::system::uses`]）：同 [`system_watch`]。
+pub(super) fn system_uses(shared: &Arc<Shared>, conn: &Arc<Conn>, request: Request) {
+    let id = request.id;
+    let ask: fr_core::system::UsesAsk = match serde_json::from_value(request.params) {
+        Ok(ask) => ask,
+        Err(err) => return conn.reply(id, Err(bad(err))),
+    };
+    let flag = Arc::new(AtomicBool::new(false));
+    (conn.running.locked()).insert(id, Stop::Flag(flag.clone()));
+    let (shared, conn) = (shared.clone(), conn.clone());
+    spawn(move || {
+        let supported = crate::system::uses::watch(
+            ask,
+            &|| shared.terms.shells(),
+            &|| flag.load(Ordering::Relaxed),
+            &mut |uses| push_latest(&conn, id, json!(uses)),
+        );
         conn.running.locked().remove(&id);
         conn.reply(id, Ok(json!({ "supported": supported })));
     });
