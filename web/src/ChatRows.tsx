@@ -1,8 +1,9 @@
 // 对话里的一行行（同电脑版 fr-chat 的 render.rs）：话、过程、回答、改动、出错。排成什么样由核心定（ChatRow），这里只管画。
-import { Fragment } from "preact";
+import { type ComponentChildren, Fragment } from "preact";
 import { useEffect, useRef, useState } from "preact/hooks";
 import type { ChatRow, DiffLine, FileView, ImageRef, LineView, StepDetail, StepIcon, StepView } from "./chat-types";
 import { fetchImage } from "./attach";
+import { bothStamp } from "./gitTime";
 import { fileIconOf, Icon } from "./icons";
 import { t, tf, tk } from "./i18n";
 import { markdown } from "./md";
@@ -302,7 +303,7 @@ export function topSpace(kind: RowKind, before: RowKind | undefined, said = fals
     error: before === "fold" ? 12 : 8,
     limit: before === "fold" ? 12 : 8,
     fold: 18,
-    copy: 2,
+    end: 6,
     shots: before === "fold" ? 12 : 6,
     changes: 8,
     queued: 16,
@@ -439,7 +440,7 @@ export function Row(props: { row: ChatRow; actions: RowActions }) {
         <div class="urow">
           <Pictures of={actions.of} images={row.images} onZoom={(at) => actions.zoom(row.images, at)} />
           {row.text && (
-            <div class="u" data-item={row.key}>
+            <div class="u" data-item={row.key} title={row.at ? bothStamp(Math.floor(row.at / 1000)) : undefined}>
               {row.text}
             </div>
           )}
@@ -538,8 +539,14 @@ export function Row(props: { row: ChatRow; actions: RowActions }) {
         </div>
       );
     }
-    case "copy":
-      return <CopyButton text={row.text} more={actions.more && (() => actions.more!(row.item))} />;
+    case "end":
+      return (
+        <CopyButton
+          text={row.text}
+          more={actions.more && row.item ? () => actions.more!(row.item) : undefined}
+          lead={row.label && <time title={row.at ? bothStamp(Math.floor(row.at / 1000)) : undefined}>{row.label}</time>}
+        />
+      );
     case "changes": {
       const { files } = row;
       const all = files.length <= CHANGES_FIRST + 1 || actions.open.has(row.key);
@@ -624,25 +631,28 @@ export function Row(props: { row: ChatRow; actions: RowActions }) {
   }
 }
 
-/** 回答下面：复制，有插件的命令时再加一个「⋯」。 */
-export function CopyButton(props: { text: string; more?: () => MenuEntry[] }) {
+/** 回答下面：复制（没有可复制的不画），有插件的命令时再加一个「⋯」。`lead`：一轮最下面一行左边写的字。 */
+export function CopyButton(props: { text: string; more?: () => MenuEntry[]; lead?: ComponentChildren }) {
   const [done, setDone] = useState(false);
-  const { more } = props;
+  const { more, lead } = props;
   return (
-    <div class="cpr">
-      <button
-        class="cpb"
-        title={done ? t("已复制") : t("复制")}
-        onClick={() => {
-          void copyText(props.text).then((ok) => {
-            if (!ok) return;
-            setDone(true);
-            window.setTimeout(() => setDone(false), 1500);
-          });
-        }}
-      >
-        <Icon name={done ? "check" : "copy"} />
-      </button>
+    <div class={lead === undefined ? "cpr" : "cpr tl-end"}>
+      {lead}
+      {props.text && (
+        <button
+          class="cpb"
+          title={done ? t("已复制") : t("复制")}
+          onClick={() => {
+            void copyText(props.text).then((ok) => {
+              if (!ok) return;
+              setDone(true);
+              window.setTimeout(() => setDone(false), 1500);
+            });
+          }}
+        >
+          <Icon name={done ? "check" : "copy"} />
+        </button>
+      )}
       {more && (
         <button class="cpb" title={t("更多")} aria-haspopup="menu" onClick={(event) => menu(event.currentTarget, more(), { end: true })}>
           <Icon name="more" />

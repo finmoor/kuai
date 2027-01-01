@@ -990,13 +990,13 @@ pub(super) fn term_open(
             let (made, failed) = (shared.repos).with_write_lock(Path::new(&params.cwd), || {
                 crate::worktree::for_session(&params.cwd, &new, &setup, &conn.env())
             })?;
-            log_failed(&made, &failed);
+            crate::worktree::log_failed(&made, &failed);
             (Some(made), setup.prep, true)
         }
         (None, Some(old)) => {
             let setup = store.worktree_of(&old.repo, cfg!(windows));
             let (failed, again) = crate::worktree::restore(&old, &setup)?;
-            log_failed(&old, &failed);
+            crate::worktree::log_failed(&old, &failed);
             let prep = if again { setup.prep } else { String::new() };
             (Some(old), prep, false)
         }
@@ -1091,16 +1091,6 @@ fn term_box(
         .get_or_insert_with(|| fr_core::protocol::SessionStart::command(&own.command))
         .runner = Some(boxed.picked.clone());
     Ok(boxed)
-}
-
-/// 拷不进工作树的文件记日志（终端里没处写）。
-pub(super) fn log_failed(made: &fr_core::worktree::Made, failed: &[String]) {
-    for line in failed {
-        crate::daemon::log(&format!(
-            "Could not copy files into worktree {}: {line}",
-            made.path
-        ));
-    }
 }
 
 /// 归档「继续」开的会话，名字照归档时起的；没起的不动。

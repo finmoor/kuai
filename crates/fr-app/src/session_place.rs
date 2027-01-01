@@ -1,14 +1,13 @@
-//! 新建会话页的「在哪里工作」：当前目录、新工作树、已有的工作树。新工作树由主机上的 kuaid 按仓库的
-//! 设置建好、拷文件、运行准备命令（见 `kuaid/src/worktree.rs`）。只有仓库有，主机的 kuaid 要认得
-//! `worktree`。
+//! 新建会话页的「位置」：当前目录、新工作树。新工作树由主机上的 kuaid 按仓库的设置建好、拷文件、运行准备
+//! 命令（见 `kuaid/src/worktree.rs`）。只有仓库有，主机的 kuaid 要认得 `worktree`。已经有的工作树在 Git 页
+//! 「在此新建终端」。
 
 use fr_core::i18n::tr;
 use fr_core::protocol::CAP_WORKTREE;
 use fr_core::store::WorktreeSetup;
 use fr_core::tasks::WorktreeBase;
 use fr_core::tf;
-use fr_core::worktree::{NewWorktree, Row};
-use fr_term::term_board::BoardHandle;
+use fr_core::worktree::NewWorktree;
 use fr_ui::ui::Faces as _;
 use fr_ui::{fonts, ui};
 use gpui_kit::component::button::{Button, ButtonVariants as _};
@@ -18,11 +17,8 @@ use gpui_kit::component::{ActiveTheme as _, Sizable as _, h_flex, v_flex};
 use gpui_kit::prelude::*;
 use gpui_kit::*;
 
-use super::{NewSession, parts};
+use super::NewSession;
 use crate::workspace::scope;
-
-/// 现有的工作树摆几个，多的在菜单里。
-const TREES: usize = 4;
 
 /// 会话开在哪（[`super::Begin::place`]）。
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -32,18 +28,14 @@ pub enum Place {
     Here,
     /// 新开工作树和这个分支
     New(NewWorktree),
-    /// 已有的工作树的目录
-    Tree(String),
 }
 
 /// 选着的。
-#[derive(Clone, Default, PartialEq)]
+#[derive(Clone, Copy, Default, PartialEq)]
 pub(super) enum Spot {
     #[default]
     Here,
     New,
-    /// 已有的工作树：目录、分支
-    Tree(String, String),
 }
 
 /// 「在哪里工作」用不用得上：`repo` 选的是仓库，`can` 主机的 kuaid 认不认得 `worktree`（没连着是
@@ -81,24 +73,18 @@ impl NewSession {
 
     /// 这次开在哪。
     pub(super) fn place(&self, cx: &App) -> Place {
-        if !self.place_on(cx) {
-            return Place::Here;
-        }
-        match &self.spot {
-            Spot::Here => Place::Here,
-            Spot::New => Place::New(NewWorktree {
+        match self.spot {
+            Spot::New if self.place_on(cx) => Place::New(NewWorktree {
                 branch: self.branch_name(cx),
                 base: self.base,
             }),
-            Spot::Tree(path, _) => Place::Tree(path.clone()),
+            _ => Place::Here,
         }
     }
 
-    /// 换了仓库：回到当前目录，工作树重新读。
+    /// 换了仓库：回到当前目录。
     pub(super) fn reset_place(&mut self) {
         self.spot = Spot::Here;
-        self.trees = None;
-        self.trees_asked = None;
     }
 
     /// 新工作树的分支名：没填是输入框里灰着的默认名。
@@ -119,135 +105,44 @@ impl NewSession {
             .unwrap_or_default()
     }
 
-    /// 读仓库的工作树。
-    fn load_trees(&mut self, cx: &mut Context<Self>) {
-        let Some(entry) = self.repo.clone() else {
-            return;
-        };
-        let Some(conn) = self.app.read(cx).live_conn(&self.target()) else {
-            return;
-        };
-        let list = conn.worktree_list(&entry.path);
-        cx.spawn(async move |this, cx| {
-            let rows = list.await;
-            this.update(cx, |this, cx| {
-                match rows {
-                    // 读的这一会儿换了仓库：不用
-                    Ok(rows) if this.repo.as_ref() == Some(&entry) => {
-                        this.trees = Some((entry, rows));
-                    }
-                    Ok(_) => {}
-                    Err(err) => log::warn!("Could not list worktrees: {err:#}"),
-                }
-                cx.notify();
-            })
-            .ok();
+    /// 选了新工作树的：它建在哪。
+    pub(super) fn new_tree_path(&self, cx: &App) -> Option<String> {
+        let entry = (self.repo.as_ref()).filter(|_| self.spot == Spot::New)?;
+        if !self.place_on(cx) {
+            return None;
+        }
+        let (setup, branch) = (self.setup(cx), self.branch_name(cx));
+        Some(match setup.dir.is_empty() {
+            true => fr_core::worktree::default_path(&entry.path, &branch),
+            false => fr_core::worktree::in_dir(&setup.dir, &branch),
         })
-        .detach();
     }
 
-    /// 没读过的读一次：摆出来时、换了仓库、连上以后画的时候叫。
-    pub(super) fn sync_trees(&mut self, cx: &mut Context<Self>) {
-        if !self.place_on(cx) || self.trees_asked == self.repo {
-            return;
-        }
-        // 没连着读不了：不记成读过，连上后重画再来
-        if self.app.read(cx).live_conn(&self.target()).is_none() {
-            return;
-        }
-        self.trees_asked = self.repo.clone();
-        self.load_trees(cx);
-    }
-
-    /// 「位置」一节：当前目录、新工作树、现有的工作树。主机不认得 `worktree`、选的不是仓库时没有。
+    /// 「位置」：当前目录、新工作树。主机不认得 `worktree`、选的不是仓库时没有。
     pub(super) fn render_places(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
         if !self.place_on(cx) {
             return None;
         }
-        let entry = self.repo.as_ref()?;
-        let view = cx.entity().downgrade();
-        let pick = |spot: Spot| {
-            let view = view.clone();
-            move |_: &ClickEvent, window: &mut Window, cx: &mut App| {
-                view.update(cx, |this, cx| this.pick_spot(spot.clone(), window, cx))
-                    .ok();
-            }
-        };
-        let branch = self.look(entry, cx).map(|look| look.branch);
-        let small = branch.unwrap_or_else(|| entry.path.clone().into());
-        let (here, new) = (self.spot == Spot::Here, self.spot == Spot::New);
-        let mut rows = vec![
-            parts::choice("place-here", tr("当前目录"), small, (here, true), cx)
+        let seg = |id: &'static str, label: &'static str, spot: Spot| {
+            let on = self.spot == spot;
+            ui::seg(id, label, on, cx)
                 .test_support()
-                .on_click(pick(Spot::Here))
-                .into_any_element(),
-            parts::choice(
-                "place-new",
-                tr("新工作树"),
-                tr("在单独的目录中修改"),
-                (new, true),
-                cx,
-            )
-            .test_support()
-            .on_click(pick(Spot::New))
-            .into_any_element(),
-        ];
-        // 现有的摆前几个，选着的总在里面，别的在后面的菜单里
-        let trees = self.listed_trees();
-        let mut more = Vec::new();
-        let mut room = TREES;
-        for (index, tree) in trees.iter().enumerate() {
-            let on = matches!(&self.spot, Spot::Tree(path, _)
-                if fr_core::worktree::same_path(path, &tree.path));
-            let spot = Spot::Tree(tree.path.clone(), tree.branch.clone());
-            if room == 0 && !on {
-                more.push((tree_name(tree), spot));
-                continue;
-            }
-            room = room.saturating_sub(1);
-            let tip = tree.path.clone();
-            rows.push(
-                parts::choice(
-                    ("place-tree", index),
-                    tree_name(tree),
-                    self.tree_small(tree, cx),
-                    (on, true),
-                    cx,
-                )
-                .test_support()
-                .tooltip(move |window, cx| ui::tip(tip.clone(), window, cx))
-                .on_click(pick(spot))
-                .into_any_element(),
-            );
-        }
-        let more = (!more.is_empty()).then(|| {
-            Button::new("place-more")
-                .ghost()
-                .small()
-                .mt(px(4.))
-                .label(tf!("其他工作树（{n}）", n = more.len().to_string()))
-                .dropdown_caret(true)
-                .dropdown_menu(move |menu, _, _| {
-                    let menu = ui::long_menu(menu.min_w(px(220.)), more.len(), 320.);
-                    more.iter().fold(menu, |menu, (name, spot)| {
-                        let (view, spot) = (view.clone(), spot.clone());
-                        menu.item(PopupMenuItem::new(name.clone()).on_click(
-                            move |_, window, cx| {
-                                view.update(cx, |this, cx| {
-                                    this.pick_spot(spot.clone(), window, cx)
-                                })
-                                .ok();
-                            },
-                        ))
-                    })
+                .aria_selected(on)
+                .when(!on, |el| {
+                    el.on_click(
+                        cx.listener(move |this, _, window, cx| this.pick_spot(spot, window, cx)),
+                    )
                 })
-        });
+        };
+        let here = seg("place-here", tr("当前目录"), Spot::Here);
+        let new = seg("place-new", tr("新工作树"), Spot::New);
         Some(
             v_flex()
-                .items_start()
-                .child(parts::choices(rows).w_full())
-                .children(more)
-                .when(new, |el| el.child(self.render_new_tree(cx)))
+                .flex_none()
+                .w_full()
+                .mt(px(12.))
+                .items_center()
+                .child(ui::segs(cx).child(here).child(new))
                 .into_any_element(),
         )
     }
@@ -263,47 +158,10 @@ impl NewSession {
         cx.notify();
     }
 
-    /// 读到的、能选的工作树：主工作树就是「当前目录」，目录没了的不列。
-    fn listed_trees(&self) -> Vec<Row> {
-        match &self.trees {
-            Some((of, rows)) if Some(of) == self.repo.as_ref() => (rows.iter())
-                .filter(|row| !row.main && !row.gone)
-                .cloned()
-                .collect(),
-            _ => Vec::new(),
-        }
-    }
-
-    /// 现有工作树下面的小字：有几个会话、几个文件没提交，都没有写「现有工作树」。
-    fn tree_small(&self, tree: &Row, cx: &App) -> String {
-        let machine = self.target();
-        let sessions = cx.try_global::<BoardHandle>().map_or(0, |board| {
-            board.0.read(cx).sessions_in(&machine, &tree.path, "")
-        });
-        match (sessions, tree.changed) {
-            (0, 0) => tr("现有工作树").to_string(),
-            (0, n) => tf!("{n} 个文件未提交", n = n.to_string()),
-            (n, _) => tf!("{n} 个会话", n = n.to_string()),
-        }
-    }
-
-    /// 新工作树要填的：分支、基于哪个提交，下面一行小字写建在哪、准备什么。
-    fn render_new_tree(&self, cx: &mut Context<Self>) -> Div {
+    /// 选新工作树时展开的一行：分支、基于哪个提交。
+    pub(super) fn render_new_tree(&self, cx: &mut Context<Self>) -> Option<Div> {
+        self.new_tree_path(cx)?;
         let muted = cx.theme().muted_foreground;
-        let setup = self.setup(cx);
-        let branch = self.branch_name(cx);
-        let entry_path = self.repo.as_ref().map_or("", |entry| entry.path.as_str());
-        let path = match setup.dir.is_empty() {
-            true => fr_core::worktree::default_path(entry_path, &branch),
-            false => fr_core::worktree::in_dir(&setup.dir, &branch),
-        };
-        let mut notes = vec![tf!("位置 {path}", path)];
-        if !setup.prep.is_empty() {
-            notes.push(tf!("准备：{command}", command = setup.prep.as_str()));
-        }
-        if !setup.copy.is_empty() {
-            notes.push(tf!("复制：{files}", files = setup.copy.join("、")));
-        }
         let base_name = |base: WorktreeBase| match base {
             WorktreeBase::Head => tr("仓库检出的提交"),
             WorktreeBase::Remote => tr("远程默认分支的最新提交（先获取）"),
@@ -333,56 +191,29 @@ impl NewSession {
                     })
             });
         let label = |text: &'static str| div().flex_none().text_color(muted).child(text);
-        v_flex()
+        let row = h_flex()
             .w_full()
-            .mt(px(8.))
-            .gap(px(6.))
+            .min_h(px(34.))
+            .pl(px(12.))
+            .pr(px(6.))
+            .gap(px(10.))
+            .rounded(px(10.))
+            .card_face(cx)
+            .text_size(fonts::chat_px(13.))
+            .child(label(tr("分支")))
             .child(
-                h_flex()
-                    .w_full()
-                    .min_h(px(34.))
-                    .pl(px(12.))
-                    .pr(px(6.))
-                    .gap(px(10.))
-                    .rounded(px(10.))
-                    .card_face(cx)
-                    .text_size(fonts::chat_px(13.))
-                    .child(label(tr("分支")))
-                    .child(
-                        div().flex_1().min_w(px(120.)).child(
-                            Input::new(&self.branch)
-                                .appearance(false)
-                                .bordered(false)
-                                .small()
-                                .px_0(),
-                        ),
-                    )
-                    .child(label(tr("基于")))
-                    .child(base),
+                div().flex_1().min_w(px(120.)).child(
+                    Input::new(&self.branch)
+                        .appearance(false)
+                        .bordered(false)
+                        .small()
+                        .px_0(),
+                ),
             )
-            .child(
-                div()
-                    .px(px(12.))
-                    .text_size(fonts::chat_px(12.))
-                    .text_color(ui::tones(cx).dim)
-                    .whitespace_normal()
-                    .child(notes.join(" · ")),
-            )
+            .child(label(tr("基于")))
+            .child(base);
+        Some(row)
     }
-}
-
-/// 工作树的名字：检出的分支，分离的 HEAD 写目录名。
-fn tree_name(tree: &Row) -> String {
-    match tree.branch.is_empty() {
-        true => short_dir(&tree.path),
-        false => tree.branch.clone(),
-    }
-}
-
-/// 目录的最后一段（工作树没有分支时写它）。
-fn short_dir(path: &str) -> String {
-    let path = path.trim_end_matches(['/', '\\']);
-    path.rsplit(['/', '\\']).next().unwrap_or(path).to_string()
 }
 
 #[cfg(test)]

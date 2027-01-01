@@ -65,7 +65,7 @@ impl Core {
     pub fn set_zone(&self, picked: String, system: String, offset: i32) {
         if zone::set_mine(&picked, &system, offset) {
             self.inner.publish_hosts();
-            self.inner.publish_all();
+            self.inner.retime();
         }
     }
 

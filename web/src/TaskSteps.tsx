@@ -299,7 +299,7 @@ export function RulesPage(props: { draft: Draft; look: Look; set: (change: Parti
             {keep}
           </Line>
         )}
-        <Line label={t("通知|选项")} note={ai ? t("等待确认、启动失败时总会通知。") : t("运行失败时总会通知。")}>
+        <Line label={t("通知|选项")} note={ai ? t("已开启通知时，等待确认、启动失败总会通知。") : t("已开启通知时，运行失败总会通知。")}>
           <Check on={draft.notify_done} onChange={(on) => set({ notify_done: on })}>
             {t("完成时通知")}
           </Check>

@@ -760,6 +760,13 @@ fn tree(site: &Site, step: &Step) -> Did {
     let name = tasks::worktree_name(&task.name, &site.run.at);
     match crate::worktree::make(&task.repo, &name, step.base(), "") {
         Ok(made) => {
+            let setup = (site.shared.workspaces.get()).worktree_of(&task.repo, cfg!(windows));
+            let failed = crate::worktree::copy_ignored(
+                Path::new(&made.repo),
+                Path::new(&made.path),
+                &setup.copy,
+            );
+            crate::worktree::log_failed(&made, &failed);
             let mut last: Vec<&str> = made.path.rsplit(['/', '\\']).take(2).collect();
             last.reverse();
             Did::Done(Done {

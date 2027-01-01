@@ -527,7 +527,7 @@ impl Shared {
     }
 
     /// 变了：攒 [`FRAME`] 再交给界面。
-    fn schedule(self: &Arc<Self>) {
+    pub(crate) fn schedule(self: &Arc<Self>) {
         {
             let mut state = self.state.lock().unwrap();
             if state.scheduled {

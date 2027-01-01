@@ -6,6 +6,7 @@ import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.RowScope
 import androidx.compose.foundation.layout.Spacer
@@ -65,8 +66,11 @@ import io.github.finmoor.kuai.core.NewRequest
 import io.github.finmoor.kuai.core.Pick
 import io.github.finmoor.kuai.core.QuotaView
 import io.github.finmoor.kuai.core.RunnerNow
+import io.github.finmoor.kuai.core.beltFaces
+import io.github.finmoor.kuai.core.beltTiles
 import io.github.finmoor.kuai.core.settleMode
 import io.github.finmoor.kuai.front.AiNow
+import io.github.finmoor.kuai.front.Tile
 import java.time.format.DateTimeFormatter
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
@@ -91,8 +95,9 @@ private val PicksSaver = listSaver<SnapshotStateMap<String, Pick>, String>(
 )
 
 /**
- * 新建会话：顶上选对话还是终端（默认对话），中间是仓库或目录，底下是预设和模型、模式的小牌和首条消息（可留空，能带图片、文件）。
- * 都记住上次的（核心按主机记）。`start`：按了「开始」的那一次，开成了由外面打开（[Kuai.startSession]）。
+ * 新建会话：顶上选对话还是终端（默认对话），中间是转台（[BeltView]，左右划换仓库）和名称、目录，底下是预设和模型、模式的小牌
+ * 和首条消息（可留空，能带图片、文件）。都记住上次的（核心按主机记）。`start`：按了「开始」的那一次，开成了由外面打开
+ * （[Kuai.startSession]）。
  */
 @Composable
 internal fun NewSessionScreen(core: Core, host: HostView, start: Start?, onClose: () -> Unit) {
@@ -119,6 +124,17 @@ internal fun NewSessionScreen(core: Core, host: HostView, start: Start?, onClose
     var chat by rememberSaveable(host.id) { mutableStateOf(byChat) }
     var preset by rememberSaveable(host.id) { mutableStateOf(form.preset) }
     var dir by rememberSaveable(host.id) { mutableStateOf(form.dir) }
+    // 带着目录进来的、「其他目录…」选的：总在转台上
+    var extra by rememberSaveable(host.id) { mutableStateOf(ArrayList(listOf(form.dir).filter { it.isNotEmpty() })) }
+    // 打开时选着的排正中间；页面开着时先后不变
+    val first = rememberSaveable(host.id, extra, form.repos.isNotEmpty()) { dir }
+    val tiles = remember(form.repos, form.recent, first, extra) {
+        beltTiles(form.repos, form.recent + extra.filter { it !in form.recent }, "", first, extra)
+    }
+    val faces = remember(form.repos, extra) { beltFaces(form.repos, extra) }
+    // 目录的名称和方块；临时会话是空的
+    fun face(path: String): Tile = faces.firstOrNull { it.path == path }
+        ?: Tile(path, path.trimEnd('/', '\\').substringAfterLast('/').substringAfterLast('\\').ifEmpty { path }, "", "", "")
     var text by rememberSaveable(host.id) { mutableStateOf("") }
     // 随首条消息带的图片、文件：和写的字一起留着，开成了才清掉
     val picked = remember(host.id) { pickedOf("new/${host.id}") }
@@ -217,7 +233,7 @@ internal fun NewSessionScreen(core: Core, host: HostView, start: Start?, onClose
     val hidden = headerHidden()
     // 正在开的对话：先摆出对话页。带着文件的要传一会儿，留在这一页看进度、能取消
     if (starting && asChat && start?.upload == null) {
-        val place = if (dir.isEmpty()) stringResource(R.string.no_repo) else form.repos.firstOrNull { it.path == dir }?.name ?: dir
+        val place = if (dir.isEmpty()) stringResource(R.string.no_repo) else face(dir).name
         return Opening(chosen?.program.orEmpty().ifEmpty { chosen?.name.orEmpty() }, "$place · ${host.name}", if (takesText) text.trim() else "", onClose)
     }
     Page(
@@ -287,12 +303,9 @@ internal fun NewSessionScreen(core: Core, host: HostView, start: Start?, onClose
             }
         },
     ) { pad ->
-        val at = form.repos.firstOrNull { it.path == dir }
-        val name = when {
-            dir.isEmpty() -> stringResource(R.string.no_repo)
-            else -> at?.name ?: dir.trimEnd('/', '\\').substringAfterLast('/').substringAfterLast('\\').ifEmpty { dir }
-        }
-        Place(name, if (dir.isEmpty()) stringResource(R.string.no_repo_hint) else dir, Modifier.padding(pad)) { sheet = Pop.REPO }
+        val name = if (dir.isEmpty()) stringResource(R.string.no_repo) else face(dir).name
+        val path = if (dir.isEmpty()) stringResource(R.string.no_repo_hint) else dir
+        Place(tiles, dir, name, path, Modifier.padding(pad), onPick = { dir = it }) { sheet = Pop.REPO }
     }
 
     when (sheet) {
@@ -319,11 +332,13 @@ internal fun NewSessionScreen(core: Core, host: HostView, start: Start?, onClose
                 }
             }
         }
-        Pop.REPO -> RepoSheet(form, dir, onDismiss = { sheet = null }, onOther = { sheet = Pop.DIR }) {
+        Pop.REPO -> RepoSheet(form, dir, ::face, onDismiss = { sheet = null }, onOther = { sheet = Pop.DIR }) {
             dir = it
             sheet = null
         }
         Pop.DIR -> DirSheet(if (form.repos.any { it.path == dir }) "" else dir, onDismiss = { sheet = Pop.REPO }) {
+            // 同一个只留一份：转台照它摆
+            extra = ArrayList(extra - it + it)
             dir = it
             sheet = null
         }
@@ -332,43 +347,42 @@ internal fun NewSessionScreen(core: Core, host: HostView, start: Start?, onClose
     }
 }
 
-/** 中间：标志，仓库或目录（点了换），下面是路径。输入法弹着、横屏放不下时先去掉标志，再去掉路径。 */
+/** 中间：转台，下面是名称（点了列出全部仓库）、目录。键盘弹着只留名称；矮到放不下的收起转台，再矮去掉目录。 */
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
-private fun Place(name: String, path: String, modifier: Modifier, onClick: () -> Unit) {
+private fun Place(tiles: List<Tile>, dir: String, name: String, path: String, modifier: Modifier, onPick: (String) -> Unit, onClick: () -> Unit) {
     val p = kuai
-    BoxWithConstraints(modifier.fillMaxSize().padding(horizontal = 30.dp), contentAlignment = Alignment.Center) {
+    val typing = WindowInsets.isImeVisible
+    BoxWithConstraints(modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
         val room = maxHeight / LocalDensity.current.fontScale
         Column(horizontalAlignment = Alignment.CenterHorizontally) {
-            if (room > 210.dp) {
-                Mark(80.dp)
-                Spacer(Modifier.height(26.dp))
-            }
+            if (!typing && room > BELT_HEIGHT + 90.dp) BeltView(tiles, dir, stringResource(R.string.repo_or_dir), onPick)
             Row(
-                Modifier.tap(shape = RoundedCornerShape(12.dp), onClick = onClick).padding(horizontal = 6.dp),
+                Modifier.padding(horizontal = 30.dp).tap(shape = RoundedCornerShape(22.dp), onClick = onClick).heightIn(min = 44.dp).padding(horizontal = 14.dp),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(6.dp),
             ) {
                 Text(
                     name,
                     color = p.fg,
-                    fontSize = 27.sp,
-                    lineHeight = 36.sp,
+                    fontSize = 23.sp,
+                    lineHeight = 32.sp,
                     fontWeight = FontWeight.SemiBold,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                     modifier = Modifier.weight(1f, fill = false),
                 )
-                Ico(R.drawable.ic_chevron_down, p.mute, 20.dp, Modifier.padding(top = 3.dp))
+                Ico(R.drawable.ic_chevron_down, p.mute, 17.dp, Modifier.padding(top = 3.dp))
             }
-            if (room > 70.dp) {
+            if (!typing && room > 70.dp) {
                 Text(
                     path,
                     color = p.mute,
-                    fontSize = 15.sp,
-                    lineHeight = 22.sp,
+                    fontSize = 14.sp,
+                    lineHeight = 20.sp,
                     maxLines = 1,
                     overflow = TextOverflow.MiddleEllipsis,
-                    modifier = Modifier.padding(top = 6.dp),
+                    modifier = Modifier.padding(start = 30.dp, end = 30.dp, top = 2.dp),
                 )
             }
         }
@@ -426,9 +440,9 @@ private fun resetText(secs: ULong): String {
 
 // ---------- 弹层 ----------
 
-/** 仓库或目录：搜索、按工作区筛；不选仓库在临时目录里开；也可以填别的目录。 */
+/** 仓库或目录：搜索（不分工作区）、按工作区筛；临时会话在临时目录里开；也可以填别的目录。 */
 @Composable
-private fun RepoSheet(form: NewForm, current: String, onDismiss: () -> Unit, onOther: () -> Unit, onPick: (String) -> Unit) {
+private fun RepoSheet(form: NewForm, current: String, face: (String) -> Tile, onDismiss: () -> Unit, onOther: () -> Unit, onPick: (String) -> Unit) {
     val at = form.offer.items.firstOrNull { it.id == current }
     PickSheet(stringResource(R.string.repo_or_dir), onDismiss, scroll = isLandscape()) {
         ItemPick(
@@ -437,8 +451,10 @@ private fun RepoSheet(form: NewForm, current: String, onDismiss: () -> Unit, onO
             hint = stringResource(R.string.search_repos),
             one = true,
             none = stringResource(R.string.no_repo) to stringResource(R.string.no_repo_hint),
-            // 先列选着的仓库所在的那一组；没选仓库的是全部
+            // 先列选着的仓库所在的那一组；临时会话是全部
             group = at?.groups?.firstOrNull().orEmpty(),
+            everywhere = true,
+            mark = { TileChip(face(it)) },
         ) { onPick(it.firstOrNull().orEmpty()) }
         MenuSep()
         val other = current.isNotEmpty() && at == null

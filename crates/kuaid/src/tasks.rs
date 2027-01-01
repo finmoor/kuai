@@ -649,8 +649,11 @@ impl Tasks {
         };
         if let Some(made) = &made {
             self.spare(id)?;
-            (shared.repos)
-                .with_write_lock(Path::new(&made.repo), || crate::worktree::rebuild(made))?;
+            let setup = (shared.workspaces.get()).worktree_of(&made.repo, cfg!(windows));
+            let failed = (shared.repos).with_write_lock(Path::new(&made.repo), || {
+                crate::worktree::rebuild(made, &setup)
+            })?;
+            crate::worktree::log_failed(made, &failed);
         }
         let cwd = run_cwd(&task, &run)?;
         let open = fr_core::agent::Open {
@@ -2051,7 +2054,7 @@ impl Tasks {
                     if stop.load(Ordering::SeqCst) {
                         return kept("");
                     }
-                    match crate::worktree::ignored_outputs(dir) {
+                    match crate::worktree::ignored_outputs(Path::new(&target.repo), dir) {
                         Ok(found) if found.is_empty() => {}
                         Ok(_) => return kept(KEPT_IGNORED),
                         Err(_) => return kept(KEPT_UNKNOWN),
@@ -3101,7 +3104,7 @@ fn cleanup_changes(
     if changes > 0 || !worktree.is_dir() {
         return Ok((changes, 0));
     }
-    let ignored = crate::worktree::ignored_outputs(worktree)?.len();
+    let ignored = crate::worktree::ignored_outputs(repo, worktree)?.len();
     Ok((ignored as u32, ignored))
 }
 

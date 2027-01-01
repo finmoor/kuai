@@ -4,6 +4,8 @@
 use std::collections::BTreeMap;
 
 use fr_core::oneshot::Setting;
+use fr_front::belt;
+use fr_front::board::RepoView;
 use fr_front::deck::{Place, Rows, Strip};
 use fr_front::pick::{self, AiKept, AiLook, AiNow, AiRule, AiSeat, AiSource, PickItem};
 use serde::Serialize;
@@ -144,6 +146,98 @@ impl DeckRows {
     pub fn ring(&self) -> Vec<f32> {
         flat(&[self.0.ring()])
     }
+}
+
+// ---------- 新建会话的转台 ----------
+
+/// 转台（[`fr_front::belt::Belt`]）。
+#[wasm_bindgen]
+pub struct Belt(belt::Belt);
+
+#[wasm_bindgen]
+impl Belt {
+    #[wasm_bindgen(constructor)]
+    pub fn new(slim: bool) -> Belt {
+        Belt(belt::Belt::new(slim))
+    }
+
+    pub fn fill(&mut self, count: u32, at: u32) {
+        self.0.fill(count, at);
+    }
+
+    pub fn resize(&mut self, width: f32) {
+        self.0.resize(width);
+    }
+
+    pub fn at(&self) -> u32 {
+        self.0.at()
+    }
+
+    pub fn select(&mut self, at: u32) {
+        self.0.select(at);
+    }
+
+    pub fn turn(&mut self, by: i32) -> u32 {
+        self.0.turn(by)
+    }
+
+    pub fn wheel(&mut self, delta: f32) -> Option<u32> {
+        self.0.wheel(delta)
+    }
+
+    pub fn press(&mut self, x: f32) {
+        self.0.press(x);
+    }
+
+    pub fn drag(&mut self, x: f32, dt: f32) -> bool {
+        self.0.drag(x, dt)
+    }
+
+    pub fn release(&mut self) -> Option<u32> {
+        self.0.release()
+    }
+
+    pub fn step(&mut self, dt: f32) -> bool {
+        self.0.step(dt)
+    }
+
+    pub fn settle(&mut self) {
+        self.0.settle();
+    }
+
+    /// 一块 6 个数：横着多远、抬高多少、边长、不透明度、离正中间多近、谁在上。照先后排。
+    pub fn spots(&self) -> Vec<f32> {
+        (self.0.spots().iter())
+            .flat_map(|one| [one.x, one.up, one.size, one.alpha, one.near, one.z as f32])
+            .collect()
+    }
+
+    /// 两根筷子，一根 3 个数：横着多远、缩上去多少、斜多少度。
+    pub fn sticks(&self) -> Vec<f32> {
+        (self.0.sticks().iter())
+            .flat_map(|one| [one.x, one.y, one.turn])
+            .collect()
+    }
+}
+
+/// 转台上有哪些、什么先后（[`belt::tiles`]）。`repos` 是 [`Host::new_form`] 里的那份。
+#[wasm_bindgen]
+pub fn belt_tiles(
+    repos: &str,
+    recent: Vec<String>,
+    space: &str,
+    first: &str,
+    more: Vec<String>,
+) -> Result<String, JsError> {
+    let repos: Vec<RepoView> = read(repos)?;
+    Ok(json(&belt::tiles(&repos, &recent, space, first, &more)))
+}
+
+/// 各个仓库的方块（[`belt::faces`]）：全部仓库的列表里画在名称前面。
+#[wasm_bindgen]
+pub fn belt_faces(repos: &str, more: Vec<String>) -> Result<String, JsError> {
+    let repos: Vec<RepoView> = read(repos)?;
+    Ok(json(&belt::faces(&repos, &more)))
 }
 
 // ---------- 选模型 ----------

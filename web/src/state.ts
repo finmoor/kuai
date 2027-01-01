@@ -9,9 +9,8 @@ import { lang, t, tf, tk } from "./i18n";
 import { leaving } from "./leave";
 import type { RunnerMark } from "./Runner";
 import type { KindMark } from "./taskParts";
-import { termPrefs } from "./termPrefs";
 import { confirm, input } from "./ui";
-import { applyZone, hostClock } from "./zone";
+import { applyZone, hostClock, turned, wallNow } from "./zone";
 
 // ---------- 看的是哪台主机 ----------
 
@@ -200,8 +199,12 @@ export interface SideLook {
   dot: "run" | "quiet" | "idle" | "unknown";
   badge: "offline" | "exited" | "proxy" | "trouble" | "ask" | "question" | "unread" | "running" | "waking" | "ago";
   text: string;
-  /** 行尾那一格画什么：`word` 写 `text`，`run` 筷子，`new` 蓝点，`moon` 休眠，`logo` 程序图标 */
-  cell: "word" | "run" | "new" | "moon" | "logo";
+  /** 行尾画什么：`word` 写 `text`，`run` 筷子，`moon` 休眠，`logo` 程序图标 */
+  cell: "word" | "run" | "moon" | "logo";
+  /** 图标前面写的时间（最近一次干完活）；空的不写 */
+  when: string;
+  /** 有新回复：时间前面加蓝点 */
+  fresh: boolean;
   /** 写字时的颜色；空的是次要文字 */
   tint: "wait" | "bad" | "";
   last: string;
@@ -473,9 +476,6 @@ export function termSize(): { cols: number; rows: number } {
   };
 }
 
-/** 最后一次还在收这台列表的时刻：重开、重连以后标出离开期间有更新的（同电脑版 `term_memory` 的 until） */
-const UNTIL = keyed("kuai.until");
-
 function bump(): void {
   tick.value += 1;
   tellSeen();
@@ -510,28 +510,18 @@ for (const kind of ["pointermove", "pointerdown", "wheel", "keydown", "touchstar
   );
 }
 
-/** 还连着：记下此刻（主机没推东西时也每 15 秒记一次）。 */
-function stillHere(): void {
-  if (host && link.value.phase === "live") localStorage.setItem(UNTIL, String(Date.now()));
-}
-window.setInterval(stillHere, 15_000);
-
-/** 离开期间有新输出、还没看过的有几个。 */
-export const awayCount = computed<number>(() => {
+/** 我这里是哪天（1970 年以来第几天）：写着「昨天」的地方过了零点照它重写。 */
+export const today = computed(() => {
   void tick.value;
-  return host?.away_count() ?? 0;
+  void turned.value;
+  return wallNow().days;
 });
-
-/** 「全部标为已看」。 */
-export function clearAway(): void {
-  host?.clear_away();
-  bump();
-}
 
 /** 按仓库分好组的会话。 */
 export const groups = computed<SessionGroup[]>(() => {
   void tick.value;
   void lang.value;
+  void turned.value;
   return host ? (JSON.parse(host.groups()) as SessionGroup[]) : [];
 });
 
@@ -853,8 +843,6 @@ async function connect(attempt: number, redial = false): Promise<void> {
     same?.set_online(true);
     host = same ?? new Host(shook.os, shook.machine, shook.home, shook.root, !via);
     arrived.value = false;
-    const until = Number(localStorage.getItem(UNTIL));
-    if (until > 0) host.came_back(until, termPrefs.value.away);
     conn = next;
     const topics = ["state", "sessions", "archives", "tasks"];
     let renewed = -Infinity;
@@ -866,7 +854,6 @@ async function connect(attempt: number, redial = false): Promise<void> {
             pluginsTurn.value = plugins_turn();
           }
           bump();
-          stillHere();
         } catch (err) {
           console.error("events", err);
           // 主机换了新版、推来这个页面不认识的改动：重新订阅，拿一份整份。整份也读不了的不一直要

@@ -114,6 +114,36 @@ pub fn short_when(at: &Wall, now: Option<&Wall>) -> String {
     }
 }
 
+/// 那一刻是哪天：今天的空着，昨天写「昨天」，更早「12-28」，半年以前的才带年份（跨年不算）。按我的时区。
+fn past_day(at: i64, now: i64) -> (String, String) {
+    let mine = crate::zone::mine();
+    let (at, now) = (mine.wall_at(at), mine.wall_at(now));
+    let day = match day_number(&now) - day_number(&at) {
+        ..=0 => String::new(),
+        1 => tr("昨天").to_string(),
+        2..=182 => format!("{:02}-{:02}", at.month, at.day),
+        _ => format!("{:04}-{:02}-{:02}", at.year, at.month, at.day),
+    };
+    (day, clock(&at))
+}
+
+/// 会话那一行里最后的时间：今天「14:32」，昨天「昨天」，更早「12-28」，半年以前「2026-05-28」。都是 1970 年
+/// 以来的秒数，按我的时区写。
+pub fn row_when(at: i64, now: i64) -> String {
+    match past_day(at, now) {
+        (day, time) if day.is_empty() => time,
+        (day, _) => day,
+    }
+}
+
+/// 对话里的一刻：同上，不是今天的后面还有几点（「昨天 21:09」「12-28 16:40」）。
+pub fn said_when(at: i64, now: i64) -> String {
+    match past_day(at, now) {
+        (day, time) if day.is_empty() => time,
+        (day, time) => format!("{day} {time}"),
+    }
+}
+
 /// 离那一刻还有多久：「46 分钟后」「21 小时后」「3 天后」（隔了几天按日子算，不按 24 小时）。
 pub fn until(at: &Wall, now: &Wall) -> String {
     let minutes = at.minutes() - now.minutes();
@@ -357,8 +387,30 @@ pub fn reason(text: &str) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::{duration, fit_host, reason, schedule, sorted_days, until, uptime, when};
+    use super::{
+        duration, fit_host, reason, row_when, said_when, schedule, sorted_days, until, uptime, when,
+    };
     use crate::schedule::{Date, Schedule, Time, Wall};
+
+    #[test]
+    fn 会话和对话里的时间_跨零点跨年_半年以前才带年份() {
+        use crate::i18n::{Lang, scoped};
+        let (_zh, _mine) = (scoped(Some(Lang::Zh)), crate::zone::scoped("Asia/Shanghai"));
+        // 2027-01-01 00:10 上海
+        let now = 1_798_733_400;
+        let said = |ago: i64| (row_when(now - ago, now), said_when(now - ago, now));
+        let two = |a: &str, b: &str| (a.to_string(), b.to_string());
+        assert_eq!(said(60), two("00:09", "00:09"));
+        assert_eq!(said(-120), two("00:12", "00:12"), "主机的钟快一点");
+        assert_eq!(said(20 * 60), two("昨天", "昨天 23:50"));
+        assert_eq!(said(3 * 86400), two("12-29", "12-29 00:10"));
+        assert_eq!(said(182 * 86400), two("07-03", "07-03 00:10"));
+        assert_eq!(
+            said(200 * 86400),
+            two("2026-06-15", "2026-06-15 00:10"),
+            "半年以前"
+        );
+    }
 
     #[test]
     fn 常驻进程写的原因照界面语言写() {

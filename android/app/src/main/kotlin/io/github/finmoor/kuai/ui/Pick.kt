@@ -18,6 +18,7 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.selection.triStateToggleable
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -291,6 +292,8 @@ internal fun ItemPick(
     group: String = "",
     by: String = "",
     enabled: Boolean = true,
+    everywhere: Boolean = false,
+    mark: (@Composable (String) -> Unit)? = null,
     onChange: (List<String>) -> Unit,
 ) {
     val p = kuai
@@ -298,11 +301,12 @@ internal fun ItemPick(
     var query by remember { mutableStateOf("") }
     var picked by remember { mutableStateOf(group) }
     val at = if (offer.tabs.any { it.key == picked }) picked else ""
-    val found = remember(items, at, query) { pickShown(items, at, query) }
-    // 「不选」排在最前面，搜索、看某一组时不列
+    val found = remember(items, at, query) { pickShown(items, if (everywhere && query.isNotBlank()) "" else at, query) }
+    // 「不选」排在最前面，搜索、看某一组时不列；搜索不分组的照名字列
     val lead = if (one && none != null) 1 else 0
     val all = remember(items, lead) { (if (lead == 1) listOf(NONE) else emptyList()) + items.map { it.id } }
-    val show = remember(found, lead) { (if (lead == 1 && at.isEmpty() && query.isBlank()) listOf(0) else emptyList()) + found.map { it.toInt() + lead } }
+    val blank = if (everywhere) query.isBlank() || none?.first?.contains(query.trim(), ignoreCase = true) == true else at.isEmpty() && query.isBlank()
+    val show = remember(found, lead, blank) { (if (lead == 1 && blank) listOf(0) else emptyList()) + found.map { it.toInt() + lead } }
     // 全选时依次打勾：各是第几个
     val late = remember { HashMap<String, Int>() }
 
@@ -352,13 +356,18 @@ internal fun ItemPick(
                 horizontalArrangement = Arrangement.spacedBy(14.dp),
             ) {
                 if (!one) Tick(on, late[id] ?: 0)
+                mark?.invoke(if (id == NONE) "" else id)
+                // 搜索不分组时，不在现在这一组的写出在哪
+                val away = item?.takeIf { everywhere && at.isNotEmpty() && query.isNotBlank() && !(if (at == "-") it.groups.isEmpty() else at in it.groups) }
+                    ?.let { one -> offer.tabs.firstOrNull { it.key == (one.groups.firstOrNull() ?: "-") }?.name }
                 Text(
                     if (id == NONE) none?.first.orEmpty() else item?.name.orEmpty(),
                     color = if (one && on) p.act else p.fg,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.weight(1f, fill = note.isEmpty()),
+                    modifier = Modifier.weight(1f, fill = note.isEmpty() && away == null),
                 )
+                if (away != null) Text(away, color = p.mute, fontSize = 12.sp, maxLines = 1, modifier = Modifier.background(p.fg.copy(alpha = 0.07f), RoundedCornerShape(6.dp)).padding(horizontal = 7.dp))
                 if (note.isNotEmpty()) Text(note, color = p.mute, fontSize = 13.sp, maxLines = 1, overflow = TextOverflow.StartEllipsis, modifier = Modifier.weight(1f))
             }
         }

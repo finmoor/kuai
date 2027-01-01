@@ -158,8 +158,8 @@ impl TaskEditor {
                 cx.notify();
             }));
         let always = match ai {
-            true => tr("等待确认、启动失败时总会通知。"),
-            false => tr("运行失败时总会通知。"),
+            true => tr("已开启通知时，等待确认、启动失败总会通知。"),
+            false => tr("已开启通知时，运行失败总会通知。"),
         };
         lines.push(Self::line(
             trc("选项", "通知"),

@@ -265,6 +265,9 @@ pub struct Row {
     pub changed: u32,
 }
 
+/// 没设过「复制的文件」的仓库，新工作树默认带上的：各层目录里被 Git 忽略的 `.env`、`.env.local` 这些
+pub const ENV_FILES: &str = ".env*";
+
 /// 拷贝的文件的模式对不对得上路径（相对仓库根、正斜杠）：`*` 是一段里任意几个字，`?` 是一个字，
 /// `**` 可以跨几段；没有斜杠的模式只比最后一段（哪一层的都算）。
 pub fn glob_match(pattern: &str, path: &str) -> bool {

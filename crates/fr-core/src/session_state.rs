@@ -310,7 +310,7 @@ pub struct Look {
     /// 里面的程序还在跑
     pub alive: bool,
     pub slept: Option<Slept>,
-    /// 等人看一眼：待查看，或离开期间有更新
+    /// 等人看一眼：待查看
     pub wants_look: bool,
     pub state: TermState,
     /// 静默、待查看了多久

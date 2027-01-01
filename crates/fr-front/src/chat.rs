@@ -286,6 +286,8 @@ pub enum ChatRow {
         images: Vec<ImageRef>,
         /// 没交给程序（程序退出、启动失败、被拒收）：下面标「未送达」
         undelivered: bool,
+        /// 几点说的（1970 年以来的毫秒），悬停、长按时写；不知道的是 0
+        at: u64,
     },
     /// 别的会话发来的（[`fr_core::mail`]），画成卡片
     Mail {
@@ -343,9 +345,14 @@ pub enum ChatRow {
         images: Vec<ImageRef>,
         files: Vec<SentView>,
     },
-    /// 回答下面的复制
-    Copy {
+    /// 一轮的最下面：几点做完的，右边是复制
+    End {
         key: String,
+        /// 「14:32 完成」「昨天 21:09 停止」（[`view::end_label`]）；不知道几点的是空的
+        label: String,
+        /// 做完的时刻（1970 年以来的毫秒），悬停写全用；不知道的是 0
+        at: u64,
+        /// 复制的内容；没有回答的是空的，不画复制
         text: String,
         /// 最后那条回复的编号：旁边的插件命令对着它
         item: String,
@@ -1034,6 +1041,7 @@ fn rows_with(state: &ChatState, linker: &Linker) -> Vec<ChatRow> {
                     text: text.clone(),
                     images: images.iter().map(image_ref).collect(),
                     undelivered: items[head].status == agent::ItemStatus::Failed,
+                    at: items[head].at,
                 },
             });
         }
@@ -1072,6 +1080,7 @@ fn rows_with(state: &ChatState, linker: &Linker) -> Vec<ChatRow> {
                 }
             }
             rows.extend(changes_row(&ctx, &key, &turn));
+            rows.extend(end_row(&key, &turn, String::new(), String::new()));
             continue;
         }
         // 结束了：过程折成一行，计划和回答照常显示
@@ -1123,14 +1132,13 @@ fn rows_with(state: &ChatState, linker: &Linker) -> Vec<ChatRow> {
                 _ => rows.extend(plain_row(state, at, linker)),
             }
         }
-        if let Some(last) = last {
-            rows.push(ChatRow::Copy {
-                key: format!("{key}~copy"),
-                text: answers.join("\n\n"),
-                item: last,
-            });
-        }
         rows.extend(changes_row(&ctx, &key, &turn));
+        rows.extend(end_row(
+            &key,
+            &turn,
+            answers.join("\n\n"),
+            last.unwrap_or_default(),
+        ));
     }
     if state.archived {
         return rows;
@@ -1156,6 +1164,18 @@ fn rows_with(state: &ChatState, linker: &Linker) -> Vec<ChatRow> {
         });
     }
     rows
+}
+
+/// 一轮的最下面一行；没结束、又没有回答的没有。
+fn end_row(key: &str, turn: &view::Turn, text: String, item: String) -> Option<ChatRow> {
+    let label = view::end_label(turn, (crate::board::now_ms() / 1000) as i64);
+    (!label.is_empty() || !item.is_empty()).then(|| ChatRow::End {
+        key: format!("{key}~end"),
+        label,
+        at: turn.at,
+        text,
+        item,
+    })
 }
 
 /// 一轮改了的文件。
@@ -2679,11 +2699,11 @@ mod tests {
                 ChatRow::User { .. } => "user",
                 ChatRow::Fold { .. } => "fold",
                 ChatRow::Answer { .. } => "answer",
-                ChatRow::Copy { .. } => "copy",
+                ChatRow::End { .. } => "end",
                 _ => "other",
             })
             .collect();
-        assert_eq!(kinds, ["user", "fold", "answer", "copy"]);
+        assert_eq!(kinds, ["user", "fold", "answer", "end"]);
         let ChatRow::Fold {
             key,
             fresh,

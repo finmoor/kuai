@@ -377,10 +377,10 @@ enum ListRow {
     Run(usize),
     /// 上面那一行过程里的图（[`Layout::shots`] 里的位置）
     Shots(usize),
-    /// 回答下面的复制
-    Copy(usize),
     /// 这一轮改了的文件
     Changes(usize),
+    /// 一轮的最下面：几点做完的，右边是复制
+    End(usize),
     /// 排着队的话（[`agent::Info::queued`] 里的位置）
     Queued(usize),
     /// 刚发出去的
@@ -427,6 +427,14 @@ impl Layout {
             self.shots.push((format!("{key}~shots"), images));
         }
     }
+}
+
+/// 一轮最后那段回复的编号：有的才能复制。过程一条条画着的那种不算有。
+fn said<'a>(items: &'a [fr_core::agent::Item], turn: &model::Turn) -> Option<&'a str> {
+    let answer = (!turn.spread()).then(|| turn.answer.iter().rev())?;
+    (answer.map(|&at| &items[at]))
+        .find(|item| matches!(item.body, Body::Assistant { .. }))
+        .map(|item| item.id.as_str())
 }
 
 /// 正看着的大图。
@@ -1330,16 +1338,13 @@ impl ChatView {
                         .chain(&turn.answer)
                         .map(|&at| ListRow::Answer(at)),
                 );
-                if turn
-                    .answer
-                    .iter()
-                    .any(|&at| matches!(items[at].body, Body::Assistant { .. }))
-                {
-                    out.rows.push(ListRow::Copy(t));
-                }
             }
             if model::has_changes(items, &turn.edits) {
                 out.rows.push(ListRow::Changes(t));
+            }
+            // 结束了的一轮都有，没有回答的只是没有复制
+            if !model::end_label(&turn, 0).is_empty() || said(items, &turn).is_some() {
+                out.rows.push(ListRow::End(t));
             }
             out.turns.push(turn);
         }
@@ -1371,7 +1376,7 @@ impl ChatView {
         out.runs.push(run);
     }
 
-    /// 现算的行（折叠行、复制、改动）的 key：它那一轮第一条的编号加上后缀。点开、收起也按它记。
+    /// 现算的行（折叠行、改动、最下面那一行）的 key：它那一轮第一条的编号加上后缀。点开、收起也按它记。
     fn turn_key(&self, turn: &model::Turn, tail: &str) -> String {
         let first = turn
             .first()
@@ -1464,9 +1469,9 @@ impl ChatView {
                 let (key, images) = &self.layout.shots[at];
                 (key.clone(), images.len() as u64)
             }
-            ListRow::Copy(t) => {
+            ListRow::End(t) => {
                 let turn = &self.layout.turns[t];
-                (self.turn_key(turn, "copy"), 0)
+                (self.turn_key(turn, "end"), 0)
             }
             ListRow::Changes(t) => {
                 let turn = &self.layout.turns[t];
@@ -1626,7 +1631,7 @@ impl ChatView {
         if text.is_empty() {
             return;
         }
-        let key = self.turn_key(turn, "copy");
+        let key = self.turn_key(turn, "end");
         cx.write_to_clipboard(ClipboardItem::new_string(text));
         self.copied = Some(key);
         self.copy_task = Some(cx.spawn(async move |this, cx| {

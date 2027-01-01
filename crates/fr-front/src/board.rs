@@ -4,8 +4,7 @@
 //! 看没看过是主机记的（[`TermInfo::seen_ms`]）：这边打开过的告诉它（[`Board::tell_seen`]），别的电脑、
 //! 手机、网页看过的它推来，都不再提示。
 //!
-//! 离开期间（同电脑版 `TermBoard::came_back`）：界面记下最后一次还在收这台列表的时刻，重开、重连后交给
-//! [`Board::came_back`]；头一次拿到列表时，那以后干过活、还没人看过的 AI 会话标成「离开期间有更新」。
+//! 看没看过由主机记着（[`Board::see`]、[`Board::tell_seen`]）：离开期间答完的，回来照样标着有新回复。
 //!
 //! 待查看的会话另列一份（[`Board::waiting_rows`]），各台合起来是首页的「待查看」和通知。
 
@@ -23,6 +22,7 @@ use fr_core::session_state::{
     self, Kind, Look, Slept, TermState, chat_state, hook_state, kind_of_info, state_of,
 };
 use fr_core::store::{Store, Workspace};
+use fr_core::task_text;
 use fr_core::tasks::{Run, TaskFile};
 use fr_core::term_status;
 use fr_core::tf;
@@ -114,9 +114,13 @@ pub struct SideLook {
     pub badge: String,
     /// 行尾的字
     pub text: String,
-    /// 行尾那一格画什么（一行只有一格）：`word` 写 [`Self::text`]，`run` 筷子，`new` 蓝点，`moon` 休眠，
-    /// `logo` 程序图标（[`Self::icon`]）
+    /// 行尾那一格画什么：`word` 写 [`Self::text`]，`run` 筷子，`moon` 休眠，`logo` 程序图标（[`Self::icon`]）
     pub cell: String,
+    /// 图标前面写的时间：最近一次干完活（「14:32」「昨天」「12-28」，见 [`fr_core::task_text::row_when`]）。
+    /// 正在干活的、行尾写着字的、普通终端没有
+    pub when: String,
+    /// 有新回复：时间前面加蓝点，看过就去掉
+    pub fresh: bool,
     /// 写字时的颜色：`wait` 琥珀，`bad` 红，空的是次要文字
     pub tint: String,
     /// 屏幕上最后一行（设置里开了「显示最后一行」时画在名字下面）；主机没连着是「—」
@@ -288,7 +292,7 @@ impl Listed {
 }
 
 /// 新建会话能选的一个仓库（目录）。
-#[derive(Debug, Clone, PartialEq, serde::Serialize)]
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 #[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
 pub struct RepoView {
     pub path: String,
@@ -347,10 +351,6 @@ pub struct Board {
     machine: String,
     /// 主机的主目录（握手时报的）
     home: String,
-    /// 离开前最后一次还在收列表的时刻、要不要标出来：头一次拿到列表时用掉
-    back: Option<(u64, bool)>,
-    /// 离开期间有更新、还没看过的会话
-    away: HashSet<String>,
 }
 
 /// 告诉主机「看过了」以后，过这么久它还没推回来就再说一次
@@ -475,7 +475,6 @@ impl Board {
             .collect();
         self.seen.retain(|id, _| ids.contains(id.as_str()));
         self.told.retain(|id, _| ids.contains(id.as_str()));
-        self.away.retain(|id| ids.contains(id.as_str()));
         // 主机推来的「多久以前有人看过」并进来：别处看过的，这边也算看过
         for item in &self.listed {
             let Some(at) = back(item.info.seen_ms) else {
@@ -483,64 +482,7 @@ impl Board {
             };
             let seen = self.seen.entry(item.info.term.clone()).or_insert(at);
             *seen = (*seen).max(at);
-            if item.info.seen() {
-                self.away.remove(&item.info.term);
-            }
         }
-        if let Some((until, mark)) = self.back.take() {
-            self.mark_away(until, mark, now);
-        }
-    }
-
-    /// 重开页面、重连以后：`until` 是离开前最后一次还在收列表的时刻（1970 年以来的毫秒），`mark` 是设置里
-    /// 要不要标出来。头一次拿到列表时用（[`Self::set_sessions`]）。
-    pub fn came_back(&mut self, until: u64, mark: bool) {
-        self.back = Some((until, mark));
-    }
-
-    /// 离开期间干过活的 AI 会话标出来（设置里关了的、别的会话停下了的算看过）；离开期间没动过的照旧。
-    fn mark_away(&mut self, until: u64, mark: bool, now: Moment) {
-        for item in &self.listed {
-            let id = &item.info.term;
-            let kind = kind_of_info(&item.info);
-            let Some(active) = item.active(kind) else {
-                continue;
-            };
-            // 离开期间没动过，或者别处已经看过、刚打开还没问过
-            let seen = self.seen.get(id).is_some_and(|seen| *seen >= active);
-            if active.unix_ms() <= until || seen || item.info.blank() {
-                continue;
-            }
-            if mark && matches!(kind, Kind::Agent(_)) {
-                self.away.insert(id.clone());
-            } else if now.since(active) >= session_state::QUIET {
-                // 只是这边的设置：不告诉主机
-                self.seen.insert(id.clone(), now);
-                self.told.insert(id.clone(), now);
-            }
-        }
-    }
-
-    /// 列表里离开期间有更新、还没看过的有几个（主机没连着时不算）。
-    pub fn away_count(&self, online: bool) -> u32 {
-        match online {
-            true => self.away_ids().len() as u32,
-            false => 0,
-        }
-    }
-
-    /// 「全部标为已看」：列表里离开期间有更新的都算看过（定时任务的不动）。
-    pub fn clear_away(&mut self) {
-        for id in self.away_ids() {
-            self.see(&id);
-        }
-    }
-
-    fn away_ids(&self) -> Vec<String> {
-        (self.shown())
-            .filter(|item| self.away.contains(&item.info.term))
-            .map(|item| item.info.term.clone())
-            .collect()
     }
 
     pub fn set_store(&mut self, store: Store) {
@@ -627,7 +569,6 @@ impl Board {
     /// 在手机上、浏览器里看了这个会话。之后用 [`Self::tell_seen`] 告诉主机。
     pub fn see(&mut self, id: &str) {
         self.seen.insert(id.to_string(), Moment::now());
-        self.away.remove(id);
     }
 
     /// 这边看过、主机还不知道的会话：告诉它（`session.seen`），别的电脑、手机就不再提示。在干活的先不
@@ -901,8 +842,7 @@ impl Board {
         use fr_core::agent::AskKind;
         let info = &item.info;
         let (online, alive) = (look.online, info.alive);
-        let away = online && self.away.contains(&info.term);
-        let wants_look = online && (look.state == TermState::Waiting || away);
+        let wants_look = online && look.state == TermState::Waiting;
         let agent = info.talking();
         // 没起来的一直标着，看过以后不再算要人处理
         let now = now_ms / 1000;
@@ -993,21 +933,23 @@ impl Board {
             "trouble" => ("word", "bad"),
             "ask" | "question" | "proxy" => ("word", "wait"),
             "exited" | "waking" => ("word", ""),
-            "unread" => ("new", ""),
             "running" => ("run", ""),
             _ if asleep => ("moon", ""),
             _ => ("logo", ""),
         };
+        // 普通终端没有「干完活」，不写时间
+        let when = (item.last_work)
+            .filter(|_| matches!(kind, Kind::Agent(_)) && matches!(cell, "logo" | "moon"))
+            .map(|at| task_text::row_when((at.unix_ms() / 1000) as i64, (now_ms / 1000) as i64));
         let last = match (online, info.last.trim()) {
             (false, _) => "—".to_string(),
             (true, last) => last.to_string(),
         };
         // 提示：名字 · 组 · 状态，在跑的程序，状态的说明，休眠的原因，起过名字
         let (place, key) = self.place(&self.dir_of(&info.key, &info.cwd), &[]);
-        let state_words = match (needs || failed.is_some(), away) {
-            (true, _) => text.clone(),
-            (false, true) => tr("离开期间有更新").to_string(),
-            (false, false) => session_state::words(look),
+        let state_words = match needs || failed.is_some() {
+            true => text.clone(),
+            false => session_state::words(look),
         };
         let mut tip = vec![tf!(
             "{name} · {repo} · {state}",
@@ -1015,17 +957,12 @@ impl Board {
             repo = self.name_of(place, &key),
             state = state_words
         )];
-        if away {
-            tip.push(tr("选中终端即清除标记。").to_string());
-        }
         tip.extend(
             failed
                 .map(|brief| brief.error.clone())
                 .filter(|why| !why.is_empty()),
         );
-        let slept_line = slept
-            .as_ref()
-            .filter(|_| online && agent.is_none() && !away);
+        let slept_line = slept.as_ref().filter(|_| online && agent.is_none());
         let programs = (info.programs.as_ref()).filter(|names| {
             slept_line.is_none() && agent.is_none() && alive && online && !names.is_empty()
         });
@@ -1069,6 +1006,8 @@ impl Board {
             badge: badge.to_string(),
             text,
             cell: cell.to_string(),
+            when: when.unwrap_or_default(),
+            fresh: unread,
             tint: tint.to_string(),
             last,
             tip: tip.join("\n"),
@@ -1656,46 +1595,41 @@ mod tests {
         assert_eq!(board.waiting_rows("", "")[0].why, WaitWhy::Failed);
         // 重置过了：就是一条没看的新回复
         board.set_sessions(vec![info(now - 1)]);
-        assert_eq!(row(&board).side.cell, "new");
+        assert!(row(&board).side.fresh);
         board.see("t1");
-        assert_eq!(row(&board).side.cell, "logo");
+        let side = row(&board).side;
+        assert_eq!((side.cell.as_str(), side.fresh), ("logo", false));
     }
 
     #[test]
-    fn 离开期间干过活的_ai_会话标出来_看过就去掉() {
-        let ai = |term: &str, work_ms: u64| TermInfo {
+    fn 干完活的写时间_有新回复的加蓝点_普通终端和正在干活的不写() {
+        use fr_core::protocol::HookState::{Done, Working};
+        let _mine = fr_core::zone::scoped("Asia/Shanghai");
+        let ai = |hook: HookState, seen_ms: Option<u64>| TermInfo {
             programs: Some(vec!["claude".into()]),
-            work_ms: Some(work_ms),
-            idle_ms: Some(work_ms),
-            ..session(term, "/work/a")
+            work_ms: Some(0),
+            idle_ms: Some(0),
+            hook: Some(hook),
+            seen_ms,
+            ..session("t1", "/work/a")
         };
-        let shell = TermInfo {
-            idle_ms: Some(1_000),
-            ..session("sh", "/work/a")
+        let side = |info: TermInfo| {
+            let mut board = Board::new(false);
+            board.set_sessions(vec![info]);
+            board.groups(true)[0].sessions[0].side.clone()
         };
-        let mut board = Board::new(false);
-        // 一分钟前离开：t1 10 秒前还在干活，t2 两分钟前就停了
-        board.came_back(now_ms() - 60_000, true);
-        board.set_sessions(vec![ai("t1", 10_000), ai("t2", 120_000), shell]);
-        assert_eq!(board.away_count(true), 1);
-        assert_eq!(board.away_count(false), 0);
-        let look = |board: &Board, id: &str| {
-            let groups = board.groups(true);
-            let row = groups
-                .iter()
-                .flat_map(|group| &group.sessions)
-                .find(|row| row.id == id);
-            row.unwrap().side.clone()
-        };
-        let t1 = look(&board, "t1");
-        assert_eq!(t1.badge, "unread");
-        assert!(t1.bold);
-        assert!(t1.tip.contains(tr("离开期间有更新")));
-        // 只标一次：之后再推来的列表不再标
-        board.see("t1");
-        board.set_sessions(vec![ai("t1", 10_000), ai("t2", 120_000)]);
-        assert_eq!(board.away_count(true), 0);
-        assert!(!look(&board, "t1").tip.contains(tr("离开期间有更新")));
+        let now = now_ms() as i64 / 1000;
+        let fresh = side(ai(Done, None));
+        assert_eq!((fresh.cell.as_str(), fresh.fresh), ("logo", true));
+        assert_eq!(fresh.when, fr_core::task_text::row_when(now, now));
+        let work = side(ai(Working, None));
+        assert_eq!((work.cell.as_str(), work.when.as_str()), ("run", ""));
+        let shell = side(TermInfo {
+            programs: Some(vec![]),
+            idle_ms: Some(0),
+            ..session("t1", "/work/a")
+        });
+        assert_eq!((shell.when.as_str(), shell.fresh), ("", false));
     }
 
     #[test]
@@ -1709,11 +1643,10 @@ mod tests {
             ..session("t1", "/work/a")
         };
         let unread = |board: &Board| board.counts(true).1;
-        // 离开期间做完、在别的电脑上看过了：不标、不提示
+        // 离开期间做完、在别的电脑上看过了：不提示
         let mut board = Board::new(false);
-        board.came_back(now_ms() - 600_000, true);
         board.set_sessions(vec![ai(60_000, Some(30_000))]);
-        assert_eq!((board.away_count(true), unread(&board)), (0, 0));
+        assert_eq!(unread(&board), 0);
         assert!(board.tell_seen().is_empty(), "主机本来就知道");
         // 又做完一轮，没人看过
         board.set_sessions(vec![ai(5_000, Some(60_000))]);
@@ -1754,22 +1687,6 @@ mod tests {
         assert_eq!(unread(None), 1);
         assert_eq!(unread(Some(YEARS + 1_000)), 1, "看过以后又做完一轮");
         assert_eq!(unread(Some(YEARS - 1_000)), 0, "做完以后看过");
-    }
-
-    #[test]
-    fn 设置里关了_离开期间停下的算看过() {
-        let ai = TermInfo {
-            programs: Some(vec!["claude".into()]),
-            work_ms: Some(400_000),
-            idle_ms: Some(400_000),
-            ..session("t1", "/work/a")
-        };
-        let mut board = Board::new(false);
-        board.came_back(now_ms() - 600_000, false);
-        board.set_sessions(vec![ai]);
-        assert_eq!(board.away_count(true), 0);
-        assert!(board.seen.contains_key("t1"));
-        assert!(board.tell_seen().is_empty(), "只是这边的设置");
     }
 
     #[test]

@@ -137,7 +137,7 @@ impl TermOverview {
         (self.composer.as_ref()).is_some_and(|page| !page.read(cx).is_blank(cx))
     }
 
-    /// 新建会话页开的终端：开在仓库的目录、新工作树或已有的工作树里。
+    /// 新建会话页开的终端：开在仓库的目录或新工作树里。
     pub(super) fn new_terminal_at(
         &mut self,
         entry: RepoEntry,
@@ -148,12 +148,11 @@ impl TermOverview {
         cx: &mut Context<Self>,
     ) {
         use crate::session_new::Place;
-        let (dir, tree) = match place {
-            Place::Here => (String::new(), None),
-            Place::New(tree) => (String::new(), Some(Tree::New(tree))),
-            Place::Tree(path) => (path, None),
+        let tree = match place {
+            Place::Here => None,
+            Place::New(tree) => Some(Tree::New(tree)),
         };
-        self.new_terminal_first(entry, dir, start, first, tree, None, window, cx);
+        self.new_terminal_first(entry, String::new(), start, first, tree, None, window, cx);
     }
 
     /// 同 [`Self::new_terminal_in`]，`first` 是新建会话页写的第一句话（由 kuaid 输入），`tree`：开在
@@ -287,7 +286,6 @@ impl TermOverview {
         let sees = {
             use crate::session_new::Place;
             let dir = match (&begin.place, &begin.repo) {
-                (Place::Tree(path), _) => path.as_str(),
                 (Place::Here, Some(entry)) => entry.path.as_str(),
                 _ => "",
             };

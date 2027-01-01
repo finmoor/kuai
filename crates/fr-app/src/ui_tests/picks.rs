@@ -135,7 +135,6 @@ async fn 对话里点另一家_再按一下才转交_关掉就当没点(cx: &mut
     }
     let mut settings = Ui::settings();
     settings.terminal_shell = if cfg!(windows) { "cmd" } else { "sh" }.to_string();
-    settings.notify_terminal_stopped = false;
     let (handle, ws) = open_changes(&ui, settings, &repo, cx).await;
     let cwd = repo.to_string_lossy().into_owned();
     ui.kuai(&[

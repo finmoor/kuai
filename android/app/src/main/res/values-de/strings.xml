@@ -181,7 +181,7 @@
     <string name="default_model">Standardmodell</string>
     <string name="by_default">Standard</string>
     <string name="repo_or_dir">Repository oder Ordner</string>
-    <string name="no_repo">Kein Repository</string>
+    <string name="no_repo">Temporäre Sitzung</string>
     <string name="no_repo_hint">Öffnet in einem temporären Ordner</string>
     <string name="other_dir">Anderer Ordner…</string>
     <string name="other_dir_title">Anderer Ordner</string>

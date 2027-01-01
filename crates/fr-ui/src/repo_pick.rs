@@ -52,7 +52,15 @@ pub struct RepoGive {
     pub none: Option<SharedString>,
     /// 列表下面的按钮
     pub more: Option<(IconName, SharedString)>,
+    /// 照外面选好的哪一组列（[`fr_front::pick::shown`] 的编号）：弹层里不摆那一排；搜索时不分组，不在里面的
+    /// 名称后面写是哪个组
+    pub within: Option<String>,
+    /// 名称前面画什么；编号是空的是「不选」那一行
+    pub pic: Option<Pic>,
 }
+
+/// 名称前面画的小图。
+pub type Pic = Rc<dyn Fn(&str, &App) -> AnyElement>;
 
 pub enum RepoEvent {
     Open(bool),
@@ -174,6 +182,20 @@ impl RepoPick {
         self.open
     }
 
+    /// 外面换了工作区（[`RepoGive::within`]）：筛的字清掉，列表回到顶上。
+    pub fn regrouped(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.query
+            .update(cx, |query, cx| query.set_value("", window, cx));
+        self.at = None;
+        self.scroll.set_offset(Point::default());
+        cx.notify();
+    }
+
+    /// 打开着的接着能打字。
+    pub fn focus_query(&self, window: &mut Window, cx: &mut App) {
+        self.query.focus_handle(cx).focus(window, cx);
+    }
+
     /// 换到哪一组。
     pub fn set_group(&mut self, group: String) {
         self.group = group;
@@ -218,9 +240,44 @@ impl RepoPick {
 
     /// 显示哪几个（`give.items` 里的），头上有没有「不选」一行。
     fn listed(&self, cx: &App) -> (Vec<u32>, bool) {
-        let (group, typed) = (self.group(), self.typed(cx));
-        let bare = self.bare().is_some() && group.is_empty() && typed.is_empty();
+        let typed = self.typed(cx);
+        let (group, bare) = match &self.give.within {
+            // 搜索不分组；「不选」总在，打了字的要对得上
+            Some(within) => {
+                let group = if typed.is_empty() {
+                    within.as_str()
+                } else {
+                    ""
+                };
+                let typed = typed.to_lowercase();
+                let hit = |bare: &SharedString| bare.to_lowercase().contains(&typed);
+                (group, self.bare().is_some_and(hit))
+            }
+            None => {
+                let group = self.group();
+                let bare = self.bare().is_some() && group.is_empty() && typed.is_empty();
+                (group, bare)
+            }
+        };
         (shown(&self.give.items, group, &typed), bare)
+    }
+
+    /// 不在外面选的那一组里的：名称后面写的组名。
+    fn elsewhere(&self, item: &PickItem) -> Option<SharedString> {
+        let within = self.give.within.as_deref().filter(|key| !key.is_empty())?;
+        let inside = match within {
+            fr_front::pick::LOOSE => item.groups.is_empty(),
+            key => item.groups.iter().any(|one| one == key),
+        };
+        if inside {
+            return None;
+        }
+        let name = |id: &String| {
+            let named = self.give.named.iter().find(|(key, _)| key == id);
+            named.map(|(_, name)| name.clone())
+        };
+        let first = item.groups.first().and_then(name);
+        Some(first.map_or_else(|| tr("未加入工作区").into(), Into::into))
     }
 
     /// 选着的是 `id`；`None` 是「不选」。
@@ -275,7 +332,19 @@ impl RepoPick {
         if count == 0 {
             return;
         }
-        let at = match (self.at, down) {
+        // 照外面的组列时，从选着的那一行起
+        let from = self.at.or_else(|| {
+            let id = self.give.chosen.first();
+            let picked = self.give.within.is_some() && self.give.one;
+            match id {
+                Some(id) if picked => (list.iter())
+                    .position(|at| self.give.items[*at as usize].id == *id)
+                    .map(|at| at as u32 + u32::from(bare)),
+                None if picked && bare => Some(0),
+                _ => None,
+            }
+        });
+        let at = match (from, down) {
             (None, true) => 0,
             (None, false) => count - 1,
             (Some(at), true) => (at + 1).min(count - 1),
@@ -534,6 +603,18 @@ impl RepoPick {
             check(drawn, false, cx)
         });
         let id = item.map(|item| item.id.clone());
+        let pic = (self.give.pic.as_ref()).map(|pic| pic(item.map_or("", |item| &item.id), cx));
+        let tag = item.and_then(|item| self.elsewhere(item));
+        let tag = tag.map(|text| {
+            div()
+                .flex_none()
+                .px(px(6.))
+                .rounded(px(5.))
+                .bg(muted.opacity(0.14))
+                .text_size(ui::text_px(11.5 * scale))
+                .text_color(muted)
+                .child(text)
+        });
         let row = h_flex()
             .id(("repo-row", place.unwrap_or(u32::MAX) as usize))
             .size_full()
@@ -550,6 +631,7 @@ impl RepoPick {
                     .gap(px(10. * scale))
                     .opacity(cell.ink)
                     .children(tick)
+                    .children(pic)
                     .child(
                         div()
                             .flex_none()
@@ -559,6 +641,7 @@ impl RepoPick {
                             .when(one && on, |el| el.text_color(act))
                             .child(name.clone()),
                     )
+                    .children(tag)
                     .when(!note.is_empty(), |el| {
                         el.child(
                             div()
@@ -601,7 +684,10 @@ impl Render for RepoPick {
             self.query
                 .update(cx, |query, cx| query.set_placeholder(hint, window, cx));
         }
-        let tabs = groups(&self.give.named, &self.give.items);
+        let tabs = match self.give.within {
+            Some(_) => Vec::new(),
+            None => groups(&self.give.named, &self.give.items),
+        };
         let group = self.group().to_string();
         let grouped = !tabs.is_empty();
         let cards = (tabs.into_iter())

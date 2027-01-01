@@ -149,7 +149,7 @@ pub struct Store {
 
 /// 仓库的工作树设置：新建会话开新工作树时用（[`crate::worktree::NewWorktree`]），此仓库的所有会话
 /// 共用。
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct WorktreeSetup {
     /// 新工作树放在哪个目录下；空着是仓库旁边的 `<仓库>.worktrees`
     #[serde(default, skip_serializing_if = "String::is_empty")]
@@ -157,12 +157,28 @@ pub struct WorktreeSetup {
     /// 建好以后在工作树里先运行的命令
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub prep: String,
-    /// 从仓库拷进新工作树的被忽略的文件，一个模式一项（见 [`crate::worktree::glob_match`]）
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    /// 从仓库拷进新工作树的被忽略的文件，一个模式一项（见 [`crate::worktree::glob_match`]）。没设过的是
+    /// [`crate::worktree::ENV_FILES`]，清空了的不拷
+    #[serde(default = "env_files")]
     pub copy: Vec<String>,
     /// 会话结束后怎么处理为它新建的工作树
     #[serde(default, skip_serializing_if = "is_ask")]
     pub after: AfterEnd,
+}
+
+fn env_files() -> Vec<String> {
+    vec![crate::worktree::ENV_FILES.to_string()]
+}
+
+impl Default for WorktreeSetup {
+    fn default() -> Self {
+        WorktreeSetup {
+            dir: String::new(),
+            prep: String::new(),
+            copy: env_files(),
+            after: AfterEnd::default(),
+        }
+    }
 }
 
 impl WorktreeSetup {
@@ -3882,9 +3898,19 @@ mod tests {
             store.worktree_of("C:/src/other", true),
             WorktreeSetup::default()
         );
-        // 默认的「询问」不写进文件
+        // 默认的「询问」不写进文件；`.env*` 没设过的都拷，清空了的不拷，分得清
         let text = serde_json::to_string(&WorktreeSetup::default()).unwrap();
-        assert_eq!(text, "{}");
+        assert_eq!(text, r#"{"copy":[".env*"]}"#);
+        let read = |text: &str| serde_json::from_str::<WorktreeSetup>(text).unwrap().copy;
+        assert_eq!(read(r#"{"dir":"~/wt"}"#), [".env*"]);
+        assert!(read(r#"{"copy":[]}"#).is_empty());
+        let bare = WorktreeSetup {
+            copy: Vec::new(),
+            ..WorktreeSetup::default()
+        };
+        store.apply(&[set("C:/src/bare", &bare)], true).unwrap();
+        assert!(store.worktree_of("C:/src/bare", true).copy.is_empty());
+        (store.apply(&[set("C:/src/bare", &WorktreeSetup::default())], true)).unwrap();
         // 同一个仓库换个写法改：改的是同一项；设回默认就删掉
         store
             .apply(&[set("c:\\src\\app", &WorktreeSetup::default())], true)

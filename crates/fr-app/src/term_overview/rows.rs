@@ -19,8 +19,9 @@ impl TermOverview {
         let app = self.app.read(cx);
         let repo = app.repo_name(&row.entry);
         let state = fr_term::term_look::state_text(row);
-        // 行上不写时间：闲着的在这里写多久以前
-        let state = match row.state == TermState::Idle && row.online && row.alive {
+        // 普通终端行上不写时间：闲着的在这里写多久以前
+        let agent = matches!(row.kind, fr_term::term_board::Kind::Agent(_));
+        let state = match !agent && row.state == TermState::Idle && row.online && row.alive {
             true => format!("{state} · {}", fr_term::term_look::ago(row)).into(),
             false => state,
         };
@@ -31,6 +32,11 @@ impl TermOverview {
             repo,
             state
         )];
+        // 行上的时间写全；主机的钟不一样的接上主机几点
+        lines.extend(
+            fr_term::term_look::shown_time(row, cx)
+                .and_then(|at| fr_ui::clock::full(&row.id.machine, at, cx)),
+        );
         lines.extend(app.session_number(&row.id.machine, &row.id.term));
         // 没起来的写原因
         lines.extend(
@@ -55,11 +61,8 @@ impl TermOverview {
                 false => tf!("正在运行：{names}", names = names.join(tr("、"))),
             });
         }
-        let agent = matches!(row.kind, fr_term::term_board::Kind::Agent(_));
         if !row.online {
             lines.push(app.terms_off(&row.id.machine));
-        } else if row.away {
-            lines.push(tr("选中终端即清除标记。").to_string());
         } else if slept.is_some() {
             // 写在下面
         } else if row.alive && agent && matches!(row.state, TermState::Quiet | TermState::Waiting) {
@@ -333,7 +336,7 @@ impl TermOverview {
         runner::mark_on(self.app.read(cx), &row.id.machine, picked)
     }
 
-    /// 一个会话：名字，右边一格写状态或画程序图标（[`fr_term::term_look::row_cell`]），鼠标移上去那一格换成
+    /// 一个会话：名字，右边写状态，或时间和程序图标（[`fr_term::term_look::side_cell`]），鼠标移上去图标换成
     /// 「⋯」。点一下显示它、焦点进去，Ctrl+单击和显示着的并排，双击名字改名。`spot` 是能拖着排顺序的那一
     /// 处，「待查看」里的不能拖。
     pub(super) fn render_term(
@@ -363,9 +366,7 @@ impl TermOverview {
             Some(spot) => self.drag_row(outer, spot, row, pinned, cx),
             None => outer.relative(),
         };
-        let cell = fr_term::term_look::row_cell(row, cx)
-            .when(open, |cell| cell.invisible())
-            .group_hover("hub-row", |s| s.invisible());
+        let cell = fr_term::term_look::side_cell(row, "hub-row", open, cx);
         outer
             .test_support()
             .gap(px(10.))
@@ -394,7 +395,8 @@ impl TermOverview {
                     .absolute()
                     .top_0()
                     .bottom_0()
-                    .right(px(1.))
+                    // 「⋯」盖在图标那一格正中
+                    .right(px(ROW_RIGHT + fr_term::term_look::MARK_WIDTH / 2. - 12.))
                     .child(more),
             )
             .children(spot.and_then(|spot| self.aim_line(spot, &slot, cx)))

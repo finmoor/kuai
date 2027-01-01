@@ -20,12 +20,8 @@
 //! （[`TermBoard::repos`]、[`TermBoard::terms_of`]）不列它们，提醒也分开。在任务页「转为普通会话」以后
 //! 那次运行记成结束，终端就是普通的了。
 //!
-//! 离开期间：「最后一次还在收这台的列表」的时刻记在盘上（[`term_memory`]）。看没看过由主机的 kuaid 记
-//! （[`TermInfo::seen_ms`]），这边看了告诉它（[`TermBoard::tell_seen`]），别的电脑、网页、手机就不再
-//! 提示；它推来的并进这边的 `seen`。
-//! 重开 Kuai、断线重连以后，离开期间有过新输出的 AI 终端标成「离开期间有更新」（[`Row::away`]），
-//! 在会话行和侧栏顶上的「离开期间」一条里标出（不另弹提醒）；看过就去掉。设置里可以关，关了
-//! 离开期间停下的都算看过（只算这边的，不告诉主机）。
+//! 看没看过由主机的 kuaid 记（[`TermInfo::seen_ms`]）：这边看了告诉它（[`TermBoard::tell_seen`]），别的电脑、
+//! 网页、手机就不再提示；它推来的并进这边的 `seen`。离开期间答完的，回来照样标着有新回复。
 //!
 //! 不准的情况：AI 程序想得久、跑不出字的命令时也会变成静默、待查看（悬停的提示里说了）；kuaid 认不出
 //! node 运行的是什么（kuaid 在 Windows 上可能把 npm 装的命令报成 node，Git Bash 里敲的 npm 命令
@@ -43,7 +39,6 @@ use fr_ui::app_state::AppState;
 use fr_ui::machines::{LOCAL, WorkspaceKey, machine_of};
 use fr_ui::presets;
 use fr_ui::settings::{RepoEntry, TermSlot};
-use fr_ui::term_memory::{self, MachineMemo, Memory};
 use futures::StreamExt as _;
 use gpui_kit::component::WindowExt as _;
 use gpui_kit::*;
@@ -61,8 +56,6 @@ const AWAY_AFTER: Duration = Duration::from_secs(180);
 const BEAT_TIMEOUT: Duration = Duration::from_secs(8);
 /// 状态没变也隔这么多次重画一遍：界面上「静默了多久」的字要跟着走
 const REDRAW_EVERY: u32 = 30;
-/// 「看过」有变化时隔这么多次存一次盘
-const SAVE_EVERY: u32 = 30;
 
 pub use fr_core::session_state::{Kind, QUIET, TermState, span};
 pub(crate) use fr_core::session_state::{chat_state, hook_state, kind_of, state_of};
@@ -137,8 +130,6 @@ pub struct Row {
     pub state: TermState,
     /// 提醒上算哪一类
     pub kind: Kind,
-    /// 离开期间（重开 Kuai、断线重连）有过新输出，还没看过
-    pub away: bool,
     /// 看过最近一次输出以后的样子（看过以后没有新输出）。会话页里选中着的那个要等选到别的才算
     pub seen: bool,
     /// 所在主机连着
@@ -239,10 +230,9 @@ impl Row {
         }
     }
 
-    /// 要人看一眼：要人处理（[`Self::needs`]）、有新回复（[`Self::unread`]），或者离开期间有更新
-    /// （主机没连着的不算：状态未知）。
+    /// 要人看一眼：要人处理（[`Self::needs`]）、有新回复（[`Self::unread`]）。主机没连着的不算：状态未知。
     pub fn wants_look(&self) -> bool {
-        self.online && (self.state == TermState::Waiting || self.away)
+        self.online && self.state == TermState::Waiting
     }
 
     /// 要人处理：等待确认、等待回答，新建的对话没起来（[`Self::trouble`]）。
@@ -250,7 +240,7 @@ impl Row {
         self.online && self.alive && (self.asking || self.trouble())
     }
 
-    /// 有新回复：要人看一眼、又不用人处理（做完一轮还没看、离开期间有更新）。
+    /// 有新回复：要人看一眼、又不用人处理（做完一轮还没看）。
     pub fn unread(&self) -> bool {
         self.wants_look() && !self.needs()
     }
@@ -264,6 +254,12 @@ impl Row {
     /// 没起来、还没看过：看过以后不再算要人处理。
     pub fn trouble(&self) -> bool {
         self.failed().is_some() && self.state == TermState::Waiting
+    }
+
+    /// 最近一次干完活的时刻（1970 年以来的秒数）；普通终端、还没干过活的没有。
+    pub fn done_at(&self) -> Option<i64> {
+        let at = matches!(self.kind, Kind::Agent(_)).then_some(self.last_output)??;
+        Some((at.unix_ms() / 1000) as i64)
     }
 
     /// 整行淡一档：休眠了、没在恢复。待查看的照常显示，看过再淡
@@ -391,14 +387,10 @@ pub struct TermBoard {
     beats: HashMap<String, (Instant, Arc<Connection>)>,
     /// 心跳超过 [`BEAT_TIMEOUT`] 没回的主机：还没断开，但多半不通了（上面的终端状态未知，不提醒）
     unstable: HashSet<String>,
-    /// 这次运行中断开的主机：断开的时刻（Unix 毫秒）；重连以后比它晚的输出算离开期间的
-    until: HashMap<String, u64>,
     /// 各个终端最近一次看过的时刻：这边看的，和主机推来的（别的客户端看的）取晚的
     seen: HashMap<TermId, Moment>,
     /// 告诉过主机「看过了」的时刻：它还没推回来之前不重复说
     told: HashMap<TermId, Moment>,
-    /// 离开期间有更新、还没看过的
-    away: HashSet<TermId>,
     /// 上一次算出来的状态：和这一次不一样才重画、才提醒
     states: HashMap<TermId, TermState>,
     /// 各终端提醒上算哪一类、列表里写什么名字（列表到了、每秒重算状态时一起算：要读预设和设置）
@@ -409,10 +401,6 @@ pub struct TermBoard {
     shown: Option<Shown>,
     /// `shown` 是哪个窗口说的
     shown_by: Option<EntityId>,
-    /// 上次运行（和这次断开过的主机）存下的看过的时刻、离开的时刻
-    memory: Memory,
-    /// `until` 变了，还没存
-    dirty: bool,
     _observe: Subscription,
     _tick: Task<()>,
 }
@@ -426,7 +414,7 @@ pub struct BoardHandle(pub Entity<TermBoard>);
 impl Global for BoardHandle {}
 
 fn now_secs() -> u64 {
-    term_memory::now_ms() / 1000
+    fr_core::store::now_ms() / 1000
 }
 
 impl TermBoard {
@@ -439,16 +427,12 @@ impl TermBoard {
                 cx.background_executor().timer(TICK).await;
                 count += 1;
                 let redraw = count % REDRAW_EVERY == 0;
-                let save = count % SAVE_EVERY == 0;
                 let beat = count % BEAT_EVERY == 0;
                 let done = this.update(cx, |this, cx| {
                     this.heartbeat(beat, cx);
                     this.recompute(cx);
                     if redraw && !this.lists.is_empty() {
                         cx.notify();
-                    }
-                    if save && (this.dirty || !this.watches.is_empty()) {
-                        this.save_memory();
                     }
                 });
                 if done.is_err() {
@@ -465,18 +449,14 @@ impl TermBoard {
             offline: HashSet::new(),
             beats: HashMap::new(),
             unstable: HashSet::new(),
-            until: HashMap::new(),
             seen: HashMap::new(),
             told: HashMap::new(),
-            away: HashSet::new(),
             states: HashMap::new(),
             kinds: HashMap::new(),
             labels: HashMap::new(),
             task_marks: HashMap::new(),
             shown: None,
             shown_by: None,
-            memory: term_memory::load(),
-            dirty: false,
             _observe: observe,
             _tick: tick,
         };
@@ -673,14 +653,11 @@ impl TermBoard {
         self.offline.remove(machine);
         self.unstable.remove(machine);
         self.beats.remove(machine);
-        self.until.remove(machine);
         self.seen.retain(|id, _| id.machine != machine);
-        self.away.retain(|id| id.machine != machine);
         self.states.retain(|id, _| id.machine != machine);
     }
 
-    /// 断开了一台：终端还在那台上跑，列表留着（状态未知），记下断开的时刻（重连以后比它晚的输出算
-    /// 离开期间的）。
+    /// 断开了一台：终端还在那台上跑，列表留着（状态未知）。
     fn went_offline(&mut self, machine: &str) {
         if !self.lists.contains_key(machine) {
             return;
@@ -694,9 +671,6 @@ impl TermBoard {
             }
         );
         self.offline.insert(machine.to_string());
-        self.until
-            .insert(machine.to_string(), term_memory::now_ms());
-        self.dirty = true;
     }
 
     /// 订阅断了（连接断开）。
@@ -750,13 +724,13 @@ impl TermBoard {
         };
         self.seen.retain(|id, _| here(id));
         self.told.retain(|id, _| here(id));
-        self.away.retain(|id| here(id));
         self.merge_seen(machine, &listed, now);
         self.states.retain(|id, _| here(id));
         self.offline.remove(machine);
         self.lists.insert(machine.to_string(), listed);
+        // 断开期间说的「看过了」可能没送到
         if first {
-            self.came_back(machine, now, cx);
+            self.told.retain(|id, _| id.machine != machine);
         }
         self.recompute(cx);
         self.app.update(cx, |app, cx| app.programs_changed(cx));
@@ -779,9 +753,6 @@ impl TermBoard {
             let Some(at) = at else {
                 continue;
             };
-            if item.info.seen() {
-                self.away.remove(&id);
-            }
             let seen = self.seen.entry(id).or_insert(at);
             *seen = (*seen).max(at);
         }
@@ -829,63 +800,6 @@ impl TermBoard {
             })
             .detach();
         }
-    }
-
-    /// 刚连上一台（启动时、断线重连）：离开期间有新输出、还没人看过的 AI 终端标出来（设置里关了就算
-    /// 看过，只算这边的），别的离开期间停下的都算看过。看没看过照主机记的，第一次连这台也一样。
-    fn came_back(&mut self, machine: &str, now: Moment, cx: &mut Context<Self>) {
-        let memo = self.memory.machines.get(machine).cloned();
-        // 这次运行中断开过的按断开的时刻，不然按上次运行时记的
-        let until = self
-            .until
-            .remove(machine)
-            .or(memo.as_ref().map(|memo| memo.until));
-        let mark_away = self.app.read(cx).settings.term_alerts.away;
-        // 断开期间说的可能没送到
-        self.told.retain(|id, _| id.machine != machine);
-        self.refresh_meta(cx);
-        let mut flagged = 0;
-        let Some(list) = self.lists.get(machine) else {
-            return;
-        };
-        for item in list {
-            let id = TermId {
-                machine: machine.to_string(),
-                term: item.info.term.clone(),
-            };
-            // AI 终端看干活：离开期间 Claude Code 检查更新、自己压缩对话不算「有更新」
-            let kind = self.kinds.get(&id).copied().unwrap_or(Kind::Command);
-            let active = item.active(kind);
-            let stopped = active.is_some_and(|at| now.since(at) >= QUIET);
-            let Some(until) = until else {
-                break;
-            };
-            let after_leaving = active.is_some_and(|at| at.unix_ms() > until);
-            if !after_leaving || item.info.seen() || item.info.blank() {
-                // 离开期间没动过：接着离开前的样子（没看过的照样待查看）；或者别处看过了、刚打开还没问过
-                continue;
-            }
-            let agent = matches!(kind, Kind::Agent(_));
-            if agent && mark_away {
-                if self.away.insert(id) {
-                    flagged += 1;
-                }
-            } else if stopped {
-                self.told.insert(id.clone(), now);
-                self.seen.insert(id, now);
-            }
-        }
-        if flagged > 0 {
-            log::info!(
-                "{}: {flagged} terminals produced output while away",
-                if machine.is_empty() {
-                    "this computer"
-                } else {
-                    machine
-                }
-            );
-        }
-        self.dirty = true;
     }
 
     /// 各终端提醒上算哪一类、列表里写什么名字（kuaid 算好的，见 [`fr_core::session_name`]；空的写
@@ -980,12 +894,7 @@ impl TermBoard {
                 let from_live = matches!(before, Some(TermState::Running | TermState::Quiet));
                 // 远程页的终端不提醒：里面跑的是远程的 shell，停下不等人处理
                 let alerting = item.info.ssh.is_none();
-                if state == TermState::Waiting
-                    && from_live
-                    && alerting
-                    && !watching
-                    && !self.away.contains(&id)
-                {
+                if state == TermState::Waiting && from_live && alerting && !watching {
                     waiting.push(id);
                 }
             }
@@ -1001,9 +910,8 @@ impl TermBoard {
         self.tell_seen(cx);
     }
 
-    /// 看过了：记下时刻，去掉「离开期间有更新」。
+    /// 看过了：记下时刻。
     fn see(&mut self, id: TermId, now: Moment) {
-        self.away.remove(&id);
         self.seen.insert(id, now);
     }
 
@@ -1028,10 +936,6 @@ impl TermBoard {
             if let Some(Shown::Term(id) | Shown::Typing(id)) = &self.shown {
                 let id = id.clone();
                 self.see(id, now);
-            }
-            // 选中就去掉「离开期间有更新」（待查看要等选到别的才变，见上面）
-            if let Some(Shown::Term(id)) = &shown {
-                self.away.remove(id);
             }
             self.shown = shown;
             match &self.shown {
@@ -1067,42 +971,6 @@ impl TermBoard {
         self.see(id.clone(), Moment::now());
         self.recompute(cx);
         cx.notify();
-    }
-
-    /// 会话页里离开期间有更新的都算看过了（侧栏顶上那条的「全部标为已看」）。定时任务开出来的不在
-    /// 会话页里，不动。
-    pub fn clear_away(&mut self, host: &str, cx: &mut Context<Self>) {
-        let now = Moment::now();
-        let ids = self.away_ids(host);
-        for id in ids {
-            self.see(id, now);
-        }
-        self.recompute(cx);
-        cx.notify();
-    }
-
-    /// 会话页里离开期间有更新、还没看过的有几个（主机没连着的、定时任务开出来的不算）。
-    pub fn away_count(&self, host: &str) -> usize {
-        self.away_ids(host).len()
-    }
-
-    /// 窗口主机 `host`（含经它连的）上算数的离开期间有更新的：计数和「全部标为已看」共用，不动别的
-    /// 主机，也不动没连着的、定时任务开出来的。
-    fn away_ids(&self, host: &str) -> Vec<TermId> {
-        self.away
-            .iter()
-            .filter(|id| {
-                let home =
-                    fr_ui::machines::split_relay(&id.machine).map_or(&*id.machine, |(via, _)| via);
-                home == host && !self.offline.contains(&id.machine) && !self.is_task(id)
-            })
-            .cloned()
-            .collect()
-    }
-
-    /// 是定时任务开出来、还算那个任务的终端（只在任务页里看）。
-    pub(crate) fn is_task(&self, id: &TermId) -> bool {
-        self.task_marks.contains_key(id)
     }
 
     /// 那台电脑的终端列表订阅着没有（连着才订阅）。
@@ -1310,22 +1178,6 @@ impl TermBoard {
         .detach();
     }
 
-    /// 把各台主机最后一次还在收列表的时刻存盘（隔一会儿、退出时）。这次没连过的主机照旧留着上次的。
-    pub fn save_memory(&mut self) {
-        let now_ms = term_memory::now_ms();
-        for machine in self.lists.keys() {
-            let until = match self.offline.contains(machine) {
-                true => self.until.get(machine).copied().unwrap_or(now_ms),
-                false => now_ms,
-            };
-            self.memory
-                .machines
-                .insert(machine.clone(), MachineMemo { until });
-        }
-        term_memory::save(&self.memory);
-        self.dirty = false;
-    }
-
     fn make_row(&self, machine: &str, listed: &Listed) -> Row {
         let id = TermId {
             machine: machine.to_string(),
@@ -1351,7 +1203,6 @@ impl TermBoard {
             (None, _) => false,
         };
         Row {
-            away: self.away.contains(&id),
             seen,
             kind,
             id,
@@ -1788,7 +1639,6 @@ pub mod testing {
             alive: true,
             state: TermState::Idle,
             kind: Kind::Shell,
-            away: false,
             seen: false,
             online: true,
             last_output: None,

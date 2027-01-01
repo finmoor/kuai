@@ -70,8 +70,9 @@ internal fun RepoCommands(name: String, path: String, commands: List<PluginComma
     }
 }
 
-/** 对话里点着的一条：编号，原文；`copies`：菜单里有「复制」（旁边已经有的不用）。 */
-internal class Said(val item: String, val text: String, val copies: Boolean = true)
+/** 对话里点着的一条：编号，原文；`copies`：菜单里有「复制」（旁边已经有的不用）。`at`：自己说的话是几点说的（毫秒），
+ *  写在菜单顶上；0 不写。 */
+internal class Said(val item: String, val text: String, val copies: Boolean = true, val at: ULong = 0u)
 
 /** 一条消息、回复的菜单：复制，下面是插件的命令。`session` 空着的（归档、定时任务的运行）没有命令。 */
 @Composable
@@ -80,6 +81,15 @@ internal fun MessageSheet(core: Core, host: String, session: String, said: Said,
     val scope = rememberCoroutineScope()
     val commands = rememberCommands(core, host, CommandPlace.MESSAGE)
     Sheet(onDismiss) {
+        if (said.at > 0uL) {
+            Text(
+                fullText(core, host, said.at / 1000u),
+                color = kuai.mute,
+                fontSize = 13.5.sp,
+                lineHeight = 19.sp,
+                modifier = Modifier.padding(start = EDGE, end = EDGE, top = 4.dp, bottom = 10.dp),
+            )
+        }
         if (said.copies) {
             MenuRow(R.drawable.ic_copy, stringResource(R.string.copy)) {
                 copyText(clipboard, scope, said.text)

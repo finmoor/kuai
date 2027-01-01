@@ -39,6 +39,12 @@ pub fn at_ms(ms: i64) -> Option<At> {
     Utc.timestamp_millis_opt(ms).single().map(local)
 }
 
+/// 悬停时写全的一刻：「2026-12-31 14:32」，主机 `key` 的钟不一样的接上主机几点。
+pub fn full(key: &str, secs: i64, cx: &App) -> Option<String> {
+    let text = at(secs)?.format("%Y-%m-%d %H:%M").to_string();
+    Some(of(key, cx).beside(text, secs))
+}
+
 /// 列表里的一个时间 `text`：主机那时的钟不一样时，悬停看主机几点（`host`：[`Clocks::host_said`]）。
 pub fn cell(
     id: impl Into<ElementId>,

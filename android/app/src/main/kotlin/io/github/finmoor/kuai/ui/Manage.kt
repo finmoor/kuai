@@ -491,7 +491,7 @@ private fun NotifySection(notifier: Notifier) {
             ) { SystemSide.askUnrestricted(context) }
         }
     }
-    ValueRow(stringResource(R.string.notify_sound), "") { SystemSide.openNotificationSettings(context) }
+    if (on) ValueRow(stringResource(R.string.notify_sound), "") { SystemSide.openNotificationSettings(context) }
     if (picking) {
         PickSheet(stringResource(R.string.notify_when), onDismiss = { picking = false }) {
             listOf(

@@ -172,6 +172,9 @@ button.ln:not(.wt):hover { color: var(--fg); }
 .plan > .md { margin: 0 -4px; padding-bottom: 8px; }
 /* 回答下面的复制：靠右 */
 .cpr { display: flex; justify-content: flex-end; }
+/* 一轮的最下面一行：左边几点做完的，右边复制 */
+.tl-end { align-items: center; min-height: 22px; font-size: var(--s); color: var(--mute); }
+.tl-end time { margin-right: auto; font-variant-numeric: tabular-nums; }
 .cpb { display: inline-grid; place-items: center; width: 22px; height: 22px; border-radius: 6px; color: var(--mute); }
 .cpb:hover { background: var(--hov); color: var(--fg); }
 .cpb svg { width: 14px; height: 14px; }

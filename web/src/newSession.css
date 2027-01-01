@@ -1,41 +1,42 @@
-/* 新建会话（同电脑版 session_new.rs）：最宽 720 的一栏，几节往下排 */
+/* 新建会话（同电脑版 session_new.rs）：顶栏中间是工作区，下面转台、名称、位置、首条消息一栏往下排 */
 .ns { --k: var(--ck); --t: calc(13.5px * var(--k)); --s: calc(12px * var(--k)); --ui: var(--chat-ui); flex: 1; min-height: 0; display: flex; flex-direction: column; font-family: var(--ui); }
+.ns .hd { position: relative; }
+.nb-ws { position: absolute; left: 148px; right: 148px; --dbg: var(--bg); }
+.nb-ws .slide.tabs { margin: 0; }
 .ns-page { flex: 1; min-height: 0; overflow-y: auto; padding-bottom: 32px; scrollbar-gutter: stable both-edges; }
-.ns-part { width: 100%; max-width: 768px; margin: 0 auto; padding: 22px 24px 0; }
-.ns-part > h4 { margin: 0 0 8px; font-size: var(--s); line-height: 18px; font-weight: 400; color: var(--mute); }
-.ns-lab { display: flex; align-items: center; gap: 14px; margin: -4px 0 6px; }
-.ns-lab > h4 { flex: none; margin: 0; font-size: var(--s); line-height: 24px; font-weight: 400; color: var(--mute); }
-.ns-lab > .slide { flex: 1; min-width: 0; margin: 0; }
-.ns-shell { min-height: 22px; font-size: calc(14.5px * var(--k)); line-height: 1.5; color: var(--mute); }
+.nb-mid { padding-top: 76px; }
+.ns-part { width: 100%; max-width: 768px; margin: 0 auto; padding: 16px 24px 0; }
+.ns-shell { min-height: 22px; font-size: calc(14.5px * var(--k)); line-height: 1.5; color: var(--mute); outline: 0; }
 .ns .ctlb { color: var(--fg); }
 .ns .ctlb.off { color: var(--mute); }
-/* 仓库或目录 */
-.ns-cards { display: grid; grid-template-columns: repeat(auto-fill, minmax(max(142px, (100% - 24px) / 4), 1fr)); gap: 8px; }
-.ns-cards > button, .ns-cards > .popbox > button { min-width: 0; padding: 9px 12px; border-radius: 12px; background: var(--field); font-size: var(--t); line-height: 20px; box-shadow: var(--hair); }
-.ns-cards > button:hover, .ns-cards > .popbox > button:hover { background: var(--fieldh); }
-.ns-cards > button.on { box-shadow: var(--ring); background: var(--sel); color: var(--act); }
-.ns-cards > .popbox > button { width: 100%; }
-.ns-cards > button > *, .ns-cards > .popbox > button > * { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.ns-cards > button > b, .ns-cards > .popbox > button > b { font-weight: 500; }
-.ns-cards > button > small, .ns-cards > .popbox > button > small { font-size: var(--s); line-height: 18px; color: var(--mute); }
-/* 位置、运行环境：单选的几行 */
-.ns-choices { display: grid; grid-template-columns: repeat(auto-fill, minmax(max(186px, (100% - 8px) / 3), 1fr)); gap: 4px; }
-.ns-choice { min-width: 0; min-height: 34px; padding: 6px 10px; display: flex; align-items: flex-start; gap: 10px; border-radius: 9px; font-size: calc(13px * var(--k)); line-height: 20px; }
-.ns-choice:not(:disabled):hover { background: var(--hov); }
-.ns-choice.on, .ns-choice.on:not(:disabled):hover { background: var(--sel); }
-.ns-choice:disabled { opacity: .45; }
-.ns-choice > i { margin-top: 2px; }
-.ns-choice > span { flex: 1; min-width: 0; }
-.ns-choice span span, .ns-choice small { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.ns-choice small { font-size: calc(12.5px * var(--k)); line-height: 18px; color: var(--mute); }
-.ns-more { margin-top: 4px; }
+/* 转台下面：名称、目录和分支、位置 */
+.nb-info { display: flex; flex-direction: column; align-items: center; margin-top: 6px; padding: 0 24px; }
+.nb-info > .popbox { display: flex; justify-content: center; max-width: 100%; }
+.nb-nm { display: flex; align-items: center; gap: 5px; max-width: min(560px, 100%); height: 34px; padding: 0 9px 0 13px; border-radius: 10px; font-size: calc(20px * var(--k)); font-weight: 600; letter-spacing: -.01em; }
+.nb-nm:hover, .nb-nm.on { background: var(--hov); }
+.nb-nm .tx { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.nb-nm svg { flex: none; width: 15px; height: 15px; color: var(--mute); }
+.nb-sub { display: flex; max-width: min(640px, 100%); margin-top: 1px; font-size: var(--s); line-height: 20px; white-space: nowrap; color: var(--mute); }
+.nb-sub bdi { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+.nb-sub span { flex: none; }
+.nb-sub span::before { content: "·"; margin: 0 6px; }
+.nb-nm .tx, .nb-sub { animation: nbin .24s cubic-bezier(.2, .8, .2, 1); }
+@keyframes nbin { from { opacity: 0; transform: translateY(5px); } }
+.nb-at { display: flex; justify-content: center; align-items: center; gap: 6px; margin-top: 12px; }
+.rnr-d svg, .rnr-d .pmark { width: 14px; height: 14px; }
 /* 新工作树：分支、基于 */
-.ns-tree { min-height: 34px; margin-top: 8px; padding: 0 6px 0 12px; display: flex; align-items: center; gap: 10px; border-radius: 10px; background: var(--field); font-size: calc(13px * var(--k)); box-shadow: var(--face); }
+.nb-new { padding-top: 12px; }
+.ns-tree { min-height: 34px; padding: 0 6px 0 12px; display: flex; align-items: center; gap: 10px; border-radius: 10px; background: var(--field); font-size: calc(13px * var(--k)); box-shadow: var(--face); }
 .ns-tree > span { flex: none; color: var(--mute); }
 .ns-tree input { flex: 1 1 120px; min-width: 80px; border: 0; outline: 0; background: none; color: var(--fg); }
 .ns-tree .btn { flex: 0 1 auto; min-width: 0; } .ns-tree .btn span { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
 .ns-pnote { margin-top: 6px; padding: 0 12px; font-size: var(--s); line-height: 1.5; color: var(--dim); overflow-wrap: anywhere; }
+/* 窗口矮：先缩上面的留白（转台再矮收起 K 和筷子，见 belt.css） */
+@media (max-height: 860px) { .nb-mid { padding-top: 28px; } }
+@media (max-height: 720px) { .nb-mid { padding-top: 6px; } .ns-part { padding-top: 12px; } }
 @media (max-width: 760px) {
-  .ns-part { padding: 20px 14px 0; }
+  .nb-mid { padding-top: 24px; }
+  .nb-info { padding: 0 14px; }
+  .ns-part { padding-left: 14px; padding-right: 14px; }
   .ns-tree { flex-wrap: wrap; padding: 6px 6px 6px 12px; } .ns-tree input { flex-basis: 70%; }
 }

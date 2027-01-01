@@ -14,41 +14,6 @@ impl TermOverview {
     ) -> AnyElement {
         let theme = cx.theme();
         let (panel, muted) = (theme.sidebar, theme.muted_foreground);
-        // 重开 Kuai、重连以后离开期间有新输出的：顶上一条，可以全部标为已看
-        let away = self.board.read(cx).away_count(&self.host);
-        let away = (away > 0).then(|| {
-            h_flex()
-                .flex_none()
-                .ml(px(PAD_LEFT))
-                .mr(px(PAD_RIGHT))
-                .mt(px(4.))
-                .px(px(ROW_LEFT))
-                .py(px(6.))
-                .gap(px(6.))
-                .rounded(px(ROW_RADIUS))
-                .card_face(cx)
-                .text_size(ui::text_px(12.))
-                .child(
-                    Icon::new(IconName::Bell)
-                        .size(px(13.))
-                        .text_color(ui::tones(cx).fresh),
-                )
-                .child(
-                    div()
-                        .flex_1()
-                        .min_w_0()
-                        .child(tf!("离开期间 {n} 个终端有新输出", n = away.to_string())),
-                )
-                .child(
-                    ui::link_text("hub-clear-away", tr("全部标为已看"), cx).on_click(cx.listener(
-                        |this, _, _, cx| {
-                            let host = this.host.clone();
-                            this.board
-                                .update(cx, |board, cx| board.clear_away(&host, cx));
-                        },
-                    )),
-                )
-        });
         // 右边显示着定时任务、新建会话页、归档、搜索页时不高亮会话
         let here = self.aside.is_none() && self.composer.is_none();
         let archives_on = here && self.archives_shown();
@@ -146,7 +111,6 @@ impl TermOverview {
                     )
                     .children(archives_row),
             )
-            .children(away)
             .child(
                 div()
                     .relative()

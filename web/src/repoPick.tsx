@@ -1,7 +1,7 @@
 // 选项目（同电脑版 fr-ui 的 pick.rs）：上面一排工作区，下面一列能搜的项目。选一个的点了就算，选几个的有「全选」。能放在
 // 弹层、对话框里。分组、搜索怎么算对上由核心算（fr-front 的 pick.rs）。
 import type { ComponentChildren } from "preact";
-import { useMemo, useRef, useState } from "preact/hooks";
+import { useCallback, useEffect, useMemo, useRef, useState } from "preact/hooks";
 import { pick_flip, pick_shown, pick_tally } from "./core/fr_web";
 import { type Cursor, Rolled, SlideRows, SlideStrip, Tick, useFlip } from "./deck";
 import { Icon } from "./icons";
@@ -37,6 +37,12 @@ interface Picking {
   by?: string;
   /** 接在最下面的 */
   foot?: ComponentChildren;
+  /** 工作区一排在外面（新建会话页的顶栏）：这里不摆，照 `group` 列 */
+  outer?: boolean;
+  /** 搜索不分组，别的组的在名称后面写出是哪个 */
+  everywhere?: boolean;
+  /** 名称前面画的 */
+  lead?: (id: string) => ComponentChildren;
 }
 
 /** 「不选」那一行的键 */
@@ -46,15 +52,39 @@ export function ItemPick(props: Picking) {
   const { offer, chosen, one, none } = props;
   const { items } = offer;
   const [query, setQuery] = useState("");
-  const [picked, setGroup] = useState(props.group ?? "");
+  const [own, setGroup] = useState(props.group ?? "");
+  const picked = props.outer ? (props.group ?? "") : own;
   const group = offer.tabs.some((tab) => tab.key === picked) ? picked : "";
   const [cursor, setCursor] = useState<Cursor>({ at: -1 });
+  const search = useRef<HTMLInputElement | null>(null);
+  // 打开就能打字；回调要是同一个，每次重画换一个会一直抢焦点
+  const mount = useCallback((el: HTMLInputElement | null) => {
+    search.current = el;
+    autofocus(el);
+  }, []);
+  // 在外面换了组：搜索词清掉，接着能打字
+  const was = useRef(picked);
+  useEffect(() => {
+    if (was.current === picked) return;
+    was.current = picked;
+    setQuery("");
+    setCursor({ at: -1 });
+    search.current?.focus();
+  }, [picked]);
   const text = useMemo(() => JSON.stringify(items), [items]);
-  const found = useMemo(() => pick_shown(text, group, query), [text, group, query]);
-  // 「不选」排在最前面，搜索、看某一组时不列
+  const found = useMemo(() => pick_shown(text, props.everywhere && query.trim() ? "" : group, query), [text, group, query]);
+  // 「不选」排在最前面，搜索、看某一组时不列；搜索不分组的照名字列
   const lead = one && none ? 1 : 0;
   const all = useMemo(() => [...(lead ? [NONE] : []), ...items.map((item) => item.id)], [items, lead]);
-  const show = useMemo(() => [...(lead && !group && !query.trim() ? [0] : []), ...Array.from(found, (at) => at + lead)], [found, lead, group, query]);
+  const word = query.trim().toLowerCase();
+  const blank = props.everywhere ? !word || (none?.text.toLowerCase().includes(word) ?? false) : !group && !word;
+  const show = useMemo(() => [...(lead && blank ? [0] : []), ...Array.from(found, (at) => at + lead)], [found, lead, blank]);
+  /** 不在现在这一组里的，写它在哪 */
+  const elsewhere = (item: PickItem): string | undefined => {
+    if (!props.everywhere || !group || !word) return undefined;
+    if (group === "-" ? item.groups.length === 0 : item.groups.includes(group)) return undefined;
+    return offer.tabs.find((tab) => tab.key === (item.groups[0] ?? "-"))?.name;
+  };
   const tally = JSON.parse(pick_tally(text, found, chosen)) as { on: number; total: number };
   const every = tally.total > 0 && tally.on === tally.total;
   /** 全选时依次打勾：各是第几个 */
@@ -91,10 +121,13 @@ export function ItemPick(props: Picking) {
     const item = id === NONE ? null : items[index - lead];
     const on = item ? chosen.includes(id) : chosen.length === 0;
     const note = item ? item.note : none?.note;
+    const where = item ? elsewhere(item) : undefined;
     return (
       <button type="button" class={`rwb ${one && on ? "on" : ""}`} role={one ? "radio" : "checkbox"} aria-checked={on} tabIndex={-1} onClick={() => flip(index)}>
         {!one && <Tick on={on} late={late.current.get(id)} />}
+        {props.lead?.(item ? id : "")}
         <b title={item?.name}>{item ? item.name : none?.text}</b>
+        {where && <em>{where}</em>}
         {note && <small title={note}>{note}</small>}
       </button>
     );
@@ -105,7 +138,7 @@ export function ItemPick(props: Picking) {
       <div class="psrch">
         <Icon name="search" />
         <input
-          ref={autofocus}
+          ref={mount}
           value={query}
           aria-label={t("筛选项目")}
           placeholder={t("筛选项目")}
@@ -122,7 +155,7 @@ export function ItemPick(props: Picking) {
           </button>
         )}
       </div>
-      {offer.tabs.length > 0 && (
+      {offer.tabs.length > 0 && !props.outer && (
         <SlideStrip
           chips
           label={props.by ?? t("工作区")}

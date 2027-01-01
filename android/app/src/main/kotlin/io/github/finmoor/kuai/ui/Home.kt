@@ -26,6 +26,7 @@ import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.items
@@ -33,6 +34,7 @@ import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.LocalTextStyle
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
@@ -1254,7 +1256,7 @@ private fun WaitingLine(row: WaitingRow, other: HostView?, onLong: (() -> Unit)?
     }
 }
 
-/** 一行会话：名称，在哪个运行环境里，右边一格（要处理的写字，运行中是筷子，有新回复是蓝点，休眠是月亮，别的是程序的标志）。 */
+/** 一行会话：名称，在哪个运行环境里；右边要处理的写字，别的是 [RowEnd]。 */
 @Composable
 private fun SessionLine(row: SessionRow, onLong: () -> Unit, onClick: () -> Unit) {
     val p = kuai
@@ -1266,8 +1268,8 @@ private fun SessionLine(row: SessionRow, onLong: () -> Unit, onClick: () -> Unit
         onClick = onClick,
         beside = row.runner?.let { { Box(Modifier.padding(start = 8.dp)) { RunnerIcon(it, p.dim, 15.dp) } } },
     ) {
-        when (side.cell) {
-            "word" -> Tail(
+        if (side.cell == "word") {
+            Tail(
                 side.text,
                 when (side.tint) {
                     "wait" -> p.wait
@@ -1275,10 +1277,36 @@ private fun SessionLine(row: SessionRow, onLong: () -> Unit, onClick: () -> Unit
                     else -> p.mute
                 },
             )
-            "run" -> Sticks(22.dp, Modifier.semantics { contentDescription = side.text })
-            "new" -> Dot(p.ndot, stringResource(R.string.new_reply), modifier = Modifier.padding(horizontal = 5.5.dp))
-            "moon" -> Glyph(R.drawable.ic_moon)
-            else -> Box(Modifier.padding(horizontal = 1.dp)) { ToolIco(row.tool, 20.dp) }
+        } else {
+            RowEnd(row)
+        }
+    }
+}
+
+/** 行尾：有新回复的蓝点、干完活的时间、图标（运行中是筷子，休眠是月亮）；图标占固定的宽，各行对齐。 */
+@Composable
+private fun RowEnd(row: SessionRow) {
+    val p = kuai
+    val side = row.side
+    Row(verticalAlignment = Alignment.CenterVertically) {
+        if (side.fresh) Dot(p.ndot, stringResource(R.string.new_reply), size = 8.dp, modifier = Modifier.padding(end = 7.dp))
+        if (side.`when`.isNotEmpty()) {
+            Text(
+                side.`when`,
+                color = if (side.fresh) p.fg else p.mute,
+                fontSize = 14.sp,
+                lineHeight = 20.sp,
+                maxLines = 1,
+                style = LocalTextStyle.current.copy(fontFeatureSettings = "tnum"),
+                modifier = Modifier.padding(end = 10.dp),
+            )
+        }
+        Box(Modifier.width(22.dp), contentAlignment = Alignment.Center) {
+            when (side.cell) {
+                "run" -> Sticks(22.dp, Modifier.semantics { contentDescription = side.text })
+                "moon" -> Glyph(R.drawable.ic_moon)
+                else -> ToolIco(row.tool, 20.dp)
+            }
         }
     }
 }

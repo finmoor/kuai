@@ -88,19 +88,24 @@ import kotlinx.coroutines.channels.Channel
 
 /** 系统关了动画。 */
 @Composable
-private fun still(): Boolean {
+internal fun still(): Boolean {
     val context = LocalContext.current
     return remember(context) { Settings.Global.getFloat(context.contentResolver, Settings.Global.ANIMATOR_DURATION_SCALE, 1f) == 0f }
 }
 
 /** 走帧：[run] 以后一直走到停稳。画的地方读了 [turn] 就跟着重画。 */
-private class Frames(private val still: Boolean, private val step: (Float) -> Boolean, private val settle: () -> Unit) {
+internal class Frames(private val still: Boolean, private val step: (Float) -> Boolean, private val settle: () -> Unit) {
     var turn by mutableIntStateOf(0)
         private set
     private val asked = Channel<Unit>(Channel.CONFLATED)
 
     fun run() {
         asked.trySend(Unit)
+    }
+
+    /** 不走弹簧，只重画。 */
+    fun redraw() {
+        turn++
     }
 
     suspend fun play() {

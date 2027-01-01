@@ -3,6 +3,8 @@
 
 use std::sync::Mutex;
 
+use fr_front::belt::{self, Spot, Stick, Tile};
+use fr_front::board::RepoView;
 use fr_front::deck::{Place, Rows, Strip};
 use fr_front::pick::{self, AiKept, AiLook, AiNow, AiRule, AiSource, PickItem, PickTally};
 use serde::de::DeserializeOwned;
@@ -112,6 +114,79 @@ impl DeckRows {
     pub fn ring(&self) -> Place {
         self.0.lock().unwrap().ring()
     }
+}
+
+// ---------- 新建会话的转台 ----------
+
+/// 转台（[`belt::Belt`]），手机上小一号，长度都是 dp。
+#[derive(uniffi::Object)]
+pub struct Belt(Mutex<belt::Belt>);
+
+#[uniffi::export]
+impl Belt {
+    #[uniffi::constructor]
+    #[allow(clippy::new_without_default)]
+    pub fn new() -> Belt {
+        Belt(Mutex::new(belt::Belt::new(true)))
+    }
+
+    pub fn fill(&self, count: u32, at: u32) {
+        self.0.lock().unwrap().fill(count, at);
+    }
+
+    pub fn resize(&self, width: f32) {
+        self.0.lock().unwrap().resize(width);
+    }
+
+    pub fn select(&self, at: u32) {
+        self.0.lock().unwrap().select(at);
+    }
+
+    pub fn press(&self, x: f32) {
+        self.0.lock().unwrap().press(x);
+    }
+
+    pub fn drag(&self, x: f32, dt: f32) -> bool {
+        self.0.lock().unwrap().drag(x, dt)
+    }
+
+    pub fn release(&self) -> Option<u32> {
+        self.0.lock().unwrap().release()
+    }
+
+    pub fn step(&self, dt: f32) -> bool {
+        self.0.lock().unwrap().step(dt)
+    }
+
+    pub fn settle(&self) {
+        self.0.lock().unwrap().settle();
+    }
+
+    pub fn spots(&self) -> Vec<Spot> {
+        self.0.lock().unwrap().spots()
+    }
+
+    pub fn sticks(&self) -> Vec<Stick> {
+        self.0.lock().unwrap().sticks()
+    }
+}
+
+/// 转台上有哪些、什么先后（[`belt::tiles`]）。
+#[uniffi::export]
+pub fn belt_tiles(
+    repos: Vec<RepoView>,
+    recent: Vec<String>,
+    space: String,
+    first: String,
+    more: Vec<String>,
+) -> Vec<Tile> {
+    belt::tiles(&repos, &recent, &space, &first, &more)
+}
+
+/// 各个仓库的方块（[`belt::faces`]）：全部仓库的列表里画在名称前面。
+#[uniffi::export]
+pub fn belt_faces(repos: Vec<RepoView>, more: Vec<String>) -> Vec<Tile> {
+    belt::faces(&repos, &more)
 }
 
 // ---------- 选模型 ----------

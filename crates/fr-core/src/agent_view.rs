@@ -87,6 +87,8 @@ pub struct Turn {
     /// 改了文件的条目，列在末尾的「改动」里。中途插过话的，前几段改的都算在最后一段上；进行中的没有
     pub edits: Vec<usize>,
     pub end: End,
+    /// 几点结束的（1970 年以来的毫秒）；还没结束、不知道的是 0
+    pub at: u64,
     /// 人最近那句话以后的，连同它自己接着干的（后台任务叫醒）：做完了过程也先展开着，说了下一句才折成一行
     pub fresh: bool,
 }
@@ -240,41 +242,44 @@ pub fn blocks(items: &[Item], live: bool) -> Vec<Block> {
     }
     // 这一轮改了文件的条目：中途插过话的跨着几段
     let mut edits: Vec<usize> = Vec::new();
-    let close = |open: Option<Open>, end: End, edits: Vec<usize>, out: &mut Vec<Block>| {
-        let Some(open) = open else {
-            return;
-        };
-        if end.spread() {
+    let close =
+        |open: Option<Open>, (end, at): (End, u64), edits: Vec<usize>, out: &mut Vec<Block>| {
+            let Some(open) = open else {
+                return;
+            };
+            if end.spread() {
+                out.push(Block::Turn(Turn {
+                    head: open.head,
+                    steps: group(items, &open.body),
+                    kept: Vec::new(),
+                    answer: Vec::new(),
+                    edits,
+                    end,
+                    at,
+                    fresh: false,
+                }));
+                return;
+            }
+            let split = open
+                .body
+                .iter()
+                .rposition(|&at| !answer_like(&items[at]))
+                .map_or(0, |at| at + 1);
+            let (process, answer) = open.body.split_at(split);
+            let (kept, process): (Vec<usize>, Vec<usize>) = process
+                .iter()
+                .partition(|&&at| matches!(items[at].body, Body::Plan { .. } | Body::Sent { .. }));
             out.push(Block::Turn(Turn {
                 head: open.head,
-                steps: group(items, &open.body),
-                kept: Vec::new(),
-                answer: Vec::new(),
+                steps: group(items, &process),
+                kept,
+                answer: answer.to_vec(),
                 edits,
                 end,
+                at,
                 fresh: false,
             }));
-            return;
-        }
-        let split = open
-            .body
-            .iter()
-            .rposition(|&at| !answer_like(&items[at]))
-            .map_or(0, |at| at + 1);
-        let (process, answer) = open.body.split_at(split);
-        let (kept, process): (Vec<usize>, Vec<usize>) = process
-            .iter()
-            .partition(|&&at| matches!(items[at].body, Body::Plan { .. } | Body::Sent { .. }));
-        out.push(Block::Turn(Turn {
-            head: open.head,
-            steps: group(items, &process),
-            kept,
-            answer: answer.to_vec(),
-            edits,
-            end,
-            fresh: false,
-        }));
-    };
+        };
     let mut out = Vec::new();
     let mut open: Option<Open> = None;
     for (at, item) in items.iter().enumerate() {
@@ -283,7 +288,7 @@ pub fn blocks(items: &[Item], live: bool) -> Vec<Block> {
         }
         match &item.body {
             Body::User { .. } => {
-                close(open.take(), End::Open, Vec::new(), &mut out);
+                close(open.take(), (End::Open, 0), Vec::new(), &mut out);
                 open = Some(Open {
                     head: Some(at),
                     ..Open::default()
@@ -291,7 +296,13 @@ pub fn blocks(items: &[Item], live: bool) -> Vec<Block> {
             }
             Body::Turn { ms, outcome } => {
                 let edits = std::mem::take(&mut edits);
-                close(open.take(), End::of(*outcome, *ms), edits, &mut out);
+                // 没记时刻的照这一轮最后一条的
+                let last = (open.as_ref())
+                    .and_then(|turn| turn.body.last())
+                    .map_or(0, |&at| ended_at(&items[at]));
+                let done = Some(ended_at(item)).filter(|at| *at > 0).unwrap_or(last);
+                let end = End::of(*outcome, *ms);
+                close(open.take(), (end, done), edits, &mut out);
             }
             _ if hidden(item) => {}
             // 提示、出错：在一轮里就算这一轮的，不在就单独一行
@@ -306,7 +317,7 @@ pub fn blocks(items: &[Item], live: bool) -> Vec<Block> {
         true => (End::Running, Vec::new()),
         false => (End::Open, edits),
     };
-    close(open.take(), end, edits, &mut out);
+    close(open.take(), (end, 0), edits, &mut out);
     freshen(&mut out);
     out
 }
@@ -510,6 +521,25 @@ pub fn fold_label(end: End) -> String {
         End::Stopped(_) => tr("已停止").to_string(),
         End::Failed(0..1000) => tr("失败").to_string(),
         End::Failed(ms) => tf!("失败 · {time}", time = duration_label(ms)),
+        End::Running | End::Open => String::new(),
+    }
+}
+
+/// 一条做完的时刻，没记的照开始的。
+fn ended_at(item: &Item) -> u64 {
+    item.end.unwrap_or(item.at)
+}
+
+/// 一轮最下面那一行：「14:32 完成」「昨天 21:09 停止」。没结束的、不知道几点的是空的；`now` 是 1970 年以来的秒数。
+pub fn end_label(turn: &Turn, now: i64) -> String {
+    if turn.at == 0 {
+        return String::new();
+    }
+    let time = crate::task_text::said_when((turn.at / 1000) as i64, now);
+    match turn.end {
+        End::Done(_) => tf!("{time} 完成", time),
+        End::Stopped(_) => tf!("{time} 停止", time),
+        End::Failed(_) => tf!("{time} 失败", time),
         End::Running | End::Open => String::new(),
     }
 }
@@ -2398,6 +2428,29 @@ mod tests {
         assert_eq!(fold_label(End::Failed(12_000)), "失败 · 12 秒");
         assert_eq!(fold_label(End::Failed(40)), "失败");
         assert_eq!(fold_label(End::Done(0)), "已完成");
+        // 最下面一行：结束那条记着几点；没记的照最后一条
+        let _mine = crate::zone::scoped("Asia/Shanghai");
+        let label = |end: Option<u64>, last: u64| {
+            let marker = Item {
+                end,
+                ..turn("t", 900)
+            };
+            let said = Item {
+                id: "a".into(),
+                at: last,
+                body: Body::Assistant { text: "好".into() },
+                ..Default::default()
+            };
+            let blocks = blocks(&[said, marker], false);
+            let [Block::Turn(turn)] = &blocks[..] else {
+                panic!("{blocks:?}");
+            };
+            // 2027-01-01 00:10 上海
+            end_label(turn, 1_798_733_400)
+        };
+        assert_eq!(label(Some(1_798_733_340_000), 0), "00:09 完成");
+        assert_eq!(label(Some(0), 1_798_732_800_000), "00:00 完成");
+        assert_eq!(label(None, 0), "", "不知道几点的不写");
         assert_eq!(
             error_title(&failure(Fail::Auth, 0), Program::OTHER, "Qwen Code").as_deref(),
             Some("Qwen Code 登录已失效，请重新登录。")

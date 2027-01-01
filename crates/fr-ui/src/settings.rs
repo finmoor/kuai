@@ -586,13 +586,14 @@ pub struct Settings {
     /// 标签页上显示关闭按钮；关了以后用中键、Ctrl+W 或右键菜单关，免得手滑点到
     #[serde(default = "default_true")]
     pub(crate) tab_close_button: bool,
-    /// 不在眼前的终端停下来（超过 10 秒没有新输出）时提醒
-    #[serde(default = "default_true")]
+    /// 会话待查看时提醒：不在眼前的 AI 终端静默超时、对话会话等确认或做完一轮。通知默认全关；以前默认开着存下的
+    /// 不算，所以换了名字
+    #[serde(default, rename = "alert_sessions")]
     pub notify_terminal_stopped: bool,
     /// 上面那项开着、Kuai 又不在前台时，再发一条 Windows 通知（见 `toast`）
-    #[serde(default = "default_true")]
+    #[serde(default, rename = "alert_system")]
     pub notify_terminal_system: bool,
-    /// AI 终端静默多久算「待查看」，离开期间的新输出要不要标出，终端行带不带最后一行字
+    /// AI 终端静默多久算「待查看」，终端行带不带最后一行字
     #[serde(default, skip_serializing_if = "TermAlerts::is_default")]
     pub term_alerts: TermAlerts,
     /// 本机仓库的终端用哪个程序（`shell::local_shells` 里的 id）；空着自动挑
@@ -890,8 +891,6 @@ pub struct TermAlerts {
     pub waits: BTreeMap<String, u32>,
     /// 别的 AI 程序
     pub other: u32,
-    /// 重开 Kuai、重新连上主机以后，标出离开期间有新输出的 AI 终端
-    pub away: bool,
     /// 会话页、仓库终端页的终端行下面多一行屏幕上的最后一行字
     pub last_line: bool,
 }
@@ -903,7 +902,6 @@ impl Default for TermAlerts {
                 .filter_map(|program| Some((program.id.to_string(), program.wait?)))
                 .collect(),
             other: fr_core::program::OTHER_WAIT,
-            away: true,
             last_line: false,
         }
     }
@@ -1211,8 +1209,8 @@ impl Default for Settings {
             changes_single: false,
             changes_views: Default::default(),
             tab_close_button: true,
-            notify_terminal_stopped: true,
-            notify_terminal_system: true,
+            notify_terminal_stopped: false,
+            notify_terminal_system: false,
             term_alerts: TermAlerts::default(),
             terminal_shell: String::new(),
             terminal: TerminalSettings::default(),

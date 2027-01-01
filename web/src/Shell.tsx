@@ -22,7 +22,7 @@ import { firstOf, goneTo, openRepo, pickSession, rememberSession, renaming } fro
 import { inSplit, SessionSplit, splitKey, syncSplit } from "./sessionSplit";
 import { SessionDetails } from "./SessionDetails";
 import { SideDialogs } from "./SideDialogs";
-import { AwayBar, SessionList, sideOrder } from "./SideList";
+import { SessionList, sideOrder } from "./SideList";
 import { ForgeDialogs } from "./ManageForges";
 import { PluginDialogs } from "./PluginDialogs";
 import { hasSide, pageTab, PluginPage, PluginSide, PluginTabs } from "./PluginPage";
@@ -670,7 +670,6 @@ function Side(props: { at: Route }) {
           </button>
         )}
       </div>
-      <AwayBar />
       <div class="sbody">
         <SessionList at={at} />
       </div>

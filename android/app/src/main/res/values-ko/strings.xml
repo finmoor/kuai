@@ -177,7 +177,7 @@
     <string name="default_model">기본 모델</string>
     <string name="by_default">기본값</string>
     <string name="repo_or_dir">저장소 또는 폴더</string>
-    <string name="no_repo">저장소 없음</string>
+    <string name="no_repo">임시 세션</string>
     <string name="no_repo_hint">임시 폴더에서 열립니다</string>
     <string name="other_dir">다른 폴더…</string>
     <string name="other_dir_title">다른 폴더</string>

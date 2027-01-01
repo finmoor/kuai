@@ -30,6 +30,7 @@ import java.time.Instant
 import java.time.LocalDate
 import java.time.OffsetDateTime
 import java.time.ZoneOffset
+import java.time.format.DateTimeFormatter
 
 // 时区：界面上的时间按「我的时区」写（设置里选的，默认跟随系统），主机的不一样时附上主机的。换算在核心里
 // （crates/fr-core 的 zone.rs）。
@@ -51,6 +52,14 @@ internal fun zoneMinutes(): Int = zoneOffset(nowSecs())
 internal fun bothText(core: Core, host: String, secs: ULong): String {
     val said = remember(host, secs) { core.hostSaid(host, secs.toLong()) }
     return listOf(whenText(secs), said).filter { it.isNotEmpty() }.joinToString(" · ")
+}
+
+/** 写全的时间（年月日、时分），主机 [host] 那时的钟不一样时附上。 */
+@Composable
+internal fun fullText(core: Core, host: String, secs: ULong): String {
+    val said = remember(host, secs) { core.hostSaid(host, secs.toLong()) }
+    val full = wallAt(secs).format(DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm"))
+    return listOf(full, said).filter { it.isNotEmpty() }.joinToString(" · ")
 }
 
 /** 主机页的「时间」：我这里和主机上现在几点；时区一样的不写。 */

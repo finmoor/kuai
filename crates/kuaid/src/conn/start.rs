@@ -16,7 +16,7 @@ use fr_core::runners::Picked;
 use fr_core::task::{Launch, PromptVia};
 use fr_plugin::proto::{Plan, Ref};
 
-use super::requests::{log_failed, term_env, term_source};
+use super::requests::{term_env, term_source};
 use super::*;
 use crate::carry::Line;
 use crate::deliver::{Typed, finished, last_words, taken};
@@ -424,7 +424,7 @@ pub(crate) fn chat_open_native(
         let (tree, failed) = (shared.repos).with_write_lock(Path::new(&open.cwd), || {
             crate::worktree::for_session(&open.cwd, new, &setup, &conn.env())
         })?;
-        log_failed(&tree, &failed);
+        crate::worktree::log_failed(&tree, &failed);
         begin.cwd.clone_from(&tree.path);
         prep = (!setup.prep.is_empty()).then(|| setup.prep.clone());
         fresh = Some(tree.clone());

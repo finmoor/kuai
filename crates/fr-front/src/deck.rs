@@ -45,18 +45,22 @@ pub struct Place {
 
 /// 弹簧：位置和速度。
 #[derive(Debug, Clone, Copy, Default, PartialEq)]
-struct Spring {
+pub(crate) struct Spring {
     at: f32,
     speed: f32,
 }
 
 impl Spring {
-    fn on(at: f32) -> Spring {
+    pub(crate) fn on(at: f32) -> Spring {
         Spring { at, speed: 0. }
     }
 
+    pub(crate) fn at(&self) -> f32 {
+        self.at
+    }
+
     /// 往 `to` 走 `dt` 秒；停稳了回真。`stiff` 硬度，`damp` 阻尼。
-    fn step(&mut self, to: f32, dt: f32, stiff: f32, damp: f32) -> bool {
+    pub(crate) fn step(&mut self, to: f32, dt: f32, stiff: f32, damp: f32) -> bool {
         let half = dt.clamp(0., 1. / 30.) / 2.;
         for _ in 0..2 {
             self.speed += (-stiff * (self.at - to) - damp * self.speed) * half;

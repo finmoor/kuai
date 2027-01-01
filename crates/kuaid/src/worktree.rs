@@ -125,11 +125,11 @@ pub fn restore(made: &Made, setup: &WorktreeSetup) -> Result<(Vec<String>, bool)
 /// 定时任务的「继续对话」：那次运行新建的工作树删了的，建回原处（Claude Code 按目录找会话）。分支还在
 /// 的照分支建；没有改动才会连分支一起删，删了的照开出来的提交重建分支，内容和当时一样。目录还在的
 /// 不动；删得只剩空目录的（有程序占着目录）在里面建回来。
-pub fn rebuild(made: &Made) -> Result<()> {
+pub fn rebuild(made: &Made, setup: &WorktreeSetup) -> Result<Vec<String>> {
     let (root, dir) = (Path::new(&made.repo), Path::new(&made.path));
     if dir.is_dir() {
         if !unlinked(dir) {
-            return Ok(());
+            return Ok(Vec::new());
         }
         if std::fs::read_dir(dir)?.next().is_some() {
             bail!("{}", tf!("{path} 已存在", path = made.path.as_str()));
@@ -138,7 +138,7 @@ pub fn rebuild(made: &Made) -> Result<()> {
     let _ = fr_core::git::run(root, &["worktree", "prune"]);
     if branch_exists(root, &made.branch) {
         fr_core::git::run(root, &["worktree", "add", &made.path, &made.branch])?;
-        return Ok(());
+        return Ok(copy_ignored(root, dir, &setup.copy));
     }
     if made.base.is_empty() {
         bail!(
@@ -155,7 +155,7 @@ pub fn rebuild(made: &Made) -> Result<()> {
         made.branch.clone(),
         made.base.clone(),
     )?;
-    Ok(())
+    Ok(copy_ignored(root, dir, &setup.copy))
 }
 
 /// 从哪个提交开：仓库当前的，或者先获取、用远程默认分支最新的。
@@ -221,8 +221,8 @@ fn add(repo: &str, path: String, branch: String, sha: String) -> Result<Made> {
 
 /// 把仓库里被忽略的、对得上 `patterns`（[`fr_core::worktree::glob_match`]）的文件、目录拷进新工作树
 /// `to`，已有的不盖（检出的文件都在，只会补上没有的）。git 列的被忽略的目录整个算一项（不进
-/// `node_modules` 这样的大目录里找）；写明了路径、没有通配的模式另外直接看那个路径。返回拷不了的
-/// 说明。
+/// `node_modules` 这样的大目录里找）；写明了路径、没有通配的模式另外直接看那个路径。默认的 `.env*` 只拷文件：
+/// 叫 `.env` 的目录多半是 Python 的虚拟环境，搬了地方用不了。返回拷不了的说明。
 pub fn copy_ignored(repo: &Path, to: &Path, patterns: &[String]) -> Vec<String> {
     let patterns: Vec<&str> = (patterns.iter())
         .map(|pattern| pattern.trim())
@@ -231,6 +231,7 @@ pub fn copy_ignored(repo: &Path, to: &Path, patterns: &[String]) -> Vec<String> 
     if patterns.is_empty() {
         return Vec::new();
     }
+    let files_only = patterns == [fr_core::worktree::ENV_FILES];
     let listed = fr_core::git::run(
         repo,
         &[
@@ -244,7 +245,7 @@ pub fn copy_ignored(repo: &Path, to: &Path, patterns: &[String]) -> Vec<String> 
     )
     .map(|out| {
         (out.split(|b| *b == 0))
-            .filter(|entry| !entry.is_empty())
+            .filter(|entry| !entry.is_empty() && !(files_only && entry.ends_with(b"/")))
             .map(|entry| {
                 String::from_utf8_lossy(entry)
                     .trim_end_matches('/')
@@ -285,6 +286,16 @@ pub fn copy_ignored(repo: &Path, to: &Path, patterns: &[String]) -> Vec<String> 
         failed.push(format!("另有 {more} 项"));
     }
     failed
+}
+
+/// 拷不进工作树的文件记日志（终端里没处写）。
+pub fn log_failed(made: &Made, failed: &[String]) {
+    for line in failed {
+        crate::daemon::log(&format!(
+            "Could not copy files into worktree {}: {line}",
+            made.path
+        ));
+    }
 }
 
 /// 拷不了的最多写出几项。
@@ -518,9 +529,9 @@ pub fn count_changes(
 
 /// 工作树里新出现的、被 Git 忽略的文件和目录（按忽略规则匹配到的那一层算一项：`web/node_modules/`
 /// 整个是一项，只装着它的 `web/` 不算）。常见缓存目录（[`CACHE_DIRS`]）里的不算。`git worktree remove`
-/// 不看被忽略的文件，会连同目录一起删掉，所以定时任务收尾时先数它们：有就算改动、工作树留着。读不出来
-/// 报错，由调用的人保留工作树。
-pub fn ignored_outputs(worktree: &Path) -> Result<Vec<String>> {
+/// 不看被忽略的文件，会连同目录一起删掉，所以定时任务收尾时先数它们：有就算改动、工作树留着。和仓库
+/// `repo` 里一样的不算：建的时候拷过来的（[`copy_ignored`]）。读不出来报错，由调用的人保留工作树。
+pub fn ignored_outputs(repo: &Path, worktree: &Path) -> Result<Vec<String>> {
     let out = fr_core::git::run(
         worktree,
         &[
@@ -539,7 +550,38 @@ pub fn ignored_outputs(worktree: &Path) -> Result<Vec<String>> {
                 .to_string()
         })
         .filter(|entry| !in_cache(entry))
+        .filter(|entry| {
+            let mut left = SAME_ITEMS;
+            !same(&repo.join(entry), &worktree.join(entry), &mut left)
+        })
         .collect())
+}
+
+/// 比两份一样不一样最多看多少项：再多的当成不一样，工作树留着
+const SAME_ITEMS: usize = 20_000;
+
+/// 两处的文件、目录内容一样（`b` 里没有 `a` 没有的）。
+fn same(a: &Path, b: &Path, left: &mut usize) -> bool {
+    let (Ok(one), Ok(two)) = (a.symlink_metadata(), b.symlink_metadata()) else {
+        return false;
+    };
+    if *left == 0 || one.file_type() != two.file_type() {
+        return false;
+    }
+    *left -= 1;
+    if two.is_dir() {
+        let Ok(list) = std::fs::read_dir(b) else {
+            return false;
+        };
+        return list.into_iter().all(|item| {
+            item.is_ok_and(|item| same(&a.join(item.file_name()), &item.path(), left))
+        });
+    }
+    if two.file_type().is_symlink() {
+        return matches!((std::fs::read_link(a), std::fs::read_link(b)), (Ok(a), Ok(b)) if a == b);
+    }
+    one.len() == two.len()
+        && matches!((std::fs::read(a), std::fs::read(b)), (Ok(a), Ok(b)) if a == b)
 }
 
 /// 路径里有一段是常见的缓存目录。
@@ -972,18 +1014,18 @@ mod tests {
         let repo = repo("rebuild");
         let made = make(&repo.to_string_lossy(), "auto", WorktreeBase::Head, "").unwrap();
         let dir = PathBuf::from(&made.path);
-        rebuild(&made).unwrap();
+        rebuild(&made, &WorktreeSetup::default()).unwrap();
         // 后台在删，目录还被占着
         git(&repo, &["worktree", "remove", "--force", &made.path]);
         git(&repo, &["branch", "-D", &made.branch]);
         std::fs::create_dir_all(&dir).unwrap();
-        rebuild(&made).unwrap();
+        rebuild(&made, &WorktreeSetup::default()).unwrap();
         assert_eq!(std::fs::read_to_string(dir.join("a.txt")).unwrap(), "1");
         assert!(branch_exists(&repo, &made.branch));
         git(&repo, &["worktree", "remove", "--force", &made.path]);
         std::fs::create_dir_all(&dir).unwrap();
         std::fs::write(dir.join("left.txt"), "x").unwrap();
-        assert!(rebuild(&made).is_err());
+        assert!(rebuild(&made, &WorktreeSetup::default()).is_err());
         assert!(dir.join("left.txt").exists() && !dir.join("a.txt").exists());
         clean(&repo);
     }
@@ -1320,6 +1362,48 @@ mod tests {
                 "nightly-1211-0300-3"
             ]
         );
+        clean(&root);
+    }
+
+    #[test]
+    fn 没设过的带上各层的_env_目录不带_清空了的不带() {
+        let root = repo("env");
+        std::fs::write(root.join(".gitignore"), ".env*\n!.env.example\n").unwrap();
+        std::fs::write(root.join(".env.example"), "KEY=").unwrap();
+        std::fs::create_dir_all(root.join("packages/a")).unwrap();
+        std::fs::write(root.join("packages/a/index.js"), "1").unwrap();
+        git(&root, &["add", "-A"]);
+        git(&root, &["commit", "-q", "-m", "ignore"]);
+        for file in [".env", ".env.local", "packages/a/.env.local"] {
+            std::fs::write(root.join(file), "KEY=1").unwrap();
+        }
+        // 叫 .env 的虚拟环境
+        std::fs::create_dir_all(root.join("packages/.env/bin")).unwrap();
+        std::fs::write(root.join("packages/.env/bin/python"), "x").unwrap();
+        let repo = root.to_string_lossy().into_owned();
+        let new = |branch: &str| NewWorktree {
+            branch: branch.into(),
+            base: WorktreeBase::Head,
+        };
+        let (made, failed) =
+            for_session(&repo, &new("feat/a"), &WorktreeSetup::default(), &[]).unwrap();
+        assert!(failed.is_empty(), "{failed:?}");
+        let tree = Path::new(&made.path);
+        for file in [".env", ".env.local", "packages/a/.env.local"] {
+            assert_eq!(std::fs::read_to_string(tree.join(file)).unwrap(), "KEY=1");
+        }
+        assert!(!tree.join("packages/.env").exists());
+        // 拷过来的、没动过的不算产物；改过的、新写的才算
+        assert!(ignored_outputs(&root, tree).unwrap().is_empty());
+        std::fs::write(tree.join(".env"), "KEY=2").unwrap();
+        std::fs::write(tree.join(".env.test"), "KEY=1").unwrap();
+        assert_eq!(ignored_outputs(&root, tree).unwrap(), [".env", ".env.test"]);
+        let bare = WorktreeSetup {
+            copy: Vec::new(),
+            ..WorktreeSetup::default()
+        };
+        let (made, _) = for_session(&repo, &new("feat/b"), &bare, &[]).unwrap();
+        assert!(!Path::new(&made.path).join(".env").exists());
         clean(&root);
     }
 

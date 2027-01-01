@@ -414,7 +414,7 @@ function Details(props: { row: SessionRow }) {
                 >
                   <AgentIcon look={one.side} />
                   <span class="nm">{one.title}</span>
-                  {one.side.cell !== "logo" && <RowCell look={one.side} />}
+                  <RowCell look={one.side} iconless />
                 </button>
               );
             })}

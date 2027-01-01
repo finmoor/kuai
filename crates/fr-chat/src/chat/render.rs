@@ -102,8 +102,8 @@ impl ChatView {
             ListRow::Fold(t) => self.render_fold(t, cx),
             ListRow::Run(r) => self.render_run(r, cx),
             ListRow::Shots(at) => self.render_shown(at, cx),
-            ListRow::Copy(t) => self.render_copy(t, cx),
             ListRow::Changes(t) => self.render_changes(t, cx),
+            ListRow::End(t) => self.render_end(t, cx),
             ListRow::Queued(at) => self.render_queued(at, cx),
             ListRow::Pending => self.render_pending(cx),
             ListRow::Working => self.render_working(cx),
@@ -163,7 +163,7 @@ impl ChatView {
             ListRow::Run(_) if after_fold => 4.,
             ListRow::Run(_) if after_text => 12.,
             ListRow::Run(_) => 0.,
-            ListRow::Copy(_) => 2.,
+            ListRow::End(_) => 6.,
             ListRow::Shots(_) if after_fold => 12.,
             ListRow::Shots(_) => 6.,
             ListRow::Changes(_) => 8.,
@@ -214,6 +214,9 @@ impl ChatView {
         }
         let undelivered = item.status == ItemStatus::Failed;
         let danger = cx.theme().danger;
+        // 自己说的话不另写时间，悬停看几点
+        let machine = self.id.machine.clone();
+        let said_at = (item.at / 1000) as i64;
         v_flex()
             .w_full()
             .items_end()
@@ -222,7 +225,13 @@ impl ChatView {
             .when(!text.is_empty(), |el| {
                 let (said, at) = self.marked_text(&item.id, text, cx);
                 *target = at;
-                el.child(self.plugged(bubble(said, cx), &item.id, text, cx))
+                let bubble = self.plugged(bubble(said, cx), &item.id, text, cx);
+                el.child(bubble.when(said_at > 0, |bubble| {
+                    bubble.tooltip(move |window, cx| {
+                        let full = fr_ui::clock::full(&machine, said_at, cx).unwrap_or_default();
+                        ui::tip(full, window, cx)
+                    })
+                }))
             })
             .when(undelivered, |el| {
                 el.child(
@@ -522,7 +531,7 @@ impl ChatView {
         id: &str,
         said: &str,
         cx: &mut Context<Self>,
-    ) -> impl IntoElement + use<> {
+    ) -> impl StatefulInteractiveElement + IntoElement + use<> {
         let listen = self.message_commands().then(|| {
             let (id, said) = (id.to_string(), said.to_string());
             cx.listener(move |this, event: &MouseUpEvent, window, cx| {
@@ -1296,17 +1305,17 @@ impl ChatView {
         .into_any_element()
     }
 
-    /// 回答下面：复制这一轮的回答（靠右）；有插件对消息的命令时再加一个「⋯」，对着这一轮最后一段话。
-    fn render_copy(&mut self, t: usize, cx: &mut Context<Self>) -> AnyElement {
+    /// 一轮的最下面：左边几点做完的，右边复制这一轮的回答（没有回答的没有）；有插件对消息的命令时再加一个
+    /// 「⋯」，对着这一轮最后一段话。
+    fn render_end(&mut self, t: usize, cx: &mut Context<Self>) -> AnyElement {
         let Some(turn) = self.layout.turns.get(t) else {
             return div().into_any_element();
         };
-        let key = self.turn_key(turn, "copy");
-        let last = (turn.answer.iter().rev())
-            .map(|&at| &self.state.items[at])
-            .find(|item| matches!(item.body, Body::Assistant { .. }))
-            .filter(|_| self.message_commands())
-            .map(|item| item.id.clone());
+        let key = self.turn_key(turn, "end");
+        let label = model::end_label(turn, (super::now_ms() / 1000) as i64);
+        let at = (turn.at / 1000) as i64;
+        let said = super::said(&self.state.items, turn).map(str::to_string);
+        let last = said.clone().filter(|_| self.message_commands());
         let more = last.map(|item| {
             let commands = self.message_items(&item, cx);
             Button::new(SharedString::from(format!("chat-more-{key}")))
@@ -1316,22 +1325,37 @@ impl ChatView {
                 .tooltip(tr("更多"))
                 .dropdown_menu_with_anchor(Anchor::TopRight, move |menu, _, cx| commands(menu, cx))
         });
-        let copied = self.copied.as_deref() == Some(key.as_str());
-        let (icon, tip) = match copied {
-            true => (IconName::Check, tr("已复制")),
-            false => (IconName::Copy, tr("复制")),
-        };
+        let copy = said.map(|_| {
+            let copied = self.copied.as_deref() == Some(key.as_str());
+            let (icon, tip) = match copied {
+                true => (IconName::Check, tr("已复制")),
+                false => (IconName::Copy, tr("复制")),
+            };
+            Button::new(SharedString::from(format!("chat-copy-{key}")))
+                .ghost()
+                .xsmall()
+                .icon(ui::icon_small(icon))
+                .tooltip(tip)
+                .on_click(cx.listener(move |this, _, _, cx| this.copy_answer(t, cx)))
+        });
+        let machine = self.id.machine.clone();
+        let time = div()
+            .id(SharedString::from(format!("chat-end-{key}")))
+            .test_support()
+            .aria_label(label.clone())
+            .child(label)
+            .tooltip(move |window, cx| {
+                let full = fr_ui::clock::full(&machine, at, cx).unwrap_or_default();
+                ui::tip(full, window, cx)
+            });
         h_flex()
             .w_full()
-            .justify_end()
-            .child(
-                Button::new(SharedString::from(format!("chat-copy-{key}")))
-                    .ghost()
-                    .xsmall()
-                    .icon(ui::icon_small(icon))
-                    .tooltip(tip)
-                    .on_click(cx.listener(move |this, _, _, cx| this.copy_answer(t, cx))),
-            )
+            .min_h(px(22.))
+            .text_size(fonts::chat_px(12.))
+            .text_color(cx.theme().muted_foreground)
+            .child(time)
+            .child(div().flex_1())
+            .children(copy)
             .children(more)
             .into_any_element()
     }

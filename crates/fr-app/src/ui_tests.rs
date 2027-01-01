@@ -51,6 +51,7 @@ mod remote;
 mod requests;
 mod roll;
 mod row_menu;
+mod row_times;
 mod run_talk;
 mod runners;
 mod search;
@@ -1481,6 +1482,8 @@ async fn 新建对话开的是终端里的_claude_code_先显示对话_能切到
     let (command, config) = fake_claude(&ui);
     let mut settings = Ui::settings();
     settings.terminal_shell = if cfg!(windows) { "cmd" } else { "sh" }.to_string();
+    // 后面要看待查看的提醒（默认不开）
+    settings.notify_terminal_stopped = true;
     let (handle, ws) = open_changes(&ui, settings, &repo, cx).await;
 
     // 主机上新建对话（`chat.open`）：选了模型、模式，带着第一句话。回的是终端的编号

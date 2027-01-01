@@ -709,8 +709,6 @@ impl Workspace {
                     this.app.update(cx, |app, _| app.unmount_all());
                     // 端口转发的 ssh 都结束，不留在后台
                     fr_ui::port_forward::stop_all(cx);
-                    // 终端看过的时刻、各台主机最后一次连着的时刻存盘：下次启动认得出离开期间的新输出
-                    this.board.update(cx, |board, _| board.save_memory());
                     fr_chat::chat::kept::flush(cx);
                     // 主窗口藏着：下次启动时别把它也开出来，让再开的窗口里的第一个当主窗口
                     if this.parked.get()
@@ -1470,8 +1468,8 @@ impl Workspace {
 
     /// 退出前问一下，返回问了没有（没问的由调用的地方退出）。会丢东西时总是问（本机终端里有程序
     /// 在运行、文件没保存、映射的目录里别的程序开着文件）；不丢东西的看设置里的「退出前确认」，
-    /// 这时可以勾「不再询问」，回车就退出。问的时候一并说：AI 终端接着在主机上跑，但停下了不再
-    /// 提醒。
+    /// 这时可以勾「不再询问」，回车就退出。问的时候一并说：AI 终端接着在主机上跑，开着提醒的再说
+    /// 停下了不再提醒。
     fn confirm_quit(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
         let losses = self.losses(cx);
         let optional = losses.none();
@@ -1509,7 +1507,10 @@ impl Workspace {
         }
         if !agents.is_empty() {
             let n = agents.len().to_string();
-            notes.push(tf!("退出后，{n} 个 AI 终端仍在主机上运行，但无待查看提醒。", n).into());
+            notes.push(match app.settings.notify_terminal_stopped {
+                true => tf!("退出后，{n} 个 AI 终端仍在主机上运行，但无待查看提醒。", n).into(),
+                false => tf!("退出后，{n} 个 AI 终端仍在主机上运行。", n).into(),
+            });
         }
         let ok = match (losses.terminals, losses.unsaved) {
             (0, 0) => tr("退出"),

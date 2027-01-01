@@ -1,24 +1,29 @@
-//! 新建会话页上直接摆着选的几节：小标题、仓库或目录，和位置、运行环境共用的单选行。
+//! 新建会话页的上半页：顶栏正中间的工作区、转台（`session_belt.rs`）底下的名称和目录，和选仓库的弹层。
+//! 工作区和转台、弹层联动。还有位置、运行环境共用的单选行。
 
+use std::collections::HashMap;
 use std::rc::Rc;
 
 use fr_chat::chat::picker;
 use fr_core::i18n::tr;
 use fr_core::tf;
+use fr_front::belt;
+use fr_front::board::{RepoView, SpaceView};
+use fr_front::pick::LOOSE;
 use fr_ui::dropper::face;
 use fr_ui::repo_pick::{self, RepoEvent, RepoGive, RepoPick};
-use fr_ui::settings::{RepoEntry, SessionForm, WsPick};
-use fr_ui::ui::Faces as _;
+use fr_ui::settings::{RepoEntry, WsPick};
 use fr_ui::{fonts, ui};
 use gpui_kit::assets::IconName;
-use gpui_kit::component::{ActiveTheme as _, h_flex, v_flex};
+use gpui_kit::component::{ActiveTheme as _, Icon, h_flex, v_flex};
 use gpui_kit::prelude::*;
 use gpui_kit::*;
 
+use super::belt::{BeltEvent, BeltView, color};
 use super::{NewSession, NewSessionEvent, restore_entry};
 use crate::workspace::scope;
 
-/// 仓库卡片下面写的：现在的分支、几个文件改动了（会话页读过的话）。
+/// 仓库现在的分支、几个文件改动了（会话页读过的话）。
 pub type LookOf = Rc<dyn Fn(&RepoEntry, &App) -> Option<RepoLook>>;
 
 pub struct RepoLook {
@@ -29,7 +34,7 @@ pub struct RepoLook {
 /// 一节的小标题。
 pub(super) fn head(text: impl Into<SharedString>, cx: &App) -> Div {
     div()
-        .mt(px(22.))
+        .mt(px(14.))
         .mb(px(8.))
         .text_size(fonts::chat_px(12.))
         .text_color(cx.theme().muted_foreground)
@@ -97,29 +102,11 @@ pub(super) fn choices(rows: Vec<AnyElement>) -> Div {
         .children(rows.into_iter().map(cell))
 }
 
-/// 先摆几个
-const FIRST: usize = 4;
-
-/// 摆着的仓库、目录：最近用过的，不够的拿列表里的补。
-fn cards(known: &[RepoEntry], form: &SessionForm) -> Vec<RepoEntry> {
-    let mut list: Vec<RepoEntry> = Vec::new();
-    let recent = (form.recent_repos.iter()).filter_map(|entry| restore_entry(entry, known, form));
-    for entry in recent.chain(known.iter().cloned()) {
-        if list.len() == FIRST {
-            break;
-        }
-        if !list.iter().any(|one| one.same_repo(&entry)) {
-            list.push(entry);
-        }
-    }
-    list
-}
-
-/// 选的那一组：弹层里的编号（[`fr_front::pick::groups`]）和存着的互换。
+/// 选的那一组：弹层、转台里的编号（[`fr_front::pick::groups`]）和存着的互换。
 fn group_key(pick: &WsPick) -> String {
     match pick {
         WsPick::Workspace(id) => id.clone(),
-        WsPick::Unbound => fr_front::pick::LOOSE.to_string(),
+        WsPick::Unbound => LOOSE.to_string(),
         WsPick::All | WsPick::Auto => String::new(),
     }
 }
@@ -127,69 +114,271 @@ fn group_key(pick: &WsPick) -> String {
 fn group_of_key(key: &str) -> WsPick {
     match key {
         "" => WsPick::All,
-        fr_front::pick::LOOSE => WsPick::Unbound,
+        LOOSE => WsPick::Unbound,
         id => WsPick::Workspace(id.to_string()),
     }
 }
 
-/// `picked`（在「其他…」里选的）、`now`（选着的）总在里面。
-fn with_picked(
-    mut list: Vec<RepoEntry>,
-    picked: Option<&RepoEntry>,
-    now: Option<&RepoEntry>,
-) -> Vec<RepoEntry> {
-    for entry in [picked, now].into_iter().flatten() {
-        if !list.iter().any(|one| one.same_repo(entry)) {
-            list.push(entry.clone());
-        }
-    }
-    list
+/// [`repo_pick::id_of`] 反过来；临时会话（空的）是 None。
+fn entry_of(key: &str) -> Option<RepoEntry> {
+    let (machine, path) = key.split_once('\0')?;
+    Some(RepoEntry {
+        server: (!machine.is_empty()).then(|| machine.to_string()),
+        path: path.to_string(),
+    })
+}
+
+/// 转台、弹层要列的：这台主机的仓库，用过的别的目录。编号都是 [`repo_pick::id_of`]。
+struct Line {
+    repos: Vec<RepoView>,
+    /// 最近用过的，近的在前
+    recent: Vec<String>,
+    /// 名单外、总在里面的目录（「其他目录…」选的、带着进来的）
+    more: Vec<String>,
+    /// 各个悬停写的：名称和目录
+    tips: HashMap<String, SharedString>,
 }
 
 impl NewSession {
-    /// 摆着的仓库、目录（会话页照它读分支、改动）。
-    pub fn repos(&self, cx: &App) -> Vec<RepoEntry> {
-        with_picked(self.listed(cx), self.picked.as_ref(), self.repo.as_ref())
+    /// 选着的仓库（会话页照它读分支、改动）。
+    pub fn repos(&self, _: &App) -> Vec<RepoEntry> {
+        self.repo.iter().cloned().collect()
     }
 
-    /// 先摆出来的几个。
-    fn listed(&self, cx: &App) -> Vec<RepoEntry> {
+    fn line(&self, cx: &App) -> Line {
         let app = self.app.read(cx);
         let known = scope::candidates(app, &self.host);
-        cards(&known, &app.host_view(&self.host).form)
+        let form = app.host_view(&self.host).form;
+        let mut tips = HashMap::new();
+        let mut view = |entry: &RepoEntry, listed: bool| {
+            let key = repo_pick::id_of(entry);
+            let name = app.repo_name(entry).to_string();
+            tips.insert(key.clone(), format!("{name}\n{}", entry.path).into());
+            let mut spaces = repo_pick::spaces_of(app, &self.host, entry);
+            if spaces.is_empty() {
+                spaces.push(LOOSE.to_string());
+            }
+            RepoView {
+                path: key,
+                name,
+                spaces,
+                listed,
+            }
+        };
+        let mut repos: Vec<RepoView> = known.iter().map(|entry| view(entry, true)).collect();
+        let mut recent = Vec::new();
+        let used =
+            (form.recent_repos.iter()).filter_map(|entry| restore_entry(entry, &known, &form));
+        for entry in used {
+            let key = repo_pick::id_of(&entry);
+            if recent.contains(&key) {
+                continue;
+            }
+            if !repos.iter().any(|one| one.path == key) {
+                repos.push(view(&entry, false));
+            }
+            recent.push(key);
+        }
+        let mut more: Vec<String> = Vec::new();
+        for entry in [self.picked.as_ref(), self.repo.as_ref()]
+            .into_iter()
+            .flatten()
+        {
+            let key = repo_pick::id_of(entry);
+            if !more.contains(&key) && !repos.iter().any(|one| one.path == key) {
+                tips.insert(
+                    key.clone(),
+                    format!("{}\n{}", app.repo_name(entry), entry.path).into(),
+                );
+                more.push(key);
+            }
+        }
+        Line {
+            repos,
+            recent,
+            more,
+            tips,
+        }
+    }
+
+    /// 顶栏那一排：全部、有仓库的各个工作区、未加入工作区；一个工作区都没有的是空的。
+    fn spaces(&self, cx: &App) -> Vec<SpaceView> {
+        let app = self.app.read(cx);
+        let known = scope::candidates(app, &self.host);
+        let (named, items) = repo_pick::of_repos(app, &self.host, &known);
+        fr_front::pick::groups(&named, &items)
+    }
+
+    /// 打开这一页时照哪一组：上次选的，选着的仓库不在里面的换成它在的那一组。
+    pub(super) fn first_space(&self, cx: &App) -> String {
+        let app = self.app.read(cx);
+        let last = app.host_view(&self.host).form.space;
+        group_key(&scope::space_for(
+            app,
+            &self.host,
+            self.repo.as_ref(),
+            &last,
+        ))
+    }
+
+    /// 仓库在不在工作区 `space` 里。
+    fn in_space(&self, entry: &RepoEntry, space: &str, cx: &App) -> bool {
+        let spaces = || repo_pick::spaces_of(self.app.read(cx), &self.host, entry);
+        match space {
+            "" => true,
+            LOOSE => spaces().is_empty(),
+            id => spaces().iter().any(|one| one == id),
+        }
+    }
+
+    fn save_space(&mut self, space: String, cx: &mut Context<Self>) {
+        self.space = space;
+        let (host, pick) = (self.host.clone(), group_of_key(&self.space));
+        self.app.update(cx, |app, cx| {
+            app.edit_host_view(&host, cx, |view| view.form.space = pick)
+        });
+    }
+
+    /// 选了别的工作区的仓库：顶栏跟着换过去。
+    pub(super) fn follow_space(&mut self, cx: &mut Context<Self>) {
+        let Some(entry) = self.repo.clone() else {
+            return;
+        };
+        if self.in_space(&entry, &self.space, cx) {
+            return;
+        }
+        let first = repo_pick::spaces_of(self.app.read(cx), &self.host, &entry)
+            .into_iter()
+            .next();
+        self.save_space(first.unwrap_or_else(|| LOOSE.to_string()), cx);
+    }
+
+    /// 点了顶栏的工作区：选着的仓库不在里面就换成里面头一个（最近用过的），弹层开着的跟着换。
+    fn set_space(&mut self, space: String, window: &mut Window, cx: &mut Context<Self>) {
+        if self.space == space {
+            return;
+        }
+        self.save_space(space, cx);
+        let out = (self.repo.as_ref()).is_some_and(|entry| !self.in_space(entry, &self.space, cx));
+        if out {
+            let line = self.line(cx);
+            let listed = line.repos.iter().map(|repo| &repo.path);
+            let first = (line.recent.iter().chain(listed))
+                .filter_map(|key| entry_of(key))
+                .find(|entry| self.in_space(entry, &self.space, cx));
+            if let Some(entry) = first {
+                self.choose_repo(entry, cx);
+            }
+        }
+        let open = self.repos.read(cx).is_open();
+        if open {
+            self.repos.update(cx, |pick, cx| {
+                pick.regrouped(window, cx);
+                pick.focus_query(window, cx);
+            });
+        }
+        cx.notify();
+    }
+
+    /// 顶栏正中间的工作区一排；放不下的横着滑。
+    pub(super) fn render_spaces(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let spaces = self.spaces(cx);
+        if spaces.is_empty() {
+            return None;
+        }
+        let chips: Vec<_> = (spaces.into_iter().enumerate())
+            .map(|(at, one)| {
+                let on = one.key == self.space;
+                let count = Some(one.count as usize);
+                ui::pick_chip(("new-space", at), one.name, count, on, cx)
+                    .test_support()
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        this.set_space(one.key.clone(), window, cx)
+                    }))
+            })
+            .collect();
+        let at = self.chips.clone();
+        let measure = canvas(move |bounds, _, _| at.set(bounds), |_, _, _, _| {});
+        let row = h_flex()
+            .relative()
+            .flex_none()
+            .mx_auto()
+            .gap(px(3.))
+            .children(chips)
+            .child(measure.absolute().inset_0());
+        Some(
+            div()
+                .id("new-spaces")
+                .flex()
+                .w_full()
+                .overflow_x_scroll()
+                .child(row)
+                .into_any_element(),
+        )
+    }
+
+    /// 转台照现在的名单、选着的交进去。
+    pub(super) fn give_belt(&mut self, compact: bool, cx: &mut Context<Self>) {
+        let line = self.line(cx);
+        let on = self.repo.as_ref().map(repo_pick::id_of).unwrap_or_default();
+        let tiles = belt::tiles(&line.repos, &line.recent, &self.space, &on, &line.more);
+        let batch = format!("{}\n{}", self.host, self.space);
+        self.belt.update(cx, |belt, cx| {
+            belt.give(batch, tiles, line.tips, &on, compact, cx)
+        });
+    }
+
+    pub(super) fn belt_event(
+        &mut self,
+        _: &Entity<BeltView>,
+        event: &BeltEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let BeltEvent::Pick { key, keyed } = event;
+        match entry_of(key) {
+            Some(entry) => self.choose_repo(entry, cx),
+            None => self.choose_repo(
+                RepoEntry {
+                    server: None,
+                    path: String::new(),
+                },
+                cx,
+            ),
+        }
+        if !keyed {
+            self.focus_input(window, cx);
+        }
+        cx.notify();
     }
 
     /// 选仓库的弹层里点了什么。
     pub(super) fn repo_event(
         &mut self,
-        pick: Entity<RepoPick>,
+        _: &Entity<RepoPick>,
         event: &RepoEvent,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let host = self.host.clone();
         match event {
-            RepoEvent::Open(true) => {
-                let app = self.app.read(cx);
-                let last = app.host_view(&host).form.space;
-                let space = scope::space_for(app, &host, self.repo.as_ref(), &last);
-                pick.update(cx, |pick, _| pick.set_group(group_key(&space)));
-            }
-            RepoEvent::Open(false) => {}
-            RepoEvent::Group(key) => {
-                let space = group_of_key(key);
-                self.app.update(cx, |app, cx| {
-                    app.edit_host_view(&host, cx, |view| view.form.space = space)
-                });
-            }
             RepoEvent::Set(chosen) => {
-                let all = scope::candidates(self.app.read(cx), &host);
-                let one = (all.into_iter())
-                    .find(|entry| chosen.first() == Some(&repo_pick::id_of(entry)));
-                if let Some(entry) = one {
+                let path = String::new();
+                let entry = match chosen.first() {
+                    Some(key) => entry_of(key),
+                    None => Some(RepoEntry { server: None, path }),
+                };
+                if let Some(entry) = entry {
                     self.set_repo(entry, cx);
                 }
+                // 弹层关掉时焦点回到原来的地方；选完总回首条消息
+                let view = cx.entity().downgrade();
+                window.defer(cx, move |window, cx| {
+                    view.update(cx, |this, cx| this.focus_input(window, cx))
+                        .ok();
+                });
             }
             RepoEvent::More => cx.emit(NewSessionEvent::PickDir),
+            RepoEvent::Open(_) | RepoEvent::Group(_) => {}
         }
         cx.notify();
     }
@@ -201,171 +390,156 @@ impl NewSession {
             .filter(|look| !look.branch.is_empty())
     }
 
-    /// 仓库或目录：最近用过的、临时会话，别的在「其他…」里找。
-    pub(super) fn render_repos(
+    /// 名称按钮（点了列全部仓库）和它下面写开在哪的一行。
+    pub(super) fn render_name(
         &mut self,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let theme = cx.theme();
-        let (muted, act) = (theme.muted_foreground, theme.link);
-        let card_hover = ui::tones(cx).card_hover;
-        let card = |id: ElementId, name: SharedString, small: SharedString, on: bool| {
-            v_flex()
-                .id(id)
-                .test_support()
-                .aria_label(name.clone())
-                .aria_selected(on)
-                .w_full()
-                .px(px(13.5))
-                .py(px(10.5))
-                .rounded(px(12.))
-                .cursor_pointer()
-                .map(|el| match on {
-                    true => el.picked_face(cx),
-                    false => el.field_face(cx).hover(|s| s.bg(card_hover)),
-                })
-                .text_size(fonts::chat_px(13.5))
-                .line_height(px(20.))
-                .child(
-                    div()
-                        .truncate()
-                        .font_weight(FontWeight::MEDIUM)
-                        .when(on, |el| el.text_color(act))
-                        .child(name),
-                )
-                .child(
-                    div()
-                        .truncate()
-                        .text_size(fonts::chat_px(12.))
-                        .line_height(px(18.))
-                        .text_color(muted)
-                        .child(small),
-                )
+        let (muted, hover) = (theme.muted_foreground, theme.list_hover);
+        let name: SharedString = match &self.repo {
+            Some(entry) => self.app.read(cx).repo_name(entry),
+            None => tr("临时会话").into(),
         };
-        let cell = |card: AnyElement| {
-            div()
-                .w(relative(0.25))
-                .min_w(px(150.))
-                .p(px(4.))
-                .child(card)
-        };
-        let app = self.app.read(cx);
-        let all = scope::candidates(app, &self.host).len();
-        let rows: Vec<(RepoEntry, SharedString, SharedString)> = (self.repos(cx).into_iter())
-            .map(|entry| {
-                let small = match self.look(&entry, cx) {
-                    Some(look) => {
-                        let changes = match look.changes {
-                            0 => tr("无改动").to_string(),
-                            n => tf!("{n} 个改动", n = n.to_string()),
-                        };
-                        format!("{} · {changes}", look.branch)
-                    }
-                    None => entry.path.clone(),
-                };
-                let name = app.repo_name(&entry);
-                (entry, name, small.into())
-            })
-            .collect();
-        let view = cx.entity().downgrade();
-        let pick = |entry: RepoEntry| {
-            let view = view.clone();
-            move |_: &ClickEvent, window: &mut Window, cx: &mut App| {
-                view.update(cx, |this, cx| {
-                    this.choose_repo(entry.clone(), cx);
-                    this.focus_input(window, cx);
-                })
-                .ok();
-            }
-        };
-        let mut list = div().flex().flex_wrap().m(px(-4.));
-        for (index, (entry, name, small)) in rows.into_iter().enumerate() {
-            let on = self.repo.as_ref() == Some(&entry);
-            let path = entry.path.clone();
-            list = list.child(cell(
-                card(("new-repo-card", index).into(), name, small, on)
-                    .tooltip(move |window, cx| ui::tip(path.clone(), window, cx))
-                    .on_click(pick(entry))
-                    .into_any_element(),
-            ));
-        }
-        let none = RepoEntry {
-            server: None,
-            path: String::new(),
-        };
-        let total = match all {
-            0 => tr("选择目录").to_string(),
-            n => tf!("共 {n} 个仓库", n = n.to_string()),
-        };
-        let other = card("new-repo".into(), tr("其他…").into(), total.into(), false);
-        let list = list.child(cell(
-            card(
-                "new-repo-temp".into(),
-                tr("临时会话").into(),
-                tr("在临时目录中打开").into(),
-                self.repo.is_none(),
-            )
-            .on_click(pick(none))
-            .into_any_element(),
-        ));
+        let button = h_flex()
+            .id("new-repo")
+            .test_support()
+            .aria_label(name.clone())
+            .h(px(34.))
+            .max_w(px(560.))
+            .pl(px(13.))
+            .pr(px(9.))
+            .gap(px(5.))
+            .rounded(px(10.))
+            .cursor_pointer()
+            .hover(|s| s.bg(hover))
+            .text_size(ui::text_px(20.))
+            .font_weight(FontWeight::SEMIBOLD)
+            .child(div().min_w_0().truncate().child(name))
+            .child(
+                Icon::new(IconName::ChevronDown)
+                    .size(px(15.))
+                    .flex_none()
+                    .text_color(muted),
+            );
+        let trigger = face(button, |el, cx| el.bg(cx.theme().list_hover));
         let give = self.give_repos(cx);
         self.repos.update(cx, |pick, _| pick.give(give));
-        let trigger = face(other, |el, cx| el.field_face_on(cx));
-        let drop = RepoPick::popover(&self.repos, trigger, |drop| drop.fill(), window, cx);
-        list.child(cell(drop.into_any_element())).into_any_element()
+        let chips = self.chips.clone();
+        let drop = RepoPick::popover(
+            &self.repos,
+            trigger,
+            |drop| drop.center().keep(chips),
+            window,
+            cx,
+        );
+        v_flex()
+            .flex_none()
+            .w_full()
+            .px(px(24.))
+            .mt(px(6.))
+            .items_center()
+            .child(drop)
+            .child(self.render_where(cx))
+            .into_any_element()
+    }
+
+    /// 名称下面那一行：目录、分支、改动；选了新工作树的写新目录。悬停看全路径。
+    fn render_where(&self, cx: &mut Context<Self>) -> AnyElement {
+        let (first, more, full): (SharedString, Vec<SharedString>, Option<SharedString>) =
+            match (&self.repo, self.new_tree_path(cx)) {
+                (None, _) => (tr("在临时目录中打开").into(), Vec::new(), None),
+                (Some(_), Some(path)) => (path.clone().into(), Vec::new(), Some(path.into())),
+                (Some(entry), None) => {
+                    let mut more = Vec::new();
+                    if let Some(look) = self.look(entry, cx) {
+                        more.push(look.branch);
+                        more.push(match look.changes {
+                            0 => tr("无改动").into(),
+                            n => tf!("{n} 个改动", n = n.to_string()).into(),
+                        });
+                    }
+                    let path: SharedString = entry.path.clone().into();
+                    (path.clone(), more, Some(path))
+                }
+            };
+        let said = std::iter::once(&first).chain(&more);
+        let said: Vec<&str> = said.map(SharedString::as_ref).collect();
+        let dot = || div().flex_none().mx(px(6.)).child("·");
+        h_flex()
+            .id("new-where")
+            .test_support()
+            .aria_label(said.join(" · "))
+            .max_w(px(640.))
+            .min_w_0()
+            .mt(px(1.))
+            .text_size(ui::text_px(12.5))
+            .line_height(px(20.))
+            .text_color(cx.theme().muted_foreground)
+            .child(div().min_w_0().truncate().child(first))
+            .children((more.into_iter()).flat_map(|text| [dot(), div().flex_none().child(text)]))
+            .when_some(full, |el, full| {
+                el.tooltip(move |window, cx| ui::tip(full.clone(), window, cx))
+            })
+            .into_any_element()
     }
 
     /// 弹层里列哪些仓库；没开着的不算。
     fn give_repos(&self, cx: &App) -> RepoGive {
         let more = Some((IconName::FolderOpen, tr("其他目录…").into()));
         let chosen = self.repo.iter().map(repo_pick::id_of).collect();
-        let (named, items) = match self.repos.read(cx).is_open() {
-            true => {
-                let app = self.app.read(cx);
-                repo_pick::of_repos(app, &self.host, &scope::candidates(app, &self.host))
-            }
-            false => Default::default(),
-        };
-        RepoGive {
-            items,
-            named,
+        let mut give = RepoGive {
             chosen,
             one: true,
+            none: Some(tr("临时会话").into()),
             more,
+            within: Some(self.space.clone()),
             ..RepoGive::default()
+        };
+        if !self.repos.read(cx).is_open() {
+            return give;
         }
+        let app = self.app.read(cx);
+        let known = scope::candidates(app, &self.host);
+        (give.named, give.items) = repo_pick::of_repos(app, &self.host, &known);
+        // 名称前面的小方块和转台同色
+        let line = self.line(cx);
+        let faces: HashMap<String, belt::Tile> = (belt::faces(&line.repos, &line.more).into_iter())
+            .map(|tile| (tile.path.clone(), tile))
+            .collect();
+        give.pic = Some(Rc::new(move |key: &str, cx: &App| chip(faces.get(key), cx)));
+        give
     }
 }
 
-#[cfg(test)]
-mod tests {
-    use fr_ui::settings::{RepoEntry, SessionForm};
-
-    use super::{cards, with_picked};
-
-    #[test]
-    fn 仓库卡片_最近的在前_不够的拿列表里的补_选着的总在里面() {
-        let one = |path: &str| RepoEntry {
-            server: None,
-            path: path.to_string(),
-        };
-        let known: Vec<RepoEntry> = ["/a", "/b", "/c", "/d", "/e"].map(one).to_vec();
-        let form = SessionForm {
-            recent_repos: vec![one("/d"), one("/gone"), one("/b"), one("/tmp/x")],
-            dirs: vec!["/tmp/x".to_string()],
-            ..SessionForm::default()
-        };
-        let paths = |list: Vec<RepoEntry>| -> Vec<String> {
-            list.into_iter().map(|entry| entry.path).collect()
-        };
-        assert_eq!(paths(cards(&known, &form)), ["/d", "/b", "/tmp/x", "/a"]);
-        let (picked, now) = (one("/e"), one("/b"));
-        let shown = cards(&known, &form);
-        assert_eq!(
-            paths(with_picked(shown, Some(&picked), Some(&now))),
-            ["/d", "/b", "/tmp/x", "/a", "/e"]
-        );
-        assert!(cards(&[], &SessionForm::default()).is_empty());
-    }
+/// 列表里名称前面的小方块；没有的是临时会话的。
+fn chip(tile: Option<&belt::Tile>, cx: &App) -> AnyElement {
+    let base = div()
+        .flex_none()
+        .size(px(22.))
+        .rounded(px(6.5))
+        .flex()
+        .items_center()
+        .justify_center();
+    let Some(tile) = tile else {
+        let glyph = Icon::new(IconName::MessageCircle).size(px(13.));
+        return base
+            .border_1()
+            .border_color(cx.theme().foreground.opacity(0.22))
+            .text_color(cx.theme().link)
+            .child(glyph)
+            .into_any_element();
+    };
+    base.bg(linear_gradient(
+        160.,
+        linear_color_stop(color(&tile.top), 0.),
+        linear_color_stop(color(&tile.bottom), 1.),
+    ))
+    .text_color(white())
+    .text_size(px(9.5))
+    .line_height(px(12.))
+    .font_weight(FontWeight::SEMIBOLD)
+    .child(SharedString::from(tile.mono.clone()))
+    .into_any_element()
 }

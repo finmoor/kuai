@@ -56,8 +56,14 @@ pub const HUB: &str = "hub";
 const RETRY: [u64; 5] = [1, 2, 5, 10, 30];
 /// 在后台、开着通知时
 const RETRY_KEEP: [u64; 4] = [5, 30, 60, 300];
-/// 在后台、开着通知时隔这么久重算一次待查看
+/// 隔这么久看一次：后台、开着通知的重算待查看，前台的看过没过零点
 const KEEP_TICK: Duration = Duration::from_secs(30);
+
+/// 我这里是哪天。
+fn today() -> (i32, u32, u32) {
+    let at = fr_core::zone::mine().wall_at((fr_core::store::now_ms() / 1000) as i64);
+    (at.year, at.month, at.day)
+}
 
 #[derive(Debug, Clone, PartialEq, uniffi::Record)]
 pub struct HostView {
@@ -991,20 +997,36 @@ impl Inner {
         (state.foreground, state.keep)
     }
 
-    /// 在后台、开着通知时每隔 [`KEEP_TICK`] 重算一次待查看（静默久了的 AI 终端到时候才算）。
+    /// 写着几点的过了零点、换了时区要重写：会话列表、开着的对话。
+    pub(crate) fn retime(self: &Arc<Self>) {
+        self.publish_all();
+        let chats: Vec<_> = (self.state.lock().unwrap().runs.values_mut())
+            .flat_map(|run| run.open_chats())
+            .collect();
+        chats.iter().for_each(|chat| chat.schedule());
+    }
+
+    /// 每隔 [`KEEP_TICK`]：在后台、开着通知的重算待查看（静默久了的 AI 终端到时候才算）；在前台的过了零点
+    /// 重写时间。
     fn update_keep_ticker(self: &Arc<Self>) {
-        let want = matches!(self.foreground(), (false, true));
+        let want = self.foreground() != (false, false);
         let mut ticker = self.keep_ticker.lock().unwrap();
         match (want, ticker.is_some()) {
             (true, false) => {
                 let weak = Arc::downgrade(self);
                 *ticker = Some(runtime().spawn(async move {
+                    let mut day = today();
                     loop {
                         tokio::time::sleep(KEEP_TICK).await;
                         let Some(inner) = weak.upgrade() else {
                             return;
                         };
-                        inner.publish_all();
+                        let was = std::mem::replace(&mut day, today());
+                        match inner.foreground() {
+                            (false, _) => inner.publish_all(),
+                            _ if was != day => inner.retime(),
+                            _ => {}
+                        }
                     }
                 }));
             }

@@ -47,6 +47,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.LocalTextStyle
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
@@ -281,7 +282,7 @@ private val ChatRow.key: String
         is ChatRow.Sent -> key
         is ChatRow.Answer -> key
         is ChatRow.Plan -> key
-        is ChatRow.Copy -> key
+        is ChatRow.End -> key
         is ChatRow.Changes -> key
         is ChatRow.Notice -> key
         is ChatRow.Error -> key
@@ -361,7 +362,7 @@ private class RowEntry(val row: ChatRow, override val top: Int) : Entry {
             is ChatRow.Run -> 6
             is ChatRow.Answer -> 7
             is ChatRow.Plan -> 8
-            is ChatRow.Copy -> 9
+            is ChatRow.End -> 9
             is ChatRow.Changes -> 10
             is ChatRow.Notice -> 11
             is ChatRow.Error -> 12
@@ -413,7 +414,7 @@ private fun space(row: ChatRow, before: ChatRow?): Int {
         }
         is ChatRow.Run -> if (said) SAID else 0
         is ChatRow.Answer, is ChatRow.Sent -> SAID
-        is ChatRow.Copy -> 2
+        is ChatRow.End -> 2
         is ChatRow.Shots -> 10
         is ChatRow.Changes -> 14
         is ChatRow.Notice -> 16
@@ -1372,7 +1373,7 @@ private fun OlderButton(loading: Boolean, onClick: () -> Unit) {
 private fun ChatRowView(row: ChatRow, open: MutableMap<String, Boolean>, says: Says) {
     val p = kuai
     when (row) {
-        is ChatRow.User -> Bubble(row.text, row.images, undelivered = row.undelivered) { says.show(Said(row.key, row.text)) }
+        is ChatRow.User -> Bubble(row.text, row.images, undelivered = row.undelivered) { says.show(Said(row.key, row.text, at = row.at)) }
         is ChatRow.Mail -> MailHead(row, last = true)
         is ChatRow.Pending -> Bubble(row.text, emptyList(), Modifier.alpha(0.55f))
         // 新建对话的第一句：照发出去的画，最下面一行写着在启动、没起来
@@ -1421,10 +1422,20 @@ private fun ChatRowView(row: ChatRow, open: MutableMap<String, Boolean>, says: S
             )
             Markdown(row.md, size = 15.5.sp, modifier = Modifier.padding(start = 18.dp, end = 18.dp, bottom = 18.dp))
         }
-        // 图标对齐上面的字
-        is ChatRow.Copy -> Row(Modifier.offset(x = (-10).dp), verticalAlignment = Alignment.CenterVertically) {
-            CopyButton(row.text)
-            if (says.commands) SaidButton { says.show(Said(row.item, row.text, copies = false)) }
+        // 一轮的最下面：左边几点做完的，右边复制；图标的右沿对齐上面的字
+        is ChatRow.End -> Row(Modifier.fillMaxWidth().heightIn(min = 36.dp), verticalAlignment = Alignment.CenterVertically) {
+            Text(
+                row.label,
+                color = p.mute,
+                fontSize = 13.5.sp,
+                lineHeight = 20.sp,
+                style = LocalTextStyle.current.copy(fontFeatureSettings = "tnum"),
+                modifier = Modifier.weight(1f),
+            )
+            Row(Modifier.offset(x = 10.dp), verticalAlignment = Alignment.CenterVertically) {
+                if (row.text.isNotEmpty()) CopyButton(row.text)
+                if (says.commands && row.item.isNotEmpty()) SaidButton { says.show(Said(row.item, row.text, copies = false)) }
+            }
         }
         is ChatRow.Changes -> ChangesList(row, open)
         is ChatRow.Notice -> NoteLine(row.text, if (row.warn) p.wait else p.mute, warn = row.warn)

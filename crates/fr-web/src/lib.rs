@@ -1637,22 +1637,6 @@ impl Host {
         self.board.see(id);
     }
 
-    /// 重开页面、重连以后：`until` 是离开前最后一次还在收列表的时刻（毫秒），`mark` 是设置里要不要
-    /// 标出离开期间有新输出的。
-    pub fn came_back(&mut self, until: f64, mark: bool) {
-        self.board.came_back(until as u64, mark);
-    }
-
-    /// 离开期间有更新、还没看过的有几个。
-    pub fn away_count(&self) -> u32 {
-        self.board.away_count(self.online)
-    }
-
-    /// 「全部标为已看」。
-    pub fn clear_away(&mut self) {
-        self.board.clear_away();
-    }
-
     /// 这边看过、主机还不知道的会话（`session.seen` 的 `ids`），见 [`fr_front::board::Board::tell_seen`]。
     pub fn tell_seen(&mut self) -> Vec<String> {
         self.board.tell_seen()
@@ -1961,9 +1945,9 @@ impl Host {
         json(&self.board.worktree_form(path))
     }
 
-    /// 新建页「新工作树」下面那一行：建在哪、准备什么、拷哪些文件（[`Board::place_note`]）。
-    pub fn place_note(&self, repo: &str, branch: &str) -> String {
-        self.board.place_note(repo, branch)
+    /// 新建页选「新工作树」时名称下面那一行：建在哪（[`Board::tree_path`]）。
+    pub fn tree_path(&self, repo: &str, branch: &str) -> String {
+        self.board.tree_path(repo, branch)
     }
 
     /// 保存工作树设置要做的（`ops`，没变是空的）。`typed`：表单（`WorktreeSetup` 的 JSON）；`after_only`：

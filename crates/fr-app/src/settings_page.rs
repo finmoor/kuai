@@ -791,18 +791,18 @@ impl SettingsPage {
     /// 提醒：哪些时候提醒，会话页的列表里标什么。
     fn alerts(&self) -> SettingPage {
         let app = self.app.clone();
-        // 没开「终端待查看时提醒」时下面几样不起作用
-        let silent = {
+        // 没开「会话待查看时提醒」时下面几样不列
+        let alerting = {
             let app = app.clone();
             move || {
                 let app = app.clone();
-                move |cx: &App| !app.read(cx).settings.notify_terminal_stopped
+                move |cx: &App| app.read(cx).settings.notify_terminal_stopped
             }
         };
         let notify = {
             let (get, set) = (app.clone(), app.clone());
             SettingItem::new(
-                tr("终端待查看时提醒"),
+                tr("会话待查看时提醒"),
                 SettingField::switch(
                     move |cx| get.read(cx).settings.notify_terminal_stopped,
                     move |on, cx| {
@@ -813,7 +813,7 @@ impl SettingsPage {
                 ),
             )
             .description(tr(
-                "未显示且尚未查看的 AI 终端静默超时后提醒。Kuai 不在前台时，任务栏按钮闪烁。",
+                "AI 回复完成或等待确认，且尚未查看。Kuai 不在前台时，任务栏按钮闪烁。",
             ))
         };
         // AI 程序静默多久算待查看：程序表里设了 `wait` 的各家分开设（`id`），None 是别的 AI 程序
@@ -872,24 +872,6 @@ impl SettingsPage {
             defaults_alerts.other,
         )
         .description(tf!("{programs} 等。", programs = others.join(tr("、"))));
-        let away = {
-            let (get, set) = (app.clone(), app.clone());
-            SettingItem::new(
-                tr("标出离开期间有新输出的终端"),
-                SettingField::switch(
-                    move |cx| get.read(cx).settings.term_alerts.away,
-                    move |on, cx| {
-                        set.update(cx, |app, cx| {
-                            app.update_settings(cx, |s| s.term_alerts.away = on)
-                        })
-                    },
-                )
-                .default_value(defaults_alerts.away),
-            )
-            .description(tr(
-                "重开 Kuai 或重连主机后，在会话页标记有新输出的 AI 终端，并发送一条汇总提醒。",
-            ))
-        };
         let last_line = {
             let (get, set) = (app.clone(), app.clone());
             SettingItem::new(
@@ -922,27 +904,19 @@ impl SettingsPage {
                     },
                 ),
             )
-            .description(match cfg!(windows) {
-                true => tr("Kuai 不在前台时发送。点击通知前往终端。须开启「终端待查看时提醒」。"),
-                false => tr("Kuai 不在前台时发送。点击通知前往终端。须开启「终端待查看时提醒」。"),
-            })
+            .description(tr("Kuai 不在前台时发送。点击通知前往会话。"))
         };
         SettingPage::new(tr("提醒"), IconName::Bell)
             .group(
                 SettingGroup::new()
                     .item(notify)
                     .items(waits.into_iter().chain([wait_other]).map({
-                        let silent = silent.clone();
-                        move |one| one.sub().off_when(silent())
+                        let alerting = alerting.clone();
+                        move |one| one.sub().shown_when(alerting())
                     }))
-                    .item(notify_system.off_when(silent())),
+                    .item(notify_system.shown_when(alerting())),
             )
-            .group(
-                SettingGroup::new()
-                    .title(tr("终端列表"))
-                    .item(away)
-                    .item(last_line),
-            )
+            .group(SettingGroup::new().title(tr("终端列表")).item(last_line))
     }
 
     /// AI 会话。

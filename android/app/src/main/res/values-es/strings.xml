@@ -181,7 +181,7 @@
     <string name="default_model">Modelo predeterminado</string>
     <string name="by_default">Predeterminado</string>
     <string name="repo_or_dir">Repositorio o carpeta</string>
-    <string name="no_repo">Sin repositorio</string>
+    <string name="no_repo">Sesión temporal</string>
     <string name="no_repo_hint">Se abre en una carpeta temporal</string>
     <string name="other_dir">Otra carpeta…</string>
     <string name="other_dir_title">Otra carpeta</string>

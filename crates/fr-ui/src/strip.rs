@@ -57,7 +57,7 @@ impl Focusable for Strip {
 }
 
 /// 这一帧怎么走：回真的接着要下一帧。系统关了动画的直接到位。
-pub(crate) fn tick(
+pub fn tick(
     last: &mut Option<Instant>,
     still: bool,
     step: impl FnOnce(Option<f32>) -> bool,

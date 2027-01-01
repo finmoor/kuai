@@ -1,14 +1,18 @@
-//! 新建会话页（会话页左边的「新建」；原型见 `docs/design/visual-refresh/` 的新建页）。
+//! 新建会话页（会话页左边的「新建」；原型见 `docs/design/shared-settings/` 的新建页）。
 //!
-//! 从上到下：仓库或目录、位置、运行环境，都直接摆着选；最下面是首条消息，能贴图、拖文件，预设（最后一个是只开
-//! 终端）、模型、思考深度在输入框底下的弹层里（[`AiPick`]），旁边是模式。都记住上次选的（按主机记在
-//! `HostView::form`）。顶栏右边选开成「对话」还是「终端」：打开时照设置「AI 会话默认显示」，换了只管这一次。
+//! 从上到下：K 提着选中的仓库（转台，`session_belt.rs`）、名称和开在哪、位置、运行环境，最下面是首条消息，
+//! 能贴图、拖文件，预设（最后一个是只开终端）、模型、思考深度在输入框底下的弹层里（[`AiPick`]），旁边是模式。
+//! 工作区一排在顶栏正中间，和转台、选仓库的弹层联动。都记住上次选的（按主机记在 `HostView::form`）。顶栏右边
+//! 选开成「对话」还是「终端」：打开时照设置「AI 会话默认显示」，换了只管这一次。
 //!
+//! - 首条消息空着时 ← → 换仓库，写了字的照常移动光标。
+//! - 窗口矮：先缩上面的留白，再收起 K 和筷子；首条消息总看得见（见 [`Fit`]）。
 //! - 对话：Claude、Codex、OpenCode 由主机上的 kuaid 直接驱动（见 [`fr_chat::chat`]）。模型、
 //!   思考深度列主机上的程序报的（`chat.caps`），首条消息和附件一起交给程序。别的程序只能开终端。
 //! - 终端：照预设开终端。命令照定时任务的拼法（`fr_core::task::compose`），模型、思考深度是命令的
 //!   参数；写了首条消息的交给 kuaid 输入（`TermOpen::launch`），附件的路径接在后面。
 
+use std::cell::Cell;
 use std::collections::HashMap;
 use std::rc::Rc;
 
@@ -38,7 +42,9 @@ use fr_ui::settings::{RepoEntry, SessionForm, SessionShow};
 use fr_ui::ui::Faces as _;
 use fr_ui::{fonts, ui};
 use gpui_kit::assets::IconName;
-use gpui_kit::component::input::{InputEvent, InputState, Textarea, TextareaState};
+use gpui_kit::component::input::{
+    InputEvent, InputState, MoveLeft, MoveRight, Textarea, TextareaState,
+};
 use gpui_kit::component::popover::Popover;
 use gpui_kit::component::{ActiveTheme as _, Icon, h_flex, v_flex};
 use gpui_kit::prelude::*;
@@ -46,6 +52,8 @@ use gpui_kit::*;
 
 use crate::workspace::scope;
 
+#[path = "session_belt.rs"]
+mod belt;
 #[path = "session_parts.rs"]
 mod parts;
 #[path = "session_place.rs"]
@@ -62,6 +70,31 @@ const RECENT: usize = 40;
 const COLUMN: f32 = 720.;
 /// 顶栏的高度，同会话页的
 const HEAD_HEIGHT: f32 = 48.;
+/// 上面的留白：最多、最少；页面底下留多少
+const ABOVE: (f32, f32) = (76., 8.);
+const BELOW: f32 = 26.;
+
+/// 照窗口高矮怎么摆：上面空多少，K 和筷子收不收。
+#[derive(Clone, Copy, PartialEq)]
+struct Fit {
+    above: f32,
+    compact: bool,
+}
+
+/// 页面高 `page`，除了上面的留白、转台以外的内容高 `rest`：先缩留白，还放不下收起 K 和筷子。
+fn fit(page: f32, rest: f32) -> Fit {
+    let room = page - rest - belt::HIGH - BELOW;
+    match room < ABOVE.1 {
+        true => Fit {
+            above: ABOVE.1,
+            compact: true,
+        },
+        false => Fit {
+            above: room.min(ABOVE.0),
+            compact: false,
+        },
+    }
+}
 
 /// 页面里的一节：滚过去让它露出来时用（[`NewSession::show_part`]）。
 #[derive(Clone, Copy, PartialEq)]
@@ -238,15 +271,19 @@ pub struct NewSession {
     repos: Entity<RepoPick>,
     /// 在哪里工作（见 `session_place.rs`）
     spot: Spot,
+    /// 顶栏选的工作区（空的是全部，见 [`fr_front::pick::groups`]），和它那一排在窗口里的位置
+    space: String,
+    chips: Rc<Cell<Bounds<Pixels>>>,
+    /// 转台
+    belt: Entity<belt::BeltView>,
+    /// 照上一帧量的高矮怎么摆
+    fit: Rc<Cell<Fit>>,
     /// 新工作树的分支名、没填时用的默认名、从哪个提交开
     branch: Entity<InputState>,
     branch_default: String,
     base: fr_core::tasks::WorktreeBase,
     /// 运行环境（见 `session_runner.rs`）
     runner: Entity<RunnerField>,
-    /// 读到的仓库的工作树（哪个仓库的），和问过哪个仓库的
-    trees: Option<(RepoEntry, Vec<fr_core::worktree::Row>)>,
-    trees_asked: Option<RepoEntry>,
     scroll: ScrollHandle,
     /// 下次画完滚到这一节
     show_part: Option<Part>,
@@ -323,6 +360,7 @@ impl NewSession {
         let branch_default = place::default_branch();
         let branch = place::branch_input(&branch_default, window, cx);
         let focus = cx.focus_handle();
+        let turntable = cx.new(belt::BeltView::new);
         let runner = {
             let (app, boxes) = (app.clone(), form.boxes.clone());
             cx.new(|cx| RunnerField::new(app, &machine, Layout::Above, None, cx).remembered(boxes))
@@ -337,7 +375,8 @@ impl NewSession {
                     kept::leave_new(&this.host, this.me, cx);
                 }),
                 cx.subscribe(&ai, Self::ai_event),
-                cx.subscribe(&repos, Self::repo_event),
+                cx.subscribe_in(&repos, window, Self::repo_event),
+                cx.subscribe_in(&turntable, window, Self::belt_event),
                 // 分支名改了：下面写的位置跟着变
                 cx.subscribe(&branch, |_, _, event: &InputEvent, cx| {
                     if matches!(event, InputEvent::Change) {
@@ -356,8 +395,6 @@ impl NewSession {
                 }),
                 cx.observe(&app, |_, _, cx| cx.notify()),
                 cx.on_focus(&focus, window, |this, window, cx| {
-                    // 又打开了这一页：工作树重新读
-                    this.trees_asked = None;
                     this.show_part = Some(Part::Message);
                     this.focus_input(window, cx)
                 }),
@@ -386,17 +423,23 @@ impl NewSession {
             picked: None,
             repos,
             spot: Spot::Here,
+            space: String::new(),
+            chips: Rc::default(),
+            belt: turntable,
+            fit: Rc::new(Cell::new(Fit {
+                above: ABOVE.0,
+                compact: false,
+            })),
             branch,
             branch_default,
             base: fr_core::tasks::WorktreeBase::Head,
             runner,
-            trees: None,
-            trees_asked: None,
             scroll: ScrollHandle::new(),
             show_part: Some(Part::Message),
             focus,
             _subscriptions: subscriptions,
         };
+        this.space = this.first_space(cx);
         this.keep(cx);
         this
     }
@@ -431,8 +474,9 @@ impl NewSession {
 
     /// 焦点放进输入框（没有输入框时留在这一页上，回车照样开始）。
     pub fn focus_input(&self, window: &mut Window, cx: &mut App) {
-        if self.takes_text(cx) {
-            self.input.focus_handle(cx).focus(window, cx);
+        match self.takes_text(cx) {
+            true => self.input.focus_handle(cx).focus(window, cx),
+            false => self.focus.focus(window, cx),
         }
     }
 
@@ -456,6 +500,7 @@ impl NewSession {
         self.repo = entry;
         self.menu.reset_files();
         self.reset_place();
+        self.follow_space(cx);
         cx.notify();
     }
 
@@ -1006,10 +1051,14 @@ impl NewSession {
             Some(CapsState::Ready(caps)) => caps.commands.iter().any(|command| command.skill),
             _ => false,
         };
-        let text: SharedString = match (self.chat_on(cx), skills()) {
-            (true, true) => tr("首条消息 · @ 文件 · $ 技能 · / 命令").into(),
-            (true, false) => tr("首条消息 · @ 文件 · / 命令").into(),
-            (false, _) => tr("首条消息（可留空，启动后发送）").into(),
+        let text = match (self.chat_on(cx), skills()) {
+            (true, true) => tr("首条消息 · @ 文件 · $ 技能 · / 命令"),
+            (true, false) => tr("首条消息 · @ 文件 · / 命令"),
+            (false, _) => tr("首条消息（可留空，启动后发送）"),
+        };
+        let text: SharedString = match self.belt.read(cx).len() > 1 {
+            true => tf!("{text} · ←→ 换仓库", text).into(),
+            false => text.into(),
         };
         if self.placeholder.as_ref() != Some(&text) {
             self.placeholder = Some(text.clone());
@@ -1109,6 +1158,18 @@ impl NewSession {
                 })
                 .into_any_element(),
         )
+    }
+
+    /// 首条消息空着时 ← → 换仓库；写了字的照常移动光标。
+    fn arrow(&mut self, by: i32, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.input.focus_handle(cx).is_focused(window) {
+            return;
+        }
+        let empty = self.input.read(cx).value().is_empty();
+        if empty && self.belt.read(cx).len() > 1 {
+            cx.stop_propagation();
+            self.belt.update(cx, |belt, cx| belt.turn(by, false, cx));
+        }
     }
 
     /// 首条消息：输入框和它底下的按钮。写不了首条消息时（只开 shell）写一句会怎样。
@@ -1256,11 +1317,7 @@ impl MenuHost for NewSession {
 
     /// 选了仓库（目录）才找；临时会话的目录开始时才建。
     fn menu_files(&self, _: &App) -> Option<String> {
-        let repo = self.repo.as_ref()?;
-        Some(match &self.spot {
-            Spot::Tree(path, _) => path.clone(),
-            _ => repo.path.clone(),
-        })
+        Some(self.repo.as_ref()?.path.clone())
     }
 
     fn menu_focus(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -1273,9 +1330,16 @@ impl Render for NewSession {
         self.sync_runner(window, cx);
         self.sync_models(cx);
         self.sync_caps(cx);
+        // 工作区删了、空了的：回到全部
+        let spaces = self.render_spaces(cx);
+        if spaces.is_none() {
+            self.space.clear();
+        }
+        let now = self.fit.get();
+        self.give_belt(now.compact, cx);
         self.sync_placeholder(window, cx);
-        self.sync_trees(cx);
         let message = self.render_message(window, cx);
+        let name = self.render_name(window, cx);
         let zoom = self.zoom.clone().map(|image| {
             let view = cx.weak_entity();
             Enlarge::new("new-zoom", image, move |_, cx| {
@@ -1287,6 +1351,7 @@ impl Render for NewSession {
             })
         });
         let head = h_flex()
+            .relative()
             .h(px(HEAD_HEIGHT))
             .flex_none()
             .pl(px(24.))
@@ -1300,46 +1365,99 @@ impl Render for NewSession {
                     .font_weight(FontWeight::SEMIBOLD)
                     .child(tr("新建会话")),
             )
+            .children(spaces.map(|spaces| {
+                h_flex()
+                    .absolute()
+                    .top_0()
+                    .bottom_0()
+                    .left(px(128.))
+                    .right(px(128.))
+                    .child(spaces)
+            }))
             .child(self.render_mode(cx));
-        let part = |title: &'static str, body: AnyElement, cx: &App| {
+        let column = |body: AnyElement| {
             v_flex()
                 .flex_none()
                 .w_full()
                 .max_w(px(COLUMN + 48.))
                 .px(px(24.))
-                .child(parts::head(title, cx))
                 .child(body)
         };
-        let repos = self.render_repos(window, cx);
-        let mut list = vec![(None, part(tr("仓库或目录"), repos, cx))];
+        let turntable = div().flex_none().w_full().child(self.belt.clone());
+        let mut list: Vec<(Option<Part>, AnyElement)> = vec![
+            (None, div().flex_none().h(px(now.above)).into_any_element()),
+            (None, turntable.into_any_element()),
+            (None, name),
+        ];
         if let Some(places) = self.render_places(cx) {
-            list.push((None, part(tr("位置"), places, cx)));
+            list.push((None, places));
+        }
+        if let Some(row) = self.render_new_tree(cx) {
+            let row = v_flex().pt(px(12.)).child(row);
+            list.push((None, column(row.into_any_element()).into_any_element()));
         }
         if let Some(runners) = self.render_runner(cx) {
-            let one = part(trc("字段", "运行环境"), runners, cx);
+            let one = v_flex()
+                .child(parts::head(trc("字段", "运行环境"), cx))
+                .child(runners);
+            let one = column(one.into_any_element()).into_any_element();
             list.push((Some(Part::Runner), one));
         }
-        let title = match self.takes_text(cx) {
-            true => tr("首条消息"),
-            false => tr("终端"),
-        };
-        list.push((Some(Part::Message), part(title, message, cx)));
+        let message = v_flex().pt(px(16.)).child(message);
+        list.push((
+            Some(Part::Message),
+            column(message.into_any_element()).into_any_element(),
+        ));
         // 要露出来的那一节：滚过去
         if let Some(show) = self.show_part.take()
             && let Some(at) = list.iter().position(|(part, _)| *part == Some(show))
         {
             self.scroll.scroll_to_item(at);
         }
+        // 画完量一遍高矮，变了下一帧照新的摆
+        let measure = {
+            let (scroll, fitted, last) = (self.scroll.clone(), self.fit.clone(), list.len() - 1);
+            canvas(
+                move |_, window, _| {
+                    let (Some(first), Some(end)) =
+                        (scroll.bounds_for_item(0), scroll.bounds_for_item(last))
+                    else {
+                        return;
+                    };
+                    let high = if now.compact {
+                        belt::HIGH_COMPACT
+                    } else {
+                        belt::HIGH
+                    };
+                    let rest = f32::from(end.bottom() - first.top()) - now.above - high;
+                    let next = fit(f32::from(scroll.bounds().size.height), rest);
+                    if next != now {
+                        fitted.set(next);
+                        window.request_animation_frame();
+                    }
+                },
+                |_, _, _, _| {},
+            )
+        };
         let page = v_flex()
             .size_full()
             .track_focus(&self.focus)
             // 弹着 `/ $ @` 菜单时：上下、回车、Tab、Esc 归菜单
             .map(|el| menu::keys(el, cx))
-            // 没有输入框时回车也开始；Esc 回到会话
+            .capture_action(
+                cx.listener(|this, _: &MoveLeft, window, cx| this.arrow(-1, window, cx)),
+            )
+            .capture_action(
+                cx.listener(|this, _: &MoveRight, window, cx| this.arrow(1, window, cx)),
+            )
+            // 没有输入框时回车也开始、← → 换仓库；Esc 回到会话
             .on_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| {
+                let bare = !this.takes_text(cx);
                 match event.keystroke.key.as_str() {
                     "escape" => cx.emit(NewSessionEvent::Cancel),
-                    "enter" if !this.takes_text(cx) => this.begin(window, cx),
+                    "enter" if bare => this.begin(window, cx),
+                    "left" if bare => this.belt.update(cx, |belt, cx| belt.turn(-1, false, cx)),
+                    "right" if bare => this.belt.update(cx, |belt, cx| belt.turn(1, false, cx)),
                     _ => {}
                 }
             }))
@@ -1358,9 +1476,10 @@ impl Render for NewSession {
                     .flex()
                     .flex_col()
                     .items_center()
-                    .pb(px(32.))
+                    .pb(px(BELOW))
                     .children(list.into_iter().map(|(_, part)| part)),
-            );
+            )
+            .child(measure.absolute().size_0());
         div().size_full().relative().child(page).children(zoom)
     }
 }

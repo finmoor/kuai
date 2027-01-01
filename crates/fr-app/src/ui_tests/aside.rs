@@ -16,7 +16,6 @@ async fn btw_的答案在卡片里_能翻_能追问_能交给子任务_发话时
     let (command, config) = fake_claude(&ui);
     let mut settings = Ui::settings();
     settings.terminal_shell = if cfg!(windows) { "cmd" } else { "sh" }.to_string();
-    settings.notify_terminal_stopped = false;
     let (handle, ws) = open_changes(&ui, settings, &repo, cx).await;
     let cwd = repo.to_string_lossy().into_owned();
     let open = serde_json::json!({

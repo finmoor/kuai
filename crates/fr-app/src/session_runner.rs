@@ -40,7 +40,6 @@ impl NewSession {
         let dir = self.repo.as_ref().map(|entry| entry.path.as_str());
         let spot = match (&place, dir) {
             (Place::New(_), _) => Spot::Tree,
-            (Place::Tree(path), _) => Spot::Dir(path),
             (Place::Here, Some(dir)) => Spot::Dir(dir),
             (Place::Here, None) => Spot::Temp,
         };

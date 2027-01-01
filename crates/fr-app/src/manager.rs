@@ -180,7 +180,7 @@ fn computer_name() -> Option<String> {
 const UNBOUND: &str = "-";
 
 /// 一个仓库的终端：几个还在的，和最要紧的那个的状态（要人处理、有新回复的比运行中要紧，运行中比静默、
-/// 空闲要紧；离开期间有更新的也算有新回复）。
+/// 空闲要紧）。
 pub(crate) fn terminal_summary(
     board: &TermBoard,
     entry: &RepoEntry,

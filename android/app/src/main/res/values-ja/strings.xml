@@ -177,7 +177,7 @@
     <string name="default_model">既定のモデル</string>
     <string name="by_default">既定</string>
     <string name="repo_or_dir">リポジトリまたはフォルダー</string>
-    <string name="no_repo">リポジトリなし</string>
+    <string name="no_repo">一時セッション</string>
     <string name="no_repo_hint">一時フォルダーで開きます</string>
     <string name="other_dir">別のフォルダー…</string>
     <string name="other_dir_title">別のフォルダー</string>

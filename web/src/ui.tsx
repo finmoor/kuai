@@ -720,15 +720,17 @@ function focusOnce(el: HTMLElement | null): void {
 
 // ---------- 菜单 ----------
 
-/** 点按钮弹出的一块；点外面、按 Esc 收起。`align`：贴按钮的哪一边；`up`：往上弹。要从外面打开的给 `open`、`onOpen`。
+/** 点按钮弹出的一块；点外面、按 Esc 收起。`align`：贴按钮的哪一边（`center` 居中，只有 `float` 的能用）；`up`：往上弹。要从外面打开的给 `open`、`onOpen`。
  *  `float`：贴着按钮浮在最上层，不被滚动区裁掉；`up` 那边放不下就换另一边，内容变高了重新放，不盖住按钮。 */
 export function Popup(props: {
   button: (open: boolean, toggle: () => void) => ComponentChildren;
   children: (close: () => void) => ComponentChildren;
-  align?: "left" | "right";
+  align?: "left" | "right" | "center";
   up?: boolean;
   float?: boolean;
   class?: string;
+  /** 点在它里面（CSS 选择器）不关 */
+  keep?: string;
   open?: boolean;
   onOpen?: (open: boolean) => void;
 }) {
@@ -750,7 +752,7 @@ export function Popup(props: {
         const [wide, high] = [el.offsetWidth, el.offsetHeight];
         const [over, under] = [at.top - 12, window.innerHeight - at.bottom - 12];
         const up = props.up ? high <= over || over >= under : high > under && over > under;
-        const left = side === "left" ? at.left : at.right - wide;
+        const left = side === "left" ? at.left : side === "right" ? at.right - wide : at.left + (at.width - wide) / 2;
         style.left = `${Math.max(8, Math.min(left, window.innerWidth - wide - 8))}px`;
         style.right = "auto";
         style.top = up ? "auto" : `${at.bottom + 4}px`;
@@ -774,11 +776,13 @@ export function Popup(props: {
         window.removeEventListener("scroll", slid, true);
       };
     }
+    // 居中只用在 `float` 上
+    const edge = side === "left" ? "left" : "right";
     const fit = () => {
-      el.style[side] = "";
+      el.style[edge] = "";
       const { left, right } = el.getBoundingClientRect();
       const move = Math.max(Math.min(0, window.innerWidth - 8 - right), 8 - left);
-      if (move < 0 || left < 8) el.style[side] = `${side === "left" ? move : -move}px`;
+      if (move < 0 || left < 8) el.style[edge] = `${edge === "left" ? move : -move}px`;
     };
     fit();
     const watch = new ResizeObserver(fit);
@@ -790,7 +794,7 @@ export function Popup(props: {
     const down = (event: MouseEvent) => {
       const at = event.target as Element;
       // 弹层里打开的菜单挂在页面根上，也算里面
-      if (!box.current?.contains(at) && !at.closest?.(".rmenu")) setOpen(false);
+      if (!box.current?.contains(at) && !at.closest?.(".rmenu") && !(props.keep && at.closest?.(props.keep))) setOpen(false);
     };
     const key = (event: KeyboardEvent) => {
       if (event.key !== "Escape" || context.value) return;

@@ -46,6 +46,7 @@
 .rwb b { flex: none; max-width: 62%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 500; }
 .rwb small { min-width: 0; margin-left: auto; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: var(--s); color: var(--mute); }
 .rwb.on b { color: var(--act); }
+.rwb em { flex: none; height: 20px; padding: 0 7px; border-radius: 6px; background: var(--hov); font-size: var(--s); font-style: normal; line-height: 20px; color: var(--mute); }
 .rwb:focus-visible { outline: 0; box-shadow: inset 0 0 0 2px var(--pri); }
 .rwp { position: absolute; left: 0; right: 0; top: 0; height: 34px; border-radius: 9px; background: var(--hov); transform-origin: center top; pointer-events: none !important; opacity: 0; }
 .rwr { background: color-mix(in srgb, var(--pri) 18%, transparent); box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--pri) 60%, transparent); }

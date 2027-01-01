@@ -43,12 +43,8 @@ pub fn state_color(row: &Row, cx: &App) -> Hsla {
     }
 }
 
-/// 状态写成字：等待确认、运行中、静默 3 分钟、有新回复 · 5 分钟前、空闲、已退出、状态未知；离开期间
-/// 有更新的写这个。
+/// 状态写成字：等待确认、运行中、静默 3 分钟、有新回复 · 5 分钟前、空闲、已退出、状态未知。
 pub fn state_text(row: &Row) -> SharedString {
-    if row.away && row.online && !row.needs() && row.failed().is_none() {
-        return tr("离开期间有更新").into();
-    }
     state_words(row).into()
 }
 
@@ -86,47 +82,121 @@ fn known_icon(row: &Row, cx: &App) -> Option<(String, Option<usize>)> {
     (running.or_else(started)).filter(|(icon, _)| !icon.is_empty())
 }
 
-/// 会话那一行的右边，只有一格（和 [`fr_front::board::SideLook::cell`] 同一套）：要人处理的写原因（等着的
-/// 琥珀，停下了的红色），正在运行是筷子，有新回复是蓝点，休眠是月亮，其余是 [`agent_icon`]。左栏、详情面板都用它。
-pub fn row_cell(row: &Row, cx: &App) -> Div {
+/// 行尾图标那一格多宽：装得下筷子，各行的图标对齐成一列。
+pub const MARK_WIDTH: f32 = 17.;
+
+/// 行尾最右那一格画什么（和 [`fr_front::board::SideLook::cell`] 同一套）。
+enum Mark {
+    /// 写原因：等着的琥珀，停下了的红色，别的次要文字
+    Words(SharedString, Option<Hsla>),
+    Running,
+    Asleep,
+    Program,
+}
+
+fn mark_of(row: &Row, cx: &App) -> Mark {
     let theme = cx.theme();
-    let dim = ui::tones(cx).dim;
-    let cell = h_flex()
-        .flex_none()
-        .min_w(px(15.))
-        .justify_end()
-        .whitespace_nowrap()
-        .text_size(ui::text_px(12.))
-        .text_color(theme.muted_foreground);
+    let words = |text: &'static str| Mark::Words(text.into(), None);
     let waking = row.slept.as_ref().map(|slept| slept.waking);
     match () {
-        _ if !row.online => cell.child(agent_icon(row, cx)),
-        _ if !row.alive => cell.child(tr("已退出")),
+        _ if !row.online => Mark::Program,
+        _ if !row.alive => words(tr("已退出")),
         // 要运行的命令、对话会话的程序在等主机的代理就绪
-        _ if row.wait.is_some() => cell.text_color(theme.warning).child(tr("等待代理")),
-        _ if row.failed().is_some() => cell.text_color(theme.danger).child(need_words(row)),
-        _ if row.needs() => cell.text_color(theme.warning).child(need_words(row)),
-        _ if row.unread() => cell.child(fresh_dot(cx)),
-        _ if row.state == TermState::Running => cell.child(marks::sticks(17.)),
-        _ if waking == Some(true) => cell.child(tr("正在恢复")),
-        _ if waking == Some(false) => {
-            cell.child(Icon::new(IconName::Moon).size(px(14.)).text_color(dim))
-        }
-        _ => cell.child(agent_icon(row, cx)),
+        _ if row.wait.is_some() => Mark::Words(tr("等待代理").into(), Some(theme.warning)),
+        _ if row.failed().is_some() => Mark::Words(need_words(row).into(), Some(theme.danger)),
+        _ if row.needs() => Mark::Words(need_words(row).into(), Some(theme.warning)),
+        _ if row.state == TermState::Running => Mark::Running,
+        _ if waking == Some(true) && !row.unread() => words(tr("正在恢复")),
+        _ if waking == Some(false) => Mark::Asleep,
+        _ => Mark::Program,
     }
 }
 
-/// 同上，程序图标另画在前面的地方用：没有状态可写的是 None。
+/// 行尾写着的时间（1970 年以来的秒数）：最近一次干完活的。写着原因的、正在运行的、普通终端没有。
+pub fn shown_time(row: &Row, cx: &App) -> Option<i64> {
+    match mark_of(row, cx) {
+        Mark::Asleep | Mark::Program => row.done_at(),
+        Mark::Words(..) | Mark::Running => None,
+    }
+}
+
+/// 图标前面的：有新回复的蓝点，最近一次干完活的时间。
+fn lead(row: &Row, mark: &Mark, cx: &App) -> Option<Div> {
+    if matches!(mark, Mark::Words(..)) {
+        return None;
+    }
+    let fresh = row.unread();
+    let now = (fr_core::store::now_ms() / 1000) as i64;
+    let at = shown_time(row, cx).map(|at| fr_core::task_text::row_when(at, now));
+    let fg = cx.theme().foreground;
+    (fresh || at.is_some()).then(|| {
+        h_flex()
+            .flex_none()
+            .gap(px(6.))
+            .children(fresh.then(|| fresh_dot(cx).mx_0().test_support()))
+            .children(at.map(|at| {
+                div()
+                    .id("row-time")
+                    .test_support()
+                    .aria_label(at.clone())
+                    .when(fresh, |time| time.text_color(fg))
+                    .child(SharedString::from(at))
+            }))
+    })
+}
+
+fn draw_mark(row: &Row, mark: Mark, cx: &App) -> Div {
+    let slot = h_flex().flex_none().w(px(MARK_WIDTH)).justify_center();
+    match mark {
+        Mark::Words(text, color) => div()
+            .flex_none()
+            .when_some(color, |words, color| words.text_color(color))
+            .child(text),
+        Mark::Running => slot.child(marks::sticks(MARK_WIDTH)),
+        Mark::Asleep => {
+            slot.child((Icon::new(IconName::Moon).size(px(14.))).text_color(ui::tones(cx).dim))
+        }
+        Mark::Program => slot.child(agent_icon(row, cx)),
+    }
+}
+
+fn cell_box(cx: &App) -> Div {
+    h_flex()
+        .flex_none()
+        .gap(px(7.))
+        .justify_end()
+        .whitespace_nowrap()
+        .text_size(ui::text_px(12.))
+        .text_color(cx.theme().muted_foreground)
+}
+
+/// 会话那一行的右边：要人处理的写原因；别的是［蓝点］［时间］［图标］，图标那一格是正在运行的筷子、
+/// 休眠的月亮或 [`agent_icon`]。详情面板用它。
+pub fn row_cell(row: &Row, cx: &App) -> Div {
+    let mark = mark_of(row, cx);
+    let lead = lead(row, &mark, cx);
+    (cell_box(cx).children(lead)).child(draw_mark(row, mark, cx))
+}
+
+/// 左栏里的：鼠标移到 `group` 这一行上、菜单开着（`open`）时图标那一格让给「⋯」，时间不动。
+pub fn side_cell(row: &Row, group: &'static str, open: bool, cx: &App) -> Div {
+    let mark = mark_of(row, cx);
+    let lead = lead(row, &mark, cx);
+    let mark = draw_mark(row, mark, cx)
+        .when(open, |mark| mark.invisible())
+        .group_hover(group, |s| s.invisible());
+    cell_box(cx).children(lead).child(mark)
+}
+
+/// 同 [`row_cell`]，程序图标另画在前面的地方用：没有别的可写的是 None。
 pub fn status_cell(row: &Row, cx: &App) -> Option<Div> {
-    let idle = row.online
-        && row.alive
-        && row.wait.is_none()
-        && row.failed().is_none()
-        && !row.needs()
-        && !row.unread()
-        && row.state != TermState::Running
-        && row.slept.is_none();
-    (row.online && !idle).then(|| row_cell(row, cx))
+    let mark = mark_of(row, cx);
+    let lead = lead(row, &mark, cx);
+    let mark = match mark {
+        Mark::Program => None,
+        mark => Some(draw_mark(row, mark, cx)),
+    };
+    (lead.is_some() || mark.is_some()).then(|| cell_box(cx).children(lead).children(mark))
 }
 
 /// 有新回复的点。

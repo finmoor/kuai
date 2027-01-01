@@ -172,7 +172,7 @@
     <string name="default_model">Default model</string>
     <string name="by_default">Default</string>
     <string name="repo_or_dir">Repository or folder</string>
-    <string name="no_repo">No repository</string>
+    <string name="no_repo">Scratch session</string>
     <string name="no_repo_hint">Opens in a temporary folder</string>
     <string name="other_dir">Other folder…</string>
     <string name="other_dir_title">Other folder</string>

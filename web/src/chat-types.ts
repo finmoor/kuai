@@ -84,7 +84,7 @@ export interface SentView {
 }
 
 export type ChatRow =
-  | { kind: "user"; key: string; text: string; images: ImageRef[]; undelivered: boolean }
+  | { kind: "user"; key: string; text: string; images: ImageRef[]; undelivered: boolean; at: number }
   /** 别的会话发来的，画成卡片 */
   | { kind: "mail"; key: string; number: string; name: string; tail: string; reply: boolean; failed: boolean; md: string }
   | { kind: "fold"; key: string; fresh: boolean; label: string; failed: boolean; count: number; steps: StepView[] }
@@ -94,7 +94,7 @@ export type ChatRow =
   | { kind: "answer"; key: string; md: string }
   | { kind: "plan"; key: string; md: string }
   | { kind: "sent"; key: string; md: string; images: ImageRef[]; files: SentView[] }
-  | { kind: "copy"; key: string; text: string; item: string }
+  | { kind: "end"; key: string; label: string; at: number; text: string; item: string }
   | { kind: "changes"; key: string; files: FileView[] }
   | { kind: "notice"; key: string; text: string; warn: boolean }
   | { kind: "error"; key: string; text: string; title: string }

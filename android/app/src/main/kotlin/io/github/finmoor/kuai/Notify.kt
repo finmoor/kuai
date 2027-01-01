@@ -159,14 +159,16 @@ class Notifier(private val app: Kuai) {
         }
     }
 
+    /** 默认关 */
     private fun load(): NotifyLevel {
-        val key = prefs.getString("level", NotifyLevel.ALL.key)
-        return NotifyLevel.entries.firstOrNull { it.key == key } ?: NotifyLevel.ALL
+        val key = prefs.getString("level", NotifyLevel.OFF.key)
+        return NotifyLevel.entries.firstOrNull { it.key == key } ?: NotifyLevel.OFF
     }
 
-    /** 首页的卡片：开（照现在的范围，默认全部）或不开（关闭）。 */
+    /** 首页的卡片：开（存过范围的照存的，不然全部）或不开（关闭）。 */
     fun decide(on: Boolean) {
         if (!on) _level.value = NotifyLevel.OFF
+        else if (_level.value == NotifyLevel.OFF) _level.value = NotifyLevel.ALL
         _decided.value = true
         prefs.edit().putBoolean("decided", true).putString("level", _level.value.key).apply()
         refresh()

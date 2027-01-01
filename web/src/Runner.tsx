@@ -2,14 +2,13 @@
 // 一次运行上标出来。画什么由核心算（fr-front 的 runner.rs）。
 import { useEffect, useRef } from "preact/hooks";
 import { plugin_lack } from "./core/fr_web";
-import { tf } from "./i18n";
+import { t } from "./i18n";
+import { Icon } from "./icons";
 import { PluginForm, sourceOf, typedOf, type FormCell, type Typed } from "./PluginForm";
 import { loadPlugins, pluginsRaw } from "./plugins";
-import { Choice } from "./sessionParts";
 import type { Lack } from "./sshState";
-import { hostName } from "./state";
 import { Lacking, Mark, type Filling, type KindMark } from "./taskParts";
-import type { MenuEntry } from "./ui";
+import { menu, type MenuEntry } from "./ui";
 import "./runner.css";
 
 /** 标在会话、归档、预设、任务上的：在哪种运行环境里、哪一个。 */
@@ -94,9 +93,21 @@ export const runnerItems = (look: RunnerLook, pick: (key: string) => void): Menu
     run: () => one.key !== look.key && pick(one.key),
   }));
 
-/** 新建会话页的「运行环境」一节：主机、各种运行环境；选着的那一种下面是要填的（插件不在的写缺什么），放不进去的写
- *  原因，不然写里面看得到哪些地方。`tried`：按过几次「开始」，没填对的光标放进那一格。 */
-export function RunnerSection(props: { look: RunnerLook; now: Filling | null; tried: number; onPick: (key: string) => void; onChange: (now: Filling) => void; onLeave: (to: string) => void }) {
+/** 新建会话页「位置」旁边的下拉：主机、各种运行环境。 */
+export function RunnerDrop(props: { look: RunnerLook; onPick: (key: string) => void }) {
+  const { look } = props;
+  return (
+    <button class="btn sm ghost rnr-d" title={look.tip || undefined} aria-label={`${t("运行环境|字段")}: ${look.name}`} aria-haspopup="menu" onClick={(event) => menu(event.currentTarget, runnerItems(look, props.onPick), { min: 200 })}>
+      <Mark mark={look.mark} />
+      <span>{look.name}</span>
+      <Icon name="down" />
+    </button>
+  );
+}
+
+/** 选着的那一种下面要填的（插件不在的写缺什么），放不进去的写原因，不然写里面看得到哪些地方。`tried`：按过几次
+ *  「开始」，没填对的光标放进那一格。都没有的什么都不画。 */
+export function RunnerDetail(props: { look: RunnerLook; now: Filling | null; tried: number; onChange: (now: Filling) => void; onLeave: (to: string) => void }) {
   const { look } = props;
   const root = useRef<HTMLDivElement>(null);
   useEffect(() => {
@@ -105,38 +116,21 @@ export function RunnerSection(props: { look: RunnerLook; now: Filling | null; tr
     focusWrong(root.current);
   }, [props.tried]);
   const note = look.key ? look.problem || look.note : look.blocked;
+  if (!look.key && !note) return null;
   return (
-    <div ref={root}>
-      <div class="ns-choices">
-        {look.choices.map((one) => {
-          const on = one.key === look.key;
-          return (
-            <Choice
-              key={one.key}
-              name={one.name}
-              small={one.key ? (on ? look.label : "") : tf("直接在 {host} 上运行", { host: hostName() })}
-              title={on && look.tip ? look.tip : undefined}
-              on={on}
-              disabled={Boolean(look.blocked) && one.key !== "" && !on}
-              onClick={() => props.onPick(one.key)}
-            />
-          );
-        })}
+    <section class="ns-part">
+      <div class="ns-env" ref={root}>
+        {look.key &&
+          (look.gone ? (
+            <div class="ns-lack">
+              <Lacking kind="runner" plugin={look.plugin} id={look.key} onLeave={props.onLeave} />
+            </div>
+          ) : (
+            <RunnerForm look={look} now={props.now} tried={props.tried > 0} onChange={props.onChange} />
+          ))}
+        {note && <div class={`ns-pnote ${look.key && look.problem ? "bad" : ""}`}>{note}</div>}
       </div>
-      {(look.key || note) && (
-        <div class="ns-env">
-          {look.key &&
-            (look.gone ? (
-              <div class="ns-lack">
-                <Lacking kind="runner" plugin={look.plugin} id={look.key} onLeave={props.onLeave} />
-              </div>
-            ) : (
-              <RunnerForm look={look} now={props.now} tried={props.tried > 0} onChange={props.onChange} />
-            ))}
-          {note && <div class={`ns-pnote ${look.key && look.problem ? "bad" : ""}`}>{note}</div>}
-        </div>
-      )}
-    </div>
+    </section>
   );
 }
 

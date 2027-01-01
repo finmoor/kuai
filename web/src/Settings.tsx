@@ -71,7 +71,7 @@ function termReset(key: keyof TermPrefs): (() => void) | undefined {
 }
 
 /** 终端设置里的一个开关。 */
-function termSwitch(key: "blink" | "copyOnSelect" | "ctrlV" | "away" | "lastLine", label: string, note?: string): Item {
+function termSwitch(key: "blink" | "copyOnSelect" | "ctrlV" | "lastLine", label: string, note?: string): Item {
   return { label, note, reset: termReset(key), control: () => <Switch small label={label} on={termPrefs.value[key]} onChange={(on) => setTermPrefs({ [key]: on })} /> };
 }
 
@@ -290,7 +290,6 @@ function pages(me: Me): Page[] {
         {
           title: t("终端列表"),
           items: [
-            termSwitch("away", t("标出离开期间有新输出的终端"), t("重新打开页面或重连主机后，在会话页标记有新输出的 AI 终端。")),
             termSwitch("lastLine", t("显示最后一行输出"), t("在会话页的终端名称下显示。同屏显示的终端将减少。")),
           ],
         },

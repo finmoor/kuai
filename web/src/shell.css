@@ -108,12 +108,20 @@ html:not(.noside) .hist { margin-left: auto; }
 .cell { flex: none; min-width: 14px; display: inline-flex; align-items: center; justify-content: flex-end; font-size: var(--s); color: var(--mute); white-space: nowrap; }
 .cell.wait { color: var(--wait); }
 .cell.bad { color: var(--bad); }
+.cell time { font-variant-numeric: tabular-nums; }
+.cell .dot { width: 7px; height: 7px; margin-right: 6px; }
+.cell:has(.dot) time { color: var(--fg); }
+.cell .mk { flex: none; display: grid; place-items: center; width: 16px; height: 16px; }
+.cell :is(time, .dot) + .mk { margin-left: 8px; }
 .cell svg { width: 14px; height: 14px; }
 .cell .spin { width: 14px; height: 14px; }
 .sr .act { display: none; width: 24px; height: 24px; }
 .sr .act svg { width: 15px; height: 15px; }
-.sr:hover .cell, .sr:focus-within:has(.act:focus-visible) .cell { display: none; }
+/* 鼠标移上去：图标换成「⋯」，时间不动；写着字的那几个字换成「⋯」 */
+.sr:hover .cell.word, .sr:focus-within:has(.act:focus-visible) .cell.word { display: none; }
+.sr:hover .mk, .sr:focus-within:has(.act:focus-visible) .mk { visibility: hidden; }
 .sr:hover .act, .sr .act:focus-visible { display: inline-grid; }
+.sr:has(.mk) .act { position: absolute; right: 2px; }
 .sr .srn { flex: 1; min-width: 0; height: 24px; margin: 0 0 0 -6px; padding: 0 6px; border: 0; border-radius: 5px; background: var(--code); box-shadow: 0 0 0 1.5px var(--focus); color: var(--fg); font: inherit; outline: none; }
 /* 程序图标；休眠的淡一半，结束了、主机没连着的淡一档 */
 .agi { flex: none; width: 15px; height: 15px; display: inline-flex; align-items: center; justify-content: center; color: var(--mute); }
@@ -142,11 +150,6 @@ html:not(.noside) .hist { margin-left: auto; }
 .sempty { padding: 24px 10px; text-align: center; font-size: calc(13px * var(--k)); color: var(--mute); }
 .soff { display: flex; flex-direction: column; align-items: center; gap: 12px; padding: 24px 14px; font-size: calc(13px * var(--k)); color: var(--mute); }
 /* 离开期间有新输出 */
-.saway { flex: none; display: flex; align-items: center; gap: 8px; margin: 4px 11px 2px 8px; padding: 6px 10px; border-radius: 10px; background: var(--field); font-size: var(--s); box-shadow: var(--face); }
-.saway svg { width: 14px; height: 14px; color: var(--new); }
-.saway .tx { flex: 1; min-width: 0; }
-.saway button { flex: none; color: var(--act); text-decoration: underline; text-decoration-color: var(--ul); text-underline-offset: 3px; }
-.saway button:hover { text-decoration-color: var(--act); }
 
 /* 左栏底部：额度、搜索对话、新建 */
 .foot { flex: none; padding: 4px 12px 12px; display: flex; align-items: center; gap: 8px; }
@@ -238,7 +241,8 @@ html:not(.noside) .hist { margin-left: auto; }
   .nr, .sr { height: 46px; gap: 12px; padding: 0 12px; border-radius: 12px; font-size: calc(16px * var(--k)); line-height: 22px; }
   .nr > svg { width: 19px; height: 19px; }
   .nr .n, .cell { font-size: calc(13.5px * var(--k)); }
-  .cell svg, .cell .spin, .cell .agi, .cell .agi > svg { width: 18px; height: 18px; }
+  .cell .mk, .cell svg, .cell .spin, .cell .agi, .cell .agi > svg { width: 18px; height: 18px; }
+  .sr:has(.mk) .act { right: 9px; }
   .sr.tall { height: 58px; }
   .slast { font-size: calc(12.5px * var(--k)); line-height: 18px; }
   .side .sec { min-height: 34px; margin-top: 14px; padding: 0 12px; font-size: calc(14px * var(--k)); }
@@ -265,7 +269,8 @@ html:not(.noside) .hist { margin-left: auto; }
 }
 /* 触屏没有悬停：长按出菜单 */
 @media (hover: none) {
-  .sr:hover .cell { display: inline-flex; }
+  .sr:hover .cell.word { display: inline-flex; }
+  .sr:hover .mk { visibility: visible; }
   .sr:hover .act { display: none; }
 }
 

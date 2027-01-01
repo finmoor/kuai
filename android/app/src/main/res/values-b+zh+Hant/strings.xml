@@ -177,7 +177,7 @@
     <string name="default_model">預設模型</string>
     <string name="by_default">預設</string>
     <string name="repo_or_dir">儲存庫或目錄</string>
-    <string name="no_repo">不選儲存庫</string>
+    <string name="no_repo">臨時工作階段</string>
     <string name="no_repo_hint">在臨時目錄中開啟</string>
     <string name="other_dir">其他目錄…</string>
     <string name="other_dir_title">其他目錄</string>

@@ -33,7 +33,7 @@ function spots(flat: Float32Array): Spot[] {
 }
 
 /** 走帧：`run` 叫一声就画到停稳为止。 */
-function useFrames(now: { step: (dt: number) => boolean; settle: () => void; draw: () => void }): () => void {
+export function useFrames(now: { step: (dt: number) => boolean; settle: () => void; draw: () => void }): () => void {
   const latest = useRef(now);
   latest.current = now;
   const frame = useRef(0);
@@ -70,7 +70,7 @@ function paint(el: HTMLElement, spot: Spot, across: boolean, shift = 0): void {
 }
 
 /** 组件用着的核心对象，走的时候放掉。 */
-function useDeck<T extends { free: () => void }>(make: () => T): T {
+export function useDeck<T extends { free: () => void }>(make: () => T): T {
   const deck = useRef<T | null>(null);
   deck.current ??= make();
   useEffect(
@@ -94,9 +94,10 @@ export interface StripItem {
 }
 
 /** 横着的一排：拖、滚轮、左右键都能滑，滑到边上的收成一摞，选中的框自己滑过去。`chips`：各照自己的宽度，不是就是
- *  卡片，放得下均分。 */
-export function SlideStrip(props: { items: StripItem[]; now: string; label: string; chips?: boolean; onPick: (key: string) => void }) {
+ *  卡片，放得下均分。`center`：`chips` 放得下时摆在中间。 */
+export function SlideStrip(props: { items: StripItem[]; now: string; label: string; chips?: boolean; center?: boolean; onPick: (key: string) => void }) {
   const { items, now, chips } = props;
+  const shift = useRef(0);
   const box = useRef<HTMLDivElement>(null);
   const ring = useRef<HTMLElement>(null);
   const deck = useDeck(() => new DeckStrip());
@@ -106,8 +107,8 @@ export function SlideStrip(props: { items: StripItem[]; now: string; label: stri
   const buttons = () => [...(box.current?.querySelectorAll<HTMLElement>(":scope > .dk") ?? [])];
   const draw = () => {
     const all = buttons();
-    for (const spot of spots(deck.cells())) if (all[spot.index]) paint(all[spot.index], spot, true);
-    if (ring.current) paint(ring.current, spots(deck.ring())[0], true);
+    for (const spot of spots(deck.cells())) if (all[spot.index]) paint(all[spot.index], spot, true, shift.current);
+    if (ring.current) paint(ring.current, spots(deck.ring())[0], true, shift.current);
   };
   const run = useFrames({ step: (dt) => deck.step(dt), settle: () => deck.settle(), draw });
   /** 照现在的宽度排，选着的露出来 */
@@ -121,6 +122,7 @@ export function SlideStrip(props: { items: StripItem[]; now: string; label: stri
         return one.offsetWidth + 1;
       });
       deck.fit_sizes(new Float32Array(sizes), width);
+      shift.current = props.center ? Math.max(0, (width - sizes.reduce((sum, size) => sum + size, 0)) / 2) : 0;
     } else deck.fit_cards(items.length, width);
     deck.select(at);
     draw();

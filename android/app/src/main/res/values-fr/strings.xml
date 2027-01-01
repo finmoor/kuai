@@ -181,7 +181,7 @@
     <string name="default_model">Modèle par défaut</string>
     <string name="by_default">Par défaut</string>
     <string name="repo_or_dir">Dépôt ou dossier</string>
-    <string name="no_repo">Sans dépôt</string>
+    <string name="no_repo">Session temporaire</string>
     <string name="no_repo_hint">S’ouvre dans un dossier temporaire</string>
     <string name="other_dir">Autre dossier…</string>
     <string name="other_dir_title">Autre dossier</string>

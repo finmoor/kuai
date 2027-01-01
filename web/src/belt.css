@@ -1,0 +1,34 @@
+/* 新建会话的转台（belt.tsx）。位置、大小、透明度逐帧写在行内，--n 是离正中间多近 */
+.bt { position: relative; isolation: isolate; flex: none; height: 256px; overflow-x: clip; touch-action: pan-y; user-select: none; }
+.bt-k { position: absolute; z-index: 40; left: 50%; top: 0; width: 66px; height: 66px; margin-left: -33px; filter: drop-shadow(0 6px 14px rgba(24, 12, 70, .34)); pointer-events: none; }
+.bt-i { position: absolute; left: 50%; top: 120px; width: 112px; height: 112px; margin-left: -56px; padding: 0; pointer-events: none; }
+.bt-t, .bt-n { pointer-events: auto; cursor: pointer; }
+.bt-t { display: block; width: 100%; height: 100%; transform-origin: 50% 100%; }
+.bt-f { display: grid; place-items: center; width: 100%; height: 100%; border-radius: 29px; background: linear-gradient(160deg, var(--a), var(--b)); box-shadow: inset 0 0 0 1px rgba(255, 255, 255, .15), inset 0 1.5px 0 rgba(255, 255, 255, .2), 0 6px 16px rgba(0, 0, 0, calc(var(--n) * .24)), 0 20px 52px -8px color-mix(in srgb, var(--b) calc(var(--n) * 78%), transparent); color: #fff; font-size: 38px; font-weight: 650; letter-spacing: -.02em; line-height: 1; transition: transform .18s cubic-bezier(.2, .8, .2, 1), filter .18s; }
+.bt-f.ico { background: var(--field); color: var(--act); box-shadow: inset 0 0 0 1.5px color-mix(in srgb, var(--fg) 20%, transparent), 0 14px 40px -8px rgba(0, 0, 0, calc(var(--n) * .3)); }
+.bt-f svg { width: 44px; height: 44px; stroke-width: 1.6; }
+.bt-i:not(.on):hover .bt-f { transform: translateY(-7px); filter: brightness(1.08); }
+.bt-i:not(.on):active .bt-f { transform: scale(.95); }
+.bt-i:focus-visible { outline: 0; }
+.bt-i:focus-visible .bt-f { outline: 2.5px solid var(--act); outline-offset: 4px; }
+.bt-n { position: absolute; left: 50%; top: calc(100% + 8px); max-width: 86px; transform: translateX(-50%); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: var(--s); line-height: 16px; color: var(--mute); opacity: calc(1 - var(--n) * 2.5); }
+.bt-i:hover .bt-n { color: var(--fg); }
+.bt-s { position: absolute; z-index: 1; left: 50%; top: 52px; width: 12px; margin-left: -6px; overflow: visible; transform-origin: 50% 0; pointer-events: none; fill: url(#btk); stroke: none; }
+.bt-s.fore { z-index: 30; filter: drop-shadow(0 2px 2px rgba(20, 8, 66, .32)); }
+/* 列表里名称前面的小方块 */
+.bt-m { flex: none; display: grid; place-items: center; width: 22px; height: 22px; border-radius: 6.5px; background: linear-gradient(160deg, var(--a), var(--b)); color: #fff; font-size: 9.5px; font-weight: 650; line-height: 1; }
+.bt-m.ico { background: none; box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--fg) 22%, transparent); color: var(--act); }
+.bt-m svg { width: 13px; height: 13px; }
+/* 窄屏的小一号 */
+.bt.slim { height: 240px; }
+.slim .bt-k { width: 62px; height: 62px; margin-left: -31px; }
+.slim .bt-i { top: 108px; width: 100px; height: 100px; margin-left: -50px; }
+.slim .bt-f { border-radius: 26px; font-size: 34px; }
+.slim .bt-s { top: 48px; }
+/* 窗口矮：收起 K 和筷子，只留方块 */
+@media (max-height: 720px) {
+  .bt, .bt.slim { height: 150px; }
+  .bt-k, .bt-s { display: none; }
+  .bt .bt-i { top: 16px; }
+}
+@media (max-height: 560px) { .bt, .bt.slim { display: none; } }

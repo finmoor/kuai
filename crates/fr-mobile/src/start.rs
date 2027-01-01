@@ -44,6 +44,8 @@ use crate::ssh::runtime;
 const FORMS_FILE: &str = "forms.json";
 /// 开好以后等会话出现在列表里，最多这么久
 const LISTED: Duration = Duration::from_secs(5);
+/// 记几个用过的仓库、目录
+const RECENT: usize = 40;
 
 /// 新建页的选项和上次选的。
 #[derive(Debug, Clone, PartialEq, uniffi::Record)]
@@ -57,6 +59,8 @@ pub struct NewForm {
     pub preset: String,
     /// 上次选的仓库或目录；空着是不选仓库
     pub dir: String,
+    /// 最近开过会话的仓库、目录，近的在前：转台照它排
+    pub recent: Vec<String>,
     /// 上次在各种运行环境里填的（「插件/编号」→ 各格）：换过去先填上
     pub boxes: HashMap<String, HashMap<String, String>>,
 }
@@ -281,6 +285,8 @@ struct HostForm {
     preset: String,
     #[serde(default)]
     dir: String,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    recent: Vec<String>,
     #[serde(default)]
     chat_picks: BTreeMap<String, Pick>,
     #[serde(default)]
@@ -313,6 +319,16 @@ impl HostForm {
             true => drop(picks.remove(&request.preset)),
             false => drop(picks.insert(request.preset.clone(), pick)),
         }
+    }
+
+    /// 记下开过会话的仓库、目录，最近的在前；不选仓库的不记。
+    fn keep_recent(&mut self, dir: &str) {
+        if dir.is_empty() {
+            return;
+        }
+        self.recent.retain(|one| one != dir);
+        self.recent.insert(0, dir.to_string());
+        self.recent.truncate(RECENT);
     }
 
     /// 记住这次在运行环境里填的。
@@ -489,6 +505,7 @@ impl Core {
                 repos: board.repo_views(),
                 preset,
                 dir,
+                recent: form.recent,
                 boxes: form.boxes,
             }
         })
@@ -1032,6 +1049,7 @@ impl Core {
         let form = forms.entry(host.to_string()).or_default();
         form.preset = request.preset.clone();
         form.dir = request.dir.clone();
+        form.keep_recent(&request.dir);
         form.keep_box(request.runner.as_ref());
         form.keep_pick(request, chat);
         save_forms(&self.inner.dir, &forms);
@@ -1290,6 +1308,17 @@ mod tests {
             (kept.model.as_str(), kept.mode.as_str(), kept.tier.as_str()),
             ("opus", "", "")
         );
+    }
+
+    #[test]
+    fn 用过的目录_最近的在前_不重复_不选仓库的不记() {
+        let mut form = HostForm::default();
+        for dir in ["/a", "/b", "", "/a"] {
+            form.keep_recent(dir);
+        }
+        assert_eq!(form.recent, ["/a", "/b"]);
+        (0..RECENT).for_each(|n| form.keep_recent(&format!("/r{n}")));
+        assert_eq!(form.recent.len(), RECENT);
     }
 
     #[test]

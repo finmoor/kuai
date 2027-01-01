@@ -68,9 +68,11 @@ impl Spot {
 pub struct Dropper {
     id: ElementId,
     right: bool,
+    center: bool,
     fill: bool,
     focus: Option<FocusHandle>,
     on_open: Option<Opened>,
+    keep: Option<Rc<Cell<Bounds<Pixels>>>>,
 }
 
 impl Dropper {
@@ -78,15 +80,29 @@ impl Dropper {
         Self {
             id: id.into(),
             right: false,
+            center: false,
             fill: false,
             focus: None,
             on_open: None,
+            keep: None,
         }
     }
 
     /// 和按钮的右边对齐。
     pub fn right(mut self) -> Self {
         self.right = true;
+        self
+    }
+
+    /// 和按钮的中间对齐。
+    pub fn center(mut self) -> Self {
+        self.center = true;
+        self
+    }
+
+    /// 点在 `region` 里不算点到外面：和弹层联动的那一块（点了它，弹层里的跟着换，不关）。
+    pub fn keep(mut self, region: Rc<Cell<Bounds<Pixels>>>) -> Self {
+        self.keep = Some(region);
         self
     }
 
@@ -122,11 +138,13 @@ impl Dropper {
         let spot =
             window.use_keyed_state((self.id.clone(), "spot"), cx, |_, _| Rc::<Spot>::default());
         let spot: Rc<Spot> = spot.read(cx).clone();
-        let anchor = match (spot.up.get().unwrap_or(false), self.right) {
-            (false, false) => Anchor::TopLeft,
-            (false, true) => Anchor::TopRight,
-            (true, false) => Anchor::BottomLeft,
-            (true, true) => Anchor::BottomRight,
+        let anchor = match (spot.up.get().unwrap_or(false), self.right, self.center) {
+            (false, _, true) => Anchor::TopCenter,
+            (true, _, true) => Anchor::BottomCenter,
+            (false, false, _) => Anchor::TopLeft,
+            (false, true, _) => Anchor::TopRight,
+            (true, false, _) => Anchor::BottomLeft,
+            (true, true, _) => Anchor::BottomRight,
         };
         let body: Body = Rc::new(body);
         let (measured, closed) = (spot.clone(), spot.clone());
@@ -136,8 +154,11 @@ impl Dropper {
             window.request_animation_frame();
         }
         // 从按钮那边长出来
+        let keep = self.keep;
         let popover = Popover::new(self.id)
             .anchor(anchor)
+            // 有联动的那一块时自己管点外面关
+            .overlay_closable(keep.is_none())
             .offset(px(4. - 6. * (1. - shown)))
             .opacity(shown)
             .p_0()
@@ -166,8 +187,19 @@ impl Dropper {
                     },
                     |_, _, _, _| {},
                 );
+                let outside = keep.clone().map(|keep| {
+                    let popover = cx.entity().downgrade();
+                    move |event: &MouseDownEvent, window: &mut Window, cx: &mut App| {
+                        if !keep.get().contains(&event.position) {
+                            popover
+                                .update(cx, |popover, cx| popover.dismiss(window, cx))
+                                .ok();
+                        }
+                    }
+                });
                 div()
                     .relative()
+                    .when_some(outside, |el, outside| el.on_mouse_down_out(outside))
                     .child(body(&state, window, cx))
                     .child(measure.absolute().inset_0())
             });

@@ -40,7 +40,8 @@ import { resetLabel } from "./Quota";
 import { swapProvider } from "./plugins";
 import { dropTalk, keepTalk, keptTalk } from "./raise";
 import { showTerminal } from "./termPrefs";
-import { call, can, connection, core, generation, go, handshake, hostName, machine, rowOf, sessionInfo } from "./state";
+import { call, can, connection, core, generation, go, handshake, hostName, machine, rowOf, sessionInfo, today } from "./state";
+import { turned } from "./zone";
 import { attempt, confirm, fail, menu, Popup, reason, type MenuEntry } from "./ui";
 import { openNumber } from "./numbers";
 
@@ -358,7 +359,10 @@ function Pane(props: { source: ChatSource; onSub: OnSub; over: { current: (() =>
   const box = source.kind === "live" ? boxOf(source.id, source.sub) : null;
   const paged = pages(source);
   const info = useMemo(() => JSON.parse(chat.info()) as ChatInfo, [chat, version]);
-  const read = useMemo(() => chat.rows(), [chat, version]);
+  // 行里写着几点（「昨天 21:09 完成」）：过了零点、换了时区也重排
+  const day = today.value;
+  const zone = turned.value;
+  const read = useMemo(() => chat.rows(), [chat, version, day, zone]);
   // 刚恢复的，头一份到之前、程序还在启动时先画休眠（归档）时那份
   const held = live && (!loaded || (read === "[]" && info.status === "starting")) ? keptTalk(id) : null;
   const drawn = held?.rows ?? read;

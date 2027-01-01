@@ -549,7 +549,6 @@ impl TermOverview {
                     let dir = match &place {
                         Place::Here => entry.path.as_str(),
                         Place::New(_) => "",
-                        Place::Tree(path) => path.as_str(),
                     };
                     fr_chat::chat::attach::Sees::of(local, begin.runner.as_ref(), dir)
                 };
@@ -566,7 +565,6 @@ impl TermOverview {
                 let (cwd, worktree) = match place {
                     Place::Here => (entry.path.clone(), None),
                     Place::New(tree) => (entry.path.clone(), Some(tree)),
-                    Place::Tree(path) => (path, None),
                 };
                 let open = fr_core::agent::Open {
                     agent: begin.agent,

@@ -1,5 +1,5 @@
 // 会话页左栏的列表（同电脑版 term_overview/render.rs、rows.rs）：待查看的、固定的、各仓库（目录）一层、临时会话。
-// 每行只有名字和右边一格，那一格画什么由核心算好（`SessionRow.side`）。
+// 每行是名字和右边的时间、图标，画什么由核心算好（`SessionRow.side`）。
 import { useEffect, useRef } from "preact/hooks";
 import { worktree_same_path as same_dir } from "./core/fr_web";
 import { groupName } from "./Head";
@@ -16,7 +16,7 @@ import {
   toggleShut,
 } from "./sessionMenu";
 import { pair } from "./sessionSplit";
-import { archives, awayCount, clearAway, go, groups, hostName, link, narrow, reconnect, revealGroup, route, see, type Route, type SessionGroup, type SessionRow, type SideLook } from "./state";
+import { archives, go, groups, hostName, link, narrow, reconnect, revealGroup, route, see, type Route, type SessionGroup, type SessionRow, type SideLook } from "./state";
 import { focusTerm, keepSide } from "./Term";
 import { termPrefs } from "./termPrefs";
 import { termMenu } from "./termMenu";
@@ -37,22 +37,19 @@ export function AgentIcon(props: { look: SideLook }) {
   return <ProgramIcon icon={look.icon} color={look.color} class={`agi ${look.tone}`} />;
 }
 
-/** 会话那一行的右边，只有一格（同电脑版 `row_cell`）：要处理的写原因，正在运行是筷子，新回复是蓝点，休眠是月亮，
- * 其余画程序图标。 */
-export function RowCell(props: { look: SideLook }) {
+/** 会话那一行的右边（同电脑版 `row_cell`）：要处理的写原因；不然是蓝点（有新回复）、干完活的时间、图标（正在运行
+ * 是筷子，休眠是月亮）。图标占固定的宽，各行对齐。`iconless`：这一行前面已经画着程序图标，末尾不再画一次。 */
+export function RowCell(props: { look: SideLook; iconless?: boolean }) {
   const { look } = props;
+  if (look.cell === "word") return <span class={`cell word ${look.tint}`}>{look.text}</span>;
   return (
-    <span class={`cell ${look.cell === "word" ? look.tint : ""}`}>
-      {look.cell === "word" ? (
-        look.text
-      ) : look.cell === "run" ? (
-        <i class="spin" />
-      ) : look.cell === "new" ? (
-        <i class="dot" role="img" aria-label={t("有新回复")} />
-      ) : look.cell === "moon" ? (
-        <Icon name="moon" />
-      ) : (
-        <AgentIcon look={look} />
+    <span class="cell">
+      {look.fresh && <i class="dot" role="img" aria-label={t("有新回复")} />}
+      {look.when && <time>{look.when}</time>}
+      {!(props.iconless && look.cell === "logo") && (
+        <span class="mk">
+          {look.cell === "run" ? <i class="spin" /> : look.cell === "moon" ? <Icon name="moon" /> : <AgentIcon look={look} />}
+        </span>
       )}
     </span>
   );
@@ -116,8 +113,8 @@ function rowTip(row: SessionRow): string {
   return [first + when, ...rest, row.runner?.tip].filter(Boolean).join("\n");
 }
 
-/** 一个会话（同电脑版 `render_term`）：点一下显示它，Ctrl+单击和显示着的并排，双击名字改名；鼠标移上去右边那一格
- * 换成「⋯」。 */
+/** 一个会话（同电脑版 `render_term`）：点一下显示它，Ctrl+单击和显示着的并排，双击名字改名；鼠标移上去右边的图标
+ * （写着字的是那几个字）换成「⋯」，时间不动。 */
 function Row(props: { row: SessionRow; on: boolean }) {
   const { row } = props;
   const look = row.side;
@@ -192,7 +189,7 @@ function GroupHead(props: { group: SessionGroup; shut: boolean; hidden: SessionR
     const done = setTimeout(() => (revealGroup.value = null), 1600);
     return () => clearTimeout(done);
   }, [flash]);
-  const fresh = hidden.some((row) => row.side.cell === "new");
+  const fresh = hidden.some((row) => row.side.fresh);
   const repo = group.kind === "repo";
   const pinned = sidePrefs.value.repos.includes(group.key);
   const archived = archives.value.find((one) => one.kind === group.kind && same_dir(one.key, group.key))?.rows.length ?? 0;
@@ -266,19 +263,6 @@ function Offline() {
         {connecting ? <span class="spin" /> : <Icon name="plug" />}
         {tf("连接 {name}", { name: hostName() })}
       </button>
-    </div>
-  );
-}
-
-/** 重开页面、重连以后离开期间有新输出的：顶上一条，可以全部标为已看（同电脑版 render.rs 的 `away`）。 */
-export function AwayBar() {
-  const n = awayCount.value;
-  if (n === 0) return null;
-  return (
-    <div class="saway">
-      <Icon name="bell" />
-      <span class="tx">{tf("离开期间 {n} 个终端有新输出", { n })}</span>
-      <button onClick={clearAway}>{t("全部标为已看")}</button>
     </div>
   );
 }

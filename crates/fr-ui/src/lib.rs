@@ -74,7 +74,6 @@ pub mod ssh_state;
 pub mod strip;
 pub mod sync;
 pub mod task_state;
-pub mod term_memory;
 pub mod text;
 pub mod toast;
 pub mod ui;

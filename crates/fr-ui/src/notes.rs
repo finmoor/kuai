@@ -41,7 +41,8 @@ fn key(entry: &RepoEntry) -> String {
     )
 }
 
-/// 设置文件旁边的那个文件（同 `term_memory`）。
+/// 设置文件旁边的那个文件：`settings.json` 旁边叫 `settings.notes.json`（测试时 FR_SETTINGS 指到哪，它就在
+/// 哪，几个测试实例互不相干）。
 fn file() -> PathBuf {
     let settings = crate::settings::file();
     let stem = settings

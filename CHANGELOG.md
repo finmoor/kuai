@@ -70,7 +70,16 @@
 - Android: Fixed a new confirmation being shown as minutes old in notifications.
 - Android: Fixed keyboards capitalizing or correcting addresses, commands and names as you type them.
 - The title bar now always shows the time in your time zone, and adds the host's time when the two differ.
+<<<<<<< 2edc920b396691f60c8c84dbdb10695a709fb490
 - Fixed the Linux app leaving behind an ended process each time it failed to connect to a host, which could use up the system's process limit after days of retrying.
+=======
+- Session lists show when each AI session last finished working, next to its icon, with a blue dot for a reply you haven't seen. The bar and marks for new output from while you were away are gone.
+- Each turn in a chat ends with the time it finished, stopped or failed. Hover over your own message to see when you sent it.
+- Redesigned New Session page: Kuai's chopsticks hold the chosen repository, with recently used ones beside it. Click, drag, scroll or press the left and right arrow keys to switch, or click its name to search them all.
+- New sessions start in the current directory or in a new worktree. Existing worktrees and worktree settings are no longer on this page; open them from the repository's worktrees instead.
+- New worktrees copy ignored `.env` files by default.
+- Notifications are now off by default, including on devices where they were on only because that was the default. Turn on "Notify when a session needs attention" in Settings to get them.
+>>>>>>> 6533ccb8
 
 ## 3.5.0
 

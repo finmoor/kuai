@@ -170,7 +170,7 @@
     <string name="default_model">默认模型</string>
     <string name="by_default">默认</string>
     <string name="repo_or_dir">仓库或目录</string>
-    <string name="no_repo">不选仓库</string>
+    <string name="no_repo">临时会话</string>
     <string name="no_repo_hint">在临时目录中打开</string>
     <string name="other_dir">其他目录…</string>
     <string name="other_dir_title">其他目录</string>
