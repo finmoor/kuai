@@ -264,7 +264,8 @@ internal fun SessionUses(core: Core, host: String, feed: UsesFeed, most: Int, on
     var error by remember { mutableStateOf<String?>(null) }
     val latest by feed.uses.collectAsState()
     val sessions = latest?.sessions.orEmpty()
-    if (sessions.isEmpty() && most < Int.MAX_VALUE) return
+    // 还没读到时先占着：不然翻到下面以后它才从上面冒出来
+    if (latest != null && sessions.isEmpty() && most < Int.MAX_VALUE) return
     SectionLabel(stringResource(R.string.session_usage)) {
         if (sessions.size > most) TextLink(stringResource(R.string.all_count, sessions.size), onClick = onMore)
     }
