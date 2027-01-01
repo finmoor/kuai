@@ -62,10 +62,10 @@
 
 /* 一次运行：页头，要提醒的一句，下面左边是各步（窄了是顶上一排），右边是点着的那一步 */
 .tk-run { flex: 1; min-width: 0; min-height: 0; display: flex; flex-direction: column; background: var(--bg); }
-.tk-rhead { flex: none; display: flex; align-items: center; gap: 12px; min-height: 48px; padding: 6px 14px 6px 24px; }
+.tk-rhead { flex: none; display: flex; align-items: center; gap: 12px; min-height: 48px; padding: 6px 14px; }
+.tk-rhead > .ib { margin-right: -4px; }
 .tk-rhead > .ly-pht { margin: 0; }
-.tk-rback { flex: 0 1 auto; min-width: 60px; font-size: calc(15px * var(--k)); line-height: calc(22px * var(--k)); font-weight: 600; overflow: hidden; text-overflow: ellipsis; }
-.tk-rback:hover { text-decoration: underline; }
+.tk-rname { flex: 0 1 auto; min-width: 60px; font-size: calc(15px * var(--k)); line-height: calc(22px * var(--k)); font-weight: 600; overflow: hidden; text-overflow: ellipsis; }
 .tk-rnote { flex: none; padding: 0 24px 8px; }
 .tk-rnote .ly-strip > span:not([class]) { flex: 0 1 auto; }
 .tk-rbody { flex: 1; min-width: 0; min-height: 0; display: flex; flex-direction: column; }
@@ -129,7 +129,7 @@
   .tk-rhead { flex-wrap: wrap; justify-content: flex-end; gap: 6px 8px; padding: 6px 12px 8px 6px; }
   .tk-rhead > .ly-pht { flex: 1 1 60%; flex-direction: column; align-items: flex-start; gap: 0; }
   .tk-rhead > .ly-pht small { max-width: 100%; }
-  .tk-rback { max-width: 100%; }
+  .tk-rname { max-width: 100%; }
   .tk-rnote { padding: 0 12px 8px; }
   .tkr-strip { flex-wrap: wrap; padding: 0 12px 6px; }
   .tkr-line { flex: 1 1 100%; flex-wrap: nowrap; overflow-x: auto; }

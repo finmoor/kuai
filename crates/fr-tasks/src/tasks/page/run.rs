@@ -260,22 +260,19 @@ impl TaskPage {
         let windows = app.machine(machine).is_some_and(|m| m.windows);
         let repo = place_name(app, machine, windows, task);
         let state = run_state(run, machine, live, board);
-        // 点名字回到任务
-        let back = div()
-            .id("task-run-back")
+        let back = ui::head_button("task-run-back", IconName::ChevronLeft, false, cx)
             .test_support()
             .aria_label(tr("回到任务"))
+            .tooltip(|window, cx| ui::tip(tr("回到任务"), window, cx))
+            .on_click(cx.listener(|this, _, window, cx| this.close_run(window, cx)));
+        let name = div()
             .flex_shrink(1.)
             .min_w(px(60.))
             .truncate()
             .text_size(ui::text_px(15.))
             .line_height(px(22.))
             .font_weight(FontWeight::SEMIBOLD)
-            .cursor_pointer()
-            .hover(|s| s.underline())
-            .child(task.name.clone())
-            .tooltip(|window, cx| ui::tip(tr("回到任务"), window, cx))
-            .on_click(cx.listener(|this, _, window, cx| this.close_run(window, cx)));
+            .child(task.name.clone());
         let ended = run.ended.is_some();
         let chatting = ended && own_chat(run, machine).is_some_and(|id| board.row(&id).is_some());
         let open = chatting || run.enterable(state);
@@ -313,16 +310,17 @@ impl TaskPage {
             .flex_none()
             .min_h(px(48.))
             .py(px(6.))
-            .pl(px(24.))
+            .pl(px(14.))
             .pr(px(14.))
             .gap(px(12.))
+            .child(back.mr(px(-4.)))
             .child(
                 h_flex()
                     .flex_1()
                     .min_w_0()
                     .items_baseline()
                     .gap(px(10.))
-                    .child(back)
+                    .child(name)
                     .child(
                         ui::clipped("task-run-meta", meta.join(" · "))
                             .flex_shrink(20.)

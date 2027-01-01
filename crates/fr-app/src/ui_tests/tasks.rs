@@ -582,6 +582,14 @@ async fn 运行前的步骤还在做_看得到输出_能取消运行(cx: &mut Te
     wait(handle, cx, |window, _| ready(window, ("task-run", 1usize))).await;
     in_window(cx, handle, |window, cx| window.click(row, cx));
     wait(handle, cx, |window, _| ready(window, "task-run-stop")).await;
+    // 标题栏的后退：先回到任务，还在定时任务页
+    in_window(cx, handle, |window, cx| window.click("nav-back", cx));
+    wait(handle, cx, |window, _| {
+        ready(window, row) && !shown(window, "task-run-back")
+    })
+    .await;
+    in_window(cx, handle, |window, cx| window.click(row, cx));
+    wait(handle, cx, |window, _| ready(window, "task-run-stop")).await;
     in_window(cx, handle, |window, cx| window.click("task-run-stop", cx));
     wait(handle, cx, |window, _| {
         !shown(window, "task-run-stop") && rail(window).iter().any(|one| one.contains("已跳过"))

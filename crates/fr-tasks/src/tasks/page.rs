@@ -424,6 +424,21 @@ impl TaskPage {
         cx.notify();
     }
 
+    /// 看着一次运行时，后退（标题栏的 ←）先回到它的任务。没看着的是 false。
+    pub fn back_step(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        let on = self.opened(cx).is_some();
+        if on {
+            self.close_run(window, cx);
+        }
+        on
+    }
+
+    /// 后退会回到哪个任务（标题栏后退按钮的提示）。
+    pub fn back_label(&self, cx: &App) -> Option<SharedString> {
+        let (_, task, _) = self.opened(cx)?;
+        Some(task.name.into())
+    }
+
     /// 这台主机上有任务的主机（它自己，和经它连的）。
     fn machines(&self, cx: &App) -> Vec<String> {
         self.app

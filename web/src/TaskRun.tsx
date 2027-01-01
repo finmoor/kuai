@@ -125,15 +125,11 @@ export function RunPage(props: { task: TaskView; run: RunView; back: string; fou
   return (
     <div class="tk-run" ref={box}>
       <div class="tk-rhead">
-        {narrow.value && (
-          <button class="ib" title={t("回到任务")} onClick={() => go(back)}>
-            <Icon name="left" />
-          </button>
-        )}
+        <button class="ib" title={t("回到任务")} onClick={() => go(back)}>
+          <Icon name="left" />
+        </button>
         <div class="ly-pht">
-          <button class="tk-rback" title={t("回到任务")} onClick={() => go(back)}>
-            {task.name}
-          </button>
+          <b class="tk-rname">{task.name}</b>
           <small>{meta}</small>
         </div>
         <StateMark run={run} />
