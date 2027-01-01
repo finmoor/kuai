@@ -144,6 +144,32 @@ fn helper(origin: Origin) -> Option<Helper> {
     }
 }
 
+/// 删主机的行只是收回登录的权限，不用人同意：交给 `run`（谁来的请求都行）。办成了的从 `edit` 里去掉，没办成的留着照原来的办。
+/// 加的不能这样：没提权的程序会借它绕过 UAC。
+#[cfg(any(windows, test))]
+fn drop_first(
+    edit: &mut KeysEdit,
+    run: impl FnOnce(KeysEdit) -> Result<KeysDone>,
+) -> Option<KeysDone> {
+    if edit.drop_hosts.is_empty() {
+        return None;
+    }
+    let drops = KeysEdit {
+        drop_hosts: edit.drop_hosts.clone(),
+        ..Default::default()
+    };
+    match run(drops) {
+        Ok(done) => {
+            edit.drop_hosts.clear();
+            Some(done)
+        }
+        Err(err) => {
+            crate::daemon::log(&format!("Could not remove host keys: {err:#}"));
+            None
+        }
+    }
+}
+
 /// 写不了、又没人代办时的说法。
 #[cfg(windows)]
 fn needs_admin() -> String {
@@ -390,9 +416,11 @@ pub fn apply(edit: &KeysEdit) -> Result<KeysDone> {
     apply_to(&authorized_keys()?, edit)
 }
 
-/// 主机的公钥（[`KeysEdit::add_hosts`]、[`KeysEdit::drop_hosts`]）写进去。要提权、又没人代办的是 None；返回 Err 的要客户端
+/// 主机的公钥（[`KeysEdit::add_hosts`]、[`KeysEdit::drop_hosts`]）写进去。有提权的转接程序连着时，删的直接交给它
+/// （[`drop_first`]）。要提权、又没人代办的是 None；返回 Err 的要客户端
 /// 照着运行。这是自己写的，不是人在界面上点的：测试实例写在自己的主目录里（要真的登录就设 `FR_AUTHORIZED_KEYS`）。
 #[cfg_attr(test, allow(dead_code))]
+#[cfg_attr(not(windows), allow(unused_mut))]
 pub fn edit_hosts(
     edit: KeysEdit,
     origin: Origin,
@@ -406,8 +434,21 @@ pub fn edit_hosts(
         return Ok(Some(Ok(apply(&edit)?)));
     }
     #[cfg(windows)]
-    if helper(origin).is_none() {
-        return Ok(None);
+    let mut edit = edit;
+    #[cfg(windows)]
+    {
+        let by = helper(origin);
+        if by != Some(Helper::Broker) && crate::logon::keys_broker_here() {
+            let run = |drops| crate::logon::keys_by_broker(drops, stopped);
+            if let Some(done) = drop_first(&mut edit, run)
+                && (by.is_none() || edit.add_hosts.is_empty())
+            {
+                return Ok(Some(Ok(done)));
+            }
+        }
+        if by.is_none() {
+            return Ok(None);
+        }
     }
     delegate(edit, origin, stopped).map(Some)
 }
@@ -1423,6 +1464,36 @@ mod tests {
             Some(2222)
         );
         assert_eq!(pair::sshd_port("#Port 22\n"), None);
+    }
+
+    #[test]
+    fn 删主机的公钥交给连着的转接程序_加的不借它() {
+        let host = |machine: &str| HostKey {
+            machine: machine.into(),
+            key: format!("ssh-ed25519 {machine}"),
+        };
+        let both = KeysEdit {
+            add_hosts: vec![host("a")],
+            drop_hosts: vec![host("b")],
+            ..KeysEdit::default()
+        };
+        let mut edit = both.clone();
+        let mut given = Vec::new();
+        let done = drop_first(&mut edit, |edit| {
+            assert!(edit.add_hosts.is_empty() && edit.add_pair.is_none());
+            given = edit.drop_hosts;
+            Ok(KeysDone::default())
+        });
+        assert!(done.is_some());
+        assert_eq!((given.len(), given[0].machine.as_str()), (1, "b"));
+        assert_eq!((edit.add_hosts.len(), edit.drop_hosts.len()), (1, 0));
+        // 没办成的还留着，照原来的办
+        let mut edit = both;
+        assert!(drop_first(&mut edit, |_| bail!("no")).is_none());
+        assert_eq!(edit.drop_hosts.len(), 1);
+        // 没有要删的不去找它
+        edit.drop_hosts.clear();
+        assert!(drop_first(&mut edit, |_| unreachable!()).is_none());
     }
 
     #[test]

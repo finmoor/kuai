@@ -1,5 +1,6 @@
 //! 网页端和手机共用的界面数据（见 Cargo.toml）。
 
+pub mod asked;
 pub mod batch;
 pub mod belt;
 pub mod board;

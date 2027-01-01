@@ -234,6 +234,7 @@ export function RollNotes() {
 /** 「同步」页顶上：公钥等着写。以管理员身份写网页办不了，说到哪里去办。 */
 export function WaitingKeys() {
   const waiting = rollHere.value?.waiting;
+  const [busy, setBusy] = useState(false);
   if (!waiting) return null;
   const write = async () => {
     const done = await call<{ elevate?: unknown }>("host.keys", {});
@@ -242,7 +243,15 @@ export function WaitingKeys() {
   return (
     <Strip icon="triangleAlert" tone="warn">
       <span class="sp">{waiting}</span>
-      <Btn onClick={() => void attempt(write)}>{t("完成设置…")}</Btn>
+      <Btn
+        busy={busy}
+        onClick={() => {
+          setBusy(true);
+          void attempt(write).finally(() => setBusy(false));
+        }}
+      >
+        {t("更新公钥")}
+      </Btn>
     </Strip>
   );
 }

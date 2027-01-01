@@ -134,13 +134,11 @@
     <string name="limit_go_on">Nach dem Zurücksetzen fortfahren</string>
     <string name="plan_title">Diesen Plan ausführen?</string>
     <string name="other_answer">Sonstiges</string>
-    <string name="other_hint">Mit dem Text im Eingabefeld antworten</string>
+    <string name="own_answer">Antwort eingeben</string>
     <string name="many">Mehrfachauswahl möglich</string>
     <string name="skip">Überspringen</string>
     <string name="submit">Absenden</string>
     <string name="later">Später</string>
-    <string name="answer_all">Beantworten Sie zuerst alle Fragen.</string>
-    <string name="answer_one">Beantworten Sie mindestens eine Frage.</string>
     <plurals name="tucked_asks">
         <item quantity="one">%d Frage wartet auf Ihre Antwort</item>
         <item quantity="other">%d Fragen warten auf Ihre Antwort</item>
@@ -149,7 +147,8 @@
     <string name="term_screen">Terminalansicht</string>
     <string name="chat_hint">Nachricht · @ Dateien · / Befehle</string>
     <string name="chat_hint_deny">Zum Ablehnen einen Grund eingeben und senden</string>
-    <string name="chat_hint_answer">Notiz hinzufügen oder Antwort eingeben</string>
+    <string name="chat_hint_answer">Antwort direkt eingeben</string>
+    <string name="chat_hint_above">Oben antworten</string>
     <string name="chat_hint_steer">Nachricht zur laufenden Runde hinzufügen</string>
     <string name="chat_hint_queue">Nachricht für die Warteschlange</string>
     <string name="chat_hint_side">Nachricht an Teilaufgabe · @ Dateien</string>

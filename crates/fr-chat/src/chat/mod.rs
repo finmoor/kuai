@@ -54,6 +54,7 @@ use gpui_kit::*;
 use serde_json::Value;
 
 use attach::{Draft, Drafts};
+use fr_front::asked::{self, AskPick};
 use fr_front::pick::{AiKept, AiNow};
 use fr_term::term_board::TermId;
 use fr_ui::ai_pick::{AiEvent, AiPick};
@@ -513,6 +514,10 @@ pub struct ChatView {
     typed_answer: Option<String>,
     /// 提问里选了的（按问题）：选项的字；`Some(None)` 是选了「其他」，用输入框里的字
     picks: HashMap<String, Vec<Vec<Option<String>>>>,
+    /// 提问里自己写的：哪件事的第几题
+    owns: HashMap<(String, usize), (Entity<TextareaState>, Subscription)>,
+    /// 提问的几题滚在一个框里
+    asks_scroll: ScrollHandle,
     /// 程序没停下来等的提问（[`Ask::later`]）里收起来的几题，记题目的编号：输入框照常发话，上面留一行点开
     tucked: HashSet<String>,
     /// 这种提问现在有哪几题
@@ -862,6 +867,8 @@ impl ChatView {
             touching: None,
             typed_answer: None,
             picks: HashMap::new(),
+            owns: HashMap::new(),
+            asks_scroll: ScrollHandle::new(),
             tucked: HashSet::new(),
             asked_later: HashSet::new(),
             notice,
@@ -1147,6 +1154,7 @@ impl ChatView {
         // 回答过的事不在了：选了的一起忘掉
         let asks: HashSet<&str> = self.state.asks.iter().map(|ask| ask.id.as_str()).collect();
         self.picks.retain(|id, _| asks.contains(id.as_str()));
+        self.owns.retain(|(id, _), _| asks.contains(id.as_str()));
         // 正写着话时来的先收着：回车本来是发这句话的
         let known = |id: &str| self.tucked.contains(id) || self.asked_later.contains(id);
         let later: Vec<String> = (self.state.asks.iter().flat_map(Ask::later_ids))
@@ -2202,13 +2210,9 @@ impl ChatView {
             .is_some_and(|sending| sending.0.contains(&self.draft))
     }
 
-    /// 输入框里的字是给提问 `ask` 的。程序没停下来等的，要有哪题得自己写才是。
+    /// 输入框里的字是给提问 `ask` 的。程序没停下来等的不是：照常发消息。
     pub(super) fn answers_typed(&self, ask: &Ask) -> bool {
-        let AskKind::Question { questions } = &ask.kind else {
-            return false;
-        };
-        let other = (self.picks.get(&ask.id).into_iter().flatten().flatten()).any(Option::is_none);
-        !ask.later || other || questions.iter().any(|one| one.options.is_empty())
+        matches!(ask.kind, AskKind::Question { .. }) && !ask.later
     }
 
     /// 点了提问卡片里的「提交」。
@@ -2218,56 +2222,87 @@ impl ChatView {
         }
     }
 
-    /// 提交提问的答案：每个问题选了的；选了「其他」的、没有选项的用输入框里的字。要自己写的不止一题
-    /// 时每行一个答案，按问题的先后对应（[`typed_answers`]）。
+    /// 提交提问的答案（[`asked::said`]）；还差什么的写出来，差自己写的那一题光标放过去。
     fn submit_answers(&mut self, ask: &Ask, window: &mut Window, cx: &mut Context<Self>) {
         let AskKind::Question { questions } = &ask.kind else {
             return;
         };
         let typed = self.input.read(cx).value().trim().to_string();
         let picks = self.picks.get(&ask.id).cloned().unwrap_or_default();
-        // 要用输入框里的字的题：选了「其他」的，没有选项的
-        let wants: Vec<usize> = (questions.iter().enumerate())
-            .filter(|(index, question)| {
-                question.options.is_empty() && !(ask.later && typed.is_empty())
-                    || (picks.get(*index)).is_some_and(|picked| picked.iter().any(Option::is_none))
+        let picks: Vec<AskPick> = (questions.iter().enumerate())
+            .map(|(q, question)| {
+                let picked = picks.get(q).cloned().unwrap_or_default();
+                let own = self.owns.get(&(ask.id.clone(), q));
+                AskPick {
+                    other: picked.contains(&None),
+                    open: question.options.is_empty(),
+                    labels: picked.into_iter().flatten().collect(),
+                    own: own.map_or(String::new(), |(own, _)| own.read(cx).value().to_string()),
+                }
             })
-            .map(|(index, _)| index)
             .collect();
-        let Some(texts) = typed_answers(&typed, wants.len()) else {
-            let text = tf!("请每行填写一个答案，共 {n} 行", n = wants.len().to_string());
-            self.notice = Some(text.into());
-            cx.notify();
-            return;
-        };
-        let mut answers = Vec::with_capacity(questions.len());
-        for index in 0..questions.len() {
-            let picked = picks.get(index).cloned().unwrap_or_default();
-            let mine = (wants.iter().position(|&want| want == index))
-                .and_then(|at| texts.get(at))
-                .filter(|text| !text.is_empty());
-            let mut answer: Vec<String> = picked.into_iter().flatten().collect();
-            if let Some(text) = mine {
-                answer.push(text.clone());
+        let said = asked::said(&picks, &typed, ask.later);
+        if !said.why.is_empty() {
+            self.notice = Some(said.why.into());
+            if let Some(at) = said.at {
+                self.focus_own(&ask.id, at as usize, window, cx);
             }
-            // 没停下来等的能只答几题
-            if answer.is_empty() && !ask.later {
-                self.notice = Some(tr("请先回答全部问题。").into());
-                cx.notify();
-                return;
-            }
-            answers.push(answer);
+            return cx.notify();
         }
-        if ask.later && answers.iter().all(Vec::is_empty) {
-            self.notice = Some(tr("请至少回答一个问题。").into());
-            cx.notify();
-            return;
-        }
-        if !wants.is_empty() {
+        if said.used {
             self.typed_answer = Some(typed);
         }
         let ask_id = ask.id.clone();
-        self.answer(&ask_id, "", String::new(), answers, window, cx);
+        self.answer(&ask_id, "", String::new(), said.answers, window, cx);
+    }
+
+    /// 第 `q` 题自己写的那个输入框；没有的建好。
+    pub(super) fn own_input(
+        &mut self,
+        ask: &str,
+        q: usize,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Entity<TextareaState> {
+        let key = (ask.to_string(), q);
+        if let Some((input, _)) = self.owns.get(&key) {
+            return input.clone();
+        }
+        let input = cx.new(|cx| {
+            TextareaState::new(window, cx)
+                .submit_on_enter(true)
+                .auto_grow(1, 6)
+                .placeholder(tr("输入答案"))
+        });
+        let heard =
+            cx.subscribe_in(
+                &input,
+                window,
+                |this, _, event: &InputEvent, window, cx| match event {
+                    InputEvent::PressEnter { shift: false, .. } => this.submit_picked(window, cx),
+                    InputEvent::Change => {
+                        this.notice = None;
+                        cx.notify();
+                    }
+                    _ => {}
+                },
+            );
+        self.owns.insert(key, (input.clone(), heard));
+        input
+    }
+
+    /// 光标放到第 `q` 题自己写的那里，画出来以后滚到看得见。
+    fn focus_own(&mut self, ask: &str, q: usize, window: &mut Window, cx: &mut Context<Self>) {
+        let last = match self.current_ask().map(|ask| &ask.kind) {
+            Some(AskKind::Question { questions }) => q + 1 == questions.len(),
+            _ => false,
+        };
+        let input = self.own_input(ask, q, window, cx);
+        input.update(cx, |input, cx| input.focus(window, cx));
+        match last {
+            true => self.asks_scroll.scroll_to_bottom(),
+            false => self.asks_scroll.scroll_to_item(q),
+        }
     }
 
     /// 跳过提问（不回答，程序按拒绝处理）。
@@ -2299,7 +2334,8 @@ impl ChatView {
             AskKind::Question { questions } => questions.len(),
             _ => return,
         };
-        let picks = self.picks.entry(ask.id.clone()).or_default();
+        let id = ask.id.clone();
+        let picks = self.picks.entry(id.clone()).or_default();
         picks.resize(count, Vec::new());
         let list = &mut picks[question];
         match (multi, list.iter().position(|pick| *pick == option)) {
@@ -2307,9 +2343,11 @@ impl ChatView {
             (true, None) => list.push(option.clone()),
             (false, _) => *list = vec![option.clone()],
         }
-        // 选了「其他」：光标进输入框写
-        if option.is_none() {
-            self.focus_input(window, cx);
+        // 选了「其他」：在它下面写
+        let writes = option.is_none() && list.contains(&None);
+        self.notice = None;
+        if writes {
+            self.focus_own(&id, question, window, cx);
         }
         cx.notify();
     }
@@ -2342,8 +2380,11 @@ impl ChatView {
         if self.input.focus_handle(cx).is_focused(window) || self.zoom.is_some() {
             return;
         }
-        // 在查找框里打的
-        if self.in_find(window, cx) {
+        // 在查找框里、提问的答案里打的
+        let owns = |(own, _): &(Entity<TextareaState>, Subscription)| {
+            own.focus_handle(cx).is_focused(window)
+        };
+        if self.in_find(window, cx) || self.owns.values().any(owns) {
             return;
         }
         cx.stop_propagation();
@@ -2568,22 +2609,6 @@ fn now_ms() -> u64 {
         .map_or(0, |since| since.as_millis() as u64)
 }
 
-/// 输入框里的字分给 `n` 道要自己写答案的题：一道题整段都是它的；几道题每行一个（空行不算），行数
-/// 对不上的是 None。
-fn typed_answers(typed: &str, n: usize) -> Option<Vec<String>> {
-    match n {
-        0 => Some(Vec::new()),
-        1 => Some(vec![typed.trim().to_string()]),
-        _ => {
-            let lines: Vec<String> = (typed.lines())
-                .map(|line| line.trim().to_string())
-                .filter(|line| !line.is_empty())
-                .collect();
-            (lines.len() == n).then_some(lines)
-        }
-    }
-}
-
 /// 取回来的图：认格式、量大小。
 fn decode(mime: &str, bytes: Vec<u8>) -> Option<(Image, u32, u32)> {
     if bytes.len() > PICTURE_MAX_BYTES {
@@ -2605,25 +2630,4 @@ fn decode(mime: &str, bytes: Vec<u8>) -> Option<(Image, u32, u32)> {
         .decode()
         .ok()?;
     Some((Image::from_bytes(format, bytes), width, height))
-}
-
-#[cfg(test)]
-mod tests {
-    // 不整个引进来：界面库里也有一个叫 test 的属性宏，会顶掉标准的 #[test]
-    use super::typed_answers;
-
-    #[test]
-    fn 几道题要自己写答案时每行一个() {
-        assert_eq!(typed_answers("随便", 0), Some(Vec::new()));
-        assert_eq!(
-            typed_answers(" 第一行\n第二行 ", 1),
-            Some(vec!["第一行\n第二行".to_string()]),
-            "一道题整段都是它的"
-        );
-        assert_eq!(
-            typed_answers("甲\n\n 乙 \n", 2),
-            Some(vec!["甲".to_string(), "乙".to_string()])
-        );
-        assert_eq!(typed_answers("只有一行", 2), None, "不把同一段字填进每道题");
-    }
 }

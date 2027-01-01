@@ -131,13 +131,11 @@
     <string name="limit_go_on">リセット後に続行</string>
     <string name="plan_title">この計画を実行しますか？</string>
     <string name="other_answer">その他</string>
-    <string name="other_hint">入力欄のテキストで回答</string>
+    <string name="own_answer">回答を入力</string>
     <string name="many">複数選択可</string>
     <string name="skip">スキップ</string>
     <string name="submit">送信</string>
     <string name="later">後で</string>
-    <string name="answer_all">先にすべての質問に回答してください。</string>
-    <string name="answer_one">少なくとも 1 つの質問に回答してください。</string>
     <plurals name="tucked_asks">
         <item quantity="other">回答待ちの質問 %d 件</item>
     </plurals>
@@ -145,7 +143,8 @@
     <string name="term_screen">ターミナル画面</string>
     <string name="chat_hint">メッセージ · @ ファイル · / コマンド</string>
     <string name="chat_hint_deny">拒否するには理由を入力して送信</string>
-    <string name="chat_hint_answer">補足や回答を入力</string>
+    <string name="chat_hint_answer">直接回答を入力</string>
+    <string name="chat_hint_above">上で回答してください</string>
     <string name="chat_hint_steer">進行中のターンにメッセージを追加</string>
     <string name="chat_hint_queue">キューに追加するメッセージ</string>
     <string name="chat_hint_side">サブタスクにメッセージ · @ ファイル</string>

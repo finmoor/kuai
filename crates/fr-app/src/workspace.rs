@@ -3791,10 +3791,10 @@ impl Workspace {
                     Button::new("roll-keys")
                         .small()
                         .primary()
-                        .label(tr("完成设置…"))
+                        .label(tr("更新公钥"))
                         .on_click(move |_, window, cx| {
                             note.update(cx, |note, cx| note.dismiss(window, cx)).ok();
-                            fr_ui::roll::write_keys(&app, window, cx);
+                            fr_ui::roll::write_keys(&app, window, cx).detach();
                         })
                 },
             ));

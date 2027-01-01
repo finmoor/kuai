@@ -267,7 +267,7 @@ impl Writes {
 }
 
 /// 在新线程里做：慢的请求不堵着这条连接上的后续请求。线程里写的错误、提示照发请求的客户端的语言。
-fn spawn(job: impl FnOnce() + Send + 'static) {
+pub(crate) fn spawn(job: impl FnOnce() + Send + 'static) {
     let lang = fr_core::i18n::lang();
     std::thread::spawn(move || {
         let _lang = fr_core::i18n::scoped(Some(lang));

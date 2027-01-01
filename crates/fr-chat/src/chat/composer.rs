@@ -58,15 +58,10 @@ impl ChatView {
             Some(AskKind::Approve { custom: false, .. } | AskKind::Plan { .. }) => {
                 tr("输入原因并发送，即拒绝").into()
             }
-            Some(AskKind::Question { questions })
-                if (questions.iter())
-                    .filter(|question| question.options.is_empty())
-                    .count()
-                    > 1 =>
-            {
-                tr("每行写一个答案，按问题顺序").into()
+            Some(AskKind::Question { questions }) if questions.len() > 1 => {
+                tr("请在上方回答").into()
             }
-            Some(AskKind::Question { .. }) => tr("补充说明或输入答案").into(),
+            Some(AskKind::Question { .. }) => tr("直接输入答案").into(),
             _ if !self.sub.is_empty() => tr("给子任务发消息 · @ 文件").into(),
             _ if self.running() => match self.state.caps.steer {
                 true => tr("输入消息，加入这一轮").into(),
@@ -196,7 +191,7 @@ impl ChatView {
                 }
             });
         let card = ask.as_ref().map(|ask| {
-            let body = self.render_ask(ask, cx);
+            let body = self.render_ask(ask, window, cx);
             let (left, right) = self.ask_buttons(ask, cx);
             // 能滚的那一块缩小，按钮留在卡片里
             v_flex()
@@ -282,8 +277,11 @@ impl ChatView {
             .then(|| self.swap_button("chat-notice-swap", cx));
         let failed = self.notice.is_some();
         let over = || stranded.then(|| tr("子任务已结束").into());
-        let notice = self.notice.clone().or_else(over).map(|text| {
+        let notice = self.notice.clone().or_else(over).map(|text: SharedString| {
             h_flex()
+                .id("chat-notice")
+                .test_support()
+                .aria_label(text.clone())
                 .flex_none()
                 .gap(px(6.))
                 .pb(px(6.))
@@ -693,7 +691,12 @@ impl ChatView {
     // ---------- 确认、提问 ----------
 
     /// 确认、计划、提问的卡片里按钮上面的部分。
-    fn render_ask(&mut self, ask: &fr_core::agent::Ask, cx: &mut Context<Self>) -> AnyElement {
+    fn render_ask(
+        &mut self,
+        ask: &fr_core::agent::Ask,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
         let theme = cx.theme();
         let (muted, list_hover) = (theme.muted_foreground, theme.list_hover);
         let waiting = ui::tones(cx).wait_dot;
@@ -812,7 +815,9 @@ impl ChatView {
             }
             AskKind::Question { questions } => {
                 let picks = self.picks.get(&ask.id).cloned().unwrap_or_default();
-                let mut body = v_flex().gap(px(2.));
+                // 窗口高的多给一些，免得只露半行
+                let high = (window.viewport_size().height * 0.5).max(px(ASK_QUESTIONS_HIGH));
+                let mut body: Vec<AnyElement> = Vec::new();
                 for (q, question) in questions.iter().enumerate() {
                     let picked = picks.get(q).cloned().unwrap_or_default();
                     let multi = question.multi;
@@ -862,18 +867,29 @@ impl ChatView {
                         let on = picked.contains(&None);
                         let id = SharedString::from(format!("chat-q-{q}-other"));
                         options = options.child(
-                            option_row(
-                                id,
-                                on,
-                                tr("其他").into(),
-                                tr("用输入框中的文字回答").into(),
-                            )
-                            .on_click(cx.listener(move |this, _, window, cx| {
-                                this.pick_option(q, None, multi, window, cx)
-                            }))
-                            .test_support(),
+                            option_row(id, on, tr("其他").into(), String::new())
+                                .on_click(cx.listener(move |this, _, window, cx| {
+                                    this.pick_option(q, None, multi, window, cx)
+                                }))
+                                .test_support(),
                         );
                     }
+                    // 自己写的：勾了「其他」写在它下面，没有选项的直接写
+                    let open = question.options.is_empty();
+                    let own = (open || picked.contains(&None)).then(|| {
+                        let input = self.own_input(&ask.id, q, window, cx);
+                        div()
+                            .id(SharedString::from(format!("chat-q-{q}-own")))
+                            .test_support()
+                            .pl(px(if open { 0. } else { 34. }))
+                            .pr(px(if open { 0. } else { 8. }))
+                            .py(px(5.))
+                            .child(
+                                ui::textarea(&input, cx)
+                                    .text_size(fonts::chat_px(13.5))
+                                    .aria_label(tr("输入答案")),
+                            )
+                    });
                     let text = self.plain_text(&key(&format!("q{q}")), &question.text, cx);
                     // 几题的每题上面空开；能选几个的写明
                     let small = match (question.multi, question.header.is_empty()) {
@@ -882,31 +898,35 @@ impl ChatView {
                         (true, true) => tr("可多选").to_string(),
                         (true, false) => format!("{} · {}", question.header, tr("可多选")),
                     };
-                    body = body
-                        .child(
-                            head(q == 0, text.into_any_element())
-                                .when(q > 0, |head| head.mt(px(14.)))
-                                .when(!small.is_empty(), |head| {
-                                    head.child(
-                                        div()
-                                            .flex_none()
-                                            .text_size(fonts::chat_px(12.5))
-                                            .font_weight(FontWeight::NORMAL)
-                                            .text_color(muted)
-                                            .child(small),
-                                    )
-                                }),
-                        )
-                        .when(!question.options.is_empty(), |el| el.child(options));
+                    let part = v_flex()
+                        .gap(px(2.))
+                        .when(q > 0, |part| part.pt(px(16.)))
+                        .child(head(q == 0, text.into_any_element()).when(
+                            !small.is_empty(),
+                            |head| {
+                                head.child(
+                                    div()
+                                        .flex_none()
+                                        .text_size(fonts::chat_px(12.5))
+                                        .font_weight(FontWeight::NORMAL)
+                                        .text_color(muted)
+                                        .child(small),
+                                )
+                            },
+                        ))
+                        .when(!open, |el| el.child(options))
+                        .children(own);
+                    body.push(part.into_any_element());
                 }
                 // 题多的在框里滚：输入框和按钮留在窗口里
                 shell
                     .child(
                         div()
                             .id("chat-ask-questions")
-                            .max_h(px(ASK_QUESTIONS_HIGH))
+                            .max_h(high)
+                            .track_scroll(&self.asks_scroll)
                             .overflow_y_scroll()
-                            .child(body),
+                            .children(body),
                     )
                     .into_any_element()
             }

@@ -2,6 +2,7 @@
 //! [`fr_front::mods`]、[`fr_front::past`]，这里收进主机回的 JSON，给出界面画的 JSON。
 
 use fr_core::program::Program;
+use fr_front::asked;
 use fr_front::mods::{self, ModTree};
 use fr_front::past::{self, PastScope};
 use serde::{Deserialize, Serialize};
@@ -142,6 +143,13 @@ pub fn memory_page(list: &str) -> Result<String, JsError> {
 #[wasm_bindgen]
 pub fn past_command(program: &str, text: &str) -> Option<String> {
     past::command(Program::by_id(program)?, text)
+}
+
+/// 提问的答案（[`asked::said`]）；`picks` 是各题的 [`asked::AskPick`]。
+#[wasm_bindgen]
+pub fn ask_said(picks: &str, typed: &str, later: bool) -> Result<String, JsError> {
+    let picks: Vec<asked::AskPick> = serde_json::from_str(picks).map_err(bad)?;
+    Ok(json(&asked::said(&picks, typed, later)))
 }
 
 /// 「恢复会话」弹窗（[`past::PastFinder`]）。

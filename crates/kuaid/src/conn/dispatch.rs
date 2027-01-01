@@ -1773,8 +1773,9 @@ pub(super) fn logon_request(shared: &Arc<Shared>, conn: &Arc<Conn>, request: Req
             // 代写 administrators_authorized_keys（添加手机，见 `pair`）
             m::DAEMON_KEYS_TAKE => {
                 let ask: LogonTake = serde_json::from_value(params).map_err(bad)?;
-                if ask.token.is_none() {
-                    conn.carrier.store(true, Ordering::Relaxed);
+                // 头一次来等活：还有没删掉的，交给它
+                if ask.token.is_none() && !conn.carrier.swap(true, Ordering::Relaxed) {
+                    crate::let_in::drop_waiting(&shared);
                 }
                 crate::logon::keys_take(&ask, &from, &stopped)
             }

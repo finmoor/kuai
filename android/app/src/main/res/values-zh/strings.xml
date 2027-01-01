@@ -125,20 +125,19 @@
     <string name="limit_go_on">重置后继续</string>
     <string name="plan_title">执行此计划？</string>
     <string name="other_answer">其他</string>
-    <string name="other_hint">用输入框中的文字回答</string>
+    <string name="own_answer">输入答案</string>
     <string name="many">可多选</string>
     <string name="skip">跳过</string>
     <string name="submit">提交</string>
     <string name="later">稍后</string>
-    <string name="answer_all">请先回答全部问题。</string>
-    <string name="answer_one">请至少回答一个问题。</string>
     <plurals name="tucked_asks">
         <item quantity="other">%d 个提问待回答</item>
     </plurals>
     <string name="starting_program">正在启动 %1$s…</string>
     <string name="chat_hint">输入消息 · @ 文件 · / 命令</string>
     <string name="chat_hint_deny">输入原因并发送，即拒绝</string>
-    <string name="chat_hint_answer">补充说明或输入答案</string>
+    <string name="chat_hint_answer">直接输入答案</string>
+    <string name="chat_hint_above">请在上方回答</string>
     <string name="chat_hint_steer">输入消息，加入这一轮</string>
     <string name="chat_hint_queue">输入消息，排队发送</string>
     <string name="chat_hint_side">给子任务发消息 · @ 文件</string>

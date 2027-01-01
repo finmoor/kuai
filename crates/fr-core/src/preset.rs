@@ -613,7 +613,7 @@ pub fn resolved_by(host: &str, me: &str, store: &crate::store::Store) -> Vec<Pre
     let mut list = ordered(arrange(host, store.presets.as_deref()), &store.preset_order);
     for preset in &mut list {
         let key = ledger::key(ledger::PRESET, &preset.id);
-        preset.lacking(lack::on(store, me, &key, &preset.span));
+        preset.lacking(lack::on(store, me, &key));
     }
     // 一家 AI 程序都没装的（刚开始用）照样列着：不然新建会话里只剩终端，不知道能做什么
     if !(list.iter()).any(|preset| preset.shown && preset.program().is_some()) {

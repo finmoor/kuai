@@ -253,10 +253,7 @@ pub fn roll(store: &Store, status: &Status) -> RollView {
                 }
             })
             .collect(),
-        waiting: match status.waiting.is_empty() {
-            true => String::new(),
-            false => tr("此主机的登录公钥待更新，需要管理员权限").to_string(),
-        },
+        waiting: waiting(store, status),
         twin: twin(store, status),
         renew: match status.twins.contains(me) {
             true => status.run.clone(),
@@ -287,6 +284,38 @@ pub fn roll(store: &Store, status: &Status) -> RollView {
             code: status.code.clone(),
             note: note(can),
         },
+    }
+}
+
+/// 等着以管理员身份改的公钥：是哪几台的，要添加还是删除。都没有是空的。
+fn waiting(store: &Store, status: &Status) -> String {
+    if status.waiting.is_empty() {
+        return String::new();
+    }
+    let adds = |machine: &String| status.passes.get(machine) == Some(&PassState::Login);
+    let (add, drop): (Vec<&String>, Vec<&String>) =
+        status.waiting.iter().partition(|machine| adds(machine));
+    let names = |machines: &[&String]| -> Vec<String> {
+        let mut names: Vec<String> = (machines.iter())
+            .map(|machine| host_name(store, &status.me, machine))
+            .collect();
+        names.sort();
+        names.dedup();
+        names
+    };
+    // 没听说过名称的只有标识，写出来认不得
+    let known =
+        (status.waiting.iter()).all(|machine| host_name(store, &status.me, machine) != **machine);
+    match (add.is_empty(), drop.is_empty()) {
+        (false, true) if known => tf!(
+            "尚未添加 {names} 的登录公钥，需要管理员权限",
+            names = names(&add).join(tr("、"))
+        ),
+        (true, false) if known => tf!(
+            "尚未删除 {names} 的登录公钥，需要管理员权限",
+            names = names(&drop).join(tr("、"))
+        ),
+        _ => tr("此主机的登录公钥待更新，需要管理员权限").to_string(),
     }
 }
 

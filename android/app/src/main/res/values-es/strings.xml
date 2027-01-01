@@ -134,13 +134,11 @@
     <string name="limit_go_on">Continuar tras el restablecimiento</string>
     <string name="plan_title">¿Ejecutar este plan?</string>
     <string name="other_answer">Otro</string>
-    <string name="other_hint">Responder con el texto del campo</string>
+    <string name="own_answer">Escribe una respuesta</string>
     <string name="many">Puedes seleccionar varias opciones</string>
     <string name="skip">Omitir</string>
     <string name="submit">Enviar</string>
     <string name="later">Más tarde</string>
-    <string name="answer_all">Responde primero todas las preguntas.</string>
-    <string name="answer_one">Responde al menos una pregunta.</string>
     <plurals name="tucked_asks">
         <item quantity="one">%d pregunta pendiente de respuesta</item>
         <item quantity="other">%d preguntas pendientes de respuesta</item>
@@ -149,7 +147,8 @@
     <string name="term_screen">Pantalla de la terminal</string>
     <string name="chat_hint">Mensaje · @ archivos · / comandos</string>
     <string name="chat_hint_deny">Escribe un motivo y envíalo para rechazar</string>
-    <string name="chat_hint_answer">Añade una nota o escribe una respuesta</string>
+    <string name="chat_hint_answer">Escribe la respuesta directamente</string>
+    <string name="chat_hint_above">Responde arriba</string>
     <string name="chat_hint_steer">Mensaje para intervenir en este turno</string>
     <string name="chat_hint_queue">Mensaje para poner en cola</string>
     <string name="chat_hint_side">Mensaje para la subtarea · @ archivos</string>

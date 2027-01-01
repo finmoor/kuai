@@ -27,6 +27,8 @@ pub struct HostsPage {
     /// 读的是哪台主机上的那份
     key: String,
     sync: Entity<HostSync>,
+    /// 正在更新公钥（[`fr_ui::roll::write_keys`]）
+    writing: bool,
 }
 
 impl EventEmitter<HostsEvent> for HostsPage {}
@@ -39,7 +41,23 @@ impl HostsPage {
             app,
             key: key.to_string(),
             sync,
+            writing: false,
         }
+    }
+
+    fn write_keys(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.writing = true;
+        cx.notify();
+        let done = fr_ui::roll::write_keys(&self.app, window, cx);
+        (cx.spawn(async move |this, cx| {
+            done.await;
+            this.update(cx, |this, cx| {
+                this.writing = false;
+                cx.notify();
+            })
+            .ok();
+        }))
+        .detach();
     }
 
     pub fn key(&self) -> &str {
@@ -163,12 +181,15 @@ impl Render for HostsPage {
                 );
             }
             if !roll.waiting.is_empty() && self.key == LOCAL {
-                let write = cx
-                    .listener(|this, _, window, cx| fr_ui::roll::write_keys(&this.app, window, cx));
+                let write = cx.listener(|this, _, window, cx| this.write_keys(window, cx));
                 parts.push(
                     lay::strip(IconName::TriangleAlert, look.warning, cx)
                         .child(div().flex_1().whitespace_normal().child(roll.waiting))
-                        .child(lay::aside("hosts-keys", tr("完成设置…")).on_click(write))
+                        .child(
+                            lay::aside("hosts-keys", tr("更新公钥"))
+                                .loading(self.writing)
+                                .on_click(write),
+                        )
                         .into_any_element(),
                 );
             }

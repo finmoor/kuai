@@ -137,7 +137,7 @@ pub fn tags(store: &Store, me: &str, key: &str, span: &Span) -> Vec<Tag> {
         .map(|machine| Tag {
             name: host_name(store, me, machine),
             on: (picked.as_ref()).is_some_and(|hosts| hosts.contains(machine)),
-            lack: lack::on(store, machine, key, span).cloned(),
+            lack: lack::on(store, machine, key).cloned(),
             machine: machine.to_string(),
         })
         .collect();

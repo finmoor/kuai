@@ -18,6 +18,7 @@ import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.gestures.scrollBy
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsFocusedAsState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxScope
@@ -45,6 +46,7 @@ import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.LocalTextStyle
@@ -53,6 +55,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.MutableState
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.compositionLocalOf
 import androidx.compose.runtime.derivedStateOf
@@ -72,7 +75,10 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.layout
@@ -108,12 +114,14 @@ import io.github.finmoor.kuai.core.Core
 import io.github.finmoor.kuai.core.MdBlock
 import io.github.finmoor.kuai.core.ModelChoices
 import io.github.finmoor.kuai.core.TermPhase
+import io.github.finmoor.kuai.core.askSaid
 import io.github.finmoor.kuai.core.effortName
 import io.github.finmoor.kuai.core.recorded
 import io.github.finmoor.kuai.front.Activity
 import io.github.finmoor.kuai.front.ActivityKind
 import io.github.finmoor.kuai.front.AiNow
 import io.github.finmoor.kuai.front.AsideBox
+import io.github.finmoor.kuai.front.AskPick
 import io.github.finmoor.kuai.front.AskView
 import io.github.finmoor.kuai.front.AskViewKind
 import io.github.finmoor.kuai.front.AwaitRow
@@ -634,34 +642,27 @@ fun ChatBody(
     }
     val tucked = later.isNotEmpty() && away.containsAll(later)
     val ask = first?.takeUnless { tucked }
-    // 提问选了的：第几题 → 选项（null 是「其他」，用输入框里的字）
+    // 提问选了的：第几题 → 选项（null 是「其他」）；自己写的
     val picks = remember(ask?.id) { mutableStateMapOf<Int, List<String?>>() }
-    // 输入框里的字是给提问的：程序没停下来等的，要有哪题得自己写才是
-    val replies = (ask?.kind as? AskViewKind.Question)?.let { kind ->
-        later.isEmpty() || picks.values.any { null in it } || kind.questions.any { it.options.isEmpty() }
-    } == true
-    val (needAll, needOne) = stringResource(R.string.answer_all) to stringResource(R.string.answer_one)
+    val owns = remember(ask?.id) { mutableStateMapOf<Int, String>() }
+    // 差自己写的是第几题：光标放过去
+    val lacks = remember(ask?.id) { mutableStateOf<Int?>(null) }
+    // 输入框里的字是给提问的；程序没停下来等的不是，照常发消息
+    val replies = ask?.kind is AskViewKind.Question && later.isEmpty()
     val submit = submit@{
         val kind = ask?.kind as? AskViewKind.Question ?: return@submit
-        val words = draft.trim()
-        val answers = kind.questions.indices.map { q ->
+        val all = kind.questions.mapIndexed { q, question ->
             val chosen = picks[q].orEmpty()
-            when {
-                chosen.isNotEmpty() -> chosen.map { it ?: words }.filter { it.isNotEmpty() }
-                // 没有选项、只能自己写的题：输入框里的字
-                kind.questions[q].options.isEmpty() && words.isNotEmpty() -> listOf(words)
-                else -> emptyList()
-            }
+            AskPick(chosen.filterNotNull(), null in chosen, question.options.isEmpty(), owns[q].orEmpty())
         }
-        // 没停下来等的能只答几题
-        when {
-            later.isEmpty() && answers.any { it.isEmpty() } -> feed.note(needAll)
-            answers.all { it.isEmpty() } -> feed.note(needOne)
-            else -> {
-                feed.answer(handle, ask.id, answers, if (answers.any { words in it }) words else "")
-                if (answers.any { words in it }) draft = ""
-            }
+        val said = askSaid(all, draft, later.isNotEmpty())
+        if (said.why.isNotEmpty()) {
+            feed.note(said.why)
+            lacks.value = said.at?.toInt()
+            return@submit
         }
+        feed.answer(handle, ask.id, said.answers, if (said.used) draft.trim() else "")
+        if (said.used) draft = ""
     }
     val calm = remember(host, id) { Calm() }
     calm.see(ask?.id)
@@ -872,7 +873,7 @@ fun ChatBody(
                 if (ask != null && now != null) {
                     // 换了一件：确认框、点开的都不留给它
                     key(ask.id) {
-                        AskDock(ask, live, picks, feed, handle, calm, onTerminal, Modifier.weight(1f, fill = false), submit) { away = later }
+                        AskDock(ask, live, picks, owns, lacks, feed, handle, calm, onTerminal, Modifier.weight(1f, fill = false), submit) { away = later }
                     }
                 }
                 if (tucked && live) Tucked(later.size) { calm.take { away = emptyList() } }
@@ -1974,6 +1975,8 @@ private fun AskDock(
     ask: AskView,
     enabled: Boolean,
     picks: MutableMap<Int, List<String?>>,
+    owns: MutableMap<Int, String>,
+    lacks: MutableState<Int?>,
     feed: ChatFeed,
     handle: ChatHandle,
     calm: Calm,
@@ -2062,8 +2065,10 @@ private fun AskDock(
                                 OptionRow(option.label, option.detail, option.label in picked, question.multi) { pick(option.label) }
                             }
                             if (question.other && question.options.isNotEmpty()) {
-                                OptionRow(stringResource(R.string.other_answer), stringResource(R.string.other_hint), null in picked, question.multi) { pick(null) }
+                                OptionRow(stringResource(R.string.other_answer), "", null in picked, question.multi) { pick(null) }
                             }
+                            val open = question.options.isEmpty()
+                            if (open || null in picked) OwnAnswer(owns[q].orEmpty(), inset = !open, asked = lacks.value == q, { lacks.value = null }) { owns[q] = it }
                         }
                     }
                 }
@@ -2079,6 +2084,42 @@ private fun AskDock(
             }
         }
     }
+}
+
+/** 自己写的答案：勾了「其他」的写在它下面（`inset`），没有选项的直接写。`asked`：还没写就提交了，光标放过来。 */
+@Composable
+private fun OwnAnswer(text: String, inset: Boolean, asked: Boolean, onSeen: () -> Unit, onText: (String) -> Unit) {
+    val p = kuai
+    val source = remember { MutableInteractionSource() }
+    val focused by source.collectIsFocusedAsState()
+    val focus = remember { FocusRequester() }
+    LaunchedEffect(Unit) { if (inset) focus.requestFocus() }
+    LaunchedEffect(asked) {
+        if (asked) {
+            focus.requestFocus()
+            onSeen()
+        }
+    }
+    val hint = stringResource(R.string.own_answer)
+    BasicTextField(
+        value = text,
+        onValueChange = onText,
+        maxLines = 6,
+        textStyle = TextStyle(color = p.fg, fontSize = 16.sp, lineHeight = 23.sp),
+        interactionSource = source,
+        cursorBrush = SolidColor(p.fg),
+        modifier = Modifier
+            .padding(start = if (inset) 33.dp else 0.dp, top = 2.dp, bottom = 6.dp)
+            .fillMaxWidth()
+            .focusRequester(focus)
+            .semantics { contentDescription = hint },
+        decorationBox = { inner ->
+            Box(Modifier.fillMaxWidth().field(focused).heightIn(min = 46.dp).padding(horizontal = 14.dp, vertical = 11.dp), contentAlignment = Alignment.CenterStart) {
+                if (text.isEmpty()) Text(hint, color = p.mute, fontSize = 16.sp, lineHeight = 23.sp, maxLines = 1)
+                inner()
+            }
+        },
+    )
 }
 
 /** 收起来的 `count` 个提问：输入框上面一行，点开再答。 */
@@ -2281,7 +2322,7 @@ private fun Composer(
     val hint = stringResource(
         when {
             approve?.deny != null -> R.string.chat_hint_deny
-            replies -> R.string.chat_hint_answer
+            replies -> if ((ask?.kind as? AskViewKind.Question)?.questions.orEmpty().size > 1) R.string.chat_hint_above else R.string.chat_hint_answer
             !main -> R.string.chat_hint_side
             running -> if (info.steer) R.string.chat_hint_steer else R.string.chat_hint_queue
             else -> R.string.chat_hint

@@ -90,6 +90,60 @@ async fn 问了不等的提问_只答一题_收起来照常发消息(cx: &mut Te
     })
     .await;
     wait(cx, "终端里也没了", |_| !screen().contains("question")).await;
+
+    // 又问一遍：「其他」在它下面写，没有选项的那题本来就有一格
+    ui.kuai(&["session", "send", &term, "/ask", "--enter"]);
+    until(cx, handle, "又问了", |window, _| {
+        shown(window, SharedString::from("chat-q-2-own"))
+            && !shown(window, SharedString::from("chat-q-0-own"))
+    })
+    .await;
+    in_window(cx, handle, |window, cx| {
+        window.click(SharedString::from("chat-q-0-other"), cx)
+    });
+    until(cx, handle, "「其他」下面的输入框", |window, _| {
+        shown(window, SharedString::from("chat-q-0-own"))
+    })
+    .await;
+    // 没写就交：说清楚
+    in_window(cx, handle, |window, cx| window.click("chat-q-submit", cx));
+    until(cx, handle, "差什么", |window, _| {
+        let all = window.elements();
+        let mut said = all.iter().filter_map(|one| one.label());
+        said.any(|said| said.contains("请填写答案"))
+    })
+    .await;
+    // 光标已经在里面：直接打字，回车交上去
+    in_window(cx, handle, |window, cx| window.input("存到 NAS", cx));
+    until(cx, handle, "打进去了", |window, _| {
+        let all = window.elements();
+        all.iter().any(|one| one.value() == Some("存到 NAS"))
+    })
+    .await;
+    in_window(cx, handle, |window, cx| window.press("enter", cx));
+    until(cx, handle, "终端里剩两题", |_, _| {
+        screen().contains("? 2 questions")
+    })
+    .await;
+    wait(cx, "写的答案交上去了", |_| {
+        record(&ui).contains("存到 NAS")
+    })
+    .await;
     ui.kuai(&["session", "close", &term, "-y"]);
     ui.finish(cx);
+}
+
+/// 替身 Codex 的全部记录。
+fn record(ui: &Ui) -> String {
+    fn read(dir: &Path, into: &mut String) {
+        for one in std::fs::read_dir(dir).into_iter().flatten().flatten() {
+            match one.path().is_dir() {
+                true => read(&one.path(), into),
+                false => into.push_str(&std::fs::read_to_string(one.path()).unwrap_or_default()),
+            }
+        }
+    }
+    let mut all = String::new();
+    read(&ui.dir.join("fake-codex").join("config"), &mut all);
+    all
 }

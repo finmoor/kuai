@@ -270,6 +270,10 @@ mod tests {
         };
         let unsigned = Lack::new(Why::Login, "~/.claude-work");
         (store.replica.members).insert("b".into(), lacks(Some(unsigned)));
+        // 哪台都没登录过：刚加的账号，照样列
+        let new = host_tags(&store, "a", "pre:x", &Span::every());
+        assert_eq!((new.shows.len(), &*new.tip), (0, ""));
+        (store.replica.members).insert("a".into(), lacks(None));
         let shows = |store: &Store, span: &Span| {
             let tags = host_tags(store, "a", "pre:x", span);
             let shows: Vec<_> = (tags.shows.into_iter())
@@ -294,6 +298,7 @@ mod tests {
         let other = shows(&store, &Span::only(["a".to_string()]));
         assert_eq!(other, ("desk".into(), vec![desk], String::new()));
         // 都用不了
+        (store.replica.members).insert("b".into(), lacks(Some(Lack::new(Why::Program, "Codex"))));
         (store.replica.members).insert("a".into(), lacks(Some(Lack::new(Why::System, ""))));
         let none = shows(&store, &Span::every());
         assert_eq!((none.0, none.1), (tr("均不可用").into(), Vec::new()));

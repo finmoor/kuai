@@ -18,7 +18,7 @@ import { Aside } from "./ChatAside";
 import { ChatFind } from "./ChatFind";
 import { CopyButton, Diff, Markdown, Row, topSpace, type RowActions, type RowKind } from "./ChatRows";
 import { AttachStrip, dropDraft, fetchImage, Gallery, prepare, toDrafts, Zoom, type Draft, type Shown } from "./attach";
-import { Chat, past_command } from "./core/fr_web";
+import { ask_said, Chat, past_command } from "./core/fr_web";
 import { Icon } from "./icons";
 import { ApiError } from "./conn";
 import { t, tf } from "./i18n";
@@ -816,7 +816,10 @@ function AskCard(props: {
   /** 输入框里写着的：拒绝、跳过时一起发 */
   text: string;
   picks: (string | null)[][];
+  /** 各题自己写的 */
+  own: string[];
   answering: boolean;
+  onOwn: (question: number, text: string) => void;
   onPick: (question: number, option: string | null, multi: boolean) => void;
   onAnswer: (choice: ChoiceView | null, message: string, answers: string[][], used: string) => void;
   onSubmit: () => void;
@@ -988,9 +991,12 @@ function AskCard(props: {
                     multi={question.multi}
                     on={picked.includes(null)}
                     label={t("其他")}
-                    detail={t("用输入框中的文字回答")}
+                    detail=""
                     onClick={() => props.onPick(q, null, question.multi)}
                   />
+                )}
+                {(question.options.length === 0 || picked.includes(null)) && (
+                  <AskOwn inset={question.options.length > 0} text={props.own[q] ?? ""} onText={(text) => props.onOwn(q, text)} onEnter={props.onSubmit} />
                 )}
               </div>
             );
@@ -1083,6 +1089,39 @@ function TermShot(props: { screen: ScreenView; onKeys: (keys: string[], text: st
   );
 }
 
+/** 自己写的答案：勾了「其他」的写在它下面（`inset`），没有选项的直接写。回车交上去，Shift+回车换行。 */
+function AskOwn(props: { inset: boolean; text: string; onText: (text: string) => void; onEnter: () => void }) {
+  const box = useRef<HTMLTextAreaElement>(null);
+  // 勾了「其他」才有的：光标放过来
+  useEffect(() => {
+    if (props.inset) box.current?.focus();
+  }, []);
+  useLayoutEffect(() => {
+    const el = box.current;
+    if (!el) return;
+    el.style.height = "auto";
+    el.style.height = `${Math.min(el.scrollHeight + 2, 140)}px`;
+  }, [props.text]);
+  return (
+    <div class={`akown ${props.inset ? "in" : ""}`}>
+      <textarea
+        ref={box}
+        class="field"
+        rows={1}
+        aria-label={t("输入答案")}
+        placeholder={t("输入答案")}
+        value={props.text}
+        onInput={(event) => props.onText(event.currentTarget.value)}
+        onKeyDown={(event) => {
+          if (event.key !== "Enter" || event.shiftKey || event.isComposing) return;
+          event.preventDefault();
+          props.onEnter();
+        }}
+      />
+    </div>
+  );
+}
+
 /** 卡片里的一个选项：圆圈（选一个）或方框（选几个），名字，下面是说明。 */
 function AskOption(props: { on: boolean; multi?: boolean; label: string; detail: string; disabled?: boolean; onClick: () => void }) {
   return (
@@ -1094,17 +1133,6 @@ function AskOption(props: { on: boolean; multi?: boolean; label: string; detail:
       </span>
     </button>
   );
-}
-
-/** 自己写的答案拆成几份（同电脑版 `typed_answers`）：一题照原样，几题每行一个，行数对不上是 null。 */
-function typedAnswers(typed: string, n: number): string[] | null {
-  if (n === 0) return [];
-  if (n === 1) return [typed.trim()];
-  const lines = typed
-    .split("\n")
-    .map((line) => line.trim())
-    .filter(Boolean);
-  return lines.length === n ? lines : null;
 }
 
 // ---------- 输入框 ----------
@@ -1253,23 +1281,19 @@ function Composer(props: {
     };
   }, [box]);
 
-  const [picks, setPicks] = useState<{ ask: string; list: (string | null)[][] }>({ ask: "", list: [] });
+  const [picks, setPicks] = useState<{ ask: string; list: (string | null)[][]; own: string[] }>({ ask: "", list: [], own: [] });
   // 确认、计划在等回答时，写的字是拒绝的原因
   const denies =
     ask != null &&
     ((ask.kind.kind === "approve" && !ask.kind.custom && ask.kind.deny != null) ||
       (ask.kind.kind === "plan" && ask.kind.deny != null));
-  /** 输入框里的字是给提问的（同电脑版 `answers_typed`）：程序没停下来等的，要有哪题得自己写才是 */
-  const typing = () =>
-    ask?.kind.kind === "question" && (waits || (picks.ask === ask.id && picks.list.some((list) => list?.includes(null))) || ask.kind.questions.some((one) => one.options.length === 0));
+  /** 输入框里的字是给提问的（同电脑版 `answers_typed`）。程序没停下来等的不是：照常发消息 */
+  const typing = () => ask?.kind.kind === "question" && waits;
   // 占位字跟着状态换（同电脑版 `sync_placeholder`）
   const live = info.busy;
   const hint = (() => {
     if (denies) return t("输入原因并发送，即拒绝");
-    if (ask?.kind.kind === "question" && typing()) {
-      const open = ask.kind.questions.filter((question) => question.options.length === 0).length;
-      return open > 1 ? t("每行写一个答案，按问题顺序") : t("补充说明或输入答案");
-    }
+    if (ask?.kind.kind === "question" && typing()) return ask.kind.questions.length > 1 ? t("请在上方回答") : t("直接输入答案");
     if (sub) return t("给子任务发消息 · @ 文件");
     if (live) return info.steer ? t("输入消息，加入这一轮") : t("输入消息，排队发送");
     return commands.some((command) => command.skill) ? t("输入消息 · @ 文件 · $ 技能 · / 命令") : t("输入消息 · @ 文件 · / 命令");
@@ -1307,12 +1331,19 @@ function Composer(props: {
   // 确认、提问：回答中不再点（同电脑版 `answering`）；用掉的字回答失败放回去
   const [answering, setAnswering] = useState(false);
   const picked = picks.ask === ask?.id ? picks.list : [];
+  const own = picks.ask === ask?.id ? picks.own : [];
   const pick = (question: number, option: string | null, multi: boolean) => {
     const list = picked.slice();
     const now = list[question] ?? [];
     list[question] = multi ? (now.includes(option) ? now.filter((one) => one !== option) : [...now, option]) : [option];
-    setPicks({ ask: ask!.id, list });
-    if (option === null) area.current?.focus();
+    setPicks({ ask: ask!.id, list, own });
+    setNotice("");
+  };
+  const write = (question: number, said: string) => {
+    const next = own.slice();
+    next[question] = said;
+    setPicks({ ask: ask!.id, list: picked, own: next });
+    setNotice("");
   };
   const answer = async (choice: ChoiceView | null, message: string, answers: string[][], used: string) => {
     if (!ask || answering || early()) return;
@@ -1341,27 +1372,17 @@ function Composer(props: {
       .then(() => call("chat.answer", { id: session, ask: id, keys, text: typed }))
       .catch((err) => failed(tf("回答失败：{err}", { err: reason(err) }), err));
   };
-  /** 提交提问的答案（同电脑版 `submit_answers`）：选了「其他」的、没有选项的用输入框里的字，几题时每行一个。 */
+  /** 提交提问的答案（同电脑版 `submit_answers`）；差自己写的那一题光标放过去。 */
   const submitAnswers = () => {
     if (ask?.kind.kind !== "question" || early()) return;
-    const questions = ask.kind.questions;
-    const typed = text.trim();
-    // 没停下来等的能只答几题
-    const wants = questions
-      .map((question, index) => ((question.options.length === 0 && (waits || typed !== "")) || (picked[index] ?? []).includes(null) ? index : -1))
-      .filter((index) => index >= 0);
-    const texts = typedAnswers(typed, wants.length);
-    if (!texts) return setNotice(tf("请每行填写一个答案，共 {n} 行", { n: wants.length }));
-    const answers: string[][] = [];
-    for (let index = 0; index < questions.length; index++) {
-      const mine = texts[wants.indexOf(index)];
-      const list = (picked[index] ?? []).filter((one): one is string => one !== null);
-      if (mine) list.push(mine);
-      if (list.length === 0 && waits) return setNotice(t("请先回答全部问题。"));
-      answers.push(list);
-    }
-    if (answers.every((list) => list.length === 0)) return setNotice(t("请至少回答一个问题。"));
-    void answer(null, "", answers, wants.length > 0 ? typed : "");
+    const all = ask.kind.questions.map((question, q) => {
+      const chosen = picked[q] ?? [];
+      return { labels: chosen.filter((one) => one !== null), other: chosen.includes(null), open: question.options.length === 0, own: own[q] ?? "" };
+    });
+    const said = JSON.parse(ask_said(JSON.stringify(all), text, !waits)) as { answers: string[][]; used: boolean; why: string; at: number | null };
+    if (!said.why) return void answer(null, "", said.answers, said.used ? text.trim() : "");
+    setNotice(said.why);
+    if (said.at !== null) dock.current?.querySelectorAll(".akq")[said.at]?.querySelector("textarea")?.focus();
   };
 
   /** 旁问：问一句、收起、交给子任务。没做成的把写的字 `back` 放回去 */
@@ -1544,7 +1565,9 @@ function Composer(props: {
           ask={ask}
           text={text}
           picks={picked}
+          own={own}
           answering={answering}
+          onOwn={write}
           onPick={pick}
           onAnswer={(choice, message, answers, used) => void answer(choice, message, answers, used)}
           onSubmit={submitAnswers}

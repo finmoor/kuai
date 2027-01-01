@@ -957,6 +957,16 @@ impl ChatHandle {
     }
 }
 
+/// 提问的答案：勾了的、自己写的合起来，还差什么写出来（[`fr_front::asked::said`]）。
+#[uniffi::export]
+pub fn ask_said(
+    picks: Vec<fr_front::asked::AskPick>,
+    typed: String,
+    later: bool,
+) -> fr_front::asked::AskSaid {
+    fr_front::asked::said(&picks, &typed, later)
+}
+
 #[uniffi::export]
 impl ChatHandle {
     /// 对话里的一张图（[`ImageRef::id`]）。

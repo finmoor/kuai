@@ -10,7 +10,6 @@ use serde::{Deserialize, Serialize};
 
 use crate::i18n::tr;
 use crate::replica::Member;
-use crate::span::Span;
 use crate::store::Store;
 use crate::tf;
 
@@ -44,14 +43,12 @@ pub struct Lack {
     pub what: String,
 }
 
-/// 主机 `machine` 上用不了 `key`（账上的键）的原因；`span` 是它用在哪几台。
-pub fn on<'a>(store: &'a Store, machine: &str, key: &str, span: &Span) -> Option<&'a Lack> {
+/// 主机 `machine` 上用不了 `key`（账上的键）的原因。
+pub fn on<'a>(store: &'a Store, machine: &str, key: &str) -> Option<&'a Lack> {
     let members = &store.replica.members;
     let lack = members.get(machine)?.lacks.get(key)?;
-    let has = |(id, member): (&String, &Member)| {
-        span.on(id) && !member.is_gone() && !member.lacks.contains_key(key)
-    };
-    (lack.why != Why::Login || members.iter().any(has)).then_some(lack)
+    let has = |member: &Member| !member.is_gone() && !member.lacks.contains_key(key);
+    (lack.why != Why::Login || members.values().any(has)).then_some(lack)
 }
 
 impl Lack {

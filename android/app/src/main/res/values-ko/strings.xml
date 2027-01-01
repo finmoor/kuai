@@ -131,13 +131,11 @@
     <string name="limit_go_on">초기화 후 계속</string>
     <string name="plan_title">이 계획을 실행할까요?</string>
     <string name="other_answer">기타</string>
-    <string name="other_hint">입력란의 텍스트로 답변</string>
+    <string name="own_answer">답변 입력</string>
     <string name="many">여러 항목 선택 가능</string>
     <string name="skip">건너뛰기</string>
     <string name="submit">제출</string>
     <string name="later">나중에</string>
-    <string name="answer_all">먼저 모든 질문에 답변하세요.</string>
-    <string name="answer_one">질문에 하나 이상 답변하세요.</string>
     <plurals name="tucked_asks">
         <item quantity="other">답변을 기다리는 질문 %d개</item>
     </plurals>
@@ -145,7 +143,8 @@
     <string name="term_screen">터미널 화면</string>
     <string name="chat_hint">메시지 · @ 파일 · / 명령어</string>
     <string name="chat_hint_deny">거부하려면 사유를 입력하고 보내세요</string>
-    <string name="chat_hint_answer">설명을 덧붙이거나 답변을 입력하세요</string>
+    <string name="chat_hint_answer">답변 바로 입력</string>
+    <string name="chat_hint_above">위에서 답변하세요</string>
     <string name="chat_hint_steer">진행 중인 턴에 보낼 메시지</string>
     <string name="chat_hint_queue">대기열에 추가할 메시지</string>
     <string name="chat_hint_side">하위 작업에 보낼 메시지 · @ 파일</string>

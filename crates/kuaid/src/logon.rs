@@ -469,6 +469,12 @@ pub fn keys_broker() -> bool {
     KEYS.broker(BROKER_WAIT)
 }
 
+/// 同 [`keys_broker`]，不等：现在就有的才算。
+#[cfg(windows)]
+pub fn keys_broker_here() -> bool {
+    KEYS.broker(Duration::ZERO)
+}
+
 /// 交给提权的转接程序办，等它办完。
 pub fn keys_by_broker(edit: KeysEdit, stopped: &dyn Fn() -> bool) -> Result<KeysDone> {
     let token = KEYS.submit(edit, true, BROKER_TTL);

@@ -162,13 +162,13 @@ pub fn pass(app: &Entity<AppState>, ask: PassAsk, window: &mut Window, cx: &mut 
     .detach();
 }
 
-/// 写等着的公钥：要提权的弹 UAC。
-pub fn write_keys(app: &Entity<AppState>, window: &mut Window, cx: &mut App) {
+/// 写等着的公钥：要提权的弹 UAC。没成的弹通知，返回的等到办完。
+pub fn write_keys(app: &Entity<AppState>, window: &mut Window, cx: &mut App) -> Task<()> {
     let Some(conn) = app.read(cx).live_conn(LOCAL) else {
-        return;
+        return Task::ready(());
     };
     let call = conn.host_act::<Passed>(method::HOST_KEYS, &serde_json::json!({}));
-    (window.spawn(cx, async move |cx| {
+    window.spawn(cx, async move |cx| {
         let done = async {
             match call.await?.elevate {
                 Some(elevate) => crate::elevate::run_for(&conn, elevate).await,
@@ -180,8 +180,7 @@ pub fn write_keys(app: &Entity<AppState>, window: &mut Window, cx: &mut App) {
             cx.update(|window, cx| window.push_notification(crate::failure::from_text(&text), cx))
                 .ok();
         }
-    }))
-    .detach();
+    })
 }
 
 /// 这台没亲自连过它，公钥是别的主机转来的：核对设备码再允许。

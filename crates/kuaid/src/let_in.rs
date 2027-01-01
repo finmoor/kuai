@@ -7,7 +7,7 @@
 //! - 给一台签「可登录」时，它的公钥只认这台亲自连过的、已经放行的（[`pinned`]）：名单里各台的公钥谁都能转，照它签，服务器
 //!   就能把别人的换成自己的。都没有的要核对设备码。
 //! - Windows 上管理员账户的公钥要提权才写得了：别的主机经 ssh 登录进来时由提权的转接程序代办，本机点的弹 UAC；都没有的
-//!   先记着（[`File::waiting`]），等下一次。
+//!   先记着（[`File::waiting`]），等下一次。删的不挑来路：有转接程序连着就交给它（[`drop_waiting`]）。
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
@@ -710,6 +710,22 @@ pub fn write_keys(
         Some(Err(elevate)) => Ok(Some(elevate)),
         None => Ok(None),
     }
+}
+
+/// 提权的转接程序刚连上：先前没人代办、留着没删的公钥，等它开始等活就交给它。
+#[cfg(windows)]
+pub fn drop_waiting(shared: &Arc<Shared>) {
+    if pending(shared).drop_hosts.is_empty() {
+        return;
+    }
+    let shared = shared.clone();
+    crate::conn::spawn(move || {
+        if crate::logon::keys_broker()
+            && let Err(err) = write_keys(&shared, Origin::default(), &|| false)
+        {
+            crate::daemon::log(&format!("Could not remove host keys: {err:#}"));
+        }
+    });
 }
 
 /// `host.keys`：同 [`write_keys`]，写不了、又没人代办的是错误。

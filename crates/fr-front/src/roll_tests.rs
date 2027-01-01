@@ -62,7 +62,22 @@ fn 名单_能连的看得到请求_不能的只看得到自己() {
     assert_eq!(view.ask, "向 laptop 发送请求");
     assert!(view.waiting.is_empty());
     status.waiting = vec!["m2".into()];
-    assert!(roll(&store, &status).waiting.contains("管理员"));
+    let waiting = |status: &Status| roll(&store, status).waiting;
+    assert_eq!(
+        waiting(&status),
+        "尚未删除 server 的登录公钥，需要管理员权限"
+    );
+    status.waiting = vec!["m1".into()];
+    assert_eq!(
+        waiting(&status),
+        "尚未添加 laptop 的登录公钥，需要管理员权限"
+    );
+    // 加的、删的都有，或者只知道标识：不写名称
+    let plain = "此主机的登录公钥待更新，需要管理员权限";
+    status.waiting = vec!["m1".into(), "m2".into()];
+    assert_eq!(waiting(&status), plain);
+    status.waiting = vec!["m9".into()];
+    assert_eq!(waiting(&status), plain);
     assert_eq!(view.own.addresses, ["10.0.0.1:22", "100.64.0.1:22"]);
     // 轮到自己不行：答复不了别人的
     status.passes.insert(ME.into(), PassState::None);

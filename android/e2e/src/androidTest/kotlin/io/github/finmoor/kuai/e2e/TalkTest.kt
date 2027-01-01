@@ -1,5 +1,6 @@
 package io.github.finmoor.kuai.e2e
 
+import androidx.test.uiautomator.By
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -180,6 +181,28 @@ class TalkTest : Flow() {
         tap("中午")
         tap("提交")
         holds("终端里剩一题") { "? 1 question" in Host.screen(term) }
+    }
+
+    @Test
+    fun 提问里选其他_就在它下面写答案() {
+        val term = Host.codex("备份")
+        open()
+        tap("备份")
+        holds("替身起来了") { "Ask Codex" in Host.screen(term) }
+        Host.enter(term, "/ask")
+        see("每天几点备份？")
+        Thread.sleep(1200)
+        device.findObjects(By.text("其他")).first().click()
+        holds("光标在「其他」下面") { box().isFocused }
+        // 键盘弹起来，卡片跟着挪：停稳了再点
+        Thread.sleep(1200)
+        shot("选了其他")
+        // 还没写就交：说清楚
+        tap("提交")
+        reads("请填写答案")
+        box().text = "存到 NAS"
+        tap("提交")
+        holds("终端里剩两题") { "? 2 questions" in Host.screen(term) }
     }
 
     @Test
