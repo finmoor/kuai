@@ -1,5 +1,6 @@
 // 此主机上的插件（同电脑版 plugins_page.rs）：「插件」页、「AI 程序」页的提供方、左栏的数读的是同一份。
 // 主机换了整页重开，不用按主机分。
+import type { Span } from "./sync";
 import { effect, signal, untracked } from "@preact/signals";
 import { plugins_view } from "./core/fr_web";
 import { Drop } from "./prefs";
@@ -28,16 +29,16 @@ export interface PluginRow {
   settings: { title: string; fields: FormField[]; values: FormValues; set: string[]; lacks: boolean } | null;
   /** 做什么 */
   about: string;
-  /** 能「复制到…」 */
-  copy: boolean;
-  /** 会跟着同步到别的主机 */
-  travels: boolean;
   program: string;
   groups: string;
   state: string;
   tone: "" | "ok" | "warn" | "bad";
   note: string;
   builtin: boolean;
+  /** 用在哪几台主机上 */
+  span: Span;
+  /** 只装在这台主机上（从目录装的） */
+  alone: boolean;
   /** 点名称打开介绍 */
   intro: boolean;
   /** 「启用」「重新确认」；没有 `confirm` 的点了就启用 */

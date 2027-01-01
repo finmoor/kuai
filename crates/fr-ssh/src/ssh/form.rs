@@ -534,7 +534,7 @@ impl Render for FormPage {
             _ => {}
         }
         if self.mode == Mode::Add {
-            heading = tr("添加主机").into();
+            heading = tr("添加远程主机").into();
         }
         let card = lay::form_card(cx).children(card);
         let left = v_flex()

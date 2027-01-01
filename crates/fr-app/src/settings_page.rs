@@ -8,7 +8,6 @@
 //! 开机自启不存在设置文件里，直接读写注册表（见 `autostart.rs`）。
 
 use fr_core::i18n::{Language, tr};
-use fr_core::ledger::Class;
 use fr_core::tf;
 use fr_ui::app_state::AppState;
 use fr_ui::palette::PALETTES;
@@ -29,37 +28,78 @@ use gpui_kit::component::{
 use gpui_kit::prelude::*;
 use gpui_kit::*;
 
+use crate::manager::{ManagerView, Section};
 use crate::update::{self, Updater};
+use fr_core::store::{QUOTA_CHOICES, SLEEP_CHOICES, every_text, sleep_text};
 
-/// 左栏的几页，照这个顺序列。
+/// 左栏的几页。
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum Page {
     General,
     Look,
     Terminal,
-    Alerts,
-    Sessions,
+    Chat,
     Keys,
+    Alerts,
+    /// 额度和休眠
+    Power,
     Phones,
     About,
+    /// 由「管理此主机」那边画的（[`Section::shared`]）
+    Shared(Section),
 }
 
 impl Page {
-    const ALL: [Page; 8] = [
-        Page::General,
-        Page::Look,
-        Page::Terminal,
-        Page::Alerts,
-        Page::Sessions,
-        Page::Keys,
-        Page::Phones,
-        Page::About,
+    /// 几台主机共用的 `section` 在哪一页。
+    pub fn of(section: Section) -> Self {
+        match section {
+            Section::Notify => Page::Alerts,
+            section => Page::Shared(section),
+        }
+    }
+
+    /// 左栏从上到下，分几组。
+    const GROUPS: [&'static [Page]; 5] = [
+        &[
+            Page::General,
+            Page::Look,
+            Page::Terminal,
+            Page::Chat,
+            Page::Keys,
+            Page::Alerts,
+        ],
+        &[
+            Page::Shared(Section::Presets),
+            Page::Shared(Section::Mcp),
+            Page::Shared(Section::Skills),
+            Page::Shared(Section::Memory),
+            Page::Power,
+        ],
+        &[
+            Page::Shared(Section::Plugins),
+            Page::Shared(Section::Sources),
+            Page::Shared(Section::Forges),
+        ],
+        &[Page::Shared(Section::Hosts), Page::Phones],
+        &[Page::About],
     ];
+}
+
+/// 左栏的一行。
+struct SideRow {
+    page: Page,
+    icon: IconName,
+    title: SharedString,
+    count: Option<usize>,
+    need: String,
+    warn: String,
 }
 
 pub struct SettingsPage {
     app: Entity<AppState>,
     updater: Entity<Updater>,
+    /// 共用的几页由它画
+    manager: Entity<ManagerView>,
     page: Page,
     /// 左栏顶上的搜索框：第一次画的时候建（要窗口）
     query: Option<(Entity<InputState>, Subscription)>,
@@ -69,19 +109,27 @@ pub struct SettingsPage {
     zone: Option<Entity<crate::zone_pick::ZonePick>>,
     /// 手机那一页：第一次画的时候建
     phones: Option<Entity<crate::phones::PhonesPage>>,
-    _observe: [Subscription; 2],
+    _observe: [Subscription; 3],
 }
 
 impl SettingsPage {
-    pub fn new(app: Entity<AppState>, updater: Entity<Updater>, cx: &mut Context<Self>) -> Self {
+    pub fn new(
+        app: Entity<AppState>,
+        updater: Entity<Updater>,
+        manager: Entity<ManagerView>,
+        cx: &mut Context<Self>,
+    ) -> Self {
         let observe = [
             cx.observe(&app, |_, _, cx| cx.notify()),
             // 检查、下载的进度变了，关于页跟着画
             cx.observe(&updater, |_, _, cx| cx.notify()),
+            // 左栏的数、点，共用的几页
+            cx.observe(&manager, |_, _, cx| cx.notify()),
         ];
         Self {
             app,
             updater,
+            manager,
             page: Page::General,
             query: None,
             keys: None,
@@ -93,21 +141,34 @@ impl SettingsPage {
 
     /// 换到 `page` 那一页（别处要打开设置的某一页时也用）。
     pub fn show_at(&mut self, page: Page, cx: &mut Context<Self>) {
-        self.page = page;
         self.query = None;
+        self.go(page, cx);
+    }
+
+    fn go(&mut self, page: Page, cx: &mut Context<Self>) {
+        self.page = page;
+        let shared = match page {
+            Page::Shared(section) => Some(section),
+            Page::Alerts => Some(Section::Notify),
+            _ => None,
+        };
+        (self.manager).update(cx, |manager, cx| manager.show_shared(shared, cx));
         cx.notify();
     }
 
-    /// 页头的「已同步」：外观、终端、快捷键、时区各台电脑一致，存在本机。
-    fn synced(&self) -> impl Fn(&mut App) -> Option<AnyElement> + 'static {
-        let app = self.app.clone();
-        move |cx| fr_ui::sync::pill(&app, fr_ui::machines::LOCAL, Class::Look, cx)
+    /// 设置页打开了：看着的那一页再读一遍。
+    pub fn shown(&mut self, cx: &mut Context<Self>) {
+        self.go(self.page, cx);
+    }
+
+    /// 设置页关上了。
+    pub fn hidden(&mut self, cx: &mut Context<Self>) {
+        (self.manager).update(cx, |manager, cx| manager.show_shared(None, cx));
     }
 
     /// 快捷键：上面键盘图、下面分组列出，整页由 [`crate::keys_page::KeysPage`] 画。
     fn shortcuts(&self, keys: Entity<crate::keys_page::KeysPage>) -> SettingPage {
         SettingPage::new(tr("快捷键"), IconName::Keyboard)
-            .aside(self.synced())
             .wide()
             .fill()
             .description(tr(
@@ -757,7 +818,6 @@ impl SettingsPage {
             .description(tr("仅对新终端生效。远程主机上的仓库使用其登录 shell。"))
         };
         SettingPage::new(tr("终端"), IconName::SquareTerminal)
-            .aside(self.synced())
             .description(tr("改动立即作用于所有已打开的终端。"))
             .group(
                 SettingGroup::new()
@@ -788,7 +848,7 @@ impl SettingsPage {
             .group(fr_ui::presets::settings_group().item(shell))
     }
 
-    /// 提醒：哪些时候提醒，会话页的列表里标什么。
+    /// 通知：Kuai 打开时哪些时候提醒，没打开时发到哪些渠道。
     fn alerts(&self) -> SettingPage {
         let app = self.app.clone();
         // 没开「会话待查看时提醒」时下面几样不列
@@ -872,22 +932,6 @@ impl SettingsPage {
             defaults_alerts.other,
         )
         .description(tf!("{programs} 等。", programs = others.join(tr("、"))));
-        let last_line = {
-            let (get, set) = (app.clone(), app.clone());
-            SettingItem::new(
-                tr("显示最后一行输出"),
-                SettingField::switch(
-                    move |cx| get.read(cx).settings.term_alerts.last_line,
-                    move |on, cx| {
-                        set.update(cx, |app, cx| {
-                            app.update_settings(cx, |s| s.term_alerts.last_line = on)
-                        })
-                    },
-                )
-                .default_value(defaults_alerts.last_line),
-            )
-            .description(tr("在会话页的终端名称下显示。同屏显示的终端将减少。"))
-        };
         let notify_system = {
             let (get, set) = (app.clone(), app.clone());
             SettingItem::new(
@@ -906,9 +950,16 @@ impl SettingsPage {
             )
             .description(tr("Kuai 不在前台时发送。点击通知前往会话。"))
         };
-        SettingPage::new(tr("提醒"), IconName::Bell)
+        // 通知渠道由「管理此主机」那边读、画
+        let manager = self.manager.clone();
+        let channels = SettingItem::render(move |_, _, cx| {
+            let page = manager.update(cx, |manager, cx| manager.notify(cx));
+            div().children(page)
+        });
+        SettingPage::new(tr("通知"), IconName::Bell)
             .group(
                 SettingGroup::new()
+                    .title(tr("Kuai 打开时"))
                     .item(notify)
                     .items(waits.into_iter().chain([wait_other]).map({
                         let alerting = alerting.clone();
@@ -916,11 +967,16 @@ impl SettingsPage {
                     }))
                     .item(notify_system.shown_when(alerting())),
             )
-            .group(SettingGroup::new().title(tr("终端列表")).item(last_line))
+            .group(
+                SettingGroup::new()
+                    .title(tr("Kuai 未打开时也发送"))
+                    .plain()
+                    .item(channels),
+            )
     }
 
-    /// AI 会话。
-    fn sessions(&self) -> SettingPage {
+    /// 对话：默认显示它还是终端，字体、字号。
+    fn chat(&self, cx: &App) -> SettingPage {
         let app = self.app.clone();
         let session_show = {
             use fr_ui::settings::SessionShow;
@@ -947,8 +1003,138 @@ impl SettingsPage {
             )
             .description(tr("终端中的 AI 程序关联了对话时生效，可在会话顶栏切换。"))
         };
-        SettingPage::new(tr("AI 会话"), IconName::MessageSquare)
+        SettingPage::new(tr("对话"), IconName::MessageSquare)
             .group(SettingGroup::new().item(session_show))
+            .group(
+                SettingGroup::new()
+                    .title(tr("字体"))
+                    .item(text_font(&app, true, cx))
+                    .item(chat_size(&app))
+                    .item(font_preview()),
+            )
+    }
+
+    /// 额度和休眠：各台主机的常驻进程都照着做，存在看着的这台主机上，由它同步给别的。
+    fn power(&self, cx: &App) -> SettingPage {
+        let app = self.app.clone();
+        let key = self.manager.read(cx).host_key(cx);
+        let conn = self.app.read(cx).live_conn(&key);
+        let live = conn.is_some();
+        // 看着的那台现在记着的
+        let read = |value: fn(&fr_core::store::Store) -> bool| {
+            let (app, key) = (app.clone(), key.clone());
+            move |cx: &App| {
+                let app = app.read(cx);
+                app.machine(&key).is_some_and(|m| value(&m.store))
+            }
+        };
+        let choices =
+            |list: &[u32], text: fn(u32) -> String| -> Vec<(SharedString, SharedString)> {
+                (list.iter())
+                    .map(|minutes| (minutes.to_string().into(), text(*minutes).into()))
+                    .collect()
+            };
+        let minutes = |value: fn(&fr_core::store::Store) -> u32| {
+            let (app, key) = (app.clone(), key.clone());
+            move |cx: &App| -> SharedString {
+                let app = app.read(cx);
+                let minutes = app.machine(&key).map_or(0, |m| value(&m.store));
+                minutes.to_string().into()
+            }
+        };
+        let gone = move |_: &App| !live;
+        let (quota_on, go_on, sleep_on) = (
+            read(|store| !store.quota_off),
+            read(|store| !store.go_on_off),
+            read(|store| !store.sleep_off),
+        );
+        let quota = {
+            let (app, key) = (app.clone(), key.clone());
+            SettingItem::new(
+                tr("定时查询用量"),
+                SettingField::switch(quota_on.clone(), move |on, cx| {
+                    app.update(cx, |app, cx| app.set_quota(&key, on, 0, cx));
+                }),
+            )
+            .description(tr(
+                "Claude Code、Codex、Antigravity CLI 的订阅；查询不消耗额度，关闭后不显示额度。",
+            ))
+            .off_when(gone)
+        };
+        let every = {
+            let (app, key) = (app.clone(), key.clone());
+            SettingItem::new(
+                tr("查询间隔"),
+                SettingField::dropdown(
+                    choices(&QUOTA_CHOICES, every_text),
+                    minutes(|store| store.quota_minutes()),
+                    move |value: SharedString, cx| {
+                        let every = value.parse().unwrap_or(0);
+                        app.update(cx, |app, cx| app.set_quota(&key, true, every, cx));
+                    },
+                ),
+            )
+            .sub()
+            .shown_when(quota_on)
+            .off_when(gone)
+        };
+        let resume = {
+            let (app, key) = (app.clone(), key.clone());
+            SettingItem::new(
+                tr("额度重置后自动继续"),
+                SettingField::switch(go_on, move |on, cx| {
+                    app.update(cx, |app, cx| app.set_go_on(&key, on, cx));
+                }),
+            )
+            .description(tr(
+                "会话因额度用完停下的，重置后自动发送“继续”；可在会话中单独开关。",
+            ))
+            .off_when(gone)
+        };
+        let sleep = {
+            let (app, key) = (app.clone(), key.clone());
+            SettingItem::new(
+                tr("休眠闲置的 AI 会话"),
+                SettingField::switch(sleep_on.clone(), move |on, cx| {
+                    app.update(cx, |app, cx| app.set_sleep(&key, on, 0, cx));
+                }),
+            )
+            .description(tr("结束程序以释放内存，可随时恢复。"))
+            .off_when(gone)
+        };
+        let after = {
+            let (app, key) = (app.clone(), key.clone());
+            SettingItem::new(
+                tr("闲置时长"),
+                SettingField::dropdown(
+                    choices(&SLEEP_CHOICES, |minutes| sleep_text(minutes).to_string()),
+                    minutes(|store| store.sleep_minutes()),
+                    move |value: SharedString, cx| {
+                        let after = value.parse().unwrap_or(0);
+                        app.update(cx, |app, cx| app.set_sleep(&key, true, after, cx));
+                    },
+                ),
+            )
+            .sub()
+            .shown_when(sleep_on)
+            .off_when(gone)
+        };
+        let can = |cap| conn.as_ref().is_none_or(|conn| conn.can(cap));
+        let mut limits = SettingGroup::new().title(tr("额度"));
+        if can(fr_core::protocol::CAP_QUOTA_SET) {
+            limits = limits.item(quota).item(every);
+        }
+        if can(fr_core::protocol::CAP_GO_ON) {
+            limits = limits.item(resume);
+        }
+        SettingPage::new(tr("额度和休眠"), IconName::Gauge)
+            .group(limits)
+            .group(
+                SettingGroup::new()
+                    .title(tr("休眠"))
+                    .item(sleep)
+                    .item(after),
+            )
     }
 
     fn appearance(&self, cx: &App) -> SettingPage {
@@ -1011,8 +1197,23 @@ impl SettingsPage {
                 ),
             )
         };
+        let last_line = {
+            let (get, set) = (app.clone(), app.clone());
+            SettingItem::new(
+                tr("显示最后一行输出"),
+                SettingField::switch(
+                    move |cx| get.read(cx).settings.term_alerts.last_line,
+                    move |on, cx| {
+                        set.update(cx, |app, cx| {
+                            app.update_settings(cx, |s| s.term_alerts.last_line = on)
+                        })
+                    },
+                )
+                .default_value(fr_ui::settings::TermAlerts::default().last_line),
+            )
+            .description(tr("在会话页的终端名称下显示。同屏显示的终端将减少。"))
+        };
         SettingPage::new(tr("外观"), IconName::Palette)
-            .aside(self.synced())
             .group(
                 SettingGroup::new()
                     .title(tr("主题"))
@@ -1026,13 +1227,7 @@ impl SettingsPage {
                     .item(text_font(&app, false, cx))
                     .item(ui_size(&app)),
             )
-            .group(
-                SettingGroup::new()
-                    .title(tr("对话视图"))
-                    .item(text_font(&app, true, cx))
-                    .item(chat_size(&app))
-                    .item(font_preview()),
-            )
+            .group(SettingGroup::new().title(tr("左栏")).item(last_line))
             .group(
                 SettingGroup::new()
                     .title(tr("全部配色"))
@@ -1264,7 +1459,10 @@ impl SettingsPage {
             Page::Look => self.appearance(cx),
             Page::Terminal => self.terminal(cx),
             Page::Alerts => self.alerts(),
-            Page::Sessions => self.sessions(),
+            Page::Chat => self.chat(cx),
+            Page::Power => self.power(cx),
+            // 不照这边的画法画，见 [`Self::render`]
+            Page::Shared(_) => SettingPage::new("", IconName::Settings2),
             Page::Keys => match &self.keys {
                 Some(keys) => self.shortcuts(keys.clone()),
                 None => SettingPage::new(tr("快捷键"), IconName::Keyboard),
@@ -1277,11 +1475,11 @@ impl SettingsPage {
         }
     }
 
-    /// 左栏：搜索框，下面各页；搜索时只列有匹配的。
+    /// 左栏：几台主机共用、搜索框，下面各页分几组；搜索时只列有匹配的。
     fn render_side(
         &self,
         query: &Entity<InputState>,
-        pages: &[(Page, SettingPage)],
+        groups: Vec<Vec<SideRow>>,
         shown: Page,
         window: &Window,
         cx: &mut Context<Self>,
@@ -1291,29 +1489,72 @@ impl SettingsPage {
             f32::from(window.viewport_size().width),
         );
         let panel = cx.theme().sidebar;
-        let rows = pages.iter().enumerate().map(|(ix, (page, one))| {
-            let page = *page;
-            side_row::nav_row_at(
-                ("settings-page", ix),
-                one.icon.clone(),
-                one.title.clone(),
-                page == shown,
-                cx,
-            )
-            .test_support()
-            .aria_label(one.title.clone())
-            .on_click(cx.listener(move |this, _, _, cx| {
-                this.page = page;
-                cx.notify();
-            }))
+        let look = fr_ui::lay::Look::of(cx);
+        let mut rows: Vec<AnyElement> = Vec::new();
+        for (at, group) in groups
+            .into_iter()
+            .filter(|group| !group.is_empty())
+            .enumerate()
+        {
+            if at > 0 {
+                rows.push(div().h(px(12.)).flex_none().into_any_element());
+            }
+            for row in group {
+                let page = row.page;
+                let id = SharedString::from(format!("settings-page-{}", row.title));
+                let need = (!row.need.is_empty()).then(|| {
+                    let tip = SharedString::from(row.need);
+                    div()
+                        .id(SharedString::from(format!("settings-need-{}", row.title)))
+                        .test_support()
+                        .aria_label(tip.clone())
+                        .flex_none()
+                        .mr(px(8.))
+                        .size(px(7.))
+                        .rounded_full()
+                        .bg(fr_ui::ui::tones(cx).wait_dot)
+                        .tooltip(move |window, cx| fr_ui::ui::tip(tip.clone(), window, cx))
+                });
+                let count =
+                    (row.count).map(|n| side_row::nav_note(n.to_string(), look.muted).mr(px(6.)));
+                let warn = (!row.warn.is_empty())
+                    .then(|| side_row::nav_note(row.warn, look.warning).mr(px(6.)));
+                rows.push(
+                    side_row::nav_row_at(id, row.icon, row.title.clone(), page == shown, cx)
+                        .test_support()
+                        .aria_label(row.title)
+                        .children(need)
+                        .children(count)
+                        .children(warn)
+                        .on_click(cx.listener(move |this, _, _, cx| this.go(page, cx)))
+                        .into_any_element(),
+                );
+            }
+        }
+        // 不止一台主机才写几台共用，点了去「主机」
+        let hosts = fr_ui::sync::hosts(&self.app, &self.manager.read(cx).host_key(cx), cx);
+        let scope = (hosts > 1).then(|| {
+            div()
+                .id("settings-scope")
+                .test_support()
+                .flex_none()
+                .pl(px(side_row::PAD_LEFT + 8.))
+                .pr(px(side_row::PAD_RIGHT))
+                .pt(px(10.))
+                .cursor_pointer()
+                .text_size(fr_ui::ui::text_px(12.))
+                .text_color(look.muted)
+                .hover(|el| el.text_color(look.fg))
+                .child(tf!("{n} 台主机共用", n = hosts))
+                .on_click(cx.listener(|this, _, _, cx| this.go(Page::Shared(Section::Hosts), cx)))
         });
-        let rows: Vec<_> = rows.collect();
         v_flex()
             .w(px(width))
             .flex_none()
             .relative()
             .h_full()
             .bg(panel)
+            .children(scope)
             .child(
                 div()
                     .flex_none()
@@ -1711,22 +1952,58 @@ impl Render for SettingsPage {
             .0
             .clone();
         let wanted = query.read(cx).value().trim().to_lowercase();
-        let pages: Vec<(Page, SettingPage)> = (Page::ALL.into_iter())
-            .filter_map(|page| Some((page, self.page(page, cx).found(&wanted)?)))
-            .collect();
+        let shared = (self.manager).update(cx, |manager, cx| manager.shared_rows(cx));
+        let mut pages: Vec<(Page, SettingPage)> = Vec::new();
+        let mut groups: Vec<Vec<SideRow>> = Vec::new();
+        for group in Page::GROUPS {
+            let mut rows = Vec::new();
+            for page in group.iter().copied() {
+                if let Page::Shared(section) = page {
+                    let row = shared.iter().find(|row| row.section == section);
+                    let found = |label: &str| label.to_lowercase().contains(&wanted);
+                    let Some(row) = row.filter(|row| found(row.label)) else {
+                        continue;
+                    };
+                    rows.push(SideRow {
+                        page,
+                        icon: row.icon,
+                        title: row.label.into(),
+                        count: row.count,
+                        need: row.need.clone(),
+                        warn: row.warn.clone(),
+                    });
+                    continue;
+                }
+                let Some(one) = self.page(page, cx).found(&wanted) else {
+                    continue;
+                };
+                rows.push(SideRow {
+                    page,
+                    icon: one.icon,
+                    title: one.title.clone(),
+                    count: None,
+                    need: String::new(),
+                    warn: String::new(),
+                });
+                pages.push((page, one));
+            }
+            groups.push(rows);
+        }
         // 搜索时正看着的那一页没有匹配的：看头一个有的
-        let shown = (pages.iter().find(|(page, _)| *page == self.page))
-            .or(pages.first())
-            .cloned();
-        let side = self.render_side(
-            &query,
-            &pages,
-            shown.as_ref().map_or(self.page, |(page, _)| *page),
-            window,
-            cx,
-        );
+        let listed: Vec<Page> = groups.iter().flatten().map(|row| row.page).collect();
+        let shown = match listed.contains(&self.page) {
+            true => Some(self.page),
+            false => listed.first().copied(),
+        };
+        let side = self.render_side(&query, groups, shown.unwrap_or(self.page), window, cx);
         let content = match shown {
-            Some((_, page)) => page.draw(window, cx),
+            Some(Page::Shared(section)) => {
+                (self.manager).update(cx, |manager, cx| manager.render_shared(section, window, cx))
+            }
+            Some(shown) => match pages.into_iter().find(|(page, _)| *page == shown) {
+                Some((_, page)) => page.draw(window, cx),
+                None => div().into_any_element(),
+            },
             None => {
                 let look = fr_ui::lay::Look::of(cx);
                 v_flex()

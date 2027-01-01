@@ -201,12 +201,12 @@ pub(crate) fn twin(store: &Store, status: &Status) -> String {
         return tr("此主机与另一台主机的标识相同，已暂停同步").to_string();
     }
     let names: Vec<String> = (status.twins.iter())
-        .map(|machine| host_name(store, status, machine))
+        .map(|machine| host_name(store, &status.me, machine))
         .collect();
     match names.is_empty() {
         true => String::new(),
         false => tf!(
-            "{names} 与另一台主机的标识相同，已暂停同步。请在克隆出来的主机上打开「管理此主机 › 同步」，更换标识。",
+            "{names} 与另一台主机的标识相同，已暂停同步。请在克隆出来的主机上打开「管理此主机 › 连接」，更换标识。",
             names = names.join(tr("、"))
         ),
     }
@@ -218,7 +218,7 @@ pub fn roll(store: &Store, status: &Status) -> RollView {
     let (can, others) = (can(status), store.servers.len());
     let names = |machines: &mut dyn Iterator<Item = &String>| -> Vec<String> {
         let mut names: Vec<String> = machines
-            .map(|machine| host_name(store, status, machine))
+            .map(|machine| host_name(store, &status.me, machine))
             .collect();
         names.sort();
         names
@@ -245,7 +245,7 @@ pub fn roll(store: &Store, status: &Status) -> RollView {
         asks: (status.asks.iter())
             .filter(|machine| can && *machine != me)
             .map(|machine| {
-                let name = host_name(store, status, machine);
+                let name = host_name(store, &status.me, machine);
                 RollAsk {
                     machine: machine.clone(),
                     text: tf!("{name} 请求连接其他主机", name = name.as_str()),
@@ -322,7 +322,7 @@ pub fn act(store: &Store, status: &Status, what: &str, server: &str, live: bool)
         Some(server) => server.name.clone(),
         // 手机上问的是电脑自己
         None if server == status.me => store.called.clone(),
-        None => host_name(store, status, server),
+        None => host_name(store, &status.me, server),
     };
     let name = name.as_str();
     let says = |title: String, body: String, ok: &str, danger: bool| RollAct {
@@ -412,7 +412,7 @@ pub fn check_of(store: &Store, status: &Status, machine: &str, server: &str) -> 
         false => machine.to_string(),
     };
     (
-        host_name(store, status, &machine),
+        host_name(store, &status.me, &machine),
         check_code(store, &machine),
     )
 }

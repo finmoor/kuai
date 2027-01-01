@@ -1,3 +1,5 @@
+use std::collections::BTreeMap;
+
 use super::*;
 use crate::files::tests::TempDir;
 use crate::term::tests::fake_registry;
@@ -98,7 +100,6 @@ fn 两台交换_主机和密码都过去_删了也跟着删() {
     assert_eq!(password(&b, "h1").as_deref(), Some("pw"));
     let (sa, sb) = (a.replica.status(&a), b.replica.status(&b));
     assert_eq!(sa.digests, sb.digests);
-    assert_eq!(sa.secrets["ssh"], 1);
     // 各自记下了对方
     touch_me(&a).unwrap();
     touch_me(&b).unwrap();
@@ -265,7 +266,7 @@ fn 经中间那台转达() {
 
 #[test]
 fn 名单里哪几台要去连() {
-    let mut store = Store {
+    let store = Store {
         servers: vec![
             Server {
                 id: "s1".into(),
@@ -290,69 +291,10 @@ fn 名单里哪几台要去连() {
         ],
         ..Default::default()
     };
-    let ids = |store: &Store| -> Vec<String> {
-        (peers_of(store, "m0").into_iter())
-            .filter(|server| shares(store, "m0", server))
-            .map(|server| server.id.clone())
-            .collect()
-    };
-    let set = |store: &mut Store, class, machine: &str, on| {
-        let machine = machine.to_string();
-        let op = Op::SetSync { class, machine, on };
-        store.apply(&[op], false).unwrap();
-    };
-    assert_eq!(ids(&store), ["s1", "s2"]);
-    // 对方有一类开着就要连，全关了才不连
-    set(&mut store, Class::Ssh, "m2", false);
-    assert_eq!(ids(&store), ["s1", "s2"]);
-    for class in Class::ALL {
-        set(&mut store, class, "m2", false);
-    }
-    assert_eq!(ids(&store), ["s1"]);
-    // 两台开着的不是同一类
-    set(&mut store, Class::Ssh, "m2", true);
-    set(&mut store, Class::Ssh, "m0", false);
-    assert_eq!(ids(&store), ["s1"]);
-    // 这台都关了：和谁都不交换
-    for class in Class::ALL {
-        set(&mut store, class, "m0", false);
-    }
-    assert!(ids(&store).is_empty());
-}
-
-#[test]
-fn 关了远程页的同步_哪边都不再收() {
-    let dir = TempDir::new();
-    let (a, b) = (machine(&dir, "a"), machine(&dir, "b"));
-    let add = |shared: &Shared, id: &str| {
-        let host = host(id, id, &format!("10.0.0.{}", &id[1..]));
-        shared.workspaces.apply(&[Op::PutHost { host }]).unwrap();
-    };
-    let set = |shared: &Shared, on| {
-        let machine = b.workspaces.machine().to_string();
-        let class = Class::Ssh;
-        let op = Op::SetSync { class, machine, on };
-        shared.workspaces.apply(&[op]).unwrap();
-    };
-    set(&a, false);
-    add(&a, "h1");
-    add(&b, "h2");
-    // 开关自己先传过去，两边的主机都不动
-    sync(&a, &b);
-    let me = b.workspaces.machine();
-    assert!(!b.workspaces.get().replica.on(Class::Ssh, me));
-    assert_eq!(
-        (names(&a), names(&b)),
-        (vec!["h1".into()], vec!["h2".into()])
-    );
-    assert!(!b.replica.status(&b).digests.contains_key("ssh"));
-    // 在关着的那台上重新打开：登录过去的这台不认；在这台上打开才行
-    set(&b, true);
-    sync(&a, &b);
-    assert_eq!((names(&a).len(), names(&b).len()), (1, 1));
-    set(&a, true);
-    sync(&a, &b);
-    assert_eq!((names(&a).len(), names(&b).len()), (2, 2));
+    let ids: Vec<&str> = (peers_of(&store, "m0").into_iter())
+        .map(|server| server.id.as_str())
+        .collect();
+    assert_eq!(ids, ["s1", "s2"]);
 }
 
 #[test]
@@ -393,9 +335,6 @@ fn 密钥连同私钥过去_重复的并起来_删了各台都删() {
         );
         assert!(vault::read(&shared.ssh_keys(), &second.id).is_none());
     }
-    // 私钥不算在密码里
-    assert_eq!(a.replica.status(&a).secrets["ssh"], 0);
-
     // 只在 a 上的一把：私钥跟着过去
     crate::sshx::keys::generate(&dir.0, "id_other", "ed25519", "").unwrap();
     let other = std::fs::read_to_string(dir.0.join("id_other")).unwrap();
@@ -502,41 +441,9 @@ fn said_by(from: &Shared) -> Exchange {
     }
 }
 
-fn switch(shared: &Shared, class: Class, machine: &str, on: bool) {
-    let machine = machine.to_string();
-    let op = Op::SetSync { class, machine, on };
-    shared.workspaces.apply(&[op]).unwrap();
-}
-
-/// 关掉的主机、整类关掉的，登录过去的那台说又打开了不算数；能登录这台的说的才算。
+/// 刚加的主机，连上了才知道是哪台。认下了不变：改了地址还是它，说自己是别的主机的不认。
 #[test]
-fn 关掉的同步_登录过去的主机打不开() {
-    let dir = TempDir::new();
-    let (a, b) = (machine(&dir, "a"), machine(&dir, "b"));
-    let on = |shared: &Shared| {
-        let replica = shared.workspaces.get().replica;
-        [
-            replica.on(Class::Ssh, "bad"),
-            replica.class_on(Class::Notify),
-        ]
-    };
-    switch(&a, Class::Ssh, "bad", false);
-    switch(&a, Class::Notify, "", false);
-    sync(&a, &b);
-    assert_eq!(on(&b), [false, false]);
-
-    std::thread::sleep(Duration::from_millis(5));
-    switch(&b, Class::Ssh, "bad", true);
-    switch(&b, Class::Notify, "", true);
-    sync(&a, &b);
-    assert_eq!((on(&a), on(&b)), ([false, false], [true, true]));
-    sync(&b, &a);
-    assert_eq!(on(&a), [true, true]);
-}
-
-/// 刚加的主机，连上了才知道是哪台：是关了同步的就还关着。认下了不变：改了地址还是它，说自己是别的主机的不认。
-#[test]
-fn 连上了才知道是哪台的_关了同步的还关着() {
+fn 连上了才知道是哪台的_认下了不变() {
     let dir = TempDir::new();
     let a = machine(&dir, "a");
     let server = |id: &str, destination: &str| Server {
@@ -547,27 +454,21 @@ fn 连上了才知道是哪台的_关了同步的还关着() {
     };
     let apply = |ops: &[Op]| drop(a.workspaces.apply(ops).unwrap());
     let now = || a.workspaces.get().server("s1").unwrap().clone();
-    let on = |machine: &str| both(&a, machine).contains(&Class::Ssh);
     let add = |id: &str, destination: &str| Op::AddServer {
         server: server(id, destination),
     };
     apply(&[add("s1", "root@10.0.0.1"), add("s2", "root@10.0.0.2")]);
     seen(&a, &server("s2", "root@10.0.0.2"), "m9", &[]).unwrap();
-    switch(&a, Class::Ssh, "m1", false);
     seen(&a, &now(), "m1", &[]).unwrap();
-    assert!(!on("m1") && on("m9"));
     apply(&[Op::SetServer {
         server: server("s1", "root@10.0.0.7"),
     }]);
     assert_eq!(now().machine.as_deref(), Some("m1"));
-    // 说自己是另一台没关的；换成没见过的
+    // 说自己是名单里的另一台；换成没见过的
     assert!(seen(&a, &now(), "m9", &[]).is_err());
     assert_eq!(now().machine.as_deref(), Some("m1"));
     assert!(seen(&a, &now(), "m2", &[]).is_err());
     assert_eq!(now().machine.as_deref(), Some("m1"));
-    assert!(!on("m1"));
-    switch(&a, Class::Ssh, "m1", true);
-    assert!(on("m1"));
 }
 
 /// 名单里的主机：（是哪台，名称，地址），按标识排。
@@ -619,77 +520,11 @@ fn 主机名单_新机器连一台就都有了_各台都看得到它() {
     assert!(a.workspaces.get().version <= rev + 1);
 }
 
-/// 关了「主机」这一类的，名单各归各的；「远程」页照样同步。
+/// 回答的不是连着的那台、说自己就是这台的、钟差得太多的，都不收。
 #[test]
-fn 主机名单_单独关得掉() {
-    let dir = TempDir::new();
-    let [a, b] = ["a", "b"].map(|name| machine(&dir, name));
-    let put = Op::PutHost {
-        host: host("h1", "web", "web.lan"),
-    };
-    a.workspaces.apply(&[put]).unwrap();
-    sync(&a, &b);
-    let me = a.workspaces.machine().to_string();
-    switch(&a, Class::Hosts, &me, false);
-    let server = Server {
-        id: "s9".into(),
-        destination: "dev@10.0.0.9".into(),
-        ..Default::default()
-    };
-    (a.workspaces.apply(&[Op::AddServer { server }])).unwrap();
-    sync(&a, &b);
-    assert!(b.workspaces.get().server("s9").is_none());
-    assert_eq!(names(&b), ["web"]);
-    switch(&a, Class::Hosts, &me, true);
-    sync(&a, &b);
-    assert!(b.workspaces.get().server("s9").is_some());
-}
-
-/// 关着的那类，对方要什么都不给，给的也不收；一类都没开着的，名单里只说这两台。回答的不是连着的那台就不收。
-#[test]
-fn 关着的那类_什么都不说_回答的不是那台的不收() {
+fn 回答的不是那台的不收() {
     let dir = TempDir::new();
     let (a, b) = (machine(&dir, "a"), machine(&dir, "b"));
-    let to = b.workspaces.machine();
-    let add = |shared: &Shared, id: &str| {
-        let host = host(id, id, &format!("10.0.0.{}", &id[1..]));
-        shared.workspaces.apply(&[Op::PutHost { host }]).unwrap();
-    };
-    add(&a, "h1");
-    add(&b, "h2");
-    switch(&a, Class::Ssh, "m3", false);
-    switch(&a, Class::Ssh, to, false);
-    // 对方把自己说成开着的，还说两台不一样
-    let ask = |a: &Shared| {
-        let asked = std::cell::RefCell::new(Vec::new());
-        exchange_with(a, "s1", to, |ask| {
-            asked.borrow_mut().push(ask.clone());
-            Ok(Exchange {
-                digests: (Class::ALL.iter())
-                    .map(|class| (class.id().to_string(), "不一样".to_string()))
-                    .collect(),
-                ssh: Some(mine(&b)?),
-                ..said_by(&b)
-            })
-        })
-        .unwrap();
-        asked.into_inner()
-    };
-    let asked = ask(&a);
-    assert_eq!(asked.len(), 2, "别的几类照常");
-    for ask in &asked {
-        assert!(ask.ssh.is_none() && !ask.digests.contains_key("ssh"));
-        assert!(ask.digests.contains_key("presets") && ask.roll.members.contains_key("m3"));
-    }
-    assert_eq!(names(&a), ["h1"]);
-
-    for class in Class::ALL {
-        switch(&a, class, to, false);
-    }
-    let asked = ask(&a);
-    assert_eq!(asked.len(), 1);
-    assert!(asked[0].digests.is_empty() && !asked[0].roll.members.contains_key("m3"));
-
     let other = exchange_with(&a, "s1", "m4", |_| Ok(said_by(&b)));
     assert!(other.is_err());
     // 登录这台来的：没报标识、说自己就是这台的

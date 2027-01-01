@@ -4,7 +4,6 @@
 
 use fr_core::agent::{EditOp, Hunk, counts};
 use fr_core::i18n::tr;
-use fr_core::ledger::SKILL;
 use fr_core::program::Program;
 use fr_core::skills::{
     self, BUILTIN, Change, Changes, FILE, Fetched, Finding, From, Own, Row, Seen, Shelf, Shown,
@@ -589,12 +588,7 @@ pub struct SkillAsk {
     pub action: String,
 }
 
-/// 同步的账上它叫什么：问「别的主机跟不跟着删」用。
-pub fn sync_key(name: &str) -> String {
-    format!("{SKILL}:{name}")
-}
-
-/// 删除。`also` 是别的主机跟着删的那一句（[`fr_core::sync_view::also_gone`]），只在这台的是空的。
+/// 删除。`also` 是别的主机跟着删的那一句（[`crate::sync::also_gone`]），只在这台的是空的。
 pub fn removal(shelf: &Shelf, name: &str, also: &str) -> Option<SkillAsk> {
     let found = shelf.skills.iter().find(|row| row.skill.name == name)?;
     if let From::Stay { path, .. } = &found.skill.from {

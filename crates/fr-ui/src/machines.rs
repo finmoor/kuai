@@ -179,7 +179,7 @@ pub fn split_relay(key: &str) -> Option<(&str, &str)> {
 }
 
 /// 经 `via` 连它配置的服务器 `server` 时用的键。
-pub(crate) fn relay_key(via: &str, server: &str) -> String {
+pub fn relay_key(via: &str, server: &str) -> String {
     format!("{via}>{server}")
 }
 

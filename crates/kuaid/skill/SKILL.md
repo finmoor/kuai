@@ -177,7 +177,7 @@ kuai preset list | show <预设> | add | set <预设> | delete <预设>…
 kuai preset default [<预设> | --none]
 ```
 
-预设是新建终端时运行的命令：`--name`、`--command`（在 shell 中运行的命令）、`--resume`（继续上次对话的命令）、`--shown yes|no`（是否在「新建终端」菜单中显示）、`--program <编号>|auto|none`（命令是包装脚本、别名时指定它运行的 AI 程序，如 `claude`；默认按命令识别）、`--home <目录>`（程序的配置目录，即 `CLAUDE_CONFIG_DIR`、`CODEX_HOME`；另一个目录是另一个登录）、`--from <JSON 文件>`。内置预设只能改 `--shown`，不能删除。`preset default` 查看或设置默认预设：桌面「新终端」和 `session new --preset` 运行它。
+预设是新建终端时运行的命令：`--name`、`--command`（在 shell 中运行的命令）、`--resume`（继续上次对话的命令）、`--hosts all|none|<主机>,…`（在哪些主机上使用，默认所有主机，`-` 是命令所在的主机）、`--program <编号>|auto|none`（命令是包装脚本、别名时指定它运行的 AI 程序，如 `claude`；默认按命令识别）、`--home <目录>`（程序的配置目录，即 `CLAUDE_CONFIG_DIR`、`CODEX_HOME`；另一个目录是另一个登录）、`--from <JSON 文件>`。内置预设只能改 `--hosts`，不能删除。预设各台主机共用一份；默认预设不在某台上使用时，那台用列表中的第一个。`preset default` 查看或设置默认预设：桌面「新终端」和 `session new --preset` 运行它。
 
 ## 合并请求
 
@@ -249,19 +249,12 @@ kuai ssh export <文件> [--format kuai|openssh|csv] [--group <分组>] [--hosts
 
 ## 同步
 
-「远程」页的数据、插件、预设、通知渠道、托管平台、MCP 服务在此主机和名单中的主机之间自动同步，包括密码、令牌。
+设置只有一份，名单中的主机共用：「远程」页的数据、插件、预设、通知渠道、托管平台、MCP 服务、额度和休眠等，包括密码、令牌。在一台上更改，各台都变，删除也一样；离线的主机上线后补上。
 
 ```sh
-kuai sync status --json                       # 各台主机、各类内容的同步状态
+kuai sync status --json                       # 各台主机的同步状态，尚未生效的内容
 kuai sync now                                 # 立即同步
-kuai sync on|off <类别> [<主机>]              # 类别：hosts、ssh、plugins、presets、notify、forges、mcp、look；省略主机为全部。用户要求才改
-kuai sync pending --json                      # 与其他主机不同的内容：等待采用、未能同步、不参与同步
-kuai sync adopt|restore|leave|join|retry <编号>…
-kuai sync trust|untrust <主机>                # 直接采用某台主机的更改，不再逐项确认
-kuai sync forget <主机>                       # 从同步中移除不再使用的主机。用户点名才执行
 ```
-
-- 在服务器上改了会运行代码的内容（插件、预设的命令），用户的电脑上要采用后才生效。`adopt`、`trust` 由用户决定，不代为执行；告诉用户有哪些在等待即可。
 
 ## 文件
 
@@ -284,7 +277,7 @@ kuai drop delete <名称>… --yes
 ```sh
 kuai plugin list | show <插件>                       # 装着的，各提供什么
 kuai plugin search [<文字>] [--refresh]              # 插件库中有哪些；show 也能看没装的
-kuai plugin add <名称、目录或 git 地址>… | enable <插件>… | disable <插件>   # 装好后须启用才运行；几个插件源中有同名的加 --source <插件源>。写几个时，没成的不影响其余，退出码非 0
+kuai plugin add <名称、目录或 git 地址>… | enable <插件>… [--hosts all|<主机>,…] | disable <插件>   # 装好后须启用才运行；`enable` 不写主机时在此主机上启用，`disable` 在所有主机上停用；几个插件源中有同名的加 --source <插件源>。写几个时，没成的不影响其余，退出码非 0
 kuai source list | add <地址> | remove <来源>          # 插件、技能、MCP 服务从哪查找：Git 仓库、MCP 目录、网站、主机上的文件夹。第三方的 Kuai 不审查，用户要求才添加、移除
 kuai plugin outdated | update <插件> | remove <插件> [--data]
 kuai plugin config <插件> [<名称>=<值>…]             # 查看或填写设置

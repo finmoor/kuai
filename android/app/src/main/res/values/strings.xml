@@ -192,6 +192,7 @@
     <string name="camera_missing">No camera app found</string>
     <string name="grant">Allow</string>
     <string name="add_host">Add host</string>
+    <string name="add_remote_host">Add remote host</string>
     <string name="hosts_to_access">Hosts to access</string>
     <string name="phone_name">Phone name</string>
     <string name="add">Add</string>
@@ -576,11 +577,7 @@
     <string name="notify_sent">Test notification sent</string>
     <string name="notify_remove_title">Delete notification channel?</string>
     <string name="notify_remove_body">“%1$s” and its settings will be deleted. This cannot be undone.</string>
-    <string name="sync">Sync</string>
     <string name="sync_now">Sync now</string>
-    <string name="sync_alone">No other hosts yet. Once added, settings stay the same on every host.</string>
-    <string name="sync_class">Sync %1$s</string>
-    <string name="sync_off">Off</string>
     <string name="host_access">Can connect to other hosts</string>
     <string name="access_on">Can connect to every host in the list</string>
     <string name="access_off">Other hosts can connect to it, but not the other way round</string>
@@ -596,20 +593,7 @@
     <string name="join_hint">Paste it under “Join existing hosts” on the new host, or type the three values above.</string>
     <string name="join_copied">Copied</string>
     <string name="join_copy">Copy join code</string>
-    <string name="sync_check">Device code to verify</string>
     <string name="sync_failed">Not synced</string>
-    <string name="sync_recent">Recent changes</string>
-    <string name="sync_theirs">Use the other hosts\'</string>
-    <string name="sync_mine">Apply to other hosts</string>
-    <string name="sync_verify">Verify…</string>
-    <string name="sync_verify_title">Verify the device code of %1$s</string>
-    <string name="sync_verify_body">Open \"Manage this host › Sync\" on %1$s. If the device code at the bottom matches the one below, its changes take effect directly.</string>
-    <string name="sync_same">They match</string>
-    <string name="sync_no_code">The device code of that host has not arrived yet</string>
-    <string name="sync_code">Device code of this host: %1$s</string>
-    <string name="sync_forget">Remove from sync…</string>
-    <string name="sync_forget_title">Remove \"%1$s\" from sync?</string>
-    <string name="sync_forget_body">Hosts stop listing it. Synced content is not affected.</string>
     <string name="only_here">This host only</string>
     <string name="provider">Provider</string>
     <string name="provider_of">Provider for %1$s</string>
@@ -639,11 +623,6 @@
     <string name="disable">Disable</string>
     <string name="uninstall">Uninstall</string>
     <string name="check_updates">Check for updates</string>
-    <string name="copy_to">Copy to…</string>
-    <string name="copy_plugin_title">Copy plugin “%1$s” to other hosts</string>
-    <string name="copy_plugin_note">The copy is “Not confirmed” and does not run until you enable it on that host.</string>
-    <string name="copied_plugin">Copied, not enabled yet</string>
-    <string name="go_enable">Go to enable</string>
     <string name="plugin_install">Install plugin…</string>
     <string name="plugin_install_title">Install plugin</string>
     <string name="plugin_source_hint">A directory on this host, or a git URL</string>
@@ -710,9 +689,7 @@
     <string name="pdf_page">Page %1$d</string>
     <string name="pdf_locked">This PDF requires a password</string>
     <string name="pdf_broken">Cannot display this PDF</string>
-    <string name="interlink">Session messaging</string>
     <string name="host_code">Host code</string>
-    <string name="other_hosts">Other hosts</string>
     <string name="number_unreachable">This phone cannot reach the host of this session number</string>
     <string name="mcp_sub">Used by sessions started from Kuai</string>
     <string name="mcp_none">No MCP servers</string>
@@ -840,4 +817,9 @@
     <string name="mem_text">Text</string>
     <string name="mem_own_note">These are used by this program only. Turn on project memory to share one memory among all programs in this project.</string>
     <string name="mem_allow">Allow…</string>
+    <string name="all_hosts">All hosts</string>
+    <string name="not_in_effect">Not in effect yet</string>
+    <string name="hosts_share">All hosts share one set of settings, so changing it on any host changes it everywhere. Sessions, repositories, scheduled tasks and program sign-ins stay on each host.</string>
+    <string name="hosts_alone">Hosts you add share one set of settings with this one, including passwords and tokens.</string>
+    <string name="notify_channels">Notification channels</string>
 </resources>

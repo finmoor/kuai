@@ -1,5 +1,5 @@
-//! 记忆和别的主机同步（[`fr_core::ledger`]，一条一个）：正文、归档没有、置顶，按项目的编号（[`crate::projects`]）。开没开、
-//! 整理到哪了各台自己的；只在这台主机上的项目（没有远端仓库，也没和别的主机上的共用）、标了仅此主机的、像有密钥的
+//! 记忆和别的主机同步（[`fr_core::ledger`]，一条一个）：正文、归档没有、置顶，按项目的编号（[`crate::projects`]）；开关、
+//! 使用范围、自动整理各台一份（[`Memory::read_set`]）。整理到哪了各台自己的；只在这台主机上的项目（没有远端仓库，也没和别的主机上的共用）、标了仅此主机的、像有密钥的
 //! 不同步。
 //!
 //! 没在用的项目，同步来的照样存、照样报，不然账上会当成删了。
@@ -9,10 +9,10 @@ use std::sync::atomic::Ordering;
 
 use fr_core::i18n::tr;
 use fr_core::ledger::{self, Fields, Item};
-use fr_core::memory::{Kind, Note, Wrong, is_name};
+use fr_core::memory::{Kind, Note, Range, Setup, Wrong, is_name};
 use serde_json::{Value, json};
 
-use super::{Memory, One, write};
+use super::{Kept, Memory, One, write};
 use crate::replica::homes::{Held, Home, Swap};
 use crate::sync::LockExt as _;
 
@@ -49,7 +49,95 @@ fn fields_of(note: &Note, archived: bool, pinned: bool) -> Fields {
     fields
 }
 
+/// 名单在账上每个项目一格：几台同时排除、选了不同的，都留着
+const SKIP: &str = "skip.";
+const PICK: &str = "pick.";
+
+/// 各台共用的几样，和默认一样的不写。
+fn set_of(kept: &Kept) -> Fields {
+    let plain = Setup::default();
+    let mut fields = Fields::new();
+    let picked = kept.range == Range::Picked;
+    for (name, on) in [
+        ("on", kept.on),
+        ("takes", kept.takes),
+        ("picked", picked),
+        ("auto", kept.setup.auto),
+    ] {
+        if on {
+            fields.insert(name.into(), json!(true));
+        }
+    }
+    if kept.setup.every != plain.every {
+        fields.insert("every".into(), json!(kept.setup.every));
+    }
+    if kept.setup.floor != plain.floor {
+        fields.insert("floor".into(), json!(kept.setup.floor));
+    }
+    if let Some(model) = &kept.setup.model {
+        fields.insert("model".into(), json!(model));
+    }
+    let skip = kept.skip.iter().map(|id| format!("{SKIP}{id}"));
+    let pick = (kept.picked.iter().flatten()).map(|id| format!("{PICK}{id}"));
+    fields.extend(skip.chain(pick).map(|name| (name, json!(true))));
+    fields
+}
+
+/// [`set_of`] 反过来。
+fn take_set(kept: &mut Kept, fields: &Fields) {
+    let on = |name: &str| fields.get(name) == Some(&json!(true));
+    let list = |head: &str| -> BTreeSet<String> {
+        (fields.keys())
+            .filter_map(|name| Some(name.strip_prefix(head)?.to_string()))
+            .filter(|id| on(&format!("{head}{id}")))
+            .collect()
+    };
+    let number = |name: &str| fields.get(name).and_then(Value::as_u64);
+    let plain = Setup::default();
+    (kept.on, kept.takes) = (on("on"), on("takes"));
+    kept.range = match on("picked") {
+        true => Range::Picked,
+        false => Range::All,
+    };
+    kept.skip = list(SKIP);
+    let picked = list(PICK);
+    kept.picked = (kept.range == Range::Picked || !picked.is_empty()).then_some(picked);
+    kept.setup = Setup {
+        auto: on("auto"),
+        every: number("every").map_or(plain.every, |hours| hours.clamp(1, 24 * 30) as u32),
+        floor: number("floor").map_or(plain.floor, |left| left.min(95) as u8),
+        model: (fields.get("model")).and_then(|one| serde_json::from_value(one.clone()).ok()),
+    };
+}
+
 impl Memory {
+    /// 开关、使用范围、自动整理。都是默认的不记。
+    pub fn read_set(&self) -> Option<Item> {
+        let fields = set_of(self.kept.locked().get());
+        (!fields.is_empty()).then(|| Item {
+            key: ledger::key(ledger::MEMORY_SET, "all"),
+            fields,
+            since: None,
+        })
+    }
+
+    /// 别的主机改了开关这些。导入、对齐要读盘，留给 [`super::start`] 的线程。
+    pub fn put_set(&self, swap: &Swap) -> Result<Option<Fields>, Held> {
+        let mut kept = self.kept.locked();
+        kept.ready()?;
+        let some = |fields: Fields| (!fields.is_empty()).then_some(fields);
+        if some(set_of(kept.get())) != swap.step.from {
+            return Err(Held::Moved);
+        }
+        let to = swap.step.to.clone().unwrap_or_default();
+        kept.change(|kept| take_set(kept, &to))?;
+        let now = some(set_of(kept.get()));
+        drop(kept);
+        self.version.fetch_add(1, Ordering::Relaxed);
+        self.restless.store(true, Ordering::Relaxed);
+        Ok(now)
+    }
+
     /// 变没变：开着的页面据此重读。
     pub fn mark(&self) -> String {
         self.version.load(Ordering::Relaxed).to_string()

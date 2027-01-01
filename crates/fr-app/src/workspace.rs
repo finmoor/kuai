@@ -426,7 +426,10 @@ impl Workspace {
         // 左栏仓库列表上的子仓库、改动数跟着读到的变
         let scan_watch = cx.observe(&scan, |_, _, cx| cx.notify());
         let manager = cx.new(|cx| ManagerView::new(app.clone(), scan.clone(), board.clone(), cx));
-        let settings_page = cx.new(|cx| SettingsPage::new(app.clone(), updater.clone(), cx));
+        let settings_page = {
+            let manager = manager.clone();
+            cx.new(|cx| SettingsPage::new(app.clone(), updater.clone(), manager, cx))
+        };
         // 主窗口：上次看的那台主机；再开的窗口：要它看的那台。已经移除了就是本机
         let host = {
             let app = app.read(cx);
@@ -492,8 +495,11 @@ impl Workspace {
                 ManagerEvent::RunInTerminal(entry, start) => {
                     this.new_terminal_for(entry.clone(), start.clone(), window, cx)
                 }
-                ManagerEvent::Plugins(host) => {
-                    this.show_plugin_place(host.clone(), PluginPlace::Installed, window, cx)
+                ManagerEvent::HostConn(host) => {
+                    if *host != this.host {
+                        this.adopt_host(host.clone(), window, cx);
+                    }
+                    this.open_host_section(crate::manager::Section::Conn, window, cx)
                 }
                 ManagerEvent::RunCommand(start) => {
                     this.show_terms(window, cx);
@@ -2205,11 +2211,17 @@ impl Workspace {
         if was == now {
             return;
         }
+        if was.is_none() {
+            self.settings_page.update(cx, |page, cx| page.hidden(cx));
+        }
+        if now.is_none() {
+            self.settings_page.update(cx, |page, cx| page.shown(cx));
+        }
         if was == Some(Page::Terms) {
             self.overview.update(cx, |overview, cx| overview.hidden(cx));
         }
         if was == Some(Page::Servers) {
-            self.manager.update(cx, |page, cx| page.hidden(cx));
+            self.manager.update(cx, |page, _| page.hidden());
         }
         if was == Some(Page::Tasks) {
             self.tasks_page.update(cx, |page, cx| page.hidden(cx));
@@ -2498,6 +2510,11 @@ impl Workspace {
         self.showing_settings = !self.showing_settings;
         self.page_changed(was, window, cx);
         self.update_visibility(cx);
+        // 从编辑到一半的任务去的「管理预设…」：关掉设置就接着填
+        if was.is_none() && self.editing_at.is_some() && self.editing_at == Some(self.here(cx)) {
+            self.editing_at = None;
+            fr_tasks::tasks::editor::resume(window, cx);
+        }
         cx.notify();
     }
 
@@ -2506,7 +2523,7 @@ impl Workspace {
         self.open_host_section(crate::manager::Section::Presets, window, cx);
     }
 
-    /// 到「管理此主机」的某一项（预设、常驻进程里的代理……）。
+    /// 到「管理此主机」的某一项（常驻进程里的代理……）；几台主机共用的（预设、插件……）到设置里。
     pub fn open_host_section(
         &mut self,
         section: crate::manager::Section,
@@ -2515,6 +2532,9 @@ impl Workspace {
     ) {
         if fr_tasks::tasks::editor::left(window, cx) {
             self.editing_at = Some(self.here(cx));
+        }
+        if section.shared() {
+            return self.open_settings_at(SettingsAt::of(section), window, cx);
         }
         self.manager
             .update(cx, |manager, cx| manager.show_section(section, None, cx));
@@ -2528,11 +2548,8 @@ impl Workspace {
     pub(crate) fn open_memory(&mut self, key: &str, window: &mut Window, cx: &mut Context<Self>) {
         self.open_host_section(crate::manager::Section::Memory, window, cx);
         let host = self.host.clone();
-        self.manager.update(cx, |manager, cx| {
-            if let Some(page) = manager.memory_page(&host, cx) {
-                page.update(cx, |page, cx| page.show(key, cx));
-            }
-        });
+        self.manager
+            .update(cx, |manager, cx| manager.show_memory(&host, key, cx));
     }
 
     /// 界面测试：显示本机的会话 `term`；列表里还没有它回 false。
@@ -3423,7 +3440,7 @@ impl Workspace {
             });
             runners.insert(command.id.to_string(), PaletteRun::Repo(command.run));
         }
-        let app_commands: [(&str, &'static str, &'static str, PaletteAppRun); 11] = [
+        let app_commands: [(&str, &'static str, &'static str, PaletteAppRun); 12] = [
             (
                 "app.open_local",
                 tr("添加本机仓库…"),
@@ -3470,15 +3487,21 @@ impl Workspace {
             ),
             (
                 "settings.alerts",
-                tr("提醒"),
+                tr("通知"),
                 tr("设置"),
                 |this, window, cx| this.open_settings_at(SettingsAt::Alerts, window, cx),
             ),
             (
-                "settings.sessions",
-                tr("AI 会话"),
+                "settings.chat",
+                tr("对话"),
                 tr("设置"),
-                |this, window, cx| this.open_settings_at(SettingsAt::Sessions, window, cx),
+                |this, window, cx| this.open_settings_at(SettingsAt::Chat, window, cx),
+            ),
+            (
+                "settings.power",
+                tr("额度和休眠"),
+                tr("设置"),
+                |this, window, cx| this.open_settings_at(SettingsAt::Power, window, cx),
             ),
             (
                 "settings.keys",
@@ -3542,7 +3565,12 @@ impl Workspace {
     }
 
     /// 打开设置的某一页。
-    fn open_settings_at(&mut self, page: SettingsAt, window: &mut Window, cx: &mut Context<Self>) {
+    pub(crate) fn open_settings_at(
+        &mut self,
+        page: SettingsAt,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         self.settings_page
             .update(cx, |settings, cx| settings.show_at(page, cx));
         if !self.showing_settings {

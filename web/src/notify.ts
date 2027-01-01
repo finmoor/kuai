@@ -3,7 +3,8 @@
 import { signal } from "@preact/signals";
 import type { Tool } from "./state";
 
-const KEY = "kuai.notify";
+/** 以前的键是 `kuai.notify`：那时开着的不带过来，提醒都从关着开始 */
+const KEY = "kuai.notify.on";
 
 /** 设置里开着没有。浏览器没授权的当没开。 */
 export const notifying = signal(

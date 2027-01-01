@@ -8,6 +8,15 @@
 
 ## Unreleased
 
+- All your hosts now share one set of settings: appearance, terminal, shortcuts, notifications, presets, plugins, MCP servers, skills, memory, Git hosting platforms, quota and sleep. Change something on any host and it applies to all of them; hosts that are offline catch up later. The Sync page and all sync switches are gone.
+- Settings and Manage This Host are split by what they affect. Everything shared is in Settings, which shows how many hosts it applies to. Manage This Host keeps only what belongs to that host, such as its repositories, AI programs and connection.
+- Choose the hosts a preset or plugin is used on right in the list. This replaces the separate Show and Enable switches, and Copy to Another Host.
+- Settings that differed between hosts are combined on first start after updating: every preset, plugin and server is kept and stays on the hosts that used it, and single settings such as the theme follow the hosts already sharing them. The previous settings are saved in `~/.kuai/backup`.
+- Deleting something shared removes it from all hosts. A deleted preset can be restored from the notice that appears.
+- New Chat page in Settings with the chat font, size and what to show when opening an AI session.
+- The Memory page lists projects by host.
+- Presets can appear only in right-click menus, without being listed under New Terminal.
+- `kuai sync` now only has `status` and `now`. Use `--hosts` with `kuai preset add`, `kuai preset set` and `kuai plugin enable` to choose hosts.
 - Open a host's desktop, terminal or files without switching the window to it. Click the icon next to a host in the host menu: Windows hosts open their desktop, other hosts a terminal, in a tab in the title bar. Switching pages or hosts keeps the connection; closing the tab ends it.
 - Remote desktop on Windows now uses the control built into the system, the same one as Remote Desktop Connection, so there is no need to add the host again or install a plugin. It connects directly when possible and through SSH otherwise, follows the window size, and has full screen, all displays, sound, clipboard and local drives.
 - Windows hosts on the Remote page that connect over SSH also have a desktop button, which opens the desktop through SSH.
@@ -70,16 +79,13 @@
 - Android: Fixed a new confirmation being shown as minutes old in notifications.
 - Android: Fixed keyboards capitalizing or correcting addresses, commands and names as you type them.
 - The title bar now always shows the time in your time zone, and adds the host's time when the two differ.
-<<<<<<< 2edc920b396691f60c8c84dbdb10695a709fb490
-- Fixed the Linux app leaving behind an ended process each time it failed to connect to a host, which could use up the system's process limit after days of retrying.
-=======
 - Session lists show when each AI session last finished working, next to its icon, with a blue dot for a reply you haven't seen. The bar and marks for new output from while you were away are gone.
 - Each turn in a chat ends with the time it finished, stopped or failed. Hover over your own message to see when you sent it.
 - Redesigned New Session page: Kuai's chopsticks hold the chosen repository, with recently used ones beside it. Click, drag, scroll or press the left and right arrow keys to switch, or click its name to search them all.
-- New sessions start in the current directory or in a new worktree. Existing worktrees and worktree settings are no longer on this page; open them from the repository's worktrees instead.
+- New sessions start in the current directory or in a new worktree. Existing worktrees and worktree settings are no longer on this page.
 - New worktrees copy ignored `.env` files by default.
 - Notifications are now off by default, including on devices where they were on only because that was the default. Turn on "Notify when a session needs attention" in Settings to get them.
->>>>>>> 6533ccb8
+- Fixed the Linux app leaving behind an ended process each time it failed to connect to a host, which could use up the system's process limit after days of retrying.
 
 ## 3.5.0
 

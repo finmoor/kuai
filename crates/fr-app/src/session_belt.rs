@@ -22,8 +22,6 @@ pub(super) const HIGH_COMPACT: f32 = 146.;
 const TILE: f32 = 112.;
 const TOP: f32 = 120.;
 const TOP_COMPACT: f32 = 10.;
-/// 名称的宽
-const NAME: f32 = 86.;
 /// K 的边长、筷子的轴离顶上多远
 const LOGO: f32 = 66.;
 const PIVOT: f32 = 52.;
@@ -62,7 +60,8 @@ pub(super) fn color(text: &str) -> Hsla {
 }
 
 /// 方块：两色渐变、圆角，字号跟着边长；临时会话用底色画对话的图标。`near`：离正中间多近，影子、淡光照它。
-fn face(tile: &Tile, size: f32, near: f32, cx: &App) -> Div {
+/// `low`：上面没有地方（矮窗口），淡光收在方块下面，不然在顶上切出一条边。
+fn face(tile: &Tile, size: f32, near: f32, low: bool, cx: &App) -> Div {
     let base = div()
         .size_full()
         .flex()
@@ -75,8 +74,9 @@ fn face(tile: &Tile, size: f32, near: f32, cx: &App) -> Div {
         return base.field_face(cx).text_color(cx.theme().link).child(glyph);
     }
     let (top, bottom) = (color(&tile.top), color(&tile.bottom));
+    let blur = if low { 26. } else { 52. };
     let glow = BoxShadow::new(px(0.), px(20.), bottom.opacity(near * 0.78))
-        .blur_radius(px(52.))
+        .blur_radius(px(blur))
         .spread_radius(px(-8.));
     base.bg(linear_gradient(
         160.,
@@ -247,7 +247,7 @@ impl BeltView {
                     this.belt.select(index);
                     this.picked(index, false, cx);
                 };
-            let body = face(tile, spot.size, spot.near, cx)
+            let body = face(tile, spot.size, spot.near, self.compact, cx)
                 .relative()
                 .when(!on, |el| el.group_hover("belt-tile", |s| s.top(px(-7.))))
                 .when(on && ring, |el| {
@@ -297,7 +297,7 @@ impl BeltView {
                     .text_color(muted)
                     .on_click(cx.listener(pick))
                     .child(name);
-                let at = place(spot.x - NAME / 2., top + TILE + 8., NAME, 18.);
+                let at = place(spot.x - spot.label / 2., top + TILE + 8., spot.label, 18.);
                 all.push((label.into_any_element(), at));
             }
         }

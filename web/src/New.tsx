@@ -279,8 +279,9 @@ export function NewPage(props: { dir?: string }) {
     return true;
   };
   const env = useMemo(
-    () => (host && can("runners") ? (JSON.parse(host.new_runner(preset, JSON.stringify(box), dir, fresh)) as RunnerLook) : null),
-    [host, tick.value, preset, box, dir, fresh],
+    () => (host && can("runners") ? (JSON.parse(host.new_runner(chosen ? preset : "", JSON.stringify(box), dir, fresh)) as RunnerLook) : null),
+    // 记着的预设刚在别处删了：先当只开 shell，上面马上换成别的
+    [host, tick.value, chosen?.id, box, dir, fresh],
   );
   const inside = Boolean(env?.key);
   // 这个程序开不了对话（在运行环境里开不了的也是）：开成终端

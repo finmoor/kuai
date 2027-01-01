@@ -163,12 +163,6 @@ pub fn mcp_agree(board: &str, program: &str, on: bool) -> Result<String, JsError
     told(board, |board| front::agree(board, program, on))
 }
 
-/// 问「别的主机跟不跟着删」用的。
-#[wasm_bindgen]
-pub fn mcp_sync_key(id: &str) -> String {
-    front::sync_key(id)
-}
-
 /// 删除的确认框。
 #[wasm_bindgen]
 pub fn mcp_removal(board: &str, id: &str, also: &str) -> Result<String, JsError> {

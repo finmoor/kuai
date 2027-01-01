@@ -38,10 +38,10 @@ pub struct PluginLine {
     pub resident: String,
     /// 「有新版本」；没有是空的
     pub newer: String,
-    /// 能「复制到…」
-    pub copy: bool,
-    /// 开着同步的，别的主机跟着装、跟着卸：不用再「复制到…」
-    pub travels: bool,
+    /// 只装在这台主机上（从目录装的）：不选用在哪几台，卸载不影响别的主机
+    pub alone: bool,
+    /// 用在哪几台主机上（[`fr_core::span::Span`] 的 JSON），交给 [`Core::host_tags`]、[`Core::host_picked`]
+    pub span: String,
     /// 「设置」那一页；没有设置的没有
     pub settings: Option<PluginSettings>,
     /// 做哪家程序（名字）
@@ -78,16 +78,6 @@ pub struct PluginSettings {
     pub cells: Vec<FormCell>,
     /// 启用着，必填的还没填全：刚启用的直接打开它
     pub lacks: bool,
-}
-
-/// 「复制到…」列的一台主机。
-#[derive(Debug, Clone, PartialEq, uniffi::Record)]
-pub struct CopyHost {
-    pub host: String,
-    pub name: String,
-    pub can: bool,
-    /// 不能选的原因（未连接、已安装哪一版）
-    pub note: String,
 }
 
 /// 一个会话的一个组这一次由谁提供。
@@ -212,8 +202,8 @@ pub(crate) fn plugin_list(plugins: &Plugins) -> PluginList {
                 source: row.source,
                 resident: row.resident,
                 newer: row.newer,
-                copy: row.copy,
-                travels: row.travels,
+                alone: row.alone,
+                span: json!(row.span).to_string(),
                 settings: row.settings.map(|settings| PluginSettings {
                     cells: form::cells(&settings.fields, &settings.values, &settings.set)
                         .into_iter()
@@ -327,48 +317,6 @@ impl Core {
         let using = (self.inner.conn_of(&host))
             .and_then(|conn| runtime().block_on(conn.plugin_using(&name)).ok());
         using.map_or(String::new(), |using| store::using_note(&using))
-    }
-
-    /// 插件 `name` 能复制到哪几台：`host` 以外的各台主机（一起问，等最慢的一台）。
-    pub fn plugin_copy_hosts(&self, host: String, name: String) -> Vec<CopyHost> {
-        let asks = (self.inner.host_views().0.into_iter())
-            .filter(|one| one.id != host)
-            .map(|one| {
-                let conn = self.inner.conn_of(&one.id);
-                let name = name.clone();
-                async move {
-                    let target = match conn {
-                        None => Err(tr("未连接").to_string()),
-                        Some(conn) if !conn.can(CAP_PLUGINS) => {
-                            Err(tr("对方的常驻进程版本过旧").to_string())
-                        }
-                        Some(conn) => (conn.plugins(method::LIST, json!({})).await)
-                            .map(|list| list.copy_target(&name))
-                            .map_err(|err| format!("{err:#}")),
-                    };
-                    let (can, note) = match target {
-                        Ok(target) => (target.can, target.note),
-                        Err(note) => (false, note),
-                    };
-                    CopyHost {
-                        host: one.id,
-                        name: one.name,
-                        can,
-                        note,
-                    }
-                }
-            });
-        runtime().block_on(futures::future::join_all(asks))
-    }
-
-    /// 把插件 `name` 复制到主机 `to`；到了那边是「未确认」。
-    pub fn plugin_copy(&self, host: String, name: String, to: String) -> Result<(), CoreError> {
-        let (from, to) = (self.live(&host)?, self.live(&to)?);
-        let shown = (self.inner.host_views().0.into_iter())
-            .find(|one| one.id == host)
-            .map_or(host, |one| one.name);
-        runtime().block_on(from.plugin_copy(&shown, &name, to))?;
-        Ok(())
     }
 
     /// 会话这一次运行各组由谁提供；里面没有程序、没有插件在做的是空的。

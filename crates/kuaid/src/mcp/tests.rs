@@ -608,9 +608,7 @@ fn 同步_一条一行_只在本机的范围不往外说_密钥认着地方() {
         two.hub.put_sync(&Swap {
             step,
             secrets: &home.secrets,
-            fresh: false,
             folded: &|_| None,
-            foreign: true,
         })
     };
     let done = put(&step(None, Some(fields.clone())));

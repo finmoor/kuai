@@ -7,10 +7,10 @@ use fr_core::form::Values;
 use fr_core::i18n::tr;
 use fr_core::ledger::{self, PLUGIN, SOURCE, Secret, Step};
 use fr_core::plugins::{Plugin, State as Now};
-use fr_core::sync::State;
+use fr_core::span::Span;
 use serde_json::{Value, json};
 
-use super::config_tests::{settled, waiting, wary};
+use super::config_tests::settled;
 use super::*;
 
 /// 放插件的 git 仓库。
@@ -179,10 +179,7 @@ fn stuck(shared: &Shared, name: &str) -> String {
     let [one] = items.as_slice() else {
         panic!("{items:?}");
     };
-    assert_eq!(
-        (one.key.as_str(), one.state),
-        (key(name).as_str(), State::Working)
-    );
+    assert_eq!(one.key, key(name));
     one.error.clone()
 }
 
@@ -196,7 +193,6 @@ fn 电脑上装的_服务器自己取来直接能用() {
     let hub = Hub::new(&dir, "official");
     let first = hub.shelve("todo", "1.0.0");
     let (pc, server) = (with_hub(&dir, "pc", &hub), with_hub(&dir, "server", &hub));
-    wary(&pc, &server);
     install(&pc, "todo");
     sync(&pc, &server);
     // 正在取，没有原因可写
@@ -223,19 +219,19 @@ fn 电脑上装的_服务器自己取来直接能用() {
         json!({ "list": "工作", "token": "t1", "dir": "/srv" })
     );
     assert_eq!(settings(&pc, "todo")["dir"], "D:/a");
-    // 设置不是代码，服务器改了也等人采用（它可能写着接口地址）
+    // 服务器改了也跟着
     configure(&server, "todo", json!({ "list": "生活", "dir": "/srv" }));
     sync(&pc, &server);
-    assert_eq!(settings(&pc, "todo")["list"], "工作");
-    let one = waiting(&pc, &key("todo"));
-    assert_eq!(adopt(&pc, &one).unwrap().confirm, None);
     assert_eq!(
         settings(&pc, "todo"),
         json!({ "list": "生活", "token": "t1", "dir": "D:/a" })
     );
 
-    // 新版：电脑上还没确认的不算；确认了就跟着。服务器上停用着的照旧停用
-    server.native.plugins().disable("todo").unwrap();
+    // 新版：电脑上还没确认的不算；确认了就跟着。只给电脑用的，服务器上照旧停用
+    let only = Span::only([pc.workspaces.machine().to_string()]);
+    server.native.plugins().spread("todo", only).unwrap();
+    server.replica.changed();
+    sync(&pc, &server);
     hub.shelve("todo", "1.1.0");
     update(&pc, "todo");
     assert_eq!(seen(&pc, "todo"), ("1.1.0".into(), Now::Changed));
@@ -296,59 +292,6 @@ fn 服务器上装的_电脑上取来直接能用() {
     server.replica.changed();
     sync(&pc, &server);
     assert!(found(&pc, "todo").is_none());
-}
-
-#[test]
-fn 不直接采用的服务器上装的_电脑上取来等人启用() {
-    let dir = TempDir::new();
-    let hub = Hub::new(&dir, "official");
-    hub.shelve("todo", "1.0.0");
-    let (pc, server) = (with_hub(&dir, "pc", &hub), with_hub(&dir, "server", &hub));
-    install(&server, "todo");
-    configure(&server, "todo", json!({ "list": "工作", "token": "t1" }));
-    follow(&server, &pc);
-    // 服务器登录不了电脑：这里反过来，电脑登录服务器
-    let laptop = with_hub(&dir, "laptop", &hub);
-    wary(&laptop, &server);
-    sync(&laptop, &server);
-    assert!(found(&laptop, "todo").is_none());
-    assert!(!homes::work(&laptop));
-    let one = waiting(&laptop, &key("todo"));
-    assert_eq!(
-        adopt(&laptop, &one).unwrap().confirm.as_deref(),
-        Some("todo")
-    );
-    // 取来了，没点启用以前不运行，还算等着
-    assert_eq!(seen(&laptop, "todo"), ("1.0.0".into(), Now::Unconfirmed));
-    waiting(&laptop, &key("todo"));
-    enable(&laptop, "todo");
-    settled(&laptop);
-    assert_eq!(
-        settings(&laptop, "todo"),
-        json!({ "list": "工作", "token": "t1" })
-    );
-
-    // 服务器更新了：不采用，服务器换回电脑上在用的那一份
-    hub.shelve("todo", "1.1.0");
-    update(&server, "todo");
-    enable(&server, "todo");
-    sync(&laptop, &server);
-    assert_eq!(seen(&laptop, "todo"), on("1.0.0"));
-    let one = waiting(&laptop, &key("todo"));
-    restore(&laptop, &one).unwrap();
-    follow(&laptop, &server);
-    assert_eq!(seen(&server, "todo"), on("1.0.0"));
-    settled(&server);
-    settled(&laptop);
-
-    // 服务器卸了：电脑上照用，采用了才卸
-    server.native.plugins().remove("todo", false).unwrap();
-    server.replica.changed();
-    sync(&laptop, &server);
-    assert_eq!(seen(&laptop, "todo"), on("1.0.0"));
-    let one = waiting(&laptop, &key("todo"));
-    adopt(&laptop, &one).unwrap();
-    assert!(found(&laptop, "todo").is_none());
 }
 
 /// `todo` 随 Kuai 提供，官方插件源里也有。
@@ -454,12 +397,13 @@ fn 插件改成随_kuai_提供_没更新的主机照用装着的_设置接着同
     assert_eq!(settings(&server, "todo"), json!({ "dir": "/srv" }));
     settled(&server);
     settled(&pc);
-    // 停用只管这一台
+    // 停用各台一起
     pc.native.plugins().disable("todo").unwrap();
     pc.replica.changed();
     sync(&pc, &server);
-    assert_eq!(seen(&server, "todo"), on("2.0.0"));
+    assert_eq!(seen(&server, "todo"), ("2.0.0".into(), Now::Disabled));
     settled(&pc);
+    settled(&server);
 }
 
 #[test]
@@ -629,9 +573,7 @@ fn 装不了的写明原因_不反复取() {
         let swap = homes::Swap {
             step,
             secrets: &BTreeMap::new(),
-            fresh: false,
             folded: &|_| None,
-            foreign: false,
         };
         match homes::apply(&server, &swap) {
             Err(homes::Held::Failed(why)) => why,
@@ -773,8 +715,7 @@ fn 第三方的源跟着加_单独从地址装的照地址取() {
     assert!(!found(&server, "my-tool").unwrap().store);
     settled(&server);
     // 加过的源再加一遍，不多出一个
-    let state = server.replica.status(&server);
-    assert_eq!((state.counts["src"], state.counts["plg"]), (1, 2));
+    assert_eq!(sources(&server), [daemon.url("acme")]);
 
     // 新版照样；仓库改写过历史、那次提交没了的，默认分支上还是那一份就行
     tool.release("", "my-tool", "0.2.0");
@@ -786,6 +727,13 @@ fn 第三方的源跟着加_单独从地址装的照地址取() {
     follow(&pc, &server);
     let why = stuck(&server, "my-tool");
     assert!(why.contains(tr("插件的来源中已没有该版本")), "{why}");
+    // 换不上的一直在：不反复写盘
+    let file = dir.0.join("server").join("sync.json");
+    std::fs::remove_file(&file).unwrap();
+    for _ in 0..3 {
+        refresh(&server);
+    }
+    assert!(!file.exists());
     // 从插件源装的记着目录的编号，认得出是同一份
     acme.shelve("todo", "2.1.0");
     plugins.check_updates(true);
@@ -890,9 +838,7 @@ fn 源的登录跟着过去_换了的也用新的() {
         let swap = homes::Swap {
             step: &step,
             secrets: &secrets,
-            fresh: false,
             folded: &|_| None,
-            foreign: false,
         };
         let done = homes::apply(&pc, &swap);
         assert!(done.is_ok_and(|now| now == step.to));

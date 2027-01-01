@@ -446,7 +446,7 @@ fn 合并_反复做结果不变() {
 }
 
 #[test]
-fn 参与的主机_各自的那项取新的_开关取后改的() {
+fn 参与的主机_各自的那项取新的() {
     let mut a = Store::default();
     let mut b = Store::default();
     let touch = |store: &mut Store, me: &str, name: &str, digest: &str, wall: u64| {
@@ -458,9 +458,8 @@ fn 参与的主机_各自的那项取新的_开关取后改的() {
         };
         touch_member(store, me, now, wall)
     };
-    let call = |store: &mut Store, me: &str, op: Op, wall: u64| local(store, me, wall, &[op]);
     fn roll(from: &Store, to: &mut Store, me: &str) {
-        (to.replica).merge_roll(&from.replica.roll(), me, said_by("", true), 10_000_000);
+        (to.replica).merge_roll(&from.replica.roll(), me, "", 10_000_000);
     }
     assert!(touch(&mut a, A, "atlas", "d1", 1000));
     assert!(!touch(&mut a, A, "atlas", "d1", 1100));
@@ -470,43 +469,17 @@ fn 参与的主机_各自的那项取新的_开关取后改的() {
     assert_eq!(b.replica.members[A].name, "atlas");
     assert_eq!(a.replica.members[B].digests["ssh"], "d2");
 
-    // b 关掉 a 的：只管这一类
-    let set = |class, machine: &str, on| Op::SetSync {
-        class,
-        machine: machine.into(),
-        on,
-    };
-    call(&mut b, B, set(Class::Ssh, A, false), 2000);
-    roll(&b, &mut a, A);
-    assert!(!a.replica.on(Class::Ssh, A) && a.replica.on(Class::Ssh, B));
-    assert!(a.replica.on(Class::Plugins, A));
-    // a 自己更新名称不影响开关；别处说的 a 叫什么不算
+    // 别处说的 a 叫什么不算
     touch(&mut a, A, "atlas-2", "d3", 2200);
     roll(&a, &mut b, B);
-    assert!(!b.replica.on(Class::Ssh, A));
     assert_eq!(b.replica.members[A].name, "atlas-2");
     b.replica.members.get_mut(A).unwrap().name = "别的".into();
     b.replica.members.get_mut(A).unwrap().at = 9_000_000;
     roll(&b, &mut a, A);
     assert_eq!(a.replica.members[A].name, "atlas-2");
-    // 总开关管所有的；开回来，单独关的还关着
-    call(&mut a, A, set(Class::Ssh, "", false), 3000);
-    roll(&a, &mut b, B);
-    assert!(!b.replica.on(Class::Ssh, B));
-    // 后拨的算数，不管谁先传到；钟慢的也排在见过的后面
-    call(&mut b, B, set(Class::Ssh, "", true), 100);
-    roll(&a, &mut b, B);
-    roll(&b, &mut a, A);
-    for store in [&a, &b] {
-        assert!(store.replica.on(Class::Ssh, B) && !store.replica.on(Class::Ssh, A));
-    }
 }
 
-fn said_by(machine: &str, login: bool) -> Teller<'_> {
-    Teller { machine, login }
-}
-
-/// 不用了的主机去掉以后，别处的名单里也没有了，关着的还关着；它自己再来就又算参与。
+/// 不用了的主机去掉以后，别处的名单里也没有了；它自己再来就又算参与。
 #[test]
 fn 去掉的主机_各处都去掉_它再来才回来() {
     const NOW: u64 = 1_800_000_000_000;
@@ -522,21 +495,13 @@ fn 去掉的主机_各处都去掉_它再来才回来() {
             .collect()
     };
     let merge = |to: &mut Replica, from: &Replica, me: &str, machine: &str| {
-        to.merge_roll(&from.roll(), me, said_by(machine, false), NOW)
+        to.merge_roll(&from.roll(), me, machine, NOW)
     };
     let (mut a, mut b) = (Replica::default(), Replica::default());
     a.members.insert(A.into(), member("a", NOW));
     b.members.insert(B.into(), member("b", NOW));
     // 它的钟快
     b.members.insert(C.into(), member("c", NOW + 5000));
-    b.members.get_mut(C).unwrap().switches = [("ssh".to_string(), Switch::default())].into();
-    (b.members
-        .get_mut(C)
-        .unwrap()
-        .switches
-        .get_mut("ssh")
-        .unwrap())
-    .off = true;
     merge(&mut a, &b, A, B);
     assert_eq!(hosts(&a, A), ["b", "c"]);
     assert!(a.others(A));
@@ -549,18 +514,14 @@ fn 去掉的主机_各处都去掉_它再来才回来() {
     merge(&mut a, &b, A, B);
     assert!(!merge(&mut a, &b, A, B));
     assert_eq!(hosts(&a, A), ["b"]);
-    assert!(!a.on(Class::Ssh, C));
 
-    // c 自己来了，说的还是老样子：又有了，来回传不再变，关着的照旧关着
+    // c 自己来了，说的还是老样子：又有了，来回传不再变
     let mut c = Replica::default();
     c.members.insert(C.into(), member("c", NOW + 5000));
     assert!(merge(&mut b, &c, B, C));
     assert!(!merge(&mut b, &c, B, C));
     merge(&mut a, &b, A, B);
-    assert_eq!(
-        (hosts(&a, A), a.on(Class::Ssh, C)),
-        (vec!["b".into(), "c".into()], false)
-    );
+    assert_eq!(hosts(&a, A), ["b", "c"]);
     // c 收到了去掉它的名单：自己那项排到后面
     a.forget(C, A, NOW + 10);
     let mut store = Store {
@@ -597,55 +558,41 @@ fn 它自己说的_盖得掉别处转来的() {
     };
     let mut mine = Replica::default();
     // 头一次听说它，是冒充的先到
-    mine.merge_roll(&roll("冒充的", NOW + 1000), A, said_by(B, false), NOW);
+    mine.merge_roll(&roll("冒充的", NOW + 1000), A, B, NOW);
     assert_eq!(mine.members[C].key, "冒充的");
-    assert!(mine.merge_roll(&roll("真的", NOW), A, said_by(C, false), NOW));
+    assert!(mine.merge_roll(&roll("真的", NOW), A, C, NOW));
     assert_eq!(mine.members[C].key, "真的");
     for (from, key) in [(B, "冒充的"), (C, "真的")] {
         let again = roll(key, if from == B { NOW + 1000 } else { NOW });
-        assert!(!mine.merge_roll(&again, A, said_by(from, false), NOW));
+        assert!(!mine.merge_roll(&again, A, from, NOW));
     }
     assert_eq!(mine.members[C].key, "真的");
 }
 
-/// 本机登录过去的那台说的：关掉的收，重新打开的不收；时间戳晚得离谱的、标识不合规矩的都不收。
+/// 时间戳晚得离谱的、标识不合规矩的都不收。
 #[test]
-fn 登录过去的主机_只能关_不能开() {
+fn 名单里写坏了的不收() {
     const NOW: u64 = 1_800_000_000_000;
-    let switch = |off: bool, at: u64| Switch {
-        off,
-        at: Stamp { at, by: B.into() },
-    };
-    let said = |machine: &str, off: bool, at: u64| Roll {
+    let said = |machine: &str, at: u64| Roll {
         members: [(
             machine.to_string(),
             Member {
                 name: "它说的".into(),
                 at,
-                switches: [("ssh".to_string(), switch(off, at))].into(),
                 ..Member::default()
             },
         )]
         .into(),
-        classes: [("ssh".to_string(), switch(off, at))].into(),
         ..Roll::default()
     };
-    let on = |mine: &Replica| [mine.on(Class::Ssh, C), mine.class_on(Class::Ssh)];
     let mut mine = Replica::default();
-    let (there, here) = (said_by(B, false), said_by(B, true));
-    assert!(mine.merge_roll(&said(C, true, NOW), A, there, NOW));
-    assert_eq!(on(&mine), [false, false]);
-    mine.merge_roll(&said(C, false, NOW + 1), A, there, NOW);
-    assert_eq!(on(&mine), [false, false]);
-    mine.merge_roll(&said(C, false, NOW + 2), A, here, NOW);
-    assert_eq!(on(&mine), [true, true]);
-
+    assert!(mine.merge_roll(&said(C, NOW), A, B, NOW));
     let before = mine.clone();
     for at in [u64::MAX, NOW + AHEAD + 1] {
-        mine.merge_roll(&said(C, true, at), A, here, NOW);
+        mine.merge_roll(&said(C, at), A, B, NOW);
         assert_eq!(mine, before);
     }
-    mine.merge_roll(&said("../坏的", true, NOW + 3), A, there, NOW);
+    mine.merge_roll(&said("../坏的", NOW + 3), A, B, NOW);
     assert_eq!(mine.members.len(), 1);
 }
 
@@ -692,24 +639,6 @@ fn 时间戳晚得离谱的不收_钟不会顶到头() {
     let mut b = Store::default();
     pull(&mut b, B, &mut a, A, NOW + 9);
     assert_eq!(names(&b), [("h1".to_string(), "web2".to_string())]);
-}
-
-#[test]
-fn 以前只有一个开关的_读成远程页那一类的() {
-    let old = r#"{"name":"atlas","digest":"d1","at":5,"off":true,"switched":"1700.m1"}"#;
-    let member: Member = serde_json::from_str(old).unwrap();
-    let switch = Switch {
-        off: true,
-        at: Stamp {
-            at: 1700,
-            by: "m1".into(),
-        },
-    };
-    assert_eq!(member.switches, [("ssh".to_string(), switch)].into());
-    let again: Member = serde_json::from_str(&serde_json::to_string(&member).unwrap()).unwrap();
-    assert_eq!(again, member);
-    let plain: Member = serde_json::from_str(r#"{"name":"b"}"#).unwrap();
-    assert!(plain.switches.is_empty());
 }
 
 #[test]

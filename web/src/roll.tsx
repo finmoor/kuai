@@ -2,6 +2,7 @@
 // 「可连接其他主机」、答复请求、本机的「连接」页、加入码。写成什么字由核心定（fr_front::roll）。
 //
 // 「本机」是名单所在的那台：网页登录的这台，或者经由转接看的上一台。
+import { HostCode } from "./HostCode";
 import { computed, signal } from "@preact/signals";
 import { useEffect, useRef, useState } from "preact/hooks";
 import type { Conn } from "./conn";
@@ -787,6 +788,7 @@ export function OwnConn() {
                   )}
                 </span>
               </FormLine>
+              <HostCode />
               {roll.listed && (
                 <SwitchLine label={t("可连接其他主机")} note={roll.asked ? t("等待允许") : own.note} on={roll.can} onChange={(on) => void flip(on)} />
               )}

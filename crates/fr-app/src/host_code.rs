@@ -1,31 +1,29 @@
-//! 「管理此主机 › 会话互联」：此主机的编号（会话号的前一段，见 [`fr_core::session_no`]），和它的主机列表里
-//! 各台的编号。内容照 [`fr_front::interlink`]，三端一样。
+//! 「连接」页里的「主机编号」一行（会话号的前一段，见 [`fr_core::session_no`]）：写什么照 [`fr_front::interlink`]，三端一样。
 
 use std::cell::Cell;
 use std::rc::Rc;
 
-use fr_core::i18n::{tr, trc};
+use fr_core::i18n::tr;
 use fr_core::store::{Op, Store};
-use fr_front::interlink::{self, InterlinkHost, InterlinkPage as Page};
+use fr_front::interlink;
 use fr_ui::app_state::AppState;
-use fr_ui::lay::Look;
 use fr_ui::{lay, prefs, ui};
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::dialog::DialogFooter;
 use gpui_kit::component::input::InputState;
-use gpui_kit::component::{ActiveTheme as _, Disableable as _, WindowExt as _, v_flex};
+use gpui_kit::component::{ActiveTheme as _, Disableable as _, WindowExt as _, h_flex, v_flex};
 use gpui_kit::prelude::*;
 use gpui_kit::*;
 
 type Submit = Rc<dyn Fn(&mut Window, &mut App)>;
 
-pub struct InterlinkPage {
+pub struct HostCode {
     app: Entity<AppState>,
     /// 哪台主机
     key: String,
 }
 
-impl InterlinkPage {
+impl HostCode {
     pub fn new(app: Entity<AppState>, key: &str, cx: &mut Context<Self>) -> Self {
         cx.observe(&app, |_, _, cx| cx.notify()).detach();
         Self {
@@ -111,77 +109,35 @@ impl InterlinkPage {
                 )
         });
     }
-
-    fn own(&self, page: &Page, live: bool, cx: &mut Context<Self>) -> AnyElement {
-        let title = format!("{} · {}", tr("此主机编号"), page.code);
-        let change = prefs::button("host-code-change", tr("更改…"))
-            .disabled(!live)
-            .on_click(cx.listener(|this, _, window, cx| this.change(window, cx)));
-        div()
-            .id("host-code")
-            .test_support()
-            .aria_label(page.code.clone())
-            .child(prefs::line(
-                title,
-                Some(page.note.clone().into()),
-                change,
-                cx,
-            ))
-            .into_any_element()
-    }
-
-    fn host(&self, at: usize, host: &InterlinkHost, cx: &App) -> AnyElement {
-        let look = Look::of(cx);
-        let said = match host.code.is_empty() {
-            true => host.note.clone(),
-            false => host.code.clone(),
-        };
-        prefs::list_row(("host-code-row", at), cx)
-            .test_support()
-            .aria_label(format!("{} {said}", host.name))
-            .child(ui::clipped(("host-code-name", at), host.name.clone()).flex_1())
-            .child(
-                lay::cell(look)
-                    .when(!host.code.is_empty(), |cell| {
-                        cell.text_color(cx.theme().foreground)
-                    })
-                    .child(said),
-            )
-            .into_any_element()
-    }
 }
 
-impl Render for InterlinkPage {
+impl Render for HostCode {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let live = self.app.read(cx).live_conn(&self.key).is_some();
         let page = (self.store(cx)).map(|store| interlink::page(&store));
-        let head = lay::page_head(
-            tr("会话互联"),
-            tr("各主机的会话可以按会话号互相发送消息"),
-            div(),
-            cx,
-        );
-        let mut parts: Vec<AnyElement> = Vec::new();
-        match page.filter(|page| !page.code.is_empty()) {
-            None => {
-                let said = match live {
-                    true => tr("正在读取…"),
-                    false => tr("主机未连接"),
-                };
-                parts.push(prefs::list([prefs::nothing(said, cx)], cx).into_any_element());
-            }
-            Some(page) => {
-                let own = self.own(&page, live, cx);
-                parts.push(prefs::section(None, prefs::list([own], cx), cx).into_any_element());
-                if !page.hosts.is_empty() {
-                    let rows: Vec<AnyElement> = (page.hosts.iter().enumerate())
-                        .map(|(at, host)| self.host(at, host, cx))
-                        .collect();
-                    let title = Some(trc("标题", "其他主机").into());
-                    parts.push(prefs::section(title, prefs::list(rows, cx), cx).into_any_element());
-                }
-            }
-        }
-        prefs::page("host-interlink", head, prefs::WIDE, None, parts)
+        let Some(page) = page.filter(|page| !page.code.is_empty()) else {
+            return div();
+        };
+        let change = prefs::button("host-code-change", tr("更改…"))
+            .disabled(!live)
+            .on_click(cx.listener(|this, _, window, cx| this.change(window, cx)));
+        let code = div()
+            .id("host-code")
+            .test_support()
+            .aria_label(page.code.clone())
+            .text_size(ui::text_px(13.))
+            .font_family(fr_ui::fonts::mono())
+            .child(page.code.clone());
+        let body = v_flex()
+            .gap(px(5.))
+            .child(
+                h_flex()
+                    .min_h(px(32.))
+                    .gap(px(10.))
+                    .child(code)
+                    .child(change),
+            )
+            .child(lay::form_note(page.note, cx));
+        lay::form_row(tr("主机编号"), body, cx)
     }
 }

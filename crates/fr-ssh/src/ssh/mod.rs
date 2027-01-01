@@ -2177,13 +2177,6 @@ impl SshPage {
     }
 }
 
-impl SshPage {
-    /// 顶上的「已同步」；没有别的主机参与时不显示。
-    fn render_sync(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
-        fr_ui::sync::pill(&self.app, &self.home, fr_core::ledger::Class::Ssh, cx)
-    }
-}
-
 impl Render for SshPage {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         crate::load::on_screen(window, cx, |this| &mut this.screen, Self::screen_changed);

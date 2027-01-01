@@ -8,7 +8,6 @@ use std::sync::Weak;
 
 use fr_channel::Connection;
 use fr_core::i18n::{tr, trc};
-use fr_core::ledger::Class;
 use fr_core::skills::{Shelf, Switch as Turn, method};
 use fr_core::tf;
 use fr_front::skills::{
@@ -339,8 +338,7 @@ impl SkillsPage {
     }
 
     fn remove(&mut self, name: &str, window: &mut Window, cx: &mut Context<Self>) {
-        let key = skills::sync_key(name);
-        let also = fr_ui::sync::with_also(&self.app, &self.key, &key, String::new(), cx);
+        let also = fr_ui::sync::with_also(&self.app, &self.key, String::new(), cx);
         let shelf = self.shelf.as_ref();
         let Some(ask) = shelf.and_then(|shelf| skills::removal(shelf, name, &also)) else {
             return;
@@ -529,7 +527,6 @@ impl SkillsPage {
 
     fn render_list(&mut self, off: bool, cx: &mut Context<Self>) -> Div {
         let page = self.shelf.as_ref().map(skills::page);
-        let sync = fr_ui::sync::pill(&self.app, &self.key, Class::Skills, cx);
         let newer = page.as_ref().map_or(0, |page| page.newer);
         let all = (newer > 1).then(|| {
             let busy = !self.updating.is_empty();
@@ -541,7 +538,6 @@ impl SkillsPage {
         let buttons = h_flex()
             .flex_none()
             .gap(px(6.))
-            .children(sync)
             .children(all)
             .child(
                 lay::aside("skill-check", tr("检查更新"))

@@ -49,7 +49,7 @@ pub struct Moved;
 
 impl EventEmitter<Moved> for SourcePage {}
 
-/// 到「管理此主机 › 来源」。
+/// 到「设置 › 来源」。
 pub(crate) fn open(cx: &mut App) {
     crate::windows::with_front(cx, |ws, window, cx| {
         ws.open_host_section(crate::manager::Section::Sources, window, cx)

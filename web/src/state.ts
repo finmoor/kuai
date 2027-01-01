@@ -1068,8 +1068,8 @@ export type Route =
 /** Git 页的几种主区：本地修改、所有提交、比较、文件历史、逐行追溯、合并冲突、找回提交、整理、子仓库、工作树、合并请求 */
 export type GitView = "changes" | "log" | "compare" | "file" | "blame" | "merge" | "recover" | "curate" | "subrepos" | "worktrees" | "requests";
 
-export type ManageSection = "overview" | "repos" | "presets" | "programs" | "mcp" | "skills" | "memory" | "plugins" | "sources" | "notify" | "forges" | "sync" | "interlink" | "conn" | "daemon" | "web" | "add";
-const MANAGE_SECTIONS: ManageSection[] = ["overview", "repos", "presets", "programs", "mcp", "skills", "memory", "plugins", "sources", "notify", "forges", "sync", "interlink", "conn", "daemon", "web", "add"];
+export type ManageSection = "overview" | "repos" | "presets" | "programs" | "mcp" | "skills" | "memory" | "plugins" | "sources" | "forges" | "hosts" | "conn" | "daemon" | "web" | "add";
+const MANAGE_SECTIONS: ManageSection[] = ["overview", "repos", "presets", "programs", "mcp", "skills", "memory", "plugins", "sources", "forges", "hosts", "conn", "daemon", "web", "add"];
 
 export type SshView = "hosts" | "new" | "edit" | "forwards" | "snippets" | "keys" | "term" | "files" | "web";
 
@@ -1150,8 +1150,7 @@ export function parse(address: string): Route {
         : home(query);
     case "manage":
       // `/manage/<一节>`，`/manage/repos/<仓库>` 是它的工作树设置，`/manage/plugins/store` 是插件库、后面跟名字的
-      // 是介绍（`?source=<插件源>`），`/manage/add` 是添加主机；手机改在设置里了
-      if (parts[1] === "phones") return { page: "settings", section: "phones" };
+      // 是介绍（`?source=<插件源>`），`/manage/add` 是添加主机
       return {
         page: "manage",
         section: MANAGE_SECTIONS.find((one) => one === parts[1]),

@@ -246,8 +246,6 @@ pub(crate) enum First {
     Repo(RepoEntry, bool),
     /// 插件的页面（`插件/编号`）
     Plugin(String),
-    /// 「管理此主机」的一节
-    Section(crate::manager::Section),
 }
 
 impl First {
@@ -255,30 +253,8 @@ impl First {
         match self {
             First::Repo(entry, files) => ws.show_repo(entry, files, window, cx),
             First::Plugin(key) => ws.show_plugin(&key, None, window, cx),
-            First::Section(section) => ws.open_host_section(section, window, cx),
         }
     }
-}
-
-/// 打开主机 `host` 的「管理此主机」里的一节：最前面的窗口看着它就在那里，不然到看着它的窗口，都没有就开一个。
-/// 推迟到这一轮处理完再做。
-pub(crate) fn open_section(host: &str, section: crate::manager::Section, cx: &mut App) {
-    let host = host.to_string();
-    cx.defer(move |cx| {
-        let shows = |open: &Open, cx: &App| {
-            (open.workspace.upgrade()).is_some_and(|ws| ws.read(cx).host() == host)
-        };
-        let here = front(cx).filter(|open| shows(open, cx));
-        let hidden = usize::from(parked());
-        let there = || (all(cx).into_iter().skip(hidden)).find(|open| shows(open, cx));
-        match here.or_else(there) {
-            Some(open) => on(&open, cx, |ws, window, cx| {
-                window.activate_window();
-                ws.open_host_section(section, window, cx);
-            }),
-            None => self::open(host, Some(First::Section(section)), None, cx),
-        }
-    });
 }
 
 /// 新窗口放哪：照最前面那个窗口的大小，往右下偏一点。

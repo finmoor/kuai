@@ -4,7 +4,8 @@ use anyhow::Result;
 use fr_core::i18n::{tr, trc};
 use fr_core::pair::computer_name;
 use fr_core::plugins::{
-    self as api, GroupImpl, Named, Opener, Pick, Plugin, Plugins, Source, State, method as m,
+    self as api, GroupImpl, Named, Opener, Pick, Plugin, Plugins, Source, Spread, State,
+    method as m,
 };
 use fr_core::program::Program;
 use fr_core::tf;
@@ -509,10 +510,27 @@ pub fn plugin(ctx: &Ctx, cmd: PluginCmd) -> Result<()> {
             };
             done(ctx, &list, gone)
         }
-        PluginCmd::Enable { names } => match distinct(out::targets(names)?).as_slice() {
-            [only] => enable(ctx, &mut client, only),
-            names => enable_all(ctx, &mut client, names),
-        },
+        PluginCmd::Enable { names, hosts } => {
+            let names = distinct(out::targets(names)?);
+            let span = match hosts {
+                Some(text) => Some(super::pick::span(&mut client, &text)?),
+                None => None,
+            };
+            // 不在这台上用的，这台不用确认
+            if (span.as_ref()).is_none_or(|span| span.on(&client.hello.machine)) {
+                match names.as_slice() {
+                    [only] => enable(ctx, &mut client, only)?,
+                    names => enable_all(ctx, &mut client, names)?,
+                }
+            }
+            if let Some(span) = span {
+                for name in names {
+                    let span = span.clone();
+                    let _: Plugins = client.call_as(m::SPAN, json!(Spread { name, span }))?;
+                }
+            }
+            Ok(())
+        }
         PluginCmd::Disable { name } => {
             let ask = Named {
                 name: name.clone(),

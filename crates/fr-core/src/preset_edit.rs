@@ -2,7 +2,7 @@
 //! 复制、现成的例子，表单里的配置目录、同一个登录、命令前的配置目录变量、自动图标。
 
 use crate::i18n::tr;
-use crate::preset::{Place, Preset, new_id};
+use crate::preset::{Place, Preset};
 use crate::program::Program;
 use crate::programs::{Home, Login};
 
@@ -15,8 +15,10 @@ pub fn examples() -> Vec<Preset> {
         resume: String::new(),
         icon: Program::CLAUDE.spec().logo.unwrap_or_default().to_string(),
         hue: None,
+        span: Default::default(),
         shown: false,
         places: vec![place],
+        menu_only: false,
         background: false,
         program: String::new(),
         home: String::new(),
@@ -45,63 +47,11 @@ pub fn drop_index(from: usize, index: usize) -> usize {
     }
 }
 
-/// `list` 里和 `preset` 是同一个预设的那一个：id 一样的，没有再找名称一样的（内置的不能换，不算）。
-pub fn matching(list: &[Preset], preset: &Preset) -> Option<usize> {
-    list.iter()
-        .position(|have| have.id == preset.id)
-        .or_else(|| (list.iter()).position(|have| have.name == preset.name && !have.builtin()))
-}
-
-/// 从别的主机复制一个预设进来：这边有同一个（[`matching`]）就换成那边的（id 也用那边的），没有就加在
-/// 最后。返回被换掉的那个原来的 id 和现在的 id（「默认运行」指着它时跟着改）。
-pub fn copy_into(list: &mut Vec<Preset>, mut preset: Preset) -> Option<(String, String)> {
-    match matching(list, &preset) {
-        Some(at) => {
-            let renamed = (list[at].id.clone(), preset.id.clone());
-            list[at] = preset;
-            Some(renamed)
-        }
-        None => {
-            if list.iter().any(|have| have.id == preset.id) {
-                preset.id = new_id(list);
-            }
-            list.push(preset);
-            None
-        }
-    }
-}
-
 /// 自己加的预设可以挑的线条图标。
 pub const GLYPHS: [&str; 12] = [
     "play", "terminal", "sparkles", "code", "rocket", "globe", "wrench", "package", "server",
     "database", "bot", "zap",
 ];
-
-/// 别的主机上的一个预设和这台的比。
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub enum Compared {
-    /// 这台有同一个，内容也一样
-    Same,
-    /// 这台有同一个，内容不一样：复制过来是替换
-    Replace,
-    New,
-}
-
-pub fn compare(mine: &[Preset], theirs: &Preset) -> Compared {
-    match matching(mine, theirs) {
-        None => Compared::New,
-        Some(at) => {
-            let same = Preset {
-                id: theirs.id.clone(),
-                ..mine[at].clone()
-            } == *theirs;
-            match same {
-                true => Compared::Same,
-                false => Compared::Replace,
-            }
-        }
-    }
-}
 
 /// 「复制为新预设」：照主机 `host` 上的 `preset` 起一个新的（还没有 id）。继续上次的对话和照程序表得出的一样就留空，
 /// 以后改了命令它跟着变。
@@ -192,7 +142,7 @@ pub fn same_login(
     };
     let mine = key(typed);
     (others.iter())
-        .filter(|preset| preset.id != skip && (preset.shown || !preset.places.is_empty()))
+        .filter(|preset| preset.id != skip && (preset.shown || preset.aside()))
         .find(|preset| preset.program() == Some(program) && key(&preset.home) == mine)
         .map(|preset| preset.name.clone())
 }

@@ -208,7 +208,7 @@ async fn begin(
     ui.kuai(&["api", "mcp.check", "{}"]);
     open(cx, handle, ws);
     until(cx, handle, "需要登录，左栏画点", |window, _| {
-        label(window, ("mcp-state", 0usize)) == "需要登录" && shown(window, "mcp-need")
+        label(window, ("mcp-state", 0usize)) == "需要登录" && shown(window, "settings-need-MCP")
     })
     .await;
 }
@@ -235,7 +235,7 @@ async fn 登录_过期了重新登录_粘贴网址_退出(cx: &mut TestAppContex
     until(cx, handle, "登录好了", |window, cx| {
         gone(window, cx)
             && label(window, ("mcp-state", 0usize)) == "2 个工具"
-            && !shown(window, "mcp-need")
+            && !shown(window, "settings-need-MCP")
     })
     .await;
     assert_eq!(kept(&ui, "notes").unwrap().signed, Some(Signed::In));

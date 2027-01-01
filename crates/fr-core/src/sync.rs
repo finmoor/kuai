@@ -1,17 +1,17 @@
 //! 几台主机之间的同步在线上怎么说（`sync.*`）：两台怎么交换，给各端看什么。
 //!
-//! 分几类（[`Class`]），各自开关。「远程」页的数据怎么合并见 [`crate::replica`]，别的见 [`crate::ledger`]；
-//! 界面上怎么写见 [`crate::sync_view`]。
+//! 所有主机共用一份，没有开关；分几类（[`crate::ledger::Class`]）只为了各算各的摘要。「远程」页的数据怎么合并见
+//! [`crate::replica`]，别的见 [`crate::ledger`]；界面上怎么写见 [`crate::sync_view`]。
 
 use std::collections::{BTreeMap, BTreeSet};
 
 use serde::{Deserialize, Serialize};
 use sha2::{Digest as _, Sha256};
 
-use crate::ledger::{Class, Fields, HIDDEN, Part};
-use crate::replica::{Replica, Roll, Shared, Stamp};
+use crate::ledger::{Fields, HIDDEN, Part};
+use crate::replica::{Roll, Shared, Stamp};
 
-/// 各类的摘要，键是 [`Class::id`]。
+/// 各类的摘要，键是 [`crate::ledger::Class::id`]。
 pub type Digests = BTreeMap<String, String>;
 
 /// `sync.exchange`：两台互相给的，去回一样。
@@ -33,7 +33,6 @@ pub struct Exchange {
     pub key: String,
     #[serde(default)]
     pub roll: Roll,
-    /// 两台都开着的几类
     #[serde(default)]
     pub digests: Digests,
     /// 主机名单
@@ -53,32 +52,18 @@ pub struct Exchange {
 /// `sync.status` 的结果。
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct Status {
-    /// 这台（机器标识）和它的设备码
+    /// 这台（机器标识）和它的设备码：允许没直接连过的主机连接其他主机时核对
     pub me: String,
     #[serde(default)]
     pub code: String,
     #[serde(default)]
     pub digests: Digests,
-    /// 各类存着几个密码、令牌，键同上
-    #[serde(default)]
-    pub secrets: BTreeMap<String, usize>,
     /// 名单里各台最近一次同步的情况
     #[serde(default)]
     pub peers: Vec<Peer>,
-    /// 各种有几条，键是种类（[`crate::ledger::PLUGIN`] 这些）；「远程」页的在名单里数
-    #[serde(default)]
-    pub counts: BTreeMap<String, usize>,
-    #[serde(default)]
+    /// 还没换上的几条
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub items: Vec<Item>,
-    /// 各类最近的更改，键是 [`Class::id`]；「远程」页的从名单里看
-    #[serde(default)]
-    pub changes: BTreeMap<String, Vec<Change>>,
-    /// 它们改的直接用：和这台直接连过的
-    #[serde(default)]
-    pub logins: BTreeSet<String>,
-    /// 核对过设备码的
-    #[serde(default)]
-    pub trusted: BTreeSet<String>,
     /// 各台能不能登录其他主机（机器标识），照这台听的；没有的是没人说过
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub passes: BTreeMap<String, crate::pass::PassState>,
@@ -112,13 +97,6 @@ impl Status {
     }
 }
 
-impl Status {
-    /// `machine` 的更改直接采用。
-    pub fn trusts(&self, machine: &str) -> bool {
-        self.logins.contains(machine) || self.trusted.contains(machine)
-    }
-}
-
 /// 名单里的一台同步得怎么样。
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Peer {
@@ -138,13 +116,12 @@ pub struct Peer {
     pub old: bool,
 }
 
-/// 和各台不一样的一条。
+/// 还没换上的一条：插件在下载、下载不成。
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct Item {
     pub key: String,
     pub name: String,
-    pub state: State,
-    /// 最后是谁、什么时候改的；[`Pick::seen`] 带着它
+    /// 最后是谁、什么时候改的
     #[serde(default)]
     pub at: Stamp,
     /// 这台在用的；这台没有的是 None。密码类的只写有没有
@@ -156,81 +133,12 @@ pub struct Item {
     /// 还没换上的原因；空着是正在做
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub error: String,
-    /// 说是 [`Self::at`] 那台改的，没法核实：这台没和它直接连过、没核对过设备码，或者签名不对
-    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-    pub unsure: bool,
 }
 
-/// 怎么个不一样。
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum State {
-    /// 别处改的，还没核对过那台的设备码
-    #[default]
-    Pending,
-    /// 要换上，还没换好（插件在下载、下载不成）
-    Working,
-    /// 这台不参与，用自己的
-    Alone,
-}
-
-/// 一处更改。
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct Change {
-    /// Unix 毫秒
-    pub at: u64,
-    /// 在哪台改的（机器标识）
-    pub by: String,
-    pub did: Did,
-    /// 改的是哪一条（[`crate::ledger::key`]），叫什么
-    pub key: String,
-    pub name: String,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum Did {
-    Add,
-    Edit,
-    Remove,
-    Merge,
-}
-
-/// 对一条说怎么办：`sync.adopt`、`sync.restore`、`sync.leave`、`sync.join` 的参数。
+/// `sync.retry`：没换上的 `key` 马上再换一次。
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Pick {
     pub key: String,
-    /// 看到的是哪次改动（[`Item::at`]）：后来又变了的不算
-    #[serde(default)]
-    pub seen: Stamp,
-    /// `sync.join`：各台换成这台的
-    #[serde(default)]
-    pub mine: bool,
-}
-
-/// `sync.trust`：`machine` 的更改以后直接采用，或者不再直接采用。
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
-pub struct Trust {
-    pub machine: String,
-    pub on: bool,
-    /// 用户看到的设备码。写了就核对；没直接连过的主机一定要写
-    #[serde(default)]
-    pub code: String,
-}
-
-/// `sync.forget`：不用了的主机，从同步里去掉（[`crate::replica::Replica::forget`]）。
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
-pub struct Forget {
-    pub machine: String,
-}
-
-/// `sync.vouch`：用户在这台电脑的 Kuai 里、在 `by` 的窗口上把 `key` 改成了 `now`（None 是删了）。
-#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
-pub struct Vouch {
-    pub by: String,
-    pub key: String,
-    #[serde(default)]
-    pub now: Option<Fields>,
 }
 
 /// 公钥的设备码：给人核对的，四个一组。
@@ -253,13 +161,6 @@ pub fn shown(fields: &Fields) -> Fields {
             true => (name.clone(), true.into()),
             false => (name.clone(), value.clone()),
         })
-        .collect()
-}
-
-/// `a`、`b` 两台都开着的几类。
-pub fn both(replica: &Replica, a: &str, b: &str) -> BTreeSet<Class> {
-    (Class::ALL.into_iter())
-        .filter(|class| replica.on(*class, a) && replica.on(*class, b))
         .collect()
 }
 

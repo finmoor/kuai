@@ -18,7 +18,6 @@ import {
   skill_removal,
   skill_side,
   skill_sources,
-  skill_sync_key,
   skill_text,
   skill_touched,
   skill_typed,
@@ -36,7 +35,7 @@ import { Aside, Btn, Card, Line, List, ListRow, Name, Nothing, PrefPage, Section
 import { Shelf, type ShelfNow, type ShelfRow } from "./shelf";
 import { openDir } from "./openPath";
 import { call, can, core, generation, go, link, tick } from "./state";
-import { SyncButton, useSync, withAlso } from "./sync";
+import { useSync, withAlso } from "./sync";
 import { autofocus, Cancel, Check, confirm, Dialog, fail, menu, type MenuEntry, reason, Switch } from "./ui";
 import "./manageMcp.css";
 import "./manageSkills.css";
@@ -296,7 +295,7 @@ function seen(): void {
 }
 
 async function remove(name: string): Promise<void> {
-  const ask = read<Ask | null>(skill_removal(raw.value, name, withAlso(skill_sync_key(name))));
+  const ask = read<Ask | null>(skill_removal(raw.value, name, withAlso()));
   // 删掉以后那一页自己回到清单
   if (ask && (await confirm({ ...ask, danger: true }))) await change("skills.remove", { name });
 }
@@ -644,7 +643,6 @@ function ListPage(props: { off: boolean }) {
   const newer = page ? [...page.rows, ...page.groups.flatMap((group) => group.rows)].filter((row) => row.act === "update").map((row) => row.name) : [];
   const side = (
     <>
-      <SyncButton of="skills" />
       {newer.length > 1 && (
         <Aside busy={updating.value.length > 0} disabled={off || updating.value.length > 0} onClick={() => void updateAll(newer)}>
           {tf("全部更新 {n}", { n: newer.length })}
@@ -658,7 +656,7 @@ function ListPage(props: { off: boolean }) {
   );
   const none = page?.rows.length === 0 && page.groups.length === 0;
   return (
-    <PrefPage title={t("技能")} note={t("由 Kuai 放入各程序的技能目录")} side={side} back="/manage" wide class="mcp skl">
+    <PrefPage title={t("技能")} note={t("由 Kuai 放入各程序的技能目录")} side={side} back="/settings" wide class="mcp skl">
       {(!page || error.value || none || page.rows.length > 0) && (
         <Section>
           <List>
@@ -1203,7 +1201,7 @@ function AdoptDialog(props: { own: Own; onClose: () => void }) {
 function ReleaseDialog(props: { source: string; onClose: () => void }) {
   const [view] = useState(() => {
     const names = read<Release | null>(skill_releasing(raw.value, props.source, ""))?.names ?? [];
-    return names.length > 0 ? read<Release>(skill_releasing(raw.value, props.source, withAlso(skill_sync_key(names[0])))) : null;
+    return names.length > 0 ? read<Release>(skill_releasing(raw.value, props.source, withAlso())) : null;
   });
   const [keep, setKeep] = useState(false);
   const [busy, setBusy] = useState(false);
@@ -1417,7 +1415,7 @@ export function SkillsSection(props: { add: boolean; skill?: string }) {
   // 旧版主机没有这一页（换过来的、收藏的网址）
   const none = live && !can("skill_lib");
   useEffect(() => {
-    if (none) go("/manage", true);
+    if (none) go("/settings", true);
   }, [none]);
   useEffect(
     () => () => {

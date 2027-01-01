@@ -4,6 +4,7 @@
 .mem .ly-words .mono { font-size: calc(12px * var(--k)); }
 .mem-row > svg { flex: none; width: 16px; height: 16px; color: var(--mute); }
 .gfilter.mem-find { margin: 8px 12px; }
+.mem-hosts { margin-bottom: 8px; }
 .mem-last { white-space: nowrap; }
 .mem-said { margin: 0; font-size: calc(13px * var(--k)); line-height: calc(20px * var(--k)); color: var(--mute); overflow-wrap: anywhere; }
 .mem-said.bad { color: var(--bad); }

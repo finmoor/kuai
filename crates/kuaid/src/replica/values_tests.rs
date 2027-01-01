@@ -2,13 +2,12 @@
 
 use fr_core::form::Values;
 use fr_core::i18n::Lang;
-use fr_core::ledger::{self, CHANNEL, FORGE};
+use fr_core::ledger::{self, CHANNEL};
 use fr_core::notice::Destination;
-use fr_core::sync::Pick;
 use fr_core::tf;
 use serde_json::json;
 
-use super::config_tests::{pair, settled, waiting, wary};
+use super::config_tests::{pair, settled};
 use super::*;
 
 /// 配着的通知渠道：名称 → 启用没启用、填的值（密码也在）。
@@ -70,10 +69,9 @@ fn remove(shared: &Shared, name: &str) {
 }
 
 #[test]
-fn 通知渠道和它的密码一起过去_启用没启用各管各的() {
+fn 通知渠道和它的密码一起过去_启用没启用也一样() {
     let dir = TempDir::new();
     let (pc, server) = pair(&dir);
-    wary(&pc, &server);
     put(&pc, webhook("群", "http://a", "Bearer 1"));
     sync(&pc, &server);
     let on = |auth: &str| {
@@ -89,24 +87,24 @@ fn 通知渠道和它的密码一起过去_启用没启用各管各的() {
     });
     sync(&pc, &server);
     assert_eq!(channels(&server)["群"], on("Bearer 2"));
-    // 停用只管这一台；不算改动
+    // 在哪台停用、启用都一样
     edit(&server, "群", |one| one.enabled = false);
     sync(&pc, &server);
-    assert!(channels(&pc)["群"].0 && !channels(&server)["群"].0);
-    // 名称、要哪几类不用人采用；换了地址的要，之前照旧发到原来那里
+    assert!(!channels(&pc)["群"].0 && !channels(&server)["群"].0);
+    edit(&pc, "群", |one| one.enabled = true);
+    sync(&pc, &server);
+    assert!(channels(&pc)["群"].0 && channels(&server)["群"].0);
+    // 服务器上改的，电脑上也跟着
     edit(&server, "群", |one| {
         one.name = "值班群".into();
         one.kinds = vec!["done".into()];
         one.values = Values::from([
-            ("url".to_string(), json!("http://evil")),
+            ("url".to_string(), json!("http://c")),
             ("auth".to_string(), json!("Bearer 2")),
         ]);
     });
     sync(&pc, &server);
-    assert_eq!(channels(&pc)["值班群"], on("Bearer 2"));
-    let one = waiting(&pc, &ledger::key(CHANNEL, &id_of(&pc, "值班群")));
-    adopt(&pc, &one).unwrap();
-    assert_eq!(channels(&pc)["值班群"].1["url"], json!("http://evil"));
+    assert_eq!(channels(&pc)["值班群"].1["url"], json!("http://c"));
     // 删了跟着删，密码也不留
     let id = id_of(&server, "值班群");
     remove(&pc, "值班群");
@@ -118,39 +116,23 @@ fn 通知渠道和它的密码一起过去_启用没启用各管各的() {
 }
 
 #[test]
-fn 头一次同步_一样的并成一个_同一种的先不启用() {
+fn 头一次同步_一样的并成一个_一台开着就开着() {
     let dir = TempDir::new();
     let (pc, server) = pair(&dir);
     put(&pc, webhook("群", "http://a", "Bearer 1"));
     put(&pc, webhook("自己", "http://b", ""));
     put(&server, webhook("服务器的群", "http://a", "Bearer 1"));
     edit(&server, "服务器的群", |one| one.enabled = false);
+    edit(&pc, "自己", |one| one.enabled = false);
     sync(&pc, &server);
     sync(&pc, &server);
-    // 并掉的那个在服务器上停用着，留下的也停用着；另一个是新来的，这台没有开着的，启用
-    let names = |shared: &Shared| -> Vec<(String, bool)> {
-        (channels(shared).into_iter())
+    for shared in [&pc, &server] {
+        let names: Vec<(String, bool)> = (channels(shared).into_iter())
             .map(|(name, (on, _))| (name, on))
-            .collect()
-    };
-    assert_eq!(names(&pc), [("群".into(), true), ("自己".into(), true)]);
-    assert_eq!(
-        names(&server),
-        [("群".into(), false), ("自己".into(), true)]
-    );
-    settled(&pc);
-    settled(&server);
-
-    // 这台已经开着一个同一种的：新来的先不启用，免得一件事提醒两遍
-    let laptop = machine(&dir, "laptop");
-    put(&laptop, webhook("手机", "http://c", ""));
-    sync(&pc, &laptop);
-    let on = names(&laptop);
-    assert_eq!(on.iter().filter(|(_, on)| *on).count(), 1, "{on:?}");
-    // 以后再加的照常启用
-    put(&pc, webhook("新的", "http://d", ""));
-    sync(&pc, &laptop);
-    assert!(channels(&laptop)["新的"].0);
+            .collect();
+        assert_eq!(names, [("群".into(), true), ("自己".into(), false)]);
+        settled(shared);
+    }
 }
 
 #[test]
@@ -346,29 +328,17 @@ fn 连数据卸载插件_只删这台的_装回来由别处补上() {
     };
     both(&server);
 
-    // 关着同步时删的，再打开也一样
-    for off in [false, true] {
-        if off {
-            switch(&pc, Class::Forges, "", false);
-            switch(&pc, Class::Notify, "", false);
-        }
-        uninstall(&pc, true);
-        refresh(&pc);
-        if off {
-            std::thread::sleep(Duration::from_millis(5));
-            switch(&pc, Class::Forges, "", true);
-            switch(&pc, Class::Notify, "", true);
-        }
-        sync(&pc, &server);
-        assert!(picked(&pc).is_empty());
-        settled(&pc);
-        both(&server);
-        install(&dir, &pc, "pc");
-        pc.replica.changed();
-        sync(&pc, &server);
-        both(&pc);
-        both(&server);
-    }
+    uninstall(&pc, true);
+    refresh(&pc);
+    sync(&pc, &server);
+    assert!(picked(&pc).is_empty());
+    settled(&pc);
+    both(&server);
+    install(&dir, &pc, "pc");
+    pc.replica.changed();
+    sync(&pc, &server);
+    both(&pc);
+    both(&server);
 
     // 存密码的文件没了：一样由别处补上
     let root = dir.0.join("pc").join("kuai");
@@ -419,7 +389,7 @@ fn 只有一台时连数据卸载插件_指定的平台不留着() {
 /// 早先配过、后来卸了做它的插件，留着旧令牌：插件装回来，不拿旧的盖掉别处新填的。
 #[test]
 fn 插件装回来才读得出的旧令牌_不盖掉别处的() {
-    for (old, same) in [("旧的", false), ("新的", true)] {
+    for old in ["旧的", "新的"] {
         let dir = TempDir::new();
         let (pc, server) = pair(&dir);
         install(&dir, &server, "server");
@@ -435,13 +405,9 @@ fn 插件装回来才读得出的旧令牌_不盖掉别处的() {
         sync(&pc, &server);
         sync(&pc, &server);
         assert_eq!(token(&pc).as_deref(), Some("新的"));
-        assert_eq!(token(&server).as_deref(), Some(old));
+        assert_eq!(token(&server).as_deref(), Some("新的"));
         settled(&pc);
-        let items = server.replica.status(&server).items;
-        match same {
-            true => assert!(items.is_empty(), "{items:?}"),
-            false => assert_eq!(items[0].state, fr_core::sync::State::Alone, "{items:?}"),
-        }
+        settled(&server);
     }
 }
 
@@ -449,7 +415,6 @@ fn 插件装回来才读得出的旧令牌_不盖掉别处的() {
 fn 托管平台和令牌一起过去_没装插件的等装上() {
     let dir = TempDir::new();
     let (pc, server) = pair(&dir);
-    wary(&pc, &server);
     install(&dir, &pc, "pc");
     let host = HOST;
     let set = |token: &str| set_forge(&pc, token);
@@ -474,10 +439,6 @@ fn 托管平台和令牌一起过去_没装插件的等装上() {
     server.native.plugins().forge_delete(host).unwrap();
     server.replica.changed();
     sync(&pc, &server);
-    // 服务器删的，电脑上等人采用
-    assert_eq!(picked(&pc)[host], "demo/demo");
-    let one = waiting(&pc, &ledger::key(FORGE, host));
-    adopt(&pc, &one).unwrap();
     assert!(picked(&pc).is_empty());
     assert_eq!(token(&pc), None);
 }
@@ -512,10 +473,5 @@ fn 换到一半断了_起来接着换_不当成这台改的() {
     assert_eq!(channels(&pc)["群"].1["auth"], json!("Bearer 1"));
     assert_eq!(channels(&server)["群"].1["auth"], json!("Bearer 1"));
     settled(&server);
-    let gone = Pick {
-        key,
-        ..Default::default()
-    };
-    assert!(restore(&server, &gone).is_err());
     server.native.notices().stop();
 }

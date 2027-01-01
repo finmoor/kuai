@@ -87,7 +87,9 @@ internal class PluginActs(private val core: Core, private val host: String, val 
     var asking by mutableStateOf<PluginAsking?>(null)
 
     var removing by mutableStateOf<PluginRemoving?>(null)
-    var copying by mutableStateOf<PluginLine?>(null)
+
+    /** 正在选用在哪几台的那个 */
+    var hosting by mutableStateOf<String?>(null)
     var setting by mutableStateOf<PluginLine?>(null)
     var adding by mutableStateOf(false)
 
@@ -135,10 +137,17 @@ internal class PluginActs(private val core: Core, private val host: String, val 
 
     fun disable(name: String) = ask(name, "disable") { run { store.disable(name) } }
 
+    /** 用在哪几台里点了 [pick]（`all`、`none`、一台的机器标识）。这台不再用的先问。 */
+    fun pick(line: PluginLine, pick: String) {
+        val span = core.hostPicked(host, line.span, pick)
+        val go = { run { store.spread(line.name, span) } }
+        if (line.disable && !core.spanHere(host, span)) ask(line.name, "disable", go) else go()
+    }
+
     fun remove(line: PluginLine) {
         scope.launch {
             val closes = call { store.closes(line.name) }.getOrDefault("")
-            val also = if (line.travels) call { core.syncAlsoGone(host, PLUGIN_KEY + line.name) }.getOrDefault("") else ""
+            val also = if (line.alone) "" else call { core.alsoGoneOn(host) }.getOrDefault("")
             removing = PluginRemoving(line, closes, also)
         }
     }
@@ -356,6 +365,7 @@ internal fun IntroScreen(
     acts: PluginActs,
     shots: PluginShots,
     onMore: (PluginLine) -> Unit,
+    onStop: (PluginLine) -> Unit,
     onBack: () -> Unit,
 ) {
     BackHandler(onBack = onBack)
@@ -384,7 +394,7 @@ internal fun IntroScreen(
                 if (line != null) BarButton(R.drawable.ic_ellipsis, stringResource(R.string.more)) { onMore(line) }
             }
         },
-        foot = if (view != null && foot) ({ IntroFoot(view, line, live, acts) }) else null,
+        foot = if (view != null && foot) ({ IntroFoot(view, line, live, acts, onStop) }) else null,
     ) { pad ->
         if (view == null) {
             val waits = remember(turn) { store.reading() || store.installed() == null }
@@ -498,7 +508,7 @@ private fun IntroPair(name: String, value: String, icon: Int? = null, dim: Boole
 
 /** 底部：装、启用、更新是主按钮；没什么要做的是「停用」，有设置的在左边另有「设置」。 */
 @Composable
-private fun IntroFoot(view: IntroView, line: PluginLine?, live: Boolean, acts: PluginActs) {
+private fun IntroFoot(view: IntroView, line: PluginLine?, live: Boolean, acts: PluginActs, onStop: (PluginLine) -> Unit) {
     val act = view.act
     val stops = act.label.isEmpty() && line?.disable == true
     val on = live && !acts.busy
@@ -507,7 +517,7 @@ private fun IntroFoot(view: IntroView, line: PluginLine?, live: Boolean, acts: P
         Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
             if (line?.settings != null) Btn(stringResource(R.string.settings), Modifier.weight(1f), Kind.SOFT, wide = true, enabled = on) { acts.setting = line }
             if (act.label.isNotEmpty()) ActButton(act, on, Modifier.weight(1f)) { acts.act(view, line) }
-            if (stops) Btn(stringResource(R.string.disable), Modifier.weight(1f), Kind.SOFT, wide = true, enabled = on, busy = acts.busy) { acts.disable(view.name) }
+            if (stops) Btn(stringResource(R.string.disable), Modifier.weight(1f), Kind.SOFT, wide = true, enabled = on, busy = acts.busy) { line?.let(onStop) }
         }
     }
 }

@@ -147,9 +147,7 @@ impl Bench {
             let swap = Swap {
                 step: &step,
                 secrets: &BTreeMap::new(),
-                fresh: false,
                 folded: &|_| None,
-                foreign: true,
             };
             assert!(self.memory.put_sync(&swap).is_ok(), "{key}");
         }
@@ -613,9 +611,7 @@ fn 同步_没在用的也收也报_只在本机的不报() {
         let swap = Swap {
             step: &step,
             secrets: &BTreeMap::new(),
-            fresh: false,
             folded: &|_| None,
-            foreign: true,
         };
         there.memory.put_sync(&swap)
     };
@@ -649,6 +645,50 @@ fn 同步_没在用的也收也报_只在本机的不报() {
     let third = back[0].fields.clone();
     assert_eq!(put(Some(third), None).ok().unwrap(), None);
     assert!(there.item("one").is_none() && !dir.join("one.md").exists());
+}
+
+#[test]
+fn 开关_使用范围_自动整理各台一份() {
+    use crate::replica::homes::{Held, Swap};
+    use fr_core::ledger::{Fields, Step};
+    let (here, there) = (Bench::new(), Bench::on("m2", Default::default()));
+    let put = |from: Option<Fields>, to: Option<Fields>| {
+        let step = Step {
+            key: "mst:all".into(),
+            from,
+            to,
+            into: None,
+        };
+        let swap = Swap {
+            step: &step,
+            secrets: &BTreeMap::new(),
+            folded: &|_| None,
+        };
+        there.memory.put_set(&swap)
+    };
+    let set = |bench: &Bench| bench.memory.read_set().map(|item| item.fields);
+    assert!(set(&here).is_none(), "没开过的不记，不会盖掉别处的");
+    here.ask(method::SWITCH, json!({ "on": true, "take": "none" }))
+        .unwrap();
+    here.ask(
+        method::SWITCH,
+        json!({ "range": "picked", "list": ["aa", "bb"] }),
+    )
+    .unwrap();
+    here.ask(
+        method::SETUP,
+        json!({ "auto": true, "every": 12, "floor": 40 }),
+    )
+    .unwrap();
+    let all = set(&here);
+    assert!(put(None, all.clone()).ok().unwrap() == all && set(&there) == all);
+    let shelf = there.shelf();
+    assert!(shelf.on && shelf.range == Range::Picked && shelf.picked == ["aa", "bb"]);
+    assert!(shelf.setup.auto && (shelf.setup.every, shelf.setup.floor) == (12, 40));
+    // 在这台上改过了的重来；别处关了，这台也关
+    assert!(matches!(put(None, all.clone()), Err(Held::Moved)));
+    assert!(put(all, None).ok().unwrap().is_none());
+    assert!(!there.shelf().on && !there.shelf().setup.auto);
 }
 
 #[test]
@@ -785,9 +825,7 @@ fn 和别的项目共用_合起来看_分开以后各归各的() {
         let swap = crate::replica::homes::Swap {
             step: &step,
             secrets: &BTreeMap::new(),
-            fresh: false,
             folded: &|_| None,
-            foreign: true,
         };
         assert!(here.memory.put_sync(&swap).is_ok());
     }
@@ -867,9 +905,7 @@ fn 自动共用的分开_各台写的跟着各台() {
     let swap = crate::replica::homes::Swap {
         step: &step,
         secrets: &BTreeMap::new(),
-        fresh: false,
         folded: &|_| None,
-        foreign: true,
     };
     assert!(there.memory.around.projects.put_sync(&swap).is_ok());
     assert_eq!(names(&there), ["theirs"]);

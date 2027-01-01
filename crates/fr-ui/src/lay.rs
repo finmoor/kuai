@@ -309,16 +309,20 @@ pub fn words(
 ) -> Div {
     let (name, ix) = id;
     let below = ElementId::NamedInteger(format!("{name}-small").into(), ix as u64);
+    let small: SharedString = small.into();
     v_flex()
         .flex_1()
         .min_w_0()
         .child(ui::clipped((name, ix), title).text_size(ui::text_px(13.5)))
-        .child(
-            ui::clipped(below, small)
-                .text_size(ui::text_px(12.))
-                .font_weight(FontWeight::NORMAL)
-                .text_color(look.muted),
-        )
+        // 没有第二行的不占地方，不然名称偏上
+        .when(!small.is_empty(), |words| {
+            words.child(
+                ui::clipped(below, small)
+                    .text_size(ui::text_px(12.))
+                    .font_weight(FontWeight::NORMAL)
+                    .text_color(look.muted),
+            )
+        })
 }
 
 /// 一行右边的那一格。

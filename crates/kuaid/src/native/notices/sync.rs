@@ -1,7 +1,7 @@
 //! 通知渠道在几台主机之间保持一致（[`crate::replica`]）：一个去处是一条，编号各台一样。
 //!
-//! 启用没启用只管这台，不同步。提供渠道的插件没装着的，看不到清单，分不出哪几样是密码：同步过的照账上的
-//! 报，没同步过的先不给别处。密码丢了的，由别的主机补回来。
+//! 启用没启用也是各台一样：开着的才写，头一次合并时一台开着就算开着。提供渠道的插件没装着的，看不到清单，
+//! 分不出哪几样是密码：同步过的照账上的报，没同步过的先不给别处。密码丢了的，由别的主机补回来。
 
 use fr_core::ledger::{self, Fields, Item, Ledger, Secret};
 
@@ -84,6 +84,9 @@ fn fields_of(one: &Destination) -> Fields {
         ("kinds".to_string(), kinds.into()),
         ("lang".to_string(), one.lang.as_str().into()),
     ]);
+    if one.enabled {
+        fields.insert(ledger::ON.into(), true.into());
+    }
     homes::give(&mut fields, &one.values);
     fields
 }
@@ -107,6 +110,7 @@ fn of_fields(id: &str, fields: &Fields, order: &[String]) -> Destination {
         name: text("name"),
         kinds,
         lang: text("lang"),
+        enabled: fields.get(ledger::ON).and_then(Value::as_bool) == Some(true),
         values: homes::values(fields),
         ..Destination::default()
     }
@@ -204,11 +208,7 @@ impl Notices {
             }
             return Ok(None);
         };
-        let mut wanted = of_fields(id, to, &order);
-        wanted.enabled = match now {
-            Some(now) => now.enabled,
-            None => starts_on(&wanted, &list, swap),
-        };
+        let wanted = of_fields(id, to, &order);
         plugins.rehide(
             &wanted.plugin,
             &safe_id(id),
@@ -239,22 +239,6 @@ fn same_plugin(now: Option<&Destination>, wanted: &Destination) -> bool {
     now.is_some_and(|now| now.plugin == wanted.plugin)
 }
 
-/// 新来的一个开不开着：并掉了这台原来那个的，照原来的。两台头一次同步、这台已经开着一个同一种的，先不开：一
-/// 件事提醒两遍。
-fn starts_on(wanted: &Destination, list: &[Destination], swap: &Swap) -> bool {
-    let twin = (list.iter()).find(|one| {
-        let into = (swap.folded)(&ledger::key(ledger::CHANNEL, &one.id));
-        into.as_deref() == Some(&wanted.id)
-    });
-    let same = |one: &Destination| {
-        one.enabled && one.plugin == wanted.plugin && one.channel == wanted.channel
-    };
-    match twin {
-        Some(twin) => twin.enabled,
-        None => !(swap.fresh && list.iter().any(same)),
-    }
-}
-
 /// 去掉一个。并进了 `into` 的，还没发出去的改由它发。返回有没有去掉。
 fn take_out(state: &mut State, id: &str, into: Option<&str>) -> Result<bool, Held> {
     let list = &state.file.get().destinations;
@@ -267,15 +251,12 @@ fn take_out(state: &mut State, id: &str, into: Option<&str>) -> Result<bool, Hel
         return Err(Held::Busy);
     }
     state.file.change(|kept| {
-        let gone = kept.destinations.extract_if(.., |one| one.id == id).next();
+        kept.destinations.retain(|one| one.id != id);
         kept.filled.remove(id);
         let Some(into) = into else {
             kept.unsent.retain(|one| one.to != id);
             return;
         };
-        if let Some(stay) = kept.destinations.iter_mut().find(|one| one.id == into) {
-            stay.enabled |= gone.is_some_and(|gone| gone.enabled);
-        }
         // 留下的也排着同一件的，不发两遍
         let queued: HashSet<u64> = (kept.unsent.iter())
             .filter(|one| one.to == into)

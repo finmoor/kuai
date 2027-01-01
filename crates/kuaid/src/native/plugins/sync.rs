@@ -6,6 +6,7 @@ use std::sync::Condvar;
 use anyhow::Result;
 use fr_core::ledger::{self, Fields, HIDDEN, Item, Kind, Ledger, Secret, VALUE};
 use fr_core::source as sources;
+use fr_core::span::Span;
 use serde_json::Value;
 
 use super::super::installed::{Code, Noted};
@@ -198,8 +199,17 @@ fn cell_of(field: &str) -> Option<&str> {
 impl Plugins {
     // ---------- 读 ----------
 
+    /// 升级成各台共用：写上这台原来启用没启用。
+    pub fn spread_before(&self, me: &str) {
+        let shelf = self.builtin.iter().filter(|one| one.shelf);
+        let shipped: Vec<String> = shelf.map(|one| one.manifest.name.clone()).collect();
+        self.store.meet(me);
+        self.store.spread_before(me, &shipped);
+    }
+
     /// 在用的插件源、插件。
-    pub fn read_plugins(&self, ledger: &Ledger) -> Result<Home, String> {
+    pub fn read_plugins(&self, ledger: &Ledger, me: &str) -> Result<Home, String> {
+        self.store.meet(me);
         let _changing = self.changing.locked();
         let noted = self.store.noted()?;
         let sources = self.library.added()?;
@@ -256,9 +266,10 @@ impl Plugins {
             });
         }
         for (key, row) in &ledger.rows {
-            // 别的主机的 Kuai 带着、这台没有的：等这台也更新
+            // 别的主机的 Kuai 带着、这台没有的：等这台也更新。没装着、也不用在这台上的：不去取
             let plugin = Kind::of(key).is_some_and(|kind| kind.id == ledger::PLUGIN);
-            if plugin && is_plain(&row.fields) && !names.contains(ledger::id_of(key)) {
+            let idle = || is_plain(&row.fields) || !Span::take(&mut row.fields.clone()).on(me);
+            if plugin && !names.contains(ledger::id_of(key)) && idle() {
                 home.aside.apart.insert(key.clone());
             }
         }
@@ -304,6 +315,7 @@ impl Plugins {
             chest,
             used,
         );
+        (self.store.span(&known.manifest.name)).put(&mut fields);
         (!fields.is_empty()).then_some((fields, hidden))
     }
 
@@ -330,6 +342,7 @@ impl Plugins {
             chest,
             used,
         );
+        self.store.span(&one.name).settled().put(&mut fields);
         (fields, hidden)
     }
 
@@ -476,6 +489,19 @@ impl Plugins {
             }
         };
         let wait = || Held::Failed(tr("插件正在使用，稍后更新").to_string());
+        let split = |fields: &Fields| {
+            let mut rest = fields.clone();
+            (Span::take(&mut rest), rest)
+        };
+        let ((was, before), (span, after)) =
+            (split(step.from.as_ref().unwrap_or(&empty)), split(to));
+        // 只改了用在哪几台：不用停下来换
+        if was != span && before == after && step.from.is_some() {
+            (self.store.set_span(name, span, shipped)).map_err(Held::Failed)?;
+            self.retry(name);
+            self.refresh();
+            return self.plugin_now(name, step.to.as_ref());
+        }
         let from = step.from.as_ref().map(code_of);
         let code = code_of(to);
         if shipped && !ships(&code) {
@@ -492,6 +518,7 @@ impl Plugins {
                     return Err(wait());
                 }
                 let staged = self.fetches.claim(name, wanted.clone())?;
+                (self.store.set_span(name, span.clone(), false)).map_err(Held::Failed)?;
                 let taken = |name: &str| self.reserved(name);
                 let done = self.halted(name, || {
                     self.store.settle(name, staged, &wanted.code, &taken)
@@ -512,9 +539,10 @@ impl Plugins {
             return Err(wait());
         }
         self.put_settings(name, (step.from.as_ref(), to), swap.secrets)?;
+        (self.store.set_span(name, span, shipped)).map_err(Held::Failed)?;
         self.halt(name);
         self.retry(name);
-        self.announce();
+        self.refresh();
         self.plugin_now(name, step.to.as_ref())
     }
 
@@ -572,25 +600,6 @@ impl Plugins {
         }
         self.fetches.finish(&name, &wanted, done);
         true
-    }
-
-    /// 用户要采用 `offered` 里的代码：现在就去取，换上，等确认。
-    pub fn stage(
-        &self,
-        name: &str,
-        offered: &Fields,
-        secrets: &BTreeMap<String, Secret>,
-    ) -> Result<(), String> {
-        let code = code_of(offered);
-        self.check_code(name, &code)?;
-        let wanted = self.wanted(code, offered, secrets);
-        let staged = (self.fetch(name, &wanted)).map_err(|miss| miss.text().to_string())?;
-        let _changing = self.changing.locked();
-        let taken = |name: &str| self.reserved(name);
-        let done = self.halted(name, || self.store.put(name, staged, &wanted.code, &taken));
-        self.retry(name);
-        self.refresh();
-        done
     }
 
     /// 设置换成 `to` 里的；只归这台的格子留着。

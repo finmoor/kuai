@@ -11,10 +11,10 @@ use std::rc::Rc;
 use crate::app_state::AppState;
 use crate::{leave, ui};
 use fr_core::i18n::{tr, tr_key};
-use fr_core::ledger;
 use fr_core::plugins::{
-    Configure, Confirm, Named, PluginRow, Plugins, Remove, Source, Using, View, method,
+    Configure, Confirm, Named, PluginRow, Plugins, Remove, Source, Spread, Using, View, method,
 };
+use fr_core::span::Span;
 use fr_front::batch::Batch;
 use fr_front::store::{StoreWork, store_ask, using_text};
 use futures::channel::oneshot;
@@ -352,6 +352,28 @@ impl HostPlugins {
         .detach();
     }
 
+    /// 插件 `name` 改成用在 `span` 这几台上；这台不再用的，有开着的先问一句。
+    pub fn spread(
+        &mut self,
+        name: String,
+        span: Span,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let on = self.row(&name).is_some_and(|row| row.disable);
+        let here = span.on(self.app.read(cx).machine_id(&self.key));
+        let ask = json!(Spread {
+            name: name.clone(),
+            span
+        });
+        match on && !here {
+            true => self.may_close(name, "disable", window, cx, move |this, _, window, cx| {
+                this.run(method::SPAN, ask.clone(), window, cx)
+            }),
+            false => self.run(method::SPAN, ask, window, cx),
+        }
+    }
+
     /// 停用插件 `name`。
     pub fn disable(&mut self, name: String, window: &mut Window, cx: &mut Context<Self>) {
         self.may_close(name, "disable", window, cx, |this, name, window, cx| {
@@ -490,9 +512,8 @@ impl HostPlugins {
             return;
         };
         let (name, mut confirm): (String, Remove) = (name.to_string(), confirm);
-        if self.row(&name).is_some_and(|row| row.travels) {
-            let key = ledger::key(ledger::PLUGIN, &name);
-            confirm.body = crate::sync::with_also(&self.app, &self.key, &key, confirm.body, cx);
+        if self.row(&name).is_some_and(|row| !row.alone) {
+            confirm.body = crate::sync::with_also(&self.app, &self.key, confirm.body, cx);
         }
         let page = cx.entity().downgrade();
         let data = Rc::new(std::cell::Cell::new(false));

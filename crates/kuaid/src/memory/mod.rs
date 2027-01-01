@@ -18,7 +18,7 @@ mod tidy;
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, UNIX_EPOCH};
 
@@ -154,6 +154,8 @@ pub struct Memory {
     tidying: tidy::Tidying,
     /// 变过几次
     version: AtomicU64,
+    /// 别的主机改了开关、使用范围，还没照着做
+    restless: AtomicBool,
 }
 
 static HERE: OnceLock<Arc<Memory>> = OnceLock::new();
@@ -173,6 +175,11 @@ pub fn start(memory: Arc<Memory>) {
             let Some(memory) = watch.upgrade() else {
                 return;
             };
+            if memory.restless.swap(false, Ordering::Relaxed) {
+                memory.admit_all();
+                // 各家的配置文件跟着改
+                (memory.around.changed)();
+            }
             memory.watch();
             if now() >= memory.admitted.load(Ordering::Relaxed) + ADMIT {
                 memory.admit_all();
@@ -361,6 +368,7 @@ impl Memory {
             admitted: AtomicU64::default(),
             tidying: tidy::Tidying::default(),
             version: AtomicU64::default(),
+            restless: AtomicBool::default(),
         }
     }
 
@@ -1190,6 +1198,7 @@ impl Memory {
                 setup.every = setup.every.clamp(1, 24 * 30);
                 setup.floor = setup.floor.min(95);
                 self.kept.locked().change(|kept| kept.setup = setup)?;
+                self.changed();
             }
             m::CANCEL => self.tidying.cancel(),
             m::TIDIED => {

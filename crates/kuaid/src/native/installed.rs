@@ -14,11 +14,12 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, OnceLock};
 
 use fr_core::i18n::tr;
 use fr_core::library;
 use fr_core::plugins::{Pack, PackFile, State};
+use fr_core::span::Span;
 use fr_core::tf;
 use fr_plugin::manifest::{Manifest, valid_name};
 use serde::{Deserialize, Serialize};
@@ -132,9 +133,12 @@ struct File {
     /// 某种后缀的文件指定由谁打开：后缀 → `插件/编号`
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     openers: BTreeMap<String, String>,
-    /// 随 Kuai 提供的插件里停用了的
+    /// 随 Kuai 提供的插件里在这台上停用了的
     #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
     off: BTreeSet<String>,
+    /// 用在哪几台主机上，各台共用；没写的是所有主机。这台上启用没启用（[`Entry::enabled`]、`off`）跟着它
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    spans: BTreeMap<String, Span>,
 }
 
 /// 装着的一个。
@@ -178,6 +182,8 @@ pub type Shelved<'a> = &'a dyn Fn(&str) -> Option<Result<Arc<Shelf>, String>>;
 pub struct Installed {
     /// `~/.kuai`；没设的没有另装的（测试）
     root: Mutex<Option<PathBuf>>,
+    /// 这台的机器标识
+    me: OnceLock<String>,
     file: Mutex<Stored<File>>,
     /// 算过的摘要：名字 → 当时目录的样子、摘要
     digests: Mutex<BTreeMap<String, (String, String)>>,
@@ -870,6 +876,7 @@ impl Installed {
         let before = self.file.locked().get().clone();
         let forgot = self.file.locked().change(|file| {
             file.plugins.remove(name);
+            file.spans.remove(name);
             unpick(file, name);
         });
         let done = forgot.map_err(text).and_then(|()| {
@@ -915,36 +922,82 @@ impl Installed {
                 entry.agree(entry.code(&version));
             }
         })
-        .map_err(text)
+        .map_err(text)?;
+        drop(file);
+        self.set_span(name, self.span(name).with(self.me()), false)
     }
 
-    /// 停用：不运行，选的时候当它不在；指定它的选择去掉。
-    pub fn disable(&self, name: &str) -> Result<(), String> {
-        self.one(name).ok_or_else(|| gone(name))?;
-        let mut file = self.file.locked();
-        file.change(|file| {
-            if let Some(entry) = file.plugins.get_mut(name) {
-                entry.enabled = false;
-            }
-            unpick(file, name);
-        })
-        .map_err(text)
-    }
-
-    /// 随 Kuai 提供的插件里停用了的。
+    /// 随 Kuai 提供的插件里在这台上停用了的。
     pub fn off(&self) -> BTreeSet<String> {
         self.file.locked().get().off.clone()
     }
 
-    /// 停用（`off`）、启用随 Kuai 提供的 `name`；停用时指定它的选择去掉。
-    pub fn set_off(&self, name: &str, off: bool) -> Result<(), String> {
+    /// 这台的机器标识是 `machine`。
+    pub fn meet(&self, machine: &str) {
+        let _ = self.me.set(machine.to_string());
+    }
+
+    pub fn me(&self) -> &str {
+        self.me.get().map(String::as_str).unwrap_or_default()
+    }
+
+    /// 移除了几台（机器标识 → 接替它的那台，没有的是空的）：用在哪几台里跟着换。返回换了的，和换成什么：这台接替的要
+    /// 照着启停（[`Self::set_span`]）。
+    pub fn hand_on(&self, removed: &BTreeMap<String, String>) -> Vec<(String, Span)> {
         let mut file = self.file.locked();
-        file.change(|file| match off {
-            true => {
-                file.off.insert(name.to_string());
+        let spans = file.get().spans.iter();
+        spans
+            .filter_map(|(name, span)| {
+                let mut now = span.clone();
+                for (machine, heir) in removed {
+                    now.hand_on(machine, heir);
+                }
+                (now != *span).then(|| (name.clone(), now))
+            })
+            .collect()
+    }
+
+    /// `name` 用在哪几台上。
+    pub fn span(&self, name: &str) -> Span {
+        let spans = self.file.locked().get().spans.get(name).cloned();
+        spans.unwrap_or_default()
+    }
+
+    /// 升级成各台共用以前没写用在哪几台的：写上 `me` 这台原来启用没启用；`shipped` 是随 Kuai 提供的几个。
+    pub fn spread_before(&self, me: &str, shipped: &[String]) {
+        self.file.locked().apply(|file| {
+            let own = (file.plugins.iter())
+                .filter(|(_, entry)| !entry.confirmed.is_empty())
+                .map(|(name, entry)| (name.clone(), entry.enabled));
+            let shipped = (shipped.iter()).map(|name| (name.clone(), !file.off.contains(name)));
+            for (name, on) in own.chain(shipped).collect::<Vec<_>>() {
+                (file.spans.entry(name)).or_insert_with(|| Span::before(me, on));
+            }
+        });
+    }
+
+    /// `name` 改成用在 `span` 这几台上（`shipped`：随 Kuai 提供的）。这台不在里面就停用：不运行，选的时候当它不在，指定
+    /// 它的选择去掉。
+    pub fn set_span(&self, name: &str, span: Span, shipped: bool) -> Result<(), String> {
+        let on = span.on(self.me());
+        let mut file = self.file.locked();
+        file.change(|file| {
+            match (shipped, file.plugins.get_mut(name)) {
+                (true, _) if on => drop(file.off.remove(name)),
+                (true, _) => drop(file.off.insert(name.to_string())),
+                // 开发模式的不用确认
+                (_, Some(entry)) => {
+                    entry.enabled = on && !(entry.confirmed.is_empty() && entry.dev.is_empty())
+                }
+                (_, None) => {}
+            }
+            if !on {
                 unpick(file, name);
             }
-            false => drop(file.off.remove(name)),
+            match span.is_default() {
+                true => drop(file.spans.remove(name)),
+                false => drop(file.spans.insert(name.to_string(), span)),
+            }
         })
         .map_err(text)
     }
@@ -1437,7 +1490,7 @@ features = [{ id = "view" }]
         store.pick("claude", "", "pi-fix").unwrap();
         store.pick("claude", "screen", "pi-fix").unwrap();
         store.pick("codex", "screen", "other").unwrap();
-        store.disable("pi-fix").unwrap();
+        store.set_span("pi-fix", Span::none(), false).unwrap();
         assert_eq!(store.one("pi-fix").unwrap().state, State::Disabled);
         let picks = store.picks();
         assert!(!picks.contains_key("claude"));
@@ -1482,7 +1535,7 @@ features = [{ id = "view" }]
         assert_ne!(store.dev_stamp("pi-fix").unwrap(), before);
         assert_eq!(store.one("pi-fix").unwrap().state, State::Enabled);
         // 停用、再启用不用摘要
-        store.disable("pi-fix").unwrap();
+        store.set_span("pi-fix", Span::none(), false).unwrap();
         assert_eq!(store.one("pi-fix").unwrap().state, State::Disabled);
         store.enable("pi-fix", "").unwrap();
         assert_eq!(store.one("pi-fix").unwrap().state, State::Enabled);

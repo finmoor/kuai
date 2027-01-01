@@ -7,7 +7,6 @@ use std::collections::HashSet;
 use fr_core::i18n::tr;
 use fr_core::plugins::{Choice, GroupRow, Provider};
 use fr_core::programs::{Home, Login, Programs, ProgramsAsk, State};
-use fr_core::store::{QUOTA_CHOICES, every_text};
 use fr_core::tf;
 use fr_ui::app_state::AppState;
 use fr_ui::logo::logo;
@@ -16,7 +15,6 @@ use fr_ui::{lay, prefs, ui};
 use gpui_kit::assets::IconName;
 use gpui_kit::component::button::Button;
 use gpui_kit::component::menu::{DropdownMenu as _, PopupMenuItem};
-use gpui_kit::component::switch::Switch;
 use gpui_kit::component::{ActiveTheme as _, Disableable as _, Sizable as _, h_flex};
 use gpui_kit::prelude::*;
 use gpui_kit::*;
@@ -499,74 +497,6 @@ fn place(width: f32) -> Div {
         .text_size(ui::text_px(12.5))
 }
 
-impl ProgramsPage {
-    /// 「额度」：开关、间隔，存在这台主机上；常驻进程太旧（没有这个设置）、没连着的不画。
-    fn quota_line(&self, cx: &App) -> Option<AnyElement> {
-        let state = self.app.read(cx);
-        let conn = state.live_conn(&self.key)?;
-        conn.can(fr_core::protocol::CAP_QUOTA_SET).then_some(())?;
-        let store = &state.machine(&self.key)?.store;
-        let (on, every) = (!store.quota_off, store.quota_minutes());
-        let go_on = (conn.can(fr_core::protocol::CAP_GO_ON)).then_some(!store.go_on_off);
-        let title = tr("定时查询用量");
-        let pick = {
-            let (app, key) = (self.app.clone(), self.key.clone());
-            ui::field_button(Button::new("quota-every"), cx)
-                .small()
-                .label(every_text(every))
-                .dropdown_caret(true)
-                .disabled(!on)
-                .dropdown_menu(move |mut menu, _, _| {
-                    for choice in QUOTA_CHOICES {
-                        let (app, key) = (app.clone(), key.clone());
-                        menu = menu.item(
-                            PopupMenuItem::new(every_text(choice))
-                                .checked(choice == every)
-                                .on_click(move |_, _, cx| {
-                                    app.update(cx, |app, cx| app.set_quota(&key, true, choice, cx));
-                                }),
-                        );
-                    }
-                    menu
-                })
-        };
-        let (app, key) = (self.app.clone(), self.key.clone());
-        let toggle = Switch::new("quota-on")
-            .small()
-            .accessibility_label(title)
-            .checked(on)
-            .on_click(move |on: &bool, _, cx| {
-                app.update(cx, |app, cx| app.set_quota(&key, *on, 0, cx));
-            });
-        let line = prefs::line(
-            title,
-            Some(tr("Claude Code、Codex、Antigravity CLI 的订阅；查询不消耗额度，关闭后不显示额度。").into()),
-            h_flex().flex_none().gap(px(8.)).child(pick).child(toggle),
-            cx,
-        );
-        let go_on = go_on.map(|on| {
-            let title = tr("额度重置后自动继续");
-            let (app, key) = (self.app.clone(), self.key.clone());
-            let toggle = Switch::new("quota-go-on")
-                .small()
-                .accessibility_label(title)
-                .checked(on)
-                .on_click(move |on: &bool, _, cx| {
-                    app.update(cx, |app, cx| app.set_go_on(&key, *on, cx));
-                });
-            prefs::line(
-                title,
-                Some(tr("会话因额度用完停下的，重置后自动发送“继续”；可在会话中单独开关。").into()),
-                toggle,
-                cx,
-            )
-        });
-        let lines = [line.into_any_element()].into_iter();
-        let lines = lines.chain(go_on.map(|line| line.into_any_element()));
-        Some(prefs::section(Some(tr("额度").into()), prefs::card(lines, cx), cx).into_any_element())
-    }
-}
-
 impl Render for ProgramsPage {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         // 主机名左上角已有：这里只写 node 版本
@@ -595,7 +525,7 @@ impl Render for ProgramsPage {
         let list = prefs::list(rows, cx).into_any_element();
         let more = tr("Qwen Code、CodeBuddy 等其他 AI 程序在「插件」中安装");
         let more = prefs::lead(more, cx).mt(px(8.)).into_any_element();
-        let parts = [list, more].into_iter().chain(self.quota_line(cx));
+        let parts = [list, more].into_iter();
         prefs::page("host-programs", head, prefs::WIDE, None, parts)
     }
 }

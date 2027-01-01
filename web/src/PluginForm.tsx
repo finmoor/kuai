@@ -10,7 +10,7 @@ import { Icon } from "./icons";
 import { viewTabs } from "./pluginOpen";
 import { SecretPick } from "./SecretPick";
 import { call, machine } from "./state";
-import { syncShared, useSync } from "./sync";
+import { shared, useSync } from "./sync";
 import { menu, reason, Switch } from "./ui";
 
 /** 清单里声明的一个字段；内容只有核心认得，原样传。 */
@@ -557,8 +557,8 @@ export function PluginForm(props: {
 }) {
   const { cells, typed, source, page } = props;
   useSync();
-  // 在别的主机上的不知道它同步着没有
-  const apart = !props.where && cells.some((cell) => cell.local) && syncShared("plugins");
+  // 在别的主机上的不知道它有没有别的主机
+  const apart = !props.where && cells.some((cell) => cell.local) && shared();
   const [open, setOpen] = useState(false);
   const errors = props.errors ?? {};
   const more = cells.filter((cell) => cell.advanced);

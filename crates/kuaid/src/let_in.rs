@@ -16,6 +16,7 @@ use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
 use anyhow::{Context as _, Result, anyhow, bail};
 use fr_core::i18n::tr;
 use fr_core::pass::{Admitted, Enter, Entered, Pass, PassAsk, PassState, Passes, Settled};
+use fr_core::preset;
 use fr_core::protocol::{ApiError, DialFailure, Elevate, ErrorCode, FailedAt, method as m};
 use fr_core::replica::{self, Member, Stamp};
 use fr_core::store::{Op, Server, Store, now_ms};
@@ -296,8 +297,7 @@ pub fn farewell(shared: &Arc<Shared>, before: Store, gone: Vec<String>) {
                 };
                 let (link, _hold) = shared.hosts.quiet_link(&server.id, &local)?;
                 anyhow::ensure!(link.machine == machine, tr("该地址现在是另一台主机"));
-                let told =
-                    crate::replica::bid(&shared, &machine, |ask| crate::replica::call(&link, ask));
+                let told = crate::replica::bid(&shared, |ask| crate::replica::call(&link, ask));
                 // 它听到以后就断开这台，多半来不及回话
                 told.or_else(|err| if link.is_down() { Ok(()) } else { Err(err) })
             });
@@ -390,13 +390,9 @@ pub fn welcome(shared: &Shared, machine: &str, member: &Member) -> Result<()> {
         ..Default::default()
     };
     // 它自己说的
-    let from = replica::Teller {
-        machine,
-        login: false,
-    };
     let (store, ()) = shared
         .workspaces
-        .change(|store| Ok((store.replica.merge_roll(&roll, &me, from, now_ms()), ())))?;
+        .change(|store| Ok((store.replica.merge_roll(&roll, &me, machine, now_ms()), ())))?;
     crate::dial::pick::write(&store)?;
     shared.replica.push();
     Ok(())
@@ -602,6 +598,7 @@ fn judge(
     let before = kept.file.get().let_in.clone();
     let mut admitted = before.clone();
     let wall = now_ms();
+    let mut removed = BTreeMap::new();
     let (_, settled) = shared.workspaces.change(|store| {
         let was = store.clone();
         let mut clock = store.replica.clock;
@@ -613,7 +610,8 @@ fn judge(
         store.replica.clock = clock;
         let settled = (store.replica.passes).settle(&me, &mut admitted, &verify);
         speak_for(&mut store.replica.passes, &own, &me, &admitted);
-        let removed = store.replica.passes.removed(&me, &admitted);
+        removed = store.replica.passes.removed(&me, &admitted);
+        preset::hand_on(store, &removed, &me);
         if replica::expel(store, &removed, &me) {
             replica::stamp(&was, store, &me, wall);
         }
@@ -628,6 +626,7 @@ fn judge(
         record(&mut kept.file, &before, admitted, &settled)?;
     }
     drop(kept);
+    shared.native.plugins().hand_on(&removed);
     for machine in &settled.drop {
         shared.cut(machine);
     }

@@ -197,6 +197,7 @@
     <string name="camera_missing">未找到相機應用</string>
     <string name="grant">授予權限</string>
     <string name="add_host">新增主機</string>
+    <string name="add_remote_host">新增遠端主機</string>
     <string name="hosts_to_access">將訪問的主機</string>
     <string name="phone_name">手機名稱</string>
     <string name="add">新增</string>
@@ -592,11 +593,7 @@
     <string name="notify_sent">測試通知已傳送</string>
     <string name="notify_remove_title">刪除通知渠道？</string>
     <string name="notify_remove_body">將刪除「%1$s」及其設定，此操作無法撤銷。</string>
-    <string name="sync">同步</string>
     <string name="sync_now">立即同步</string>
-    <string name="sync_alone">暫無其他主機。新增後，配置在各臺主機之間保持一致。</string>
-    <string name="sync_class">同步%1$s</string>
-    <string name="sync_off">已關閉</string>
     <string name="host_access">可連線至其他主機</string>
     <string name="access_on">可連線至清單中的所有主機</string>
     <string name="access_off">僅供其他主機連線</string>
@@ -612,20 +609,7 @@
     <string name="join_hint">在新主機的「加入已有主機」中貼上，或手動輸入以上三項。</string>
     <string name="join_copied">已複製</string>
     <string name="join_copy">複製加入碼</string>
-    <string name="sync_check">待核對裝置碼</string>
     <string name="sync_failed">未能同步</string>
-    <string name="sync_recent">最近的更改</string>
-    <string name="sync_theirs">使用其他主機的</string>
-    <string name="sync_mine">應用到其他主機</string>
-    <string name="sync_verify">核對…</string>
-    <string name="sync_verify_title">核對 %1$s 的裝置碼</string>
-    <string name="sync_verify_body">在 %1$s 上開啟「管理此主機 › 同步」。底部的裝置碼與下面的一致時，它的更改直接生效。</string>
-    <string name="sync_same">一致</string>
-    <string name="sync_no_code">尚未收到該主機的裝置碼</string>
-    <string name="sync_code">此主機的裝置碼：%1$s</string>
-    <string name="sync_forget">從同步中移除…</string>
-    <string name="sync_forget_title">從同步中移除「%1$s」？</string>
-    <string name="sync_forget_body">各臺主機不再列出它，不影響已同步的內容。</string>
     <string name="only_here">僅此主機</string>
     <string name="provider">提供方</string>
     <string name="provider_of">%1$s 的提供方</string>
@@ -655,11 +639,6 @@
     <string name="disable">停用</string>
     <string name="uninstall">解除安裝</string>
     <string name="check_updates">檢查更新</string>
-    <string name="copy_to">複製到…</string>
-    <string name="copy_plugin_title">複製外掛「%1$s」到其他主機</string>
-    <string name="copy_plugin_note">複製後為「未確認」，在該主機上啟用前不會執行。</string>
-    <string name="copied_plugin">已複製，尚未啟用</string>
-    <string name="go_enable">前往啟用</string>
     <string name="plugin_install">安裝外掛…</string>
     <string name="plugin_install_title">安裝外掛</string>
     <string name="plugin_source_hint">此主機上的目錄，或 git 地址</string>
@@ -726,9 +705,7 @@
     <string name="pdf_page">第 %1$d 頁</string>
     <string name="pdf_locked">此 PDF 需要密碼</string>
     <string name="pdf_broken">無法顯示此 PDF</string>
-    <string name="interlink">工作階段互聯</string>
     <string name="host_code">主機編號</string>
-    <string name="other_hosts">其他主機</string>
     <string name="number_unreachable">手機無法連線此工作階段編號所在的主機</string>
     <string name="mcp_sub">由 Kuai 啟動的工作階段使用以下服務</string>
     <string name="mcp_none">暫無 MCP 服務</string>
@@ -855,4 +832,9 @@
     <string name="mem_text">內容</string>
     <string name="mem_own_note">以下僅此程式使用。開啟後，此專案中的各程式共用一份記憶。</string>
     <string name="mem_allow">允許…</string>
+    <string name="all_hosts">所有主機</string>
+    <string name="not_in_effect">尚未生效</string>
+    <string name="hosts_share">各台共用一份設定，在哪台修改都一樣。工作階段、存放庫、排程工作和各程式的登入留在各台主機上。</string>
+    <string name="hosts_alone">新增的主機與此主機共用一份設定，包括密碼和權杖。</string>
+    <string name="notify_channels">通知管道</string>
 </resources>

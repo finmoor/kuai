@@ -774,7 +774,6 @@ impl SshPage {
         let keys = &store.keys;
         let state = &self.keys;
         let head = table::head(trc("列表", "密钥"), Vec::new(), cx)
-            .children(self.render_sync(cx))
             .child(
                 fr_ui::ui::page_button(Button::new("key-import").secondary(), tr("导入…"))
                     .disabled(state.saving)

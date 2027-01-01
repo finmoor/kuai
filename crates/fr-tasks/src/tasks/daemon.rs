@@ -4,14 +4,12 @@
 //! 会话；关闭要先确认（会话都结束），之后这一栏只剩一行「已关闭」和「启动」，点它之前不自己拉起来。
 //! 第二行：开机时启动（远程 Linux 写 crontab，远程 Windows 写登录启动项；本机是 Kuai 的开机自启，
 //! Kuai 启动时会拉起本机的常驻进程）。没开又有启用的任务时一条黄色说明。接着是 AI 工作时不睡眠
-//! （见 kuaid 的 `awake`）、休眠闲置的 AI 会话（见 kuaid 的 `agent::start_sleep`、`doze`），都是那台的常驻
-//! 进程认得才有；再下面是这台的代理（见 `fr_ui::proxy`）。最下面一行小字说什么时候退出。
+//! （见 kuaid 的 `awake`），那台的常驻进程认得才有；再下面是这台的代理（见 `fr_ui::proxy`）。最下面一行小字说什么时候退出。
 
 use fr_core::i18n::{tr, trc};
 use fr_core::tf;
 use gpui_kit::assets::IconName;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
-use gpui_kit::component::menu::{DropdownMenu as _, PopupMenuItem};
 use gpui_kit::component::switch::Switch;
 use gpui_kit::component::{
     ActiveTheme as _, Disableable as _, Icon, Sizable as _, WindowExt as _, h_flex, v_flex,
@@ -30,8 +28,6 @@ use super::text;
 
 /// 问到的情况多久以后再问一遍（主机页显示着时）
 const STALE: std::time::Duration = std::time::Duration::from_secs(30);
-/// 休眠前闲置多久的选项（分钟）
-const SLEEP_CHOICES: [u32; 7] = [15, 30, 60, 120, 240, 360, 720];
 
 /// 主机页选中 `key` 时这一栏；没连着、kuaid 太旧（不认 `daemon.status`）的不画。`proxy` 是代理那一行
 /// （`fr_ui::proxy::ProxyField`，那台的常驻进程认得代理才有）。
@@ -42,7 +38,7 @@ pub fn render(
     window: &mut Window,
     cx: &mut App,
 ) -> Option<AnyElement> {
-    let (turn, daemon, windows, host, awake, sleep, closable, tray) = {
+    let (turn, daemon, windows, host, awake, closable, tray) = {
         let state = app.read(cx);
         let conn = match key == LOCAL {
             true => state
@@ -66,13 +62,6 @@ pub fn render(
         let awake = (conn.as_ref())
             .filter(|conn| conn.can(fr_core::protocol::CAP_AWAKE))
             .map(|_| state.machine(key).is_none_or(|m| !m.store.awake_off));
-        // 休眠的开关和时长：同上
-        let sleep = (conn.as_ref())
-            .filter(|conn| conn.can(fr_core::protocol::CAP_SLEEP))
-            .map(|_| match state.machine(key) {
-                Some(m) => (!m.store.sleep_off, m.store.sleep_minutes()),
-                None => (true, fr_core::store::SLEEP_AFTER),
-            });
         let tray = (conn.as_ref())
             .filter(|conn| conn.can(fr_core::protocol::CAP_TRAY))
             .map(|_| state.machine(key).is_none_or(|m| !m.store.tray_off));
@@ -88,7 +77,6 @@ pub fn render(
             state.machine(key).is_some_and(|m| m.windows),
             state.machine_name(key),
             awake,
-            sleep,
             closable,
             tray,
         )
@@ -319,53 +307,6 @@ pub fn render(
             hint,
         )
     });
-    // 休眠闲置的 AI 会话（对话会话、跑着 AI 程序的终端）：开关，开着时选闲置多久
-    let sleep = sleep.map(|(on, minutes)| {
-        let title = tr("休眠闲置的 AI 会话");
-        let after_text = |minutes: u32| {
-            let span = fr_core::store::sleep_text(minutes);
-            tf!("闲置 {span}", span = span.as_str())
-        };
-        let after = {
-            let (app, key) = (app.clone(), key.to_string());
-            ui::field_button(Button::new("daemon-sleep-after"), cx)
-                .small()
-                .label(after_text(minutes))
-                .dropdown_caret(true)
-                .disabled(!on || busy)
-                .dropdown_menu(move |mut menu, _, _| {
-                    for choice in SLEEP_CHOICES {
-                        let (app, key) = (app.clone(), key.clone());
-                        menu = menu.item(
-                            PopupMenuItem::new(after_text(choice))
-                                .checked(choice == minutes)
-                                .on_click(move |_, _, cx| {
-                                    app.update(cx, |app, cx| app.set_sleep(&key, true, choice, cx));
-                                }),
-                        );
-                    }
-                    menu
-                })
-        };
-        let toggle = {
-            let (app, key) = (app.clone(), key.to_string());
-            Switch::new("daemon-sleep")
-                .small()
-                .accessibility_label(title)
-                .checked(on)
-                .disabled(busy)
-                .on_click(move |on: &bool, _, cx| {
-                    app.update(cx, |app, cx| app.set_sleep(&key, *on, 0, cx));
-                })
-        };
-        prefs::line(
-            title,
-            Some(tr("结束程序以释放内存，可随时恢复。").into()),
-            h_flex().flex_none().gap(px(8.)).child(after).child(toggle),
-            cx,
-        )
-        .into_any_element()
-    });
     // Windows 通知区的图标。常驻进程在会话 0（经 SSH 启动）时没有通知区，不列
     let tray = tray
         .filter(|_| (status.as_ref()).is_some_and(|now| now.info.session.unwrap_or(0) != 0))
@@ -395,7 +336,6 @@ pub fn render(
         .chain(tray)
         .chain(logon)
         .chain(awake)
-        .chain(sleep)
         .chain(proxy);
     Some(
         v_flex()

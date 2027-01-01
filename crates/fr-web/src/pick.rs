@@ -205,10 +205,20 @@ impl Belt {
         self.0.settle();
     }
 
-    /// 一块 6 个数：横着多远、抬高多少、边长、不透明度、离正中间多近、谁在上。照先后排。
+    /// 一块 7 个数：横着多远、抬高多少、边长、不透明度、离正中间多近、谁在上、名称最宽多少。照先后排。
     pub fn spots(&self) -> Vec<f32> {
         (self.0.spots().iter())
-            .flat_map(|one| [one.x, one.up, one.size, one.alpha, one.near, one.z as f32])
+            .flat_map(|one| {
+                [
+                    one.x,
+                    one.up,
+                    one.size,
+                    one.alpha,
+                    one.near,
+                    one.z as f32,
+                    one.label,
+                ]
+            })
             .collect()
     }
 

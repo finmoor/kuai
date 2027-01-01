@@ -177,7 +177,7 @@ kuai preset list | show <preset> | add | set <preset> | delete <preset>…
 kuai preset default [<preset> | --none]
 ```
 
-A preset defines the command to run when creating a terminal: `--name`, `--command` (the command to run in the shell), `--resume` (the command to resume the previous chat), `--shown yes|no` (whether to show it in the New Terminal menu), `--program <id>|auto|none` (the AI program the command runs when it is a wrapper script or alias, such as `claude`; detected from the command by default), `--home <dir>` (the program's config directory, that is `CLAUDE_CONFIG_DIR` or `CODEX_HOME`; a different directory is a different sign-in), `--from <json-file>`. Built-in presets accept only `--shown` and cannot be deleted. Use `preset default` to view or set the default preset, run by New Terminal on the desktop and by `session new --preset`.
+A preset defines the command to run when creating a terminal: `--name`, `--command` (the command to run in the shell), `--resume` (the command to resume the previous chat), `--hosts all|none|<host>,…` (the hosts it is used on, all by default; `-` is the host the command runs on), `--program <id>|auto|none` (the AI program the command runs when it is a wrapper script or alias, such as `claude`; detected from the command by default), `--home <dir>` (the program's config directory, that is `CLAUDE_CONFIG_DIR` or `CODEX_HOME`; a different directory is a different sign-in), `--from <json-file>`. Built-in presets accept only `--hosts` and cannot be deleted. Hosts share one set of presets; a host where the default preset is not used runs the first one in its list. Use `preset default` to view or set the default preset, run by New Terminal on the desktop and by `session new --preset`.
 
 ## Merge Requests
 
@@ -249,19 +249,12 @@ kuai ssh export <file> [--format kuai|openssh|csv] [--group <group>] [--hosts <h
 
 ## Sync
 
-Data on the Remote page, plugins, presets, notification channels, hosting platforms and MCP servers sync automatically between this host and the hosts in its list, including passwords and tokens.
+The hosts in the list share one set of settings: data on the Remote page, plugins, presets, notification channels, hosting platforms, MCP servers, quota and sleep, and so on, including passwords and tokens. A change or deletion on one host applies to all of them; offline hosts catch up when they come back.
 
 ```sh
-kuai sync status --json                       # Sync status of each host and category
+kuai sync status --json                       # Sync status of each host, and changes not yet applied
 kuai sync now                                 # Sync immediately
-kuai sync on|off <category> [<host>]          # Categories: hosts, ssh, plugins, presets, notify, forges, mcp, look; all hosts if omitted. Change only when the user asks
-kuai sync pending --json                      # Items that differ from other hosts: waiting to be adopted, failed to sync, not synced
-kuai sync adopt|restore|leave|join|retry <item>…
-kuai sync trust|untrust <host>                # Adopt changes from a host directly, without confirming each one
-kuai sync forget <host>                       # Remove a host that is no longer used from sync. Only when the user names it
 ```
-
-- Changes made on a server to anything that runs code (plugins, preset commands) take effect on the user's computer only after they are adopted there. `adopt` and `trust` are the user's decision: do not run them on the user's behalf, just tell the user what is waiting.
 
 ## Files
 
@@ -284,7 +277,7 @@ Plugins add features to Kuai: more AI programs, file previews, connection types,
 ```sh
 kuai plugin list | show <plugin>                    # Installed plugins and what each provides
 kuai plugin search [<text>] [--refresh]             # Plugins in the library; show also works for those not installed
-kuai plugin add <name, directory, or git URL>… | enable <plugin>… | disable <plugin>   # A plugin runs only after it is enabled; add --source <source> if several sources have the name. With several, one failure does not stop the others, and the exit code is nonzero
+kuai plugin add <name, directory, or git URL>… | enable <plugin>… [--hosts all|<host>,…] | disable <plugin>   # A plugin runs only after it is enabled; without hosts `enable` applies to this host, and `disable` applies to all hosts; add --source <source> if several sources have the name. With several, one failure does not stop the others, and the exit code is nonzero
 kuai source list | add <address> | remove <source>   # Where plugins, skills and MCP servers come from: Git repositories, MCP registries, websites, folders on the host. Kuai does not review third-party ones; add or remove only at the user's request
 kuai plugin outdated | update <plugin> | remove <plugin> [--data]
 kuai plugin config <plugin> [<name>=<value>…]       # View or fill in settings

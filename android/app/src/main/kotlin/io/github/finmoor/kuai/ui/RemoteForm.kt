@@ -328,7 +328,7 @@ internal fun RemoteFormScreen(
     }
 
     Page(
-        head = { TopBar(stringResource(if (at.isEmpty()) R.string.add_host else R.string.edit_host), onClose, close = true) },
+        head = { TopBar(stringResource(if (at.isEmpty()) R.string.add_remote_host else R.string.edit_host), onClose, close = true) },
         foot = if (!ready) null else ({
             // 结果写在按钮上面：表单比屏幕长，写在里面看不到
             val said = tested?.takeIf { error == null }?.let { listOf(stringResource(R.string.test_ok), it).filter(String::isNotEmpty).joinToString(" · ") }

@@ -11,6 +11,7 @@ use std::sync::{Arc, Mutex, OnceLock};
 
 use anyhow::Result;
 use fr_core::events::Topic;
+use fr_core::look::{Part, SHELL};
 use fr_core::store::{self, Found, Op, Server, Store};
 use serde_json::Value;
 
@@ -60,6 +61,10 @@ impl Workspaces {
         let mut out = None;
         let updated = store::update_raw(&self.path, |store| {
             let (changed, value) = change(store)?;
+            // 用在哪几台变了的，这台列不列跟着
+            if let Some(me) = self.machine.get() {
+                (store.presets.iter_mut().flatten()).for_each(|preset| preset.settle(me));
+            }
             out = Some(value);
             Ok(changed)
         })?;
@@ -92,6 +97,9 @@ impl Workspaces {
         let machine = self.machine.get().map(String::as_str);
         store.called = store.name_on(machine, fr_core::pair::computer_name());
         store.lay_own(machine);
+        let terminal = store.look.get(Part::Terminal.id());
+        let shell = terminal.and_then(|fields| fields.get(SHELL)?.as_str());
+        crate::term::choose_shell(shell.unwrap_or_default());
         store
     }
 

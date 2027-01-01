@@ -566,9 +566,7 @@ fn 同步_照提交号自己取_同名的不盖掉() {
             let swap = Swap {
                 step: &step,
                 secrets: &secrets,
-                fresh: false,
                 folded: &|_| None,
-                foreign: true,
             };
             match there.lib.put_sync(&swap) {
                 Err(Held::Busy) => std::thread::sleep(Duration::from_millis(50)),
@@ -1022,9 +1020,7 @@ fn 同步_留在仓库里的_别的主机有工作副本就用自己的() {
         let swap = Swap {
             step: &step,
             secrets: &secrets,
-            fresh: false,
             folded: &|_| None,
-            foreign: true,
         };
         there.lib.put_sync(&swap)
     };

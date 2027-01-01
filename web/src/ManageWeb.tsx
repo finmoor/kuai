@@ -7,7 +7,9 @@ import { t, tf } from "./i18n";
 import { Strip } from "./lay";
 import { Aside, Btn, Card, Lead, Line, List, ListRow, Nothing, PrefPage, Section, Words } from "./prefs";
 import { call, generation, handshake, link, via } from "./state";
-import { confirm, copyText, Dialog, fail, reason, Switch } from "./ui";
+import { confirm, copyText, Dialog, fail, input, reason, Switch } from "./ui";
+import { logout, rename, type Me } from "./api";
+import { leaving } from "./leave";
 import { offsetAt } from "./zone";
 
 interface BrowserRow {
@@ -101,7 +103,7 @@ function CodeDialog(props: { code: Code; share: boolean; onClose: () => void }) 
   );
 }
 
-export function WebSection() {
+export function WebSection(props: { me: Me }) {
   const live = link.value.phase === "live";
   const can = live && (handshake()?.capabilities.includes("web") ?? false);
   const [status, setStatus] = useState<{ raw?: Status; view?: View; error?: string } | null>(null);
@@ -216,6 +218,17 @@ export function WebSection() {
       },
     );
   };
+  // 正看着登录的这台时，名单里有这个浏览器自己
+  const mine = (row: BrowserRow) => !via && row.id === props.me.browser.id;
+  const renameThis = async (row: BrowserRow) => {
+    const name = await input({ title: t("重命名"), value: row.name, action: t("保存"), required: true, width: 420 });
+    if (name === null || name.trim() === row.name) return;
+    await rename(name.trim());
+    load();
+  };
+  const signOut = async () => {
+    if (await leaving(t("退出登录？"), t("退出登录"))) void logout().then(() => location.reload());
+  };
   const revoke = async (row: BrowserRow) => {
     const ok = await confirm({
       title: tf("移除「{name}」？", { name: row.name }),
@@ -303,8 +316,15 @@ export function WebSection() {
           {view.browsers.map((row) => (
             <ListRow key={row.id} class="mweb-row">
               <Icon name="globe" />
-              <Words title={row.name} small={row.line} />
-              <Btn onClick={() => void revoke(row)}>{t("移除")}</Btn>
+              <Words title={row.name} small={mine(row) ? `${t("此浏览器")} · ${row.line}` : row.line} />
+              {mine(row) ? (
+                <>
+                  <Btn onClick={() => void renameThis(row)}>{t("重命名…")}</Btn>
+                  <Btn onClick={() => void signOut()}>{t("退出登录")}</Btn>
+                </>
+              ) : (
+                <Btn onClick={() => void revoke(row)}>{t("移除")}</Btn>
+              )}
             </ListRow>
           ))}
         </List>

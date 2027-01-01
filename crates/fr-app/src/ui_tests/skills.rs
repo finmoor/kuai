@@ -301,7 +301,7 @@ async fn 会话里加的先确认_搜到的写着装过(cx: &mut TestAppContext)
     assert_eq!(line, 0, "待确认的在前");
     assert!(in_window(cx, handle, |window, _| shown(
         window,
-        "skill-need"
+        "settings-need-技能"
     )));
     assert!(!placed(&ui, "notes").exists(), "没确认的不放");
 
@@ -316,7 +316,7 @@ async fn 会话里加的先确认_搜到的写着装过(cx: &mut TestAppContext)
     click(cx, handle, "skill-allow");
     listed(cx, handle, "notes", "").await;
     until(cx, handle, "左栏的点没了", |window, _| {
-        !shown(window, "skill-need") && window.find_all("cancel").is_empty()
+        !shown(window, "settings-need-技能") && window.find_all("cancel").is_empty()
     })
     .await;
     assert!(placed(&ui, "notes/get.sh").is_file());

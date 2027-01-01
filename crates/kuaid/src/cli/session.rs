@@ -1087,14 +1087,15 @@ fn term_new(ctx: &Ctx, args: SessionNew) -> Result<()> {
         (Some(query), true) => {
             let store = client.store()?;
             // 只写 `--preset`：主机的默认预设（桌面「新终端」运行的那个）
-            let query = match query.is_empty() {
-                false => query.as_str(),
-                true if store.preset_default.is_empty() => {
-                    return Err(out::usage(tr("未设置默认预设")));
+            let preset = match query.is_empty() {
+                false => find_preset(&client.hello.machine, &store, query)?,
+                true => {
+                    let list = fr_core::preset::resolved(&client.hello.machine, &store);
+                    let default = fr_core::preset::default_in(&list, &store.preset_default);
+                    let none = || out::usage(tr("未设置默认预设"));
+                    default.cloned().ok_or_else(none)?
                 }
-                true => store.preset_default.as_str(),
             };
-            let preset = find_preset(&client.hello.machine, &store, query)?;
             let launch = preset_launch(&client.hello.machine, &preset, &args)?;
             let start = SessionStart {
                 command: launch.command.clone(),

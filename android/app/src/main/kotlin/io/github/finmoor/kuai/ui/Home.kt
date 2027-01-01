@@ -169,6 +169,9 @@ fun App(app: Kuai) {
     // 首页各个标签滑到哪里：打开别的页面再回来还在原处
     val scroll = remember(host?.id) { HomeScroll() }
 
+    // 开着哪台的详情，它在别处被移除了：关掉，不然底下的设置也打不开
+    LaunchedEffect(hosts) { if (hosts.isNotEmpty() && hosts.none { it.id == hostPage }) hostPage = null }
+
     /** 切到别的主机上（首页「待查看」、点了通知）：关掉别的页面。 */
     fun leaveAll(hostId: String) {
         app.select(hostId)
@@ -372,7 +375,12 @@ fun App(app: Kuai) {
         val id = openId
         when {
             pairing && core != null -> PairScreen(app) { pairing = false }
-            settings && core != null -> SettingsScreen(app, core, app.updater, app.notifier, onUpdate = { updating = true }) { settings = false }
+            settings && core != null && hostPage == null -> drafts.SaveableStateProvider("settings") {
+                SettingsScreen(app, core, hub, app.updater, app.notifier, onHost = { hostPage = it }, onUpdate = { updating = true }) {
+                    drafts.drop("settings")
+                    settings = false
+                }
+            }
             host == null -> NoHosts(app.updater, legacy = core?.legacyHosts() == true, onUpdate = { updating = true }) { pairing = true }
             store && core != null -> PluginsScreen(core, host.id, library = true) { store = false }
             core != null && hostPage != null && hosts.any { it.id == hostPage } -> HostScreen(
@@ -952,7 +960,7 @@ private fun Home(
             val add: (@Composable () -> Unit)? = when {
                 !connected -> null
                 at == HomeTab.SESSIONS -> ({ AddButton(R.drawable.ic_plus, R.string.new_session, onNew) })
-                at == HomeTab.REMOTE -> ({ AddButton(R.drawable.ic_plus, R.string.add_host) { onAddRemote(if (looksLikeAddress(query)) query.trim() else "") } })
+                at == HomeTab.REMOTE -> ({ AddButton(R.drawable.ic_plus, R.string.add_remote_host) { onAddRemote(if (looksLikeAddress(query)) query.trim() else "") } })
                 at == HomeTab.PLUGINS -> ({ AddButton(R.drawable.ic_download, R.string.plugin_library, onStore) })
                 else -> null
             }

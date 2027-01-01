@@ -103,7 +103,7 @@ internal fun PluginForm(
     // 从列表里选的：存的是它的值，名字写在框下面
     val names = remember { mutableStateMapOf<String, FormItem>() }
     val sources = remember(side) { side?.takeIf { it.refs }?.let { it.core.secretSources(it.host) }.orEmpty() }
-    val shared = side != null && cells.any { it.local } && rememberSync(side.core, side.host, live = true).plugins != null
+    val shared = side != null && cells.any { it.local } && rememberHosts(side.core, side.host, live = true).shared
     val put = { cell: FormCell, next: String -> onChange(typed + (cell.id to next)) }
     val line: @Composable (FormCell) -> Unit = { cell ->
         val value = typed[cell.id].orEmpty()

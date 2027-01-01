@@ -6,7 +6,6 @@
 use std::collections::HashMap;
 
 use fr_core::i18n::tr;
-use fr_core::ledger::{self, Class};
 use fr_core::notice::{Board, Draft, Filled, Row, method};
 use fr_core::tf;
 use fr_ui::app_state::AppState;
@@ -241,8 +240,7 @@ impl NotifyPage {
             "将删除「{name}」及其设置，此操作无法撤销。",
             name = row.name.as_str()
         );
-        let key = ledger::key(ledger::CHANNEL, &id);
-        let body = fr_ui::sync::with_also(&self.app, &self.key, &key, body, cx);
+        let body = fr_ui::sync::with_also(&self.app, &self.key, body, cx);
         ui::confirm_in(
             tr("删除通知渠道？").to_string(),
             body,
@@ -367,19 +365,13 @@ impl NotifyPage {
     }
 }
 
+/// 设置 ›「通知」下面那一块：各个渠道，最后一行是「添加通知渠道…」。
 impl Render for NotifyPage {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let live = self.app.read(cx).live_conn(&self.key).is_some();
         let add = lay::create("notify-add", tr("添加通知渠道…"))
             .disabled(!live || self.busy || self.board().is_none())
             .on_click(cx.listener(|this, _, window, cx| this.edit("", window, cx)));
-        let sync = fr_ui::sync::pill(&self.app, &self.key, Class::Notify, cx);
-        let head = lay::page_head(
-            tr("通知"),
-            tr("此主机将通知发送到以下渠道，Kuai 未打开时也发送。"),
-            h_flex().flex_none().gap(px(6.)).children(sync).child(add),
-            cx,
-        );
         let rows: Vec<AnyElement> = match &self.board {
             None => vec![prefs::nothing(tr("正在读取…"), cx)],
             Some(Err(err)) => vec![prefs::nothing(err.clone(), cx)],
@@ -390,8 +382,11 @@ impl Render for NotifyPage {
                 .map(|(index, row)| self.render_row(index, row, cx))
                 .collect(),
         };
-        let list = prefs::list(rows, cx).into_any_element();
-        prefs::page("host-notify", head, prefs::WIDE, None, [list])
+        v_flex()
+            .w_full()
+            .gap(px(10.))
+            .child(prefs::list(rows, cx))
+            .child(h_flex().child(add))
     }
 }
 

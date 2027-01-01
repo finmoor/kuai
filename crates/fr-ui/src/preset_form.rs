@@ -18,6 +18,7 @@ use fr_core::preset::{Place, Preset};
 use fr_core::program::Program;
 use fr_core::programs::{Home, HomesAsk, Inspected, Login};
 use fr_core::protocol::CAP_PRESET_PROGRAM;
+use fr_core::span::Span;
 use fr_core::task::PROGRAM_NONE;
 use fr_core::tf;
 use fr_front::runner::{Runs, Spot, reach};
@@ -27,7 +28,9 @@ use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::checkbox::Checkbox;
 use gpui_kit::component::input::{InputEvent, InputState};
 use gpui_kit::component::menu::{DropdownMenu as _, PopupMenu, PopupMenuItem};
-use gpui_kit::component::{ActiveTheme as _, Sizable as _, WindowExt as _, h_flex, v_flex};
+use gpui_kit::component::{
+    ActiveTheme as _, Disableable as _, Sizable as _, WindowExt as _, h_flex, v_flex,
+};
 use gpui_kit::prelude::*;
 use gpui_kit::*;
 
@@ -67,8 +70,10 @@ pub(crate) struct PresetForm {
     /// 自己挑过图标：不再跟着程序换
     icon_set: bool,
     hue: Option<usize>,
-    shown: bool,
+    /// 用在哪几台主机上
+    span: Span,
     places: Vec<Place>,
+    menu_only: bool,
     background: bool,
     problem: Option<SharedString>,
     /// 刚把命令前面的哪个变量移进了「配置目录」
@@ -172,8 +177,9 @@ impl PresetForm {
             program: base.program.clone(),
             icon: base.icon.clone(),
             hue: base.hue,
-            shown: base.shown,
+            span: base.span.clone(),
             places: base.places.clone(),
+            menu_only: base.aside(),
             background: base.background,
             base,
             name,
@@ -223,8 +229,10 @@ impl PresetForm {
             resume: Self::text(&self.resume, cx),
             icon: self.icon.clone(),
             hue: self.hue,
-            shown: self.shown,
+            shown: true,
+            span: self.span.clone(),
             places: self.places.clone(),
+            menu_only: self.menu_only,
             background: self.background,
             program: self.program.clone(),
             home: Self::text(&self.home, cx),
@@ -871,6 +879,16 @@ impl Render for PresetForm {
                     cx.notify();
                 }))
         });
+        let form = cx.entity();
+        let hosts = crate::sync::host_chips(&self.app, &self.machine, &self.span, cx, {
+            move |span, cx| {
+                form.update(cx, |this, cx| {
+                    this.span = span;
+                    cx.notify();
+                })
+            }
+        });
+        let hosts = hosts.map(|chips| v_flex().gap_2().child(label(tr("主机"))).child(chips));
         // 窗口矮时内容比对话框高：留出标题和按钮的位置，里面滚动
         let room = (window.viewport_size().height - px(CHROME)).max(px(240.));
         v_flex()
@@ -913,6 +931,7 @@ impl Render for PresetForm {
                     .child(h_flex().gap_1().flex_wrap().children(icons))
                     .child(h_flex().gap_1().children(colors)),
             )
+            .children(hosts)
             .child(
                 v_flex()
                     .gap_2()
@@ -924,9 +943,10 @@ impl Render for PresetForm {
                             .child(
                                 Checkbox::new("preset-place-new")
                                     .label(tr("新建终端"))
-                                    .checked(self.shown)
+                                    .checked(!self.menu_only || self.places.is_empty())
+                                    .disabled(self.places.is_empty())
                                     .on_click(cx.listener(|this, on: &bool, _, cx| {
-                                        this.shown = *on;
+                                        this.menu_only = !*on;
                                         cx.notify();
                                     })),
                             )

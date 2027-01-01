@@ -1,3 +1,0 @@
-/* 「会话互联」：各台主机的编号，写在行尾 */
-.ilcode { flex: none; font-size: calc(13px * var(--k)); color: var(--fg); }
-.ilcode.none { color: var(--mute); }

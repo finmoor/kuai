@@ -740,7 +740,7 @@ pub struct MemAsk {
     pub action: String,
 }
 
-/// 删除。`also` 是别的主机跟着删的那一句（[`fr_core::sync_view::also_gone`]），只在这台的是空的。
+/// 删除。`also` 是别的主机跟着删的那一句（[`crate::sync::also_gone`]），只在这台的是空的。
 pub fn removal(about: &str, also: &str) -> MemAsk {
     let body = tf!("将删除「{name}」，此操作无法撤销。", name = about);
     MemAsk {

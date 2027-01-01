@@ -222,9 +222,7 @@ fn 选了共用就算一个_随时能分开() {
         let swap = Swap {
             step: &step,
             secrets: &BTreeMap::new(),
-            fresh: false,
             folded: &|_| None,
-            foreign: true,
         };
         to.projects.put_sync(&swap)
     };
@@ -272,9 +270,7 @@ fn 自动认出来的也能分开_那台写的跟着过去() {
     let swap = Swap {
         step: &step,
         secrets: &BTreeMap::new(),
-        fresh: false,
         folded: &|_| None,
-        foreign: true,
     };
     other.used.locked().insert(id.clone());
     other.projects.put_sync(&swap).ok().unwrap();

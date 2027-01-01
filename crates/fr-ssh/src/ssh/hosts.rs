@@ -1476,7 +1476,7 @@ impl SshPage {
                 .child(
                     fr_ui::side_row::row_button(("ssh-group-add", index), IconName::Plus, cx)
                         .cursor_pointer()
-                        .tooltip(|window, cx| ui::tip(tr("添加主机"), window, cx))
+                        .tooltip(|window, cx| ui::tip(tr("添加远程主机"), window, cx))
                         .on_click(cx.listener(move |this, _, window, cx| {
                             this.add_host_in(Some(id.clone()), window, cx)
                         })),
@@ -2549,7 +2549,7 @@ impl SshPage {
             (lines.iter()).find(|host| host.id == id && !host.lines.is_empty())
         };
         let source = self.shown_source(cx);
-        let add = lay::create("ssh-add-host", tr("添加主机"))
+        let add = lay::create("ssh-add-host", tr("添加远程主机"))
             .on_click(cx.listener(|this, _, window, cx| this.add_host(window, cx)));
         let page = v_flex().flex_1().min_w_0().h_full().bg(bg);
         // 那台主机没连着：主机表读不到
@@ -2737,7 +2737,6 @@ impl SshPage {
         }
         let way_row = (!ways.is_empty()).then(|| self.render_ways(ways, cx));
         let seek = ui::search_field(&self.search, cx);
-        let sync = self.render_sync(cx);
         let list_head =
             self.render_list_head(&filter, source.as_ref(), searching, shown.len(), tree, cx);
         page.capture_any_mouse_down(cx.listener(Self::double_click))
@@ -2759,7 +2758,6 @@ impl SshPage {
                                     .px(px(16.))
                                     .gap(px(6.))
                                     .child(div().flex_1().min_w(px(120.)).child(seek))
-                                    .children(sync)
                                     .child(import)
                                     .child(add),
                             )

@@ -165,8 +165,9 @@ impl Installed {
         (self.updates.locked().shelves).insert(source, fr_core::store::now_ms());
         let mut file = self.file.locked();
         file.change(|file| {
+            let on = (file.spans.get(name)).is_none_or(|span| span.on(self.me()));
             let entry = file.plugins.entry(name.to_string()).or_default();
-            entry.enabled |= entry.agreed.is_none();
+            entry.enabled = on && (entry.enabled || entry.agreed.is_none());
             entry.confirmed = found.digest;
             entry.agree(code.clone());
         })

@@ -216,7 +216,7 @@ export function SourcesSection() {
   // 旧版主机没有这一页（换过来的、收藏的网址）
   const none = live && !can("sources");
   useEffect(() => {
-    if (none) go("/manage", true);
+    if (none) go("/settings", true);
   }, [none]);
   useEffect(() => () => void (dialog.value = null), []);
   const now = Date.now();
@@ -230,7 +230,7 @@ export function SourcesSection() {
     </>
   );
   return (
-    <PrefPage title={t("来源|列表")} note={t("插件、技能和 MCP 服务共用")} side={side} back="/manage" wide>
+    <PrefPage title={t("来源|列表")} note={t("插件、技能和 MCP 服务共用")} side={side} back="/settings" wide>
       <List>
         {!list && <Nothing>{sourcesError.value || (live ? t("正在读取…") : t("主机未连接"))}</Nothing>}
         {list && sourcesError.value && <Nothing>{sourcesError.value}</Nothing>}

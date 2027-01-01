@@ -33,7 +33,6 @@ import { CreateButton, Head, MoreButton, Nt, PickChip } from "./lay";
 import { HostForwards, OpenDetail } from "./SshDetail";
 import * as S from "./sshState";
 import { PicksPanel, SplitButton, SplitView } from "./SshSplit";
-import { SyncButton } from "./sync";
 import { ExportDialog, ImportDialog } from "./SshPort";
 import { ForwardsPage, KeysPage, SnippetMenu, SnippetsPage, forwardCount } from "./SshTools";
 import { core, generation, go, link, narrow, reconnect, sideHidden, tick, type Route } from "./state";
@@ -284,7 +283,7 @@ function HostsPage() {
     const group = view.tree.some((row) => row.id === scope) ? scope : "";
     go(group ? `/ssh/new?group=${encodeURIComponent(group)}` : "/ssh/new");
   };
-  const addButton = <CreateButton text={t("添加主机")} onClick={add} />;
+  const addButton = <CreateButton text={t("添加远程主机")} onClick={add} />;
   // 一台都没列出来时说的话：搜索框里是 `用户名@主机地址` 就提示能直接连（同电脑版 `unmatched`）
   const source = searching ? undefined : view.sources.find((one) => one.id === S.scope.value);
   const unmatched = view.direct
@@ -374,7 +373,6 @@ function HostsPage() {
   const bar = (
     <div class="shbar">
       {search}
-      <SyncButton of="ssh" />
       {!narrow.value && ports}
       {narrow.value && (
         <button
@@ -456,7 +454,7 @@ function SectionHead(props: { view: S.HostsView; section: S.Section }) {
       <span class="n">{section.hosts.length}</span>
       {group && (
         <span class="stools">
-          <button class="ib" title={t("添加主机")} onClick={() => go(`/ssh/new?group=${encodeURIComponent(group.id)}`)}>
+          <button class="ib" title={t("添加远程主机")} onClick={() => go(`/ssh/new?group=${encodeURIComponent(group.id)}`)}>
             <Icon name="plus" />
           </button>
           <button class="ib" title={t("更多")} onClick={(event) => menu(event.currentTarget, groupMenu(group.id))}>

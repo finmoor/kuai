@@ -10,21 +10,19 @@ import { CloneDialog, NewProjectDialog } from "./RepoAdd";
 import { WorktreePage } from "./ManageWorktrees";
 import { PresetsSection } from "./ManagePresets";
 import { ProgramsSection } from "./ManagePrograms";
-import { loadMcp, McpSection, mcpSide } from "./ManageMcp";
-import { loadMemory, MemorySection, memorySide } from "./ManageMemory";
-import { loadSkills, SkillsSection, skillSide } from "./ManageSkills";
+import { McpSection } from "./ManageMcp";
+import { MemorySection } from "./ManageMemory";
+import { SkillsSection } from "./ManageSkills";
 import { SourcesSection } from "./ManageSources";
 import { PluginsSection } from "./ManagePlugins";
-import { NotifySection } from "./ManageNotify";
-import { board, loadForges } from "./forge";
 import { ForgesSection } from "./ManageForges";
-import { loadPlugins, plugins } from "./plugins";
 import { DaemonSection } from "./ManageDaemon";
 import { AddHostPage, ConnSection, removeHost } from "./ManageConn";
 import { WebSection } from "./ManageWeb";
-import { InterlinkSection } from "./ManageInterlink";
 import { LeaveButton, OwnConn } from "./roll";
-import { SyncSection } from "./sync";
+import { HostsSection } from "./sync";
+import { linkText, OWN, type SectionRow } from "./sections";
+import type { Me } from "./api";
 import { listedHost, relaysHere, WayIcon } from "./ServerList";
 import { termMenu } from "./termMenu";
 import { Icon } from "./icons";
@@ -35,7 +33,6 @@ import {
   call,
   can,
   core,
-  failure,
   generation,
   go,
   handshake,
@@ -61,50 +58,6 @@ import "./manage.css";
 
 export type ManageRoute = Extract<Route, { page: "manage" }>;
 
-/** 左栏各节（图标、先后同电脑版 manager.rs `render_side`）。「手机」同电脑版在设置里。 */
-const SECTIONS: {
-  key: ManageSection;
-  icon: string;
-  text: () => string;
-  when?: () => boolean;
-  count?: () => number | undefined;
-  /** 要人处理的有几个；没有不写 */
-  wait?: () => number;
-  /** 要人处理的，画一个点：悬停写的字；没有是空的 */
-  need?: () => string;
-}[] = [
-  { key: "overview", icon: "activity", text: () => t("概览"), when: () => can("system") },
-  { key: "repos", icon: "folderGit", text: () => t("仓库|列表"), count: () => countOf((host) => (JSON.parse(host.repos_page("")) as { total: number }).total) },
-  { key: "presets", icon: "rocket", text: () => t("预设"), count: () => countOf((host) => (JSON.parse(host.presets_page()) as { rows: unknown[] }).rows.length) },
-  { key: "programs", icon: "bot", text: () => t("AI 程序"), when: () => can("programs") },
-  { key: "mcp", icon: "wrench", text: () => "MCP", when: () => can("mcp"), count: () => mcpSide()?.count || undefined, need: () => mcpSide()?.need ?? "" },
-  { key: "skills", icon: "layers", text: () => t("技能"), when: () => can("skill_lib"), count: () => skillSide()?.count || undefined, need: () => skillSide()?.need ?? "" },
-  { key: "memory", icon: "brain", text: () => t("记忆"), when: () => can("memory"), count: () => memorySide()?.count || undefined, need: () => memorySide()?.need ?? "" },
-  // 等着确认的插件有几个（未确认、文件变了）
-  { key: "plugins", icon: "plug", text: () => t("插件|列表"), when: () => can("plugins"), wait: () => plugins.value?.view?.waiting ?? 0 },
-  { key: "sources", icon: "library", text: () => t("来源|列表"), when: () => can("sources") },
-  { key: "notify", icon: "bell", text: () => t("通知"), when: () => can("notify") },
-  { key: "forges", icon: "pr", text: () => t("托管平台"), when: () => can("forges"), count: () => board.value?.now?.sites.length || undefined },
-  { key: "sync", icon: "refresh", text: () => t("同步"), when: () => can("sync") },
-  { key: "interlink", icon: "waypoints", text: () => t("会话互联"), when: () => can("mail") },
-  // 经由转接看的这台：它在上一台名单里的连接设置；登录的这台是它自己的那条
-  { key: "conn", icon: "network", text: () => t("连接|标题"), when: () => Boolean(via) || can("sync") },
-  { key: "daemon", icon: "cpu", text: () => t("常驻进程") },
-  { key: "web", icon: "globe", text: () => t("网页"), when: () => can("web") },
-];
-
-/** 左栏的个数：主机连着、读得到才写。 */
-function countOf(read: (host: NonNullable<ReturnType<typeof core>>) => number): number | undefined {
-  const host = core();
-  if (!host || link.value.phase !== "live") return undefined;
-  void tick.value;
-  try {
-    return read(host);
-  } catch {
-    return undefined;
-  }
-}
-
 /** 「仓库」一节进来时选中的工作区（同电脑版 `open_workspace`：「打开工作区」到这里）。 */
 let pickOnOpen: string | null = null;
 
@@ -124,12 +77,22 @@ export function manageListing(at: ManageRoute): boolean {
   return !at.section;
 }
 
-/** 这台主机的连接状态（同电脑版 `machine_status`）。 */
-function linkText(): string {
-  const now = link.value;
-  if (now.phase === "live") return t("已连接");
-  if (now.phase === "connecting") return t("正在连接…");
-  return failure.value ? t("连接失败") : t("已断开");
+/** 左栏的一节：不认得的主机上不列。 */
+export function SectionButton(props: { section: SectionRow; on: boolean }) {
+  const { section, on } = props;
+  if (!(section.when?.() ?? true)) return null;
+  const count = section.count?.();
+  const wait = section.wait?.() ?? 0;
+  const need = section.need?.() ?? "";
+  return (
+    <button class={`nr ${on ? "on" : ""}`} onClick={() => go(`/manage/${section.key}`)}>
+      <Icon name={section.icon} />
+      <span class="nt">{section.text()}</span>
+      {need && <i class="dot w" title={need} aria-label={need} role="img" />}
+      {count !== undefined && <span class="n">{count}</span>}
+      {wait > 0 && <span class="n wait">{tf("{n} 个未确认", { n: wait })}</span>}
+    </button>
+  );
 }
 
 export function ManageSide(props: { at: ManageRoute }) {
@@ -138,15 +101,6 @@ export function ManageSide(props: { at: ManageRoute }) {
   void lang.value;
   void tick.value;
   const now = props.at.section ?? (narrow.value ? null : firstSection());
-  // 左栏「MCP」「技能」「记忆」「插件」「托管平台」后面的数：连上了读一次（各页自己还会再读）
-  const phase = link.value.phase;
-  useEffect(() => {
-    void loadMcp();
-    void loadSkills();
-    void loadMemory();
-    void loadPlugins();
-    if (can("forges")) void loadForges();
-  }, [phase, generation.value]);
   // 经此主机连接的（它名单里的主机，同电脑版 relays）：点了换到那台的管理页。插件自动列出的按来源分开
   const relays = relaysHere.value;
   return (
@@ -157,20 +111,9 @@ export function ManageSide(props: { at: ManageRoute }) {
         <small>{linkText()}</small>
       </div>
       <div class="sbody mnav">
-        {SECTIONS.filter((section) => section.when?.() ?? true).map((section) => {
-          const count = section.count?.();
-          const wait = section.wait?.() ?? 0;
-          const need = section.need?.() ?? "";
-          return (
-            <button key={section.key} class={`nr ${now === section.key ? "on" : ""}`} onClick={() => go(`/manage/${section.key}`)}>
-              <Icon name={section.icon} />
-              <span class="nt">{section.text()}</span>
-              {need && <i class="dot w" title={need} aria-label={need} role="img" />}
-              {count !== undefined && <span class="n">{count}</span>}
-              {wait > 0 && <span class="n wait">{tf("{n} 个未确认", { n: wait })}</span>}
-            </button>
-          );
-        })}
+        {OWN.map((section) => (
+          <SectionButton key={section.key} section={section} on={now === section.key} />
+        ))}
         {relays.map((group) => (
           <Fragment key={group.id}>
             <div class="mnav-h">{group.id ? group.name : t("经此主机连接")}</div>
@@ -201,7 +144,7 @@ export function ManageSide(props: { at: ManageRoute }) {
   );
 }
 
-export function ManagePage(props: { at: ManageRoute }) {
+export function ManagePage(props: { at: ManageRoute; me: Me }) {
   void link.value;
   const section = props.at.section ?? firstSection();
   if (narrow.value && !props.at.section) return null;
@@ -222,14 +165,10 @@ export function ManagePage(props: { at: ManageRoute }) {
       return <PluginsSection view={props.at.view === "add" ? undefined : props.at.view} plugin={props.at.plugin} source={props.at.source} />;
     case "sources":
       return <SourcesSection />;
-    case "notify":
-      return <NotifySection />;
     case "forges":
       return <ForgesSection />;
-    case "sync":
-      return <SyncSection />;
-    case "interlink":
-      return <InterlinkSection />;
+    case "hosts":
+      return <HostsSection />;
     case "conn":
       return via ? <ConnSection /> : <OwnConn />;
     case "add":
@@ -237,7 +176,7 @@ export function ManagePage(props: { at: ManageRoute }) {
     case "daemon":
       return <DaemonSection />;
     case "web":
-      return <WebSection />;
+      return <WebSection me={props.me} />;
     default: {
       const repo = props.at.repo ? pathOf(props.at.repo) : null;
       return repo ? <WorktreePage key={repo} repo={repo} /> : <ReposSection />;

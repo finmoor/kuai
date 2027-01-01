@@ -5,7 +5,6 @@ import { useEffect, useState } from "preact/hooks";
 import { plugin_store_ask, plugin_using_note, plugin_using_text } from "./core/fr_web";
 import { t } from "./i18n";
 import { BatchAsk } from "./pluginBatch";
-import { PluginCopyDialog } from "./PluginCopy";
 import { PluginLogDialog } from "./PluginLog";
 import { formCells, formSubmit, PluginForm, typedOf } from "./PluginForm";
 import { viewTabs } from "./pluginOpen";
@@ -14,7 +13,7 @@ import { call } from "./state";
 import { useSync, withAlso } from "./sync";
 import { confirm, Dialog, reason } from "./ui";
 
-type Kind = "enable" | "settings" | "copy" | "log" | "remove";
+type Kind = "enable" | "settings" | "log" | "remove";
 
 /** 弹着的那一个 */
 const now = signal<{ kind: Kind; name: string } | null>(null);
@@ -44,7 +43,6 @@ export function PluginDialogs() {
   if (kind === "enable" && row?.enable?.confirm) return <EnableDialog key={key} name={name} ask={row.enable.confirm} onClose={close} />;
   if (kind === "settings" && row?.settings) return <SettingsDialog key={key} name={name} ask={row.settings} onClose={close} />;
   if (kind === "remove" && row?.remove) return <RemoveDialog key={key} name={name} ask={row.remove} onClose={close} />;
-  if (kind === "copy") return <PluginCopyDialog key={key} name={name} onClose={close} />;
   if (kind === "log") return <PluginLogDialog key={key} name={name} onClose={close} />;
   return null;
 }
@@ -60,11 +58,12 @@ async function usingOf(name: string): Promise<string> {
 }
 
 /** 有开着的才先问一句。 */
-async function mayClose(name: string, what: "update" | "disable"): Promise<boolean> {
+export async function mayClose(name: string, what: "update" | "disable"): Promise<boolean> {
   const ask = JSON.parse(plugin_store_ask(pluginsRaw.value, name, what, await usingOf(name))) as { title: string; body: string; button: string } | null;
   return !ask || (await confirm({ title: ask.title, body: ask.body, action: ask.button }));
 }
 
+/** 在各台主机上都停用。 */
 export async function disablePlugin(name: string): Promise<void> {
   if (await mayClose(name, "disable")) await runPlugin("plugin.disable", { name });
 }
@@ -146,7 +145,7 @@ function RemoveDialog(props: { name: string; ask: NonNullable<PluginRow["remove"
     <Dialog title={ask.title} onClose={props.onClose} width={460}>
       <p class="dbody">
         {closes}
-        {pluginRow(props.name)?.travels ? withAlso(`plg:${props.name}`, ask.body) : ask.body}
+        {pluginRow(props.name)?.alone ? ask.body : withAlso(ask.body)}
       </p>
       {ask.data && (
         <label class="plg-data">

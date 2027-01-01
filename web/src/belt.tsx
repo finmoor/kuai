@@ -48,13 +48,14 @@ export function BeltView(props: { tiles: Tile[]; at: string; slim: boolean; labe
     if (!el) return;
     const spots = deck.spots();
     el.querySelectorAll<HTMLElement>(":scope > .bt-i").forEach((item, at) => {
-      if (spots.length < (at + 1) * 6) return;
-      const [x, up, size, alpha, near, z] = spots.subarray(at * 6, at * 6 + 6);
+      if (spots.length < (at + 1) * 7) return;
+      const [x, up, size, alpha, near, z, label] = spots.subarray(at * 7, at * 7 + 7);
       item.style.transform = `translateX(${x.toFixed(2)}px)`;
       item.style.opacity = alpha.toFixed(3);
       item.style.zIndex = `${z}`;
       item.style.visibility = alpha === 0 ? "hidden" : "";
       item.style.setProperty("--n", near.toFixed(3));
+      item.style.setProperty("--w", `${label.toFixed(1)}px`);
       (item.firstElementChild as HTMLElement).style.transform = `translateY(${(-up).toFixed(2)}px) scale(${(size / (slim ? SLIM_SIZE : SIZE)).toFixed(4)})`;
     });
     const sticks = deck.sticks();

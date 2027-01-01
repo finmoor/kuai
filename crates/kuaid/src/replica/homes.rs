@@ -8,13 +8,12 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use fr_core::form::Values;
-use fr_core::i18n::tr;
 use fr_core::ledger::{
     self, Aside, Class, Fields, HIDDEN, Item, Kind, Ledger, Secret, Step, VALUE,
 };
 use fr_core::look::Part;
 use fr_core::preset::{self, Preset};
-use fr_core::protocol::{ApiError, ErrorCode};
+use fr_core::span::Span;
 use fr_core::store::{self, Op, Store};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -129,12 +128,8 @@ pub struct Swap<'a> {
     pub step: &'a Step,
     /// 换上的里用到的密码，按 [`Secret::digest`]，不会缺
     pub secrets: &'a BTreeMap<String, Secret>,
-    /// 这一类原来就有的还没和别的主机对过
-    pub fresh: bool,
     /// 键 → 它并进了哪一条（编号）
     pub folded: &'a dyn Fn(&str) -> Option<String>,
-    /// 是别的主机加的
-    pub foreign: bool,
 }
 
 /// 没换成。
@@ -165,7 +160,9 @@ pub fn read(shared: &Shared, class: Class, ledger: &Ledger) -> Result<Home, Stri
         Class::Look => look(shared),
         Class::Notify => (native.notices()).read(native.plugins(), machine, ledger, others()),
         Class::Forges => native.plugins().read_forges(ledger, others()),
-        Class::Plugins => native.plugins().read_plugins(ledger),
+        Class::Plugins => native
+            .plugins()
+            .read_plugins(ledger, shared.workspaces.machine()),
         Class::Mcp => match crate::mcp::hub() {
             Some(hub) => hub.read_sync(ledger, others()),
             None => Ok(Home::default()),
@@ -176,7 +173,11 @@ pub fn read(shared: &Shared, class: Class, ledger: &Ledger) -> Result<Home, Stri
         },
         Class::Memory => {
             let mut home = match crate::memory::here() {
-                Some(memory) => memory.read_sync()?,
+                Some(memory) => {
+                    let mut home = memory.read_sync()?;
+                    home.items.extend(memory.read_set());
+                    home
+                }
                 None => Home::default(),
             };
             if let Some(projects) = crate::projects::here() {
@@ -217,6 +218,10 @@ pub fn apply(shared: &Shared, swap: &Swap) -> Result<Option<Fields>, Held> {
             Some(projects) => projects.put_sync(swap),
             None => Err(Held::Failed(String::new())),
         },
+        Some(ledger::MEMORY_SET) => match crate::memory::here() {
+            Some(memory) => memory.put_set(swap),
+            None => Err(Held::Failed(String::new())),
+        },
         Some(ledger::MEMORY) => match crate::memory::here() {
             Some(memory) => memory.put_sync(swap),
             None => Err(Held::Failed(String::new())),
@@ -237,26 +242,6 @@ pub fn wanted(shared: &Shared, steps: &[Step]) {
 /// 取一个等着取的插件；没有是 false。取好了要叫 [`super::Replicator::changed`]。
 pub fn work(shared: &Shared) -> bool {
     shared.native.plugins().fetch_next()
-}
-
-/// 采用插件的代码 `offered`：取来换上，等人确认启用。回插件名。
-pub fn fetch(
-    shared: &Shared,
-    key: &str,
-    offered: &Fields,
-    secrets: &BTreeMap<String, Secret>,
-) -> anyhow::Result<String> {
-    let name = ledger::id_of(key);
-    (shared.native.plugins().stage(name, offered, secrets))
-        .map_err(|why| ApiError::new(ErrorCode::Failed, why))?;
-    swapped(shared, name, false);
-    Ok(name.to_string())
-}
-
-/// `key` 是随 Kuai 提供的插件：没有代码要取。
-pub fn ships(shared: &Shared, key: &str) -> bool {
-    Kind::of(key).is_some_and(|kind| kind.id == ledger::PLUGIN)
-        && shared.native.plugins().ships(ledger::id_of(key))
 }
 
 /// `key` 没换上的马上再换。
@@ -284,11 +269,17 @@ fn fields_of(preset: &Preset) -> Fields {
 }
 
 fn default_of(store: &Store) -> Option<Fields> {
-    let id = store.preset_default.as_str();
-    (!id.is_empty()).then(|| Fields::from([("preset".to_string(), id.into())]))
+    let mut fields = Fields::new();
+    if !store.preset_default.is_empty() {
+        fields.insert("preset".into(), store.preset_default.as_str().into());
+    }
+    if !store.preset_order.is_empty() {
+        fields.insert("order".into(), store.preset_order.clone().into());
+    }
+    (!fields.is_empty()).then_some(fields)
 }
 
-/// 自己加的预设和默认预设。内置的、插件带来的各台自己有。
+/// 自己加的预设，内置的、插件带来的用在哪几台，先后和默认预设。
 fn presets(shared: &Shared) -> Result<Home, String> {
     let store = store::load_strict(shared.workspaces.path()).map_err(|err| format!("{err:#}"))?;
     let item = |key: String, fields: Fields| Item {
@@ -296,9 +287,9 @@ fn presets(shared: &Shared) -> Result<Home, String> {
         fields,
         since: None,
     };
-    let mut items: Vec<Item> = (preset::resolved("", &store).iter())
-        .filter(|preset| preset.id.starts_with(preset::CUSTOM))
+    let mut items: Vec<Item> = (preset::kept(&store).iter())
         .map(|preset| item(ledger::key(ledger::PRESET, &preset.id), fields_of(preset)))
+        .filter(|item| !item.fields.is_empty())
         .collect();
     let default = default_of(&store);
     items.extend(default.map(|fields| item(ledger::key(ledger::DEFAULT, "default"), fields)));
@@ -374,27 +365,53 @@ fn change_store(
 fn put_preset(shared: &Shared, swap: &Swap) -> Result<Option<Fields>, Held> {
     let step = swap.step;
     let id = ledger::id_of(&step.key);
-    let folded = step.into.as_deref().map(|into| (id, into));
+    // 和别的主机撞了编号、另起一条的：原来用着它的任务跟着改用新的
+    let same = |from: &&str| {
+        let list = preset::kept(&shared.workspaces.get());
+        let was = list
+            .iter()
+            .find(|preset| preset.id == **from)
+            .map(fields_of);
+        step.from.is_none() && was.is_some() && was == step.to
+    };
+    let split = ledger::split_from(id).filter(same);
+    let folded = match step.into.as_deref() {
+        Some(into) => Some((id, into)),
+        None => split.map(|from| (from, id)),
+    };
+    let me = shared.workspaces.machine();
+    let now_of = |list: &[Preset]| {
+        let fields = list.iter().find(|preset| preset.id == id).map(fields_of);
+        fields.filter(|fields| !fields.is_empty())
+    };
     change_store(shared, folded, |store| {
-        let mut list = preset::resolved("", store);
+        let mut list = preset::kept(store);
         let at = list.iter().position(|preset| preset.id == id);
-        if at.map(|at| fields_of(&list[at])) != step.from {
+        if now_of(&list) != step.from {
             return Err(Held::Moved);
         }
         let mut default = store.preset_default.clone();
         match (&step.to, at) {
+            // 内置的、插件带来的：只有用在哪几台。带来它的插件不在这台上的也记着
+            (to, at) if !id.starts_with(preset::CUSTOM) => {
+                let span = Span::take(&mut to.clone().unwrap_or_default());
+                match at {
+                    Some(at) => list[at].put_span(span, me),
+                    None => {
+                        let mut made = Preset::absent(id);
+                        made.put_span(span, me);
+                        list.push(made);
+                    }
+                }
+            }
             (Some(to), at) => {
                 let home = fr_core::dir::home();
                 let now = at.map(|at| &list[at]);
-                let mut made =
-                    Preset::of_fields(id, to, now, &home, HERE_WINDOWS).map_err(Held::Failed)?;
+                let made = Preset::of_fields(id, to, now, me, (&home, HERE_WINDOWS))
+                    .map_err(Held::Failed)?;
                 match at {
                     Some(at) => list[at] = made,
-                    // 别的主机加的不进这台的菜单：配置目录、命令多半只在那台有。要用的在预设页打开「显示」
-                    None => {
-                        made.shown = !swap.foreign;
-                        list.push(made);
-                    }
+                    None => list.push(made),
                 }
             }
             (None, Some(at)) => {
@@ -403,11 +420,10 @@ fn put_preset(shared: &Shared, swap: &Swap) -> Result<Option<Fields>, Held> {
                 let kept = into.and_then(|into| list.iter().position(|one| one.id == into));
                 // 并进了刚加上的那条：它顶替原来的位置
                 if let Some(kept) = kept {
-                    let mut kept = list.remove(kept);
-                    kept.shown = gone.shown;
+                    let kept = list.remove(kept);
                     list.insert(at.min(list.len()), kept);
                 }
-                if default == id {
+                if default == gone.id {
                     default = kept.and(into).unwrap_or_default().to_string();
                 }
             }
@@ -418,8 +434,7 @@ fn put_preset(shared: &Shared, swap: &Swap) -> Result<Option<Fields>, Held> {
             default,
         };
         store.apply(&[op], HERE_WINDOWS)?;
-        let now = preset::resolved("", store);
-        Ok(now.iter().find(|preset| preset.id == id).map(fields_of))
+        Ok(now_of(&preset::kept(store)))
     })
 }
 
@@ -429,15 +444,17 @@ fn put_default(shared: &Shared, swap: &Swap) -> Result<Option<Fields>, Held> {
         if default_of(store) != step.from {
             return Err(Held::Moved);
         }
-        let to = step.to.as_ref().and_then(|to| to.get("preset")?.as_str());
+        let field = |name: &str| step.to.as_ref().and_then(|to| to.get(name));
+        let to = field("preset").and_then(|to| to.as_str());
         let to = to.unwrap_or_default();
         let kept = (swap.folded)(&ledger::key(ledger::PRESET, to));
         let to = kept.as_deref().unwrap_or(to);
-        let list = preset::resolved("", store);
-        if !to.is_empty() && !list.iter().any(|preset| preset.id == to) {
-            return Err(Held::Failed(tr("此主机上没有该预设").to_string()));
-        }
+        // 这台上没有的照样记着，用的是列着的头一个（[`preset::default_in`]）
         store.preset_default = to.to_string();
+        store.preset_order = (field("order").and_then(|order| order.as_array()))
+            .map(|order| order.iter().filter_map(|id| Some(id.as_str()?.to_string())))
+            .map(Iterator::collect)
+            .unwrap_or_default();
         // 改指留下的那个，算这台改的：各台跟着改
         match kept {
             Some(_) => Err(Held::Moved),

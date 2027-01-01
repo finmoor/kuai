@@ -1802,11 +1802,12 @@ fn 主机来源_tailscale_hosts() {
     home.kuai(&["ssh", "host", "set", "h1", "--name", "我的"]);
 
     // 存着的口令：换了默认密钥就不作数，不进同步
+    let synced = || home.api("sync.status", json!({}))["digests"]["ssh"].clone();
+    let before = synced();
     home.api("ssh.secret.set", json!({ "host": web, "secret": "s3cret" }));
     let saved = || home.api("ssh.secret.list", json!({}))["items"].clone();
     assert_eq!(saved(), json!([web]));
-    let synced = home.api("sync.status", json!({}));
-    assert_eq!(synced["secrets"]["ssh"], 0, "{synced}");
+    assert_eq!(synced(), before);
     home.kuai(&["ssh", "key", "new", "work"]);
     home.kuai(&["plugin", "hosts", source, "--key", "work"]);
     assert!(home.json(&["ssh", "host", "show", web])["key"].is_string());

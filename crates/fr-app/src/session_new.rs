@@ -340,19 +340,24 @@ impl NewSession {
             |entry| fr_ui::machines::machine_of(entry).to_string(),
         );
         let on = presets::machine_id(&machine, cx);
-        let preset = match &form.preset {
-            Some(id) if id.is_empty() => None,
-            Some(id) => presets::all(&machine, cx)
-                .iter()
-                .find(|p| p.id == *id)
-                .map(|p| p.id.clone()),
-            None => presets::default_preset(&machine, cx)
+        let usual = || {
+            presets::default_preset(&machine, cx)
                 .or_else(|| {
                     presets::all(&machine, cx)
                         .into_iter()
                         .find(|p| p.shown && p.chat_program(&on).is_some())
                 })
-                .map(|preset| preset.id),
+                .map(|preset| preset.id)
+        };
+        let preset = match &form.preset {
+            Some(id) if id.is_empty() => None,
+            // 删了的、不再用在这台上的：照没选过的来
+            Some(id) => presets::all(&machine, cx)
+                .into_iter()
+                .find(|p| p.id == *id && p.shown)
+                .map(|p| p.id)
+                .or_else(usual),
+            None => usual(),
         };
         let own = Kept::of(&form, preset.as_deref().unwrap_or_default());
         let ai = cx.new(|cx| AiPick::new("new-pick", window, cx));

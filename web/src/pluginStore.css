@@ -10,7 +10,7 @@
 .plg-said { flex: 0 1 auto; min-width: 0; max-width: 260px; }
 .plg-said > span { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
 .plg-act { flex: none; display: flex; align-items: center; gap: 8px; cursor: default; }
-.plg-sw { flex: none; width: 36px; display: flex; justify-content: flex-end; }
+.plg-sw { flex: none; width: calc(170px * var(--k)); display: flex; }
 .ib.plg-ib { width: 24px; height: 24px; }
 .plg-set.none { width: 24px; }
 /* 插件库 */

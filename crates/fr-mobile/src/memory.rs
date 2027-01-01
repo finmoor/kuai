@@ -311,7 +311,7 @@ impl Core {
     pub fn memory_removal(&self, host: String, about: String, sync: String) -> MemAsk {
         let also = match sync.is_empty() {
             true => String::new(),
-            false => self.sync_also_gone(host, sync),
+            false => self.also_gone(&host),
         };
         front::removal(&about, &also)
     }

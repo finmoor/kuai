@@ -65,13 +65,13 @@ async fn 用密码加入_拨开关_答复请求_改名_退出(cx: &mut TestAppCo
     let (handle, ws, app) = ui.workspace(Ui::settings(), cx);
     ui.local_ready(&app, cx).await;
 
-    // 只有本机：同步页请加入
-    open(Section::Sync, &ws, handle, cx);
+    // 只有本机：主机页请加入
+    open(Section::Hosts, &ws, handle, cx);
     until(cx, handle, "请加入", |window, _| {
-        ready(window, "sync-join")
+        ready(window, "hosts-join")
     })
     .await;
-    in_window(cx, handle, |window, cx| window.click("sync-join", cx));
+    in_window(cx, handle, |window, cx| window.click("hosts-join", cx));
     cx.wait_for(handle, WAIT, settled("join-other")).await;
     in_window(cx, handle, |window, cx| {
         assert!(!ready(window, "join-ok"), "什么都没填");

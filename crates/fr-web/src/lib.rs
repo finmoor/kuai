@@ -199,14 +199,6 @@ pub fn provider_rows(by: &str) -> Result<String, JsError> {
     Ok(json(&rows))
 }
 
-/// 「复制到其他主机」里的一台：`list` 是那台的 `plugin.list`（JSON），算成
-/// [`fr_core::plugins::CopyTarget`]。
-#[wasm_bindgen]
-pub fn plugin_copy_target(list: &str, name: &str) -> Result<String, JsError> {
-    let list: fr_core::plugins::Plugins = serde_json::from_str(list).map_err(bad)?;
-    serde_json::to_string(&list.copy_target(name)).map_err(bad)
-}
-
 /// 插件页、AI 程序页的提供方：`plugin.list`（和各个改动）回的（JSON）算成 [`fr_core::plugins::View`]。
 #[wasm_bindgen]
 pub fn plugins_view(list: &str) -> Result<String, JsError> {
@@ -2053,13 +2045,24 @@ impl Host {
         json(&self.board.preset_set_default(id))
     }
 
-    pub fn preset_set_shown(&self, id: &str, on: bool) -> String {
-        json(&self.board.preset_set_shown(id, on))
+    /// 「用在哪几台」里点了 `pick`（`all`、`none`、机器标识）。
+    pub fn preset_pick_host(&self, id: &str, pick: &str) -> String {
+        json(&self.board.preset_pick_host(id, pick))
     }
 
     /// 第 `from` 个拖到第 `index` 个前面。
     pub fn preset_move(&self, from: usize, index: usize) -> String {
         json(&self.board.preset_move(from, index))
+    }
+
+    /// 删以前记下来的（[`presets::HeldPreset`]），撤销时交给 [`Self::preset_put_back`]。
+    pub fn preset_held(&self, id: &str) -> String {
+        json(&self.board.preset_held(id))
+    }
+
+    pub fn preset_put_back(&self, held: &str) -> Result<String, JsError> {
+        let held = serde_json::from_str(held).map_err(bad)?;
+        Ok(json(&self.board.preset_put_back(held)))
     }
 
     pub fn preset_delete(&self, id: &str) -> String {
@@ -2090,20 +2093,6 @@ impl Host {
     pub fn preset_save(&self, draft: &str) -> Result<String, JsError> {
         let draft = serde_json::from_str(draft).map_err(bad)?;
         (self.board.preset_save(draft).map(|ops| json(&ops))).map_err(bad)
-    }
-
-    /// 别的主机的 `Store`（`state.get` 读来的 JSON）里自己加的预设和这台比：[`presets::CopyRow`]。
-    pub fn presets_compare(&self, store: &str) -> Result<String, JsError> {
-        let store: fr_core::store::Store = serde_json::from_str(store).map_err(bad)?;
-        Ok(json(
-            &self.board.presets_compare(presets::presets_of(&store)),
-        ))
-    }
-
-    /// 复制勾选的（`Preset` 数组的 JSON）要做的。
-    pub fn presets_copy(&self, picks: &str) -> Result<String, JsError> {
-        let picks = serde_json::from_str(picks).map_err(bad)?;
-        Ok(json(&self.board.presets_copy(picks)))
     }
 
     /// 「运行命令…」勾了「同时存为预设」：存这条命令要做的（`state.apply` 的 `ops`）。
@@ -2432,25 +2421,9 @@ impl Host {
         )))
     }
 
-    /// `class` 这一类的「已同步」和弹层（[`fr_front::sync::SyncClass`]，`label` 空着的不显示）；`status` 是
-    /// `sync.status` 的结果，`now` 是现在（Unix 毫秒），`offset` 是浏览器所在时区比 UTC 快几分钟。
-    pub fn synced(
-        &self,
-        class: &str,
-        status: &str,
-        now: f64,
-        offset: i32,
-    ) -> Result<String, JsError> {
-        let status: fr_core::sync::Status = serde_json::from_str(status).map_err(bad)?;
-        let class = fr_core::ledger::Class::find(class).ok_or_else(|| bad(class))?;
-        let now = now as u64;
-        let clock = fr_front::sync::Clock { now, offset };
-        let store = self.board.store();
-        Ok(json(&fr_front::sync::class(store, &status, class, clock)))
-    }
-
-    /// 「同步」页（[`fr_front::sync::SyncBoard`]）；参数同 [`Self::synced`]。
-    pub fn sync_board(&self, status: &str, now: f64, offset: i32) -> Result<String, JsError> {
+    /// 「主机」页（[`fr_front::sync::HostsBoard`]）；`status` 是 `sync.status` 的结果，`now` 是现在（Unix 毫秒），
+    /// `offset` 是浏览器所在时区比 UTC 快几分钟。
+    pub fn hosts_board(&self, status: &str, now: f64, offset: i32) -> Result<String, JsError> {
         let status: fr_core::sync::Status = serde_json::from_str(status).map_err(bad)?;
         let now = now as u64;
         let clock = fr_front::sync::Clock { now, offset };
@@ -2458,12 +2431,24 @@ impl Host {
         Ok(json(&board))
     }
 
-    /// 在这台上删掉（插件是卸载）`key`（`plg:名字`、`pre:编号`、`not:编号`、`frg:主机名`），别处跟着删时写进
-    /// 确认框的一句；只动这台的是空的。
-    pub fn sync_also_gone(&self, status: &str, key: &str) -> Result<String, JsError> {
-        let status: fr_core::sync::Status = serde_json::from_str(status).map_err(bad)?;
-        let store = self.board.store();
-        Ok(fr_core::sync_view::also_gone(store, &status, key))
+    /// 用在哪几台（[`fr_core::span::Span`]）写成标签（[`fr_front::sync::HostTags`]）。
+    pub fn host_tags(&self, span: &str) -> Result<String, JsError> {
+        let span = serde_json::from_str(span).map_err(bad)?;
+        let (store, me) = (self.board.store(), self.board.machine());
+        Ok(json(&fr_front::sync::host_tags(store, me, &span)))
+    }
+
+    /// 用在哪几台里有没有连着的这台。
+    pub fn span_here(&self, span: &str) -> Result<bool, JsError> {
+        let span: fr_core::span::Span = serde_json::from_str(span).map_err(bad)?;
+        Ok(span.on(self.board.machine()))
+    }
+
+    /// 菜单里点了 `pick`（`all`、`none`、机器标识）以后用在哪几台。
+    pub fn host_picked(&self, span: &str, pick: &str) -> Result<String, JsError> {
+        let span = serde_json::from_str(span).map_err(bad)?;
+        let (store, me) = (self.board.store(), self.board.machine());
+        Ok(json(&fr_front::sync::picked(store, me, &span, pick)))
     }
 
     /// 同步的情况变过几次：变了就再问一次 `sync.status`。

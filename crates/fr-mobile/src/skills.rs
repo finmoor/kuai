@@ -213,7 +213,7 @@ impl Core {
 
     /// 删除的确认，别的主机跟着删的也写上。
     pub fn skills_removal(&self, host: String, shelf: String, name: String) -> Option<SkillAsk> {
-        let also = self.sync_also_gone(host, front::sync_key(&name));
+        let also = self.also_gone(&host);
         front::removal(&read(&shelf), &name, &also)
     }
 
@@ -229,8 +229,7 @@ impl Core {
         source: String,
     ) -> Option<SkillRelease> {
         let shelf = read(&shelf);
-        let one = (shelf.skills.iter()).find(|row| row.skill.source == source)?;
-        let also = self.sync_also_gone(host, front::sync_key(&one.skill.name));
+        let also = self.also_gone(&host);
         front::releasing(&shelf, &source, &also)
     }
 

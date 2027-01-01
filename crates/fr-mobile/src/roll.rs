@@ -79,7 +79,7 @@ fn says(store: &Store, status: &Status, what: &str, host: &str, live: bool) -> R
     let name = match (store.server(id), id == status.me) {
         (Some(server), _) => server.name.clone(),
         (None, true) => store.called.clone(),
-        (None, false) => fr_core::sync_view::host_name(store, status, id),
+        (None, false) => fr_core::sync_view::host_name(store, &status.me, id),
     };
     match what {
         "on" => RollAct {
@@ -132,7 +132,7 @@ impl Core {
                     false => Ok(Some(AccessCheck {
                         title: tf!("核对 {name} 的设备码", name = name.as_str()),
                         body: tf!(
-                            "在 {name} 上打开「管理此主机 › 同步」，核对底部的设备码。与下面的不一致时，请勿允许。",
+                            "在 {name} 上打开「管理此主机 › 连接」，核对底部的设备码。与下面的不一致时，请勿允许。",
                             name = name.as_str()
                         ),
                         ok: tr("一致，允许").to_string(),

@@ -1,10 +1,9 @@
-//! 几台主机之间的同步：和名单里的主机交换。分几类，各自开关（[`Class`]）。
+//! 几台主机共用一份设置：和名单里的主机交换。分几类（[`Class`]），各算各的摘要。
 //!
 //! 「远程」页的数据怎么合并见 [`fr_core::replica`]；别的几类见 [`fr_core::ledger`]，这台怎么做见 [`config`]。
 //!
 //! - **谁连谁**：这台对名单里的主机（[`Store::servers`]，启用的）发起。名单为空的主机只等别人来。收到的有
-//!   新东西，再转给自己名单里的，所以改动经在线的主机转达，不必两台同时在线。没有一类两台都开着的不去连，
-//!   连着的时候才交换（哪台开着哪几类也要传）。
+//!   新东西，再转给自己名单里的，所以改动经在线的主机转达，不必两台同时在线。
 //! - **什么时候**：
 //!   - 本机改了：等 2 秒，合成一次；
 //!   - 常驻进程启动 10 秒后；
@@ -12,23 +11,22 @@
 //!   - 失败的，隔 1、5、30 分钟再试；要人处理的（登录被拒绝）隔 6 小时，本机改了别的不去试。
 //! - **不许问人**：要密码、要确认主机密钥而没存着的连不上，记下原因，等前端连过、记住了再说。
 //! - **交换**（`sync.exchange`，见 [`Exchange`]）：先发各类的摘要，对方的不一样就回整份；合并以后还和对方不
-//!   一样，再把整份发过去。只说两台都开着的几类。
-//! - **信多少**：能登录这台的，什么都做得了，它说的都收，除非用户说了不直接采用它的更改。这台登录过去的可能被别人
-//!   控制着：它的编号、时间戳核对过才收（[`replica::id_ok`]、[`replica::AHEAD`]），它说重新打开了哪台的同步不算数，
-//!   换一个标识、说自己是别的主机也不行（[`Op::SeenServer`]）。
+//!   一样，再把整份发过去。
+//! - **信多少**：加进名单就是完全信任，它改的、转达的都直接用。写坏的不收：编号、时间戳核对过才收
+//!   （[`replica::id_ok`]、[`replica::AHEAD`]），换一个标识、说自己是别的主机也不行（[`Op::SeenServer`]）。
 
 use crate::sync::{CondvarExt as _, LockExt as _};
-use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::collections::{BTreeSet, HashMap};
 use std::sync::{Arc, Condvar, Mutex, Weak};
 use std::time::{Duration, Instant};
 
 use anyhow::Result;
 use fr_core::i18n::tr;
-use fr_core::ledger::{self, Class};
+use fr_core::ledger::Class;
 use fr_core::protocol::{ApiError, DialFailure, ErrorCode, method as m};
-use fr_core::replica::{self, Member, Shared as Part, Teller};
+use fr_core::replica::{self, Member, Shared as Part};
 use fr_core::store::{Server, Store, now_ms};
-use fr_core::sync::{self, Digests, Exchange, Forget, Pick, Status, Trust, Vouch};
+use fr_core::sync::{self, Digests, Exchange, Pick, Status};
 
 use crate::conn::Shared;
 use crate::dial::Local;
@@ -38,6 +36,7 @@ use crate::twin::{self, Twins};
 pub(crate) mod config;
 pub mod homes;
 pub mod keys;
+pub mod unify;
 
 /// 本机改了以后等这么久再交换：一串改动合成一次
 const SETTLE: Duration = Duration::from_secs(2);
@@ -86,8 +85,6 @@ struct State {
     stale: bool,
     /// 上次记账的时刻
     looked: Option<Instant>,
-    /// 上次告诉各台的「这台没在用的」（[`ledger::Part::doubt`]）：不在摘要里，变了要另说。键是机器标识
-    told: HashMap<String, BTreeSet<String>>,
     /// 各台这次运行的号：标识一样的两台认得出来
     twins: Twins,
     /// 上次给各端看的是什么、是第几次
@@ -261,20 +258,11 @@ impl Replicator {
     fn look(&self, shared: &Shared) -> Status {
         let store = shared.workspaces.kept();
         let me = shared.workspaces.machine();
-        let secrets = crate::sshx::secrets::export(&shared.ssh_secrets(), &store);
-        // 密码、口令（私钥的内容另算在密钥里）
-        let secrets = (secrets.iter())
-            .filter(|(key, secret)| key.starts_with("h:") && secret.value.is_some())
-            .count();
         let mut status = Status {
             me: me.to_string(),
-            secrets: BTreeMap::from([(Class::Ssh.id().to_string(), secrets)]),
             ..Status::default()
         };
-        for class in LISTED
-            .into_iter()
-            .filter(|class| store.replica.on(*class, me))
-        {
+        for class in LISTED {
             let digest = listed_digest(shared, &store, class);
             (status.digests).insert(class.id().to_string(), digest);
         }
@@ -337,31 +325,14 @@ fn listed_digest(shared: &Shared, store: &Store, class: Class) -> String {
     replica::digest(&part.only(class))
 }
 
-/// 这台开着的各类的摘要。
+/// 这台各类的摘要。
 fn digests_of(shared: &Shared) -> Digests {
     let store = shared.workspaces.kept();
-    let classes = on(&store, shared.workspaces.machine());
-    let mut digests = shared.replica.config.lock(shared).digests(&classes);
-    for class in LISTED.into_iter().filter(|class| classes.contains(class)) {
+    let mut digests = (shared.replica.config.lock(shared)).digests(&Class::ALL.into());
+    for class in LISTED {
         digests.insert(class.id().to_string(), listed_digest(shared, &store, class));
     }
     digests
-}
-
-/// 这台和 `to` 都开着的几类。
-fn both(shared: &Shared, to: &str) -> BTreeSet<Class> {
-    sync::both(
-        &shared.workspaces.kept().replica,
-        shared.workspaces.machine(),
-        to,
-    )
-}
-
-/// 这台开着的几类。
-fn on(store: &Store, me: &str) -> BTreeSet<Class> {
-    (Class::ALL.into_iter())
-        .filter(|class| store.replica.on(*class, me))
-        .collect()
 }
 
 /// 名单里能和这台同步的主机：启用的、不是这台自己。容器这类不经 ssh 的不算：多半是临时的环境，不把密钥、
@@ -371,12 +342,6 @@ fn peers_of<'a>(store: &'a Store, me: &str) -> Vec<&'a Server> {
         .filter(|server| !server.disabled && server.reach.is_none())
         .filter(|server| server.machine.as_deref() != Some(me))
         .collect()
-}
-
-/// 和 `server` 有两台都开着的类；没有的只在连着时交换。
-fn shares(store: &Store, me: &str, server: &Server) -> bool {
-    let machine = server.machine.as_deref().unwrap_or_default();
-    !sync::both(&store.replica, me, machine).is_empty()
 }
 
 /// 记账，换好该换的；摘要变了就排一次交换。
@@ -474,10 +439,7 @@ fn run(weak: Weak<Shared>) {
         let store = shared.workspaces.kept();
         let me = shared.workspaces.machine().to_string();
         let live = shared.hosts.live();
-        let peers: Vec<Server> = (peers_of(&store, &me).into_iter())
-            .filter(|server| live.contains(&server.id) || shares(&store, &me, server))
-            .cloned()
-            .collect();
+        let peers: Vec<Server> = peers_of(&store, &me).into_iter().cloned().collect();
         let admitted = let_in::admitted(&shared);
         let mute = |server: &Server| {
             let machine = server.machine.as_deref().unwrap_or_default();
@@ -562,7 +524,7 @@ fn touch_me(shared: &Shared) -> Result<()> {
         ssh: facts.ssh,
         addrs: facts.addrs,
         lets: let_in::lets(shared),
-        projects: told_projects(shared),
+        projects: told_projects(),
         ..Member::default()
     };
     let text = now.text(&me);
@@ -574,14 +536,9 @@ fn touch_me(shared: &Shared) -> Result<()> {
     Ok(())
 }
 
-/// 关着记忆的同步时不说有哪些项目。
-fn told_projects(shared: &Shared) -> Vec<fr_core::project::Spot> {
-    let me = shared.workspaces.machine();
-    let on = shared.workspaces.get().replica.on(Class::Memory, me);
-    match crate::projects::here().filter(|_| on) {
-        Some(projects) => projects.told(),
-        None => Vec::new(),
-    }
+/// 这台上有哪些项目。
+fn told_projects() -> Vec<fr_core::project::Spot> {
+    crate::projects::here().map_or_else(Vec::new, |projects| projects.told())
 }
 
 /// 本机自己报的那份，现在的。
@@ -642,7 +599,7 @@ fn joined(shared: &Shared, server: &str, can: bool) -> Result<()> {
     let_in::pass(shared, &ask, crate::pair::Origin::default(), &|| false).map(drop)
 }
 
-/// 连上了 `server`，它说自己是 `machine`：和记着的不一样就记下。刚加的、改过地址的，这时才知道是哪台、开着哪几类；
+/// 连上了 `server`，它说自己是 `machine`：和记着的不一样就记下。刚加的、改过地址的，这时才知道是哪台；
 /// 各处也才认得出、叫得出名字。`codes` 是它的主机编号。
 pub(crate) fn seen(
     shared: &Shared,
@@ -683,16 +640,10 @@ fn exchange_with(
         Ok(got)
     };
     refresh(shared);
-    let mut last = call(say(shared, &BTreeSet::new(), to, &BTreeSet::new())?)?;
-    let classes = both(shared, to);
-    let doubt = shared.replica.config.lock(shared).doubt(&classes);
-    let mut whole = differ(shared, &last.digests, to);
-    if shared.replica.state.locked().told.get(to) != Some(&doubt) {
-        whole.extend(classes.iter().filter(|class| !LISTED.contains(class)));
-    }
+    let mut last = call(say(shared, &BTreeSet::new(), &BTreeSet::new())?)?;
+    let whole = differ(shared, &last.digests);
     if !whole.is_empty() || !last.need.is_empty() {
-        last = call(say(shared, &whole, to, &last.need)?)?;
-        (shared.replica.state.locked().told).insert(to.to_string(), doubt);
+        last = call(say(shared, &whole, &last.need)?)?;
     }
     agreed(shared, &last)
 }
@@ -703,13 +654,9 @@ fn bare(got: &Exchange) -> bool {
     (got.hosts.as_ref()).is_some_and(|list| list.servers.iter().all(own))
 }
 
-/// 只把名单和登录权告诉 `to`（机器标识），不管它回什么：刚移除了它，它听了自己清名单。
-pub(crate) fn bid(
-    shared: &Shared,
-    to: &str,
-    call: impl Fn(&Exchange) -> Result<Exchange>,
-) -> Result<()> {
-    match call(&say(shared, &BTreeSet::new(), to, &BTreeSet::new())?) {
+/// 只把名单和登录权告诉对方，不管它回什么：刚移除了它，它听了自己清名单。
+pub(crate) fn bid(shared: &Shared, call: impl Fn(&Exchange) -> Result<Exchange>) -> Result<()> {
+    match call(&say(shared, &BTreeSet::new(), &BTreeSet::new())?) {
         Err(err) if ApiError::code_of(&err) != Some(ErrorCode::Denied) => Err(err),
         _ => Ok(()),
     }
@@ -723,8 +670,8 @@ pub fn answer(shared: &Shared, ask: Exchange) -> Result<Exchange> {
     absorb(shared, &ask, None)?;
     agreed(shared, &ask)?;
     // 不一样就回整份（它推过来合并了还不一样：它缺本机的）
-    let whole = differ(shared, &ask.digests, &ask.from);
-    say(shared, &whole, &ask.from, &ask.need)
+    let whole = differ(shared, &ask.digests);
+    say(shared, &whole, &ask.need)
 }
 
 /// 说话的（`got`）是独一台，不是和别的主机共用一个标识的两台里的一台（见 [`crate::twin`]）：两台的混在一起，名单里那条
@@ -758,13 +705,11 @@ pub(crate) fn twinned(shared: &Shared) {
     shared.replica.tell(shared);
 }
 
-/// 和 `to` 的（`theirs`）不一样的几类；没有两台都开着、没读出来的不算。
-fn differ(shared: &Shared, theirs: &Digests, to: &str) -> BTreeSet<Class> {
-    let both = both(shared, to);
+/// 和对方的（`theirs`）不一样的几类；没读出来的不算。
+fn differ(shared: &Shared, theirs: &Digests) -> BTreeSet<Class> {
     (digests_of(shared).into_iter())
         .filter(|(class, digest)| theirs.get(class).is_some_and(|their| their != digest))
         .filter_map(|(class, _)| Class::find(&class))
-        .filter(|class| both.contains(class))
         .collect()
 }
 
@@ -777,39 +722,30 @@ fn agreed(shared: &Shared, got: &Exchange) -> Result<()> {
     shared.replica.config.lock(shared).met(&same)
 }
 
-/// 要对 `to`（机器标识）说的：两台都开着的几类的摘要，`whole` 几类的整份，它缺的密码 `need`。
-fn say(
-    shared: &Shared,
-    whole: &BTreeSet<Class>,
-    to: &str,
-    need: &BTreeSet<String>,
-) -> Result<Exchange> {
+/// 要对别的主机说的：各类的摘要，`whole` 几类的整份，它缺的密码 `need`。
+fn say(shared: &Shared, whole: &BTreeSet<Class>, need: &BTreeSet<String>) -> Result<Exchange> {
     let me = shared.workspaces.machine().to_string();
     // 名单里总有自己：对方据此知道还有别的主机（丢了的由它补，不当成用户删的）
     touch_me(shared)?;
     let part = mine(shared)?;
     let store = shared.workspaces.kept();
-    let both = sync::both(&store.replica, &me, to);
-    let whole: BTreeSet<Class> = whole.intersection(&both).copied().collect();
     let mut config = shared.replica.config.lock(shared);
-    let mut digests = config.digests(&both);
+    let mut digests = config.digests(&Class::ALL.into());
     let listed = LISTED.map(|class| part.clone().only(class));
     for (class, part) in LISTED.iter().zip(&listed) {
-        if both.contains(class) {
-            digests.insert(class.id().to_string(), replica::digest(part));
-        }
+        digests.insert(class.id().to_string(), replica::digest(part));
     }
     let [hosts, ssh] = listed;
     Ok(Exchange {
         run: twin::run().to_string(),
         now: now_ms(),
         key: config.public(shared),
-        roll: store.replica.roll_for(&me, to),
+        roll: store.replica.roll(),
         digests,
         hosts: whole.contains(&Class::Hosts).then_some(hosts),
         ssh: whole.contains(&Class::Ssh).then_some(ssh),
-        config: config.part(&whole, &both, need),
-        need: config.need(&both),
+        config: config.part(whole, need),
+        need: config.need(),
         from: me,
     })
 }
@@ -831,11 +767,7 @@ fn absorb(shared: &Shared, got: &Exchange, server: Option<&str>) -> Result<()> {
     // 差这么多的，一台改的另一台不收，说不清为什么
     let apart = got.now != 0 && got.now.abs_diff(now) > replica::AHEAD;
     anyhow::ensure!(!apart, tr("两台主机的时间相差超过一年，未同步"));
-    let from = Teller {
-        machine: &got.from,
-        login: server.is_none() && !shared.replica.config.lock(shared).refuses(&got.from),
-    };
-    // 各台自己报的，签名对不上的不听（开关谁都能拨，照听）
+    // 各台自己报的，签名对不上的不听
     let mut roll = got.roll.clone();
     for (machine, member) in &mut roll.members {
         if !keys::verify(&member.key, &member.text(machine), &member.sig) {
@@ -845,7 +777,7 @@ fn absorb(shared: &Shared, got: &Exchange, server: Option<&str>) -> Result<()> {
     let was = shared.workspaces.kept();
     let gist = was.replica.gist();
     let (store, _) = shared.workspaces.change(|store| {
-        let changed = store.replica.merge_roll(&roll, &me, from, now);
+        let changed = store.replica.merge_roll(&roll, &me, &got.from, now);
         Ok((changed, ()))
     })?;
     // 刚放行这台的：等着的现在就去
@@ -861,11 +793,8 @@ fn absorb(shared: &Shared, got: &Exchange, server: Option<&str>) -> Result<()> {
     }
     // 登录权在名单前面：删主机要看它移除了没有
     let_in::told(shared, &got.roll.passes)?;
-    let both = sync::both(&store.replica, &me, &got.from);
     for (class, theirs) in LISTED.into_iter().zip([&got.hosts, &got.ssh]) {
-        if let Some(theirs) = theirs
-            && both.contains(&class)
-        {
+        if let Some(theirs) = theirs {
             let mut theirs = theirs.clone().only(class);
             let mut heirs = false;
             if class == Class::Hosts {
@@ -956,102 +885,11 @@ fn absorb_listed(shared: &Shared, mut theirs: Part) -> Result<()> {
     Ok(())
 }
 
-// ---------- 人来定的 ----------
-
-/// `sync.adopt` 回的。
-#[derive(Debug, Default, serde::Serialize)]
-pub struct Adopted {
-    /// 插件拿来了，等人确认启用（启用以后连设置一起采用）
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub confirm: Option<String>,
-}
-
-/// 采用等着的一条。插件的代码先拿来放好，照常确认启用；拿的时候要联网。
-pub fn adopt(shared: &Shared, pick: &Pick) -> Result<Adopted> {
-    let doubt = (shared.replica.config.lock(shared)).doubt_of(shared, &pick.key, &pick.seen)?;
-    if doubt.groups.contains(&ledger::CODE)
-        && !homes::ships(shared, &pick.key)
-        && let Some(offered) = &doubt.offered
-    {
-        let secrets = (shared.replica.config.lock(shared)).secrets_of(offered);
-        let name = homes::fetch(shared, &pick.key, offered, &secrets)?;
-        (shared.replica.config.lock(shared)).adopting(&pick.key, &pick.seen);
-        return Ok(Adopted {
-            confirm: Some(name),
-        });
-    }
-    decide(shared, |ledger, hand, trusts| {
-        ledger.adopt(&pick.key, &pick.seen, hand, trusts)
-    })?;
-    Ok(Adopted::default())
-}
-
-/// 不采用，各台改回这台在用的。
-pub fn restore(shared: &Shared, pick: &Pick) -> Result<()> {
-    decide(shared, |ledger, hand, trusts| {
-        ledger.restore(&pick.key, &pick.seen, hand, trusts)
-    })
-}
-
-/// 这台不参与这一条。
-pub fn leave(shared: &Shared, pick: &Pick) -> Result<()> {
-    decide(shared, |ledger, _, _| ledger.leave(&pick.key))
-}
-
-/// 这台重新参与这一条（[`Pick::mine`]：各台换成这台的）。
-pub fn join(shared: &Shared, pick: &Pick) -> Result<()> {
-    decide(shared, |ledger, hand, _| {
-        ledger.join(&pick.key, pick.mine, hand)
-    })
-}
-
 /// 没换上的马上再换一次。
 pub fn retry(shared: &Shared, pick: &Pick) {
     shared.replica.config.lock(shared).retry(&pick.key);
     homes::retry(shared, &pick.key);
     refresh(shared);
-}
-
-/// 不用了的主机，从同步里去掉：等于移除它（见 [`let_in::expel`]），要重新添加才又参与。
-pub fn forget(shared: &Shared, ask: &Forget) -> Result<()> {
-    let store = shared.workspaces.kept();
-    let mut servers = store.servers.iter();
-    let listed = servers.any(|server| server.machine.as_deref() == Some(&ask.machine));
-    let why = match ask.machine == shared.workspaces.machine() {
-        true => Some(tr("不能移除本机")),
-        false => listed.then(|| tr("该主机仍在主机列表中。请先从列表中移除")),
-    };
-    if let Some(why) = why {
-        return Err(ApiError::new(ErrorCode::BadRequest, why).into());
-    }
-    let_in::expel(shared, std::slice::from_ref(&ask.machine))?;
-    refresh(shared);
-    Ok(())
-}
-
-/// 以后直接采用一台主机的更改，或者不再直接采用。
-pub fn trust(shared: &Shared, ask: &Trust) -> Result<()> {
-    let store = shared.workspaces.kept();
-    let member = store.replica.members.get(&ask.machine);
-    let known = member.map(|member| member.key.as_str()).unwrap_or_default();
-    (shared.replica.config.lock(shared)).trust(&ask.machine, ask.on, known, &ask.code)?;
-    refresh(shared);
-    Ok(())
-}
-
-/// 用户在别的主机的窗口里亲手改了一条：传来以后直接采用。
-pub fn vouch(shared: &Shared, one: Vouch) {
-    shared.replica.config.lock(shared).vouch(one);
-    refresh(shared);
-}
-
-fn decide(
-    shared: &Shared,
-    run: impl FnOnce(&mut ledger::Ledger, &ledger::Hand, ledger::Trusts) -> bool,
-) -> Result<()> {
-    (shared.replica.config.lock(shared)).decide(shared, run)?;
-    refresh(shared);
-    Ok(())
 }
 
 #[cfg(test)]

@@ -661,16 +661,6 @@ mod tests {
         assert_eq!(split("ls | kuai fs read -"), ["ls", "kuai fs read -"]);
     }
 
-    /// 界面上能开关的几类，命令行也都能。
-    #[test]
-    fn 同步的各类命令行都认得() {
-        use clap::ValueEnum;
-        for class in fr_core::ledger::Class::ALL {
-            let arg = args::ClassArg::from_str(class.id(), false).expect(class.id());
-            assert_eq!(fr_core::ledger::Class::from(arg), class);
-        }
-    }
-
     /// 插件的开发文档、给 AI 的技能里写的命令都认得：代码块里的整条读得进去，`plugin call` 问的那几句也对；
     /// 文字里提到的可以没写全，子命令、选项不能错。
     #[test]

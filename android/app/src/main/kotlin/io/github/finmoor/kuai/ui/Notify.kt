@@ -31,7 +31,7 @@ import kotlinx.coroutines.launch
  * 发测试通知；最近一次没发出去的写原因。
  */
 @Composable
-fun NotifyScreen(core: Core, host: String, onBack: () -> Unit) {
+fun NotifyScreen(core: Core, host: String, live: Boolean, onBack: () -> Unit) {
     val p = kuai
     val scope = rememberCoroutineScope()
     var list by remember { mutableStateOf<List<NotifyLine>?>(null) }
@@ -78,7 +78,7 @@ fun NotifyScreen(core: Core, host: String, onBack: () -> Unit) {
     }
     // 别的主机上改的同步过来：重读
     val turn = syncTurn(host)
-    LaunchedEffect(host, turn) { call { core.notifyList(host) }.fold({ list = it }, { error = it.reason() }) }
+    LaunchedEffect(host, turn, live) { call { core.notifyList(host) }.fold({ list = it; error = null }, { error = it.reason() }) }
     editing?.let { draft ->
         NotifyForm(core, host, draft, onBack = { editing = null }) {
             list = it
@@ -138,7 +138,7 @@ fun NotifyScreen(core: Core, host: String, onBack: () -> Unit) {
                 MenuSep()
             }
             MenuRow(R.drawable.ic_trash, stringResource(R.string.delete), danger = true) {
-                pick { scope.launch { removing = line to call { core.syncAlsoGone(host, "not:${line.id}") }.getOrDefault("") } }
+                pick { scope.launch { removing = line to call { core.alsoGoneOn(host) }.getOrDefault("") } }
             }
         }
     }

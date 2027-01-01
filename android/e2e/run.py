@@ -372,7 +372,7 @@ def start_host():
     kuai('preset', 'default', '替身')
     for one in json.loads(kuai('preset', 'list', '--json')['out'])['items']:
         if one['name'] != '替身':
-            kuai('preset', 'set', one['id'], '--shown', 'no')
+            kuai('preset', 'set', one['id'], '--hosts', 'none')
     LINE.up()
 
 

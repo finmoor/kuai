@@ -20,6 +20,8 @@ pub mod method {
     pub const REMOVE: &str = "plugin.remove";
     pub const ENABLE: &str = "plugin.enable";
     pub const DISABLE: &str = "plugin.disable";
+    /// 用在哪几台主机上（[`super::Spread`]）
+    pub const SPAN: &str = "plugin.span";
     pub const PICK: &str = "plugin.pick";
     /// 一个插件的日志：和它收发的消息、它写到标准错误输出的（[`LogAsk`](super::LogAsk)），回 [`Log`](super::Log)。
     /// 跟着看时每块是新的几条
@@ -707,6 +709,9 @@ pub struct Plugin {
     pub fixed: bool,
     #[serde(default)]
     pub state: State,
+    /// 用在哪几台主机上：[`State::Disabled`] 是这台不在里面
+    #[serde(default, skip_serializing_if = "crate::span::Span::is_default")]
+    pub span: crate::span::Span,
     /// 不能用的原因（[`State::Broken`]）
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub note: String,
@@ -1075,6 +1080,14 @@ pub struct Named {
     pub data: bool,
 }
 
+/// `plugin.span`：插件用在哪几台主机上，各台共用。
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Spread {
+    pub name: String,
+    #[serde(default)]
+    pub span: crate::span::Span,
+}
+
 /// `plugin.opener.set`：指定某种后缀的文件由谁打开（当目录打开的、预览）。
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Opener {
@@ -1301,27 +1314,20 @@ pub struct PluginRow {
     pub enable: Option<Enable>,
     /// 能「停用」
     pub disable: bool,
+    /// 用在哪几台主机上
+    pub span: crate::span::Span,
     /// 能「更新」（照来源再取一次）
     pub update: bool,
     /// 来源里有新版时写的那一句；没有是空的
     pub newer: String,
-    /// 能装到其他主机（另装的、读得了的）
-    pub copy: bool,
-    /// 开着同步的，别的主机跟着装、跟着卸（[`Plugin::travels`]）
-    pub travels: bool,
+    /// 只装在这台主机上：从目录装的、开发模式的，不和别的主机一起装、一起卸（[`Plugin::travels`]）
+    pub alone: bool,
     /// 启用后一直跑着的：名称后面的小牌「常驻」；不是的是空的
     pub resident: String,
     /// 「设置」对话框；没有设置的没有这个按钮
     pub settings: Option<Settings>,
     /// 「卸载」前的确认；内置的没有
     pub remove: Option<Remove>,
-}
-
-/// 「复制到其他主机」里的一台：能不能复制过去，不能的写明原因（已经装了哪一版）。
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
-pub struct CopyTarget {
-    pub can: bool,
-    pub note: String,
 }
 
 /// 「设置」对话框：要填的几样和现在填的，画法见 [`crate::form::cells`]。
@@ -1451,22 +1457,6 @@ impl Plugins {
         Choice {
             picked: picked.to_string(),
             options,
-        }
-    }
-
-    /// 这台主机（这一份是它的）能不能装从别处复制来的插件 `name`。
-    pub fn copy_target(&self, name: &str) -> CopyTarget {
-        match self.named(name) {
-            None => CopyTarget {
-                can: true,
-                note: String::new(),
-            },
-            Some(plugin) => CopyTarget {
-                can: false,
-                note: crate::tf!("已安装 {version}", version = plugin.version.as_str())
-                    .trim_end()
-                    .to_string(),
-            },
         }
     }
 
@@ -1622,6 +1612,7 @@ fn plugin_row(plugin: &Plugin) -> PluginRow {
             ("", names) => crate::tf!("尚未填写：{names}", names = names.join(tr("、")).as_str()),
             (note, _) => note.to_string(),
         },
+        span: plugin.span.clone(),
         builtin: plugin.builtin,
         intro: !plugin.fixed,
         enable: match plugin.state {
@@ -1636,8 +1627,7 @@ fn plugin_row(plugin: &Plugin) -> PluginRow {
             Some(_) => tr("有新版本").to_string(),
             None => String::new(),
         },
-        copy: !plugin.builtin && plugin.state != State::Broken,
-        travels: plugin.travels(),
+        alone: !plugin.builtin && !plugin.travels() && plugin.state != State::Unconfirmed,
         resident: match plugin.resident {
             true => tr("常驻").to_string(),
             false => String::new(),
@@ -1936,23 +1926,6 @@ mod tests {
     }
 
     #[test]
-    fn 复制到其他主机_已经装了的不能选_写明版本() {
-        let there = Plugins {
-            plugins: vec![
-                official(),
-                Plugin {
-                    version: "0.3.0".into(),
-                    ..plugin("fix", "claude", &["screen"], State::Disabled)
-                },
-            ],
-            ..Plugins::default()
-        };
-        assert!(there.copy_target("other").can);
-        let has = there.copy_target("fix");
-        assert_eq!((has.can, has.note.as_str()), (false, "已安装 0.3.0"));
-    }
-
-    #[test]
     fn 有设置的带对话框_一直运行的带小牌() {
         let field = crate::form::Field {
             id: "token".into(),
@@ -2056,7 +2029,7 @@ mod tests {
         let on = plugin_row(&shipped(State::Enabled));
         assert_eq!((on.state.as_str(), on.tone), ("内置", ""));
         assert!(on.disable && on.enable.is_none() && on.intro);
-        assert!(on.remove.is_none() && !on.update && !on.copy);
+        assert!(on.remove.is_none() && !on.update && !on.alone);
         let off = plugin_row(&shipped(State::Disabled));
         assert_eq!((off.state.as_str(), off.tone), ("已停用", ""));
         let enable = off.enable.unwrap();

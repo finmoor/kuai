@@ -495,8 +495,10 @@ impl SkillsPage {
         let Some(first) = skills::releasing(shelf, url, "") else {
             return;
         };
-        let key = skills::sync_key(first.names.first().map_or("", String::as_str));
-        let also = fr_ui::sync::with_also(&self.app, &self.key, &key, String::new(), cx);
+        let also = match first.names.is_empty() {
+            true => String::new(),
+            false => fr_ui::sync::with_also(&self.app, &self.key, String::new(), cx),
+        };
         let Some(view) = skills::releasing(shelf, url, &also) else {
             return;
         };

@@ -34,12 +34,6 @@ pub fn skill_one(shelf: &str, name: &str) -> Result<String, JsError> {
     told(shelf, |shelf| front::one(shelf, name))
 }
 
-/// 问「别的主机跟不跟着删」用的键。
-#[wasm_bindgen]
-pub fn skill_sync_key(name: &str) -> String {
-    front::sync_key(name)
-}
-
 /// 删除的确认框（[`front::SkillAsk`]），`also` 是别的主机跟着删的那一句。
 #[wasm_bindgen]
 pub fn skill_removal(shelf: &str, name: &str, also: &str) -> Result<String, JsError> {

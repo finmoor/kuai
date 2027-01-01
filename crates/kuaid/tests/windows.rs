@@ -1071,7 +1071,7 @@ fn 预设指定程序和配置目录_终端里带着配置目录运行_内置的
     );
     ok(&["session", "close", &term, "--yes"]);
 
-    // 内置的预设：都在；只能开关「显示」，不能改、不能删
+    // 内置的预设：都在；只能选用在哪几台，不能改、不能删
     let listed: Value = serde_json::from_str(&ok(&["preset", "list", "--json"])).unwrap();
     let ids: Vec<&str> = (listed["items"].as_array().unwrap().iter())
         .filter_map(|item| item["id"].as_str())
@@ -1086,7 +1086,7 @@ fn 预设指定程序和配置目录_终端里带着配置目录运行_内置的
     let (code, _, err) = run(&["preset", "delete", "claude", "--yes"]);
     assert_ne!(code, 0);
     assert!(err.contains("无法删除"), "{err}");
-    ok(&["preset", "set", "claude", "--shown", "no"]);
+    ok(&["preset", "set", "claude", "--hosts", "none"]);
     let claude: Value = serde_json::from_str(&ok(&["preset", "show", "claude", "--json"])).unwrap();
     assert_eq!(claude["shown"], false);
     assert_eq!(claude["command"], "claude", "内容照程序表：{claude}");

@@ -1,5 +1,5 @@
-// 管理此主机 → 通知（同电脑版 fr-app/src/notify_page.rs）：此主机上的事发到哪。各个通知渠道的列表，添加、编辑、
-// 停用、删除、发测试通知；最近一次没发出去的写原因。
+// 设置 → 通知下面的通知渠道（同电脑版 fr-app/src/notify_page.rs）：各个渠道的列表，添加、编辑、停用、删除、发测试
+// 通知；最近一次没发出去的写原因。
 import { signal } from "@preact/signals";
 import { useEffect, useState } from "preact/hooks";
 import { notify_build, notify_draft, notify_toggled, notify_view } from "./core/fr_web";
@@ -7,9 +7,9 @@ import { Icon } from "./icons";
 import { t, tf } from "./i18n";
 import { Cell, CreateButton } from "./lay";
 import { FormRow, PluginForm, sourceOf, typedOf, type FormCell, type Typed } from "./PluginForm";
-import { Btn, List, ListRow, Nothing, PrefPage, Words } from "./prefs";
+import { Btn, List, ListRow, Nothing, Words } from "./prefs";
 import { call, generation, link } from "./state";
-import { SyncButton, withAlso } from "./sync";
+import { useSync, withAlso } from "./sync";
 import { autofocus, Cancel, Check, confirm, Dialog, fail, menu, reason, Switch, useChanged, type MenuEntry } from "./ui";
 import "./manageNotify.css";
 
@@ -85,7 +85,7 @@ async function test(id: string): Promise<void> {
 async function remove(row: Row): Promise<void> {
   const ok = await confirm({
     title: t("删除通知渠道？"),
-    body: withAlso(`not:${row.id}`, tf("将删除「{name}」及其设置，此操作无法撤销。", { name: row.name })),
+    body: withAlso(tf("将删除「{name}」及其设置，此操作无法撤销。", { name: row.name })),
     action: t("删除"),
     danger: true,
   });
@@ -259,7 +259,9 @@ function NotifyRow(props: { row: Row; now: Board; off: boolean; onEdit: () => vo
   );
 }
 
-export function NotifySection() {
+/** 设置 ›「通知」下面那一块：各个渠道，和「添加通知渠道…」。 */
+export function NotifyChannels() {
+  useSync();
   const live = link.value.phase === "live";
   // 回到这一页、重连上：再读一遍（可能刚有一条没发出去，别处可能改过）
   useEffect(() => {
@@ -269,21 +271,18 @@ export function NotifySection() {
   const now = board.value;
   const off = busy.value || !live;
   const rows = now?.now ? (JSON.parse(notify_view(JSON.stringify(now.now))) as Row[]) : [];
-  const side = (
-    <>
-      <SyncButton of="notify" />
-      <CreateButton text={t("添加通知渠道…")} disabled={off || !now?.now} onClick={() => setEditing("")} />
-    </>
-  );
   return (
-    <PrefPage title={t("通知")} note={t("此主机将通知发送到以下渠道，Kuai 未打开时也发送。")} side={side} back="/manage" wide>
+    <>
       <List>
         {!now && <Nothing>{live ? t("正在读取…") : t("主机未连接")}</Nothing>}
         {now?.error && <Nothing>{now.error}</Nothing>}
         {now?.now && rows.length === 0 && <Nothing>{t("暂无通知渠道")}</Nothing>}
         {now?.now && rows.map((row) => <NotifyRow key={row.id} row={row} now={now.now!} off={off} onEdit={() => setEditing(row.id)} />)}
       </List>
+      <div class="ntf-add">
+        <CreateButton text={t("添加通知渠道…")} disabled={off || !now?.now} onClick={() => setEditing("")} />
+      </div>
       {editing !== null && now?.now && <EditDialog board={now.now} id={editing} onClose={() => setEditing(null)} />}
-    </PrefPage>
+    </>
   );
 }

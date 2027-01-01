@@ -332,7 +332,7 @@ impl Core {
 
     /// 删除的确认，别的主机跟着删的也写上。
     pub fn mcp_removal(&self, host: String, board: String, id: String) -> Option<McpAsk> {
-        let also = self.sync_also_gone(host, front::sync_key(&id));
+        let also = self.also_gone(&host);
         front::removal(&read(&board), &id, &also)
     }
 

@@ -7,7 +7,7 @@ use std::sync::{Arc, Mutex, Weak};
 use fr_channel::Connection;
 use fr_core::i18n::tr;
 use fr_core::library::{Intro, ListAsk, Listing, ShotAsk, ShowAsk};
-use fr_core::plugins::{Named, Plugins, Source, Using, method};
+use fr_core::plugins::{Named, Plugins, Source, Spread, Using, method};
 use fr_core::tf;
 use fr_front::batch::{Batch, BatchConfirm, BatchPick};
 use fr_front::store::{
@@ -494,6 +494,12 @@ impl PluginStore {
             ..Named::default()
         };
         self.run(method::DISABLE, json!(ask))
+    }
+
+    /// 改成用在这几台（`span`：[`fr_core::span::Span`] 的 JSON，来自 [`Core::host_picked`](crate::app::Core::host_picked)）。
+    pub fn spread(&self, name: String, span: String) -> Result<(), CoreError> {
+        let span = serde_json::from_str(&span).unwrap_or_default();
+        self.run(method::SPAN, json!(Spread { name, span }))
     }
 
     /// 卸载；`data`：连它存过的数据一起删。

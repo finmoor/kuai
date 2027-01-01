@@ -12,7 +12,9 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.Stable
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -20,13 +22,16 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import io.github.finmoor.kuai.Kuai
 import io.github.finmoor.kuai.R
 import io.github.finmoor.kuai.core.Core
+import io.github.finmoor.kuai.core.HostStatus
 import io.github.finmoor.kuai.core.memBook
 import io.github.finmoor.kuai.core.memFound
 import io.github.finmoor.kuai.core.memHome
@@ -180,9 +185,25 @@ internal class MemView {
     val scroll = ScrollState(0)
 }
 
-/** `live`：连着。 */
+/** 开关、整理的设置各台共用，项目按主机列：先看电脑 [hub] 上的，上面一排换别的连着的主机。 */
 @Composable
-fun ProjectMemoryScreen(core: Core, host: String, live: Boolean, onBack: () -> Unit) {
+fun ProjectMemoryScreen(core: Core, hub: String, onBack: () -> Unit) {
+    val all by (LocalContext.current.applicationContext as Kuai).board.hosts.collectAsState()
+    var picked by rememberSaveable { mutableStateOf(hub) }
+    // 看着的那台断了也留着：正编辑的不丢，连上接着存
+    val hosts = all.orEmpty().filter { it.status is HostStatus.Connected || it.id == picked }
+    val host = if (hosts.any { it.id == picked }) picked else hub
+    val names = if (hosts.size > 1) hosts.map { it.name to "" } else emptyList()
+    key(host) {
+        HostMemory(core, host, live = hosts.any { it.id == host && it.status is HostStatus.Connected }, onBack) {
+            if (names.isNotEmpty()) SheetChips(names, hosts.indexOfFirst { it.id == host }) { picked = hosts[it].id }
+        }
+    }
+}
+
+/** `live`：连着。`chips`：项目上面的那排主机。 */
+@Composable
+private fun HostMemory(core: Core, host: String, live: Boolean, onBack: () -> Unit, chips: @Composable () -> Unit) {
     val scope = rememberCoroutineScope()
     val desk = remember(core, host) { MemDesk(core, host, scope) }
     // 看着哪个项目；空的是清单
@@ -196,7 +217,7 @@ fun ProjectMemoryScreen(core: Core, host: String, live: Boolean, onBack: () -> U
             MemProjectPage(desk, view, at, "", live) { at = "" }
         } else {
             BackHandler(onBack = onBack)
-            MemList(desk, live, scroll, onOpen = { at = it }, onBack)
+            MemList(desk, live, scroll, chips, onOpen = { at = it }, onBack)
         }
     }
 }
@@ -236,7 +257,7 @@ internal fun MemSheets(desk: MemDesk, live: Boolean) {
 // ---------------- 清单 ----------------
 
 @Composable
-private fun MemList(desk: MemDesk, live: Boolean, scroll: ScrollState, onOpen: (String) -> Unit, onBack: () -> Unit) {
+private fun MemList(desk: MemDesk, live: Boolean, scroll: ScrollState, chips: @Composable () -> Unit, onOpen: (String) -> Unit, onBack: () -> Unit) {
     val shelf = desk.shelf
     var query by rememberSaveable { mutableStateOf("") }
     val page = remember(shelf, query) { shelf?.let { memHome(it, query) } }
@@ -259,6 +280,7 @@ private fun MemList(desk: MemDesk, live: Boolean, scroll: ScrollState, onOpen: (
                 }
             }
             SectionLabel(stringResource(R.string.mem_projects), if (page.rows.isEmpty()) "" else "${page.rows.size}")
+            chips()
             if (page.filter) SearchField(query, stringResource(R.string.mcp_range_filter)) { query = it }
             if (page.rows.isEmpty()) Lead(stringResource(if (page.filter) R.string.mcp_range_miss else R.string.no_memories))
             page.rows.forEach { row -> MemRow(row, live, onUse = { desk.use(row.key, true) }) { onOpen(row.key) } }

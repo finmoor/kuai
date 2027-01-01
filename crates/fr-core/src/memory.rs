@@ -584,7 +584,7 @@ pub const WIRE: &str = "kuai_memory";
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Shelf {
-    /// 总开关，各台主机自己的
+    /// 总开关，各台主机共用
     pub on: bool,
     pub range: Range,
     /// [`Range::All`] 时排除的、[`Range::Picked`] 时选着的（项目的编号），分开存
@@ -660,7 +660,7 @@ pub struct Place {
     pub alone: bool,
 }
 
-/// 整理的设置，只管这台主机。
+/// 整理的设置，各台共用；自动的由各台整理自己的会话。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Setup {

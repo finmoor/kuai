@@ -305,7 +305,7 @@ fn read_loop(mut reader: TcpStream, session: &Session, paused: &Sender<()>) -> O
     }
 }
 
-/// 终端里开哪个 shell：sshd 配的默认 shell（ssh 登录上来用的就是它），没配就依次找
+/// 终端里开哪个 shell：设置里选的；没选的用 sshd 配的默认 shell（ssh 登录上来用的就是它），没配就依次找
 /// PowerShell 7、Windows PowerShell、命令提示符。PowerShell 7 同时装了商店版和别的时用别的，sshd 配的
 /// 是商店版也换（见 [`fr_core::pwsh`]）。
 pub fn default_shell() -> Vec<String> {
@@ -316,6 +316,9 @@ pub fn default_shell() -> Vec<String> {
         .filter(|shell| !shell.is_empty())
     {
         return vec![shell];
+    }
+    if let Some(shell) = super::shells::chosen_shell() {
+        return shell;
     }
     let pwsh = || fr_core::pwsh::find().map(|path| path.to_string_lossy().into_owned());
     let program = sshd_default_shell()

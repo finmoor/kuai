@@ -2,6 +2,7 @@
 // fr-app/src/manager.rs 的连接状态卡）。名单在连接它的那台主机上：经由转接看的这台，改的是上一台名单里的
 // 它，另开一条连接（openOn）发给上一台；添加是加进现在看的这台的名单。这里是用 SSH 连的那张表单，用插件接入的在
 // ConnReach.tsx。
+import { HostCode } from "./HostCode";
 import { Fragment, type ComponentChildren } from "preact";
 import { useEffect, useRef, useState } from "preact/hooks";
 import type { Conn } from "./conn";
@@ -689,6 +690,7 @@ export function ConnSection() {
             ) : (
               <ConnFormView key={id} {...at} onSaved={onSaved} />
             )}
+            <HostCode />
           </div>
           <FormCard>
             <h4 class={`ly-chead ccard-h ${card.mark}`}>

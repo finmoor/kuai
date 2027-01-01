@@ -69,7 +69,7 @@ impl Fakes {
                 use std::os::unix::fs::PermissionsExt as _;
                 std::fs::set_permissions(&command, std::fs::Permissions::from_mode(0o755)).unwrap();
             }
-            ui.kuai(&["preset", "set", name, "--shown", "no"]);
+            ui.kuai(&["preset", "set", name, "--hosts", "none"]);
             let command = command.to_string_lossy().replace('\\', "/");
             ui.kuai(&["preset", "add", "--name", name, "--command", &command]);
         }

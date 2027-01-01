@@ -1,5 +1,6 @@
 // 插件的页面（清单的 `[[page]]`）：标题栏上「远程」右边单独一组标签，点开是左栏、标题、右上角的按钮和内容。
 // 内容可以是块、插件自己的网页、终端。会话详情里的面板（`[[panel]]`）也在这里。照原型 plugin-pages.html。
+import { shared, useSync } from "./sync";
 import { signal } from "@preact/signals";
 import { useEffect, useLayoutEffect, useRef, useState } from "preact/hooks";
 import { plugin_blocked } from "./core/fr_web";
@@ -56,7 +57,7 @@ async function tabMenu(event: MouseEvent, tab: ViewTab): Promise<void> {
 function pluginItems(row: PluginRow | undefined): MenuEntry[] {
   const items: MenuEntry[] = [];
   if (row?.settings) items.push({ text: t("插件设置…"), run: () => pluginDialog("settings", row.name) });
-  if (row?.disable) items.push({ text: t("停用插件"), run: () => void disablePlugin(row.name) });
+  if (row?.disable) items.push({ text: shared() ? t("在所有主机上停用") : t("停用插件"), run: () => void disablePlugin(row.name) });
   if (row?.remove) items.push({ text: t("卸载插件…"), danger: true, run: () => pluginDialog("remove", row.name) });
   return items;
 }
@@ -66,6 +67,7 @@ const widths = new Map<string, [number, number]>();
 
 /** 插件的页面在标题栏上的一组：放不下的先只留图标，再收进「更多页面」。 */
 export function PluginTabs(props: { at: Route }) {
+  useSync();
   const tabs = usePages();
   const at = props.at.page === "plugin" ? `${props.at.plugin}/${props.at.id}` : "";
   const box = useRef<HTMLDivElement>(null);

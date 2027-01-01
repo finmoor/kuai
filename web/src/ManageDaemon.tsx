@@ -5,7 +5,7 @@ import { useEffect, useState } from "preact/hooks";
 import { proxy_typed } from "./core/fr_web";
 import { t, tf } from "./i18n";
 import { call, core, generation, handshake, hostName, link, tick } from "./state";
-import { Btn, Card, Drop, Lead, Line, PrefPage } from "./prefs";
+import { Btn, Card, Lead, Line, PrefPage } from "./prefs";
 import { attempt, Check, fail, reason, Switch } from "./ui";
 import { Disconnected } from "./conn";
 import { Icon } from "./icons";
@@ -28,10 +28,6 @@ interface View {
   tray?: boolean;
   awake?: boolean;
   awake_state?: Said;
-  sleep?: boolean;
-  sleep_after: number;
-  sleep_text: string;
-  sleep_choices: [number, string][];
   proxy?: { saved: string; opencode_standalone: boolean; state?: Said; waiting: number };
 }
 
@@ -212,16 +208,6 @@ export function DaemonSection() {
               disabled={busy}
               onChange={(on) => void apply(JSON.parse(host.set_awake(on))).then((ok) => ok && recheck(1000))}
             />
-          </Line>
-        )}
-        {view.sleep !== undefined && (
-          <Line title={t("休眠闲置的 AI 会话")} note={t("结束程序以释放内存，可随时恢复。")}>
-            <Drop
-              text={view.sleep_text}
-              disabled={busy || !view.sleep}
-              items={() => view.sleep_choices.map(([minutes, text]) => ({ text, on: minutes === view.sleep_after, run: () => void apply(JSON.parse(host.set_sleep(true, minutes))) }))}
-            />
-            <Switch small on={view.sleep} label={t("休眠闲置的 AI 会话")} disabled={busy} onChange={(on) => void apply(JSON.parse(host.set_sleep(on, 0)))} />
           </Line>
         )}
         {view.proxy && (

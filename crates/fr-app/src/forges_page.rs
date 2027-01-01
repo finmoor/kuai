@@ -3,7 +3,6 @@
 
 use fr_core::forge::Board;
 use fr_core::i18n::tr;
-use fr_core::ledger::Class;
 use fr_core::library::Listing;
 use fr_front::forge::{ForgeFix, SiteLine, sites};
 use fr_ui::app_state::AppState;
@@ -233,11 +232,9 @@ impl ForgesPage {
 impl Render for ForgesPage {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let off = self.app.read(cx).live_conn(&self.key).is_none();
-        let sync = fr_ui::sync::pill(&self.app, &self.key, Class::Forges, cx);
         let buttons = h_flex()
             .flex_none()
             .gap(px(6.))
-            .children(sync)
             .child(
                 lay::refresh("forges-refresh", self.checking, cx)
                     .disabled(off || self.checking)

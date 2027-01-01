@@ -3,6 +3,7 @@ import { useId } from "preact/hooks";
 import { file_icon, icon_color, logo_art, logo_svg } from "./core/fr_web";
 import { tint } from "./marks";
 const PATHS: Record<string, string> = {
+  gauge: '<path d="m12 14 4-4"/><path d="M3.34 19a10 10 0 1 1 17.32 0"/>',
   activity: '<path d="M22 12h-2.48a2 2 0 0 0-1.93 1.46l-2.35 8.36a.25.25 0 0 1-.48 0L9.24 2.18a.25.25 0 0 0-.48 0l-2.35 8.36A2 2 0 0 1 4.49 12H2"/>',
   slash: '<circle cx="12" cy="12" r="10"/><path d="m9 15 6-6"/>',
   compare: '<circle cx="18" cy="18" r="3"/><circle cx="6" cy="6" r="3"/><path d="M13 6h3a2 2 0 0 1 2 2v7"/><path d="M11 18H8a2 2 0 0 1-2-2V9"/>',

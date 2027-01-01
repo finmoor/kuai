@@ -346,9 +346,7 @@ impl Pane {
         // 同步着的才问别的主机跟不跟着删
         let also = match sync.filter(|sync| !sync.is_empty()) {
             None => String::new(),
-            Some(sync) => {
-                fr_ui::sync::with_also(&self.host.app, &self.host.key, &sync, String::new(), cx)
-            }
+            Some(_) => fr_ui::sync::with_also(&self.host.app, &self.host.key, String::new(), cx),
         };
         let ask = memory::removal(about, &also);
         let pane = cx.entity().downgrade();

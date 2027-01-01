@@ -8,7 +8,6 @@ use std::sync::Weak;
 
 use fr_channel::Connection;
 use fr_core::i18n::{tr, trc};
-use fr_core::ledger::Class;
 use fr_core::mcp::{Adopt, Adopted, Agree, Board, Check, Mend, Range, Switch as Turn, method};
 use fr_front::mcp::{
     self, McpAct, McpAsk, McpLook, McpOne, McpOwn, McpRange, McpRow, McpSeat, McpSide, McpState,
@@ -498,8 +497,7 @@ impl McpPage {
     }
 
     fn remove(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) {
-        let key = mcp::sync_key(id);
-        let also = fr_ui::sync::with_also(&self.app, &self.key, &key, String::new(), cx);
+        let also = fr_ui::sync::with_also(&self.app, &self.key, String::new(), cx);
         let board = self.board.as_ref();
         let Some(ask) = board.and_then(|board| mcp::removal(board, id, &also)) else {
             return;
@@ -685,13 +683,11 @@ impl McpPage {
         let page = board.map(|board| mcp::page(board, &self.checking));
         let able = board.map(mcp::checkable).unwrap_or_default();
         let busy = !self.checking.is_empty();
-        let sync = fr_ui::sync::pill(&self.app, &self.key, Class::Mcp, cx);
         let idle = off || busy || able.is_empty();
         let buttons =
             h_flex()
                 .flex_none()
                 .gap(px(6.))
-                .children(sync)
                 .child(
                     lay::refresh("mcp-check", busy, cx)
                         .tooltip(tr("检查连接"))

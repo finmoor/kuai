@@ -17,3 +17,7 @@
 @media (max-width: 560px) {
   .ntf-kinds { grid-template-columns: 1fr; }
 }
+.ntf-add {
+  display: flex;
+  margin-top: 10px;
+}

@@ -20,6 +20,7 @@ use fr_core::i18n::tr;
 use fr_core::library::{self as shelves, Intro, ShowAsk, key};
 use fr_core::offers::{self, Offer, What};
 use fr_core::plugins as api;
+use fr_core::span::Span;
 use fr_core::tf;
 use fr_plugin::manifest::{Group, HostsDef, Manifest, Os, fits, valid_name};
 use fr_plugin::rpc::RpcError;
@@ -460,6 +461,27 @@ impl Plugins {
 }
 
 impl Plugins {
+    /// 这台的机器标识：插件用在哪几台按它认。
+    pub fn meet(&self, machine: &str) {
+        self.store.meet(machine);
+    }
+
+    /// 移除了几台（机器标识 → 接替它的那台）：用在哪几台里跟着换。
+    pub fn hand_on(&self, removed: &BTreeMap<String, String>) {
+        let _changing = self.changing.locked();
+        let changed = self.store.hand_on(removed);
+        if changed.is_empty() {
+            return;
+        }
+        for (name, span) in changed {
+            if let Err(err) = self.store.set_span(&name, span, self.is_builtin(&name)) {
+                crate::daemon::log(&format!("Plugin {name}: {err}"));
+            }
+            self.retry(&name);
+        }
+        self.refresh();
+    }
+
     /// 读另装的插件和记下的选择（`root` 是 `~/.kuai`）。
     pub fn load(&self, root: PathBuf) {
         *self.settings.locked() = Stored::open(root.join(SETTINGS));
@@ -1415,6 +1437,7 @@ impl Plugins {
                 builtin: true,
                 fixed: !one.shelf,
                 state: one.state(),
+                span: self.store.span(&one.manifest.name),
                 about: one.manifest.about.clone(),
                 about_en: one.manifest.about_en.clone(),
                 data: self.store.data_size(&one.manifest.name),
@@ -1444,6 +1467,7 @@ impl Plugins {
                     true => api::State::Broken,
                     false => found.state,
                 },
+                span: self.store.span(&found.name),
                 note: match taken {
                     true => tr("与随 Kuai 提供的插件同名").to_string(),
                     false => found.note.clone(),
@@ -1809,7 +1833,10 @@ impl Plugins {
     pub fn enable(&self, name: &str, digest: &str) -> Result<(), String> {
         let _changing = self.changing.locked();
         let done = match self.is_builtin(name) {
-            true => self.store.set_off(name, false),
+            true => {
+                let span = self.store.span(name).with(self.store.me());
+                self.store.set_span(name, span, true)
+            }
             false => self.store.enable(name, digest),
         };
         self.retry(name);
@@ -1817,13 +1844,23 @@ impl Plugins {
         done
     }
 
+    /// 在各台上都停用。
     pub fn disable(&self, name: &str) -> Result<(), String> {
+        self.spread(name, Span::none())
+    }
+
+    /// `plugin.span`：改成用在 `span` 这几台上，各台共用。
+    pub fn spread(&self, name: &str, span: Span) -> Result<(), String> {
         let _changing = self.changing.locked();
-        let done = match self.is_builtin(name) {
-            true if self.fixed(name) => Err(tf!("Kuai 依赖插件「{name}」，不能停用", name)),
-            true => self.store.set_off(name, true),
-            false => self.store.disable(name),
+        let builtin = self.is_builtin(name);
+        let done = match builtin || self.store.one(name).is_some() {
+            false => Err(tf!("插件「{name}」未安装", name)),
+            true if self.fixed(name) && span.hosts().is_some() => {
+                Err(tf!("Kuai 依赖插件「{name}」，不能停用", name))
+            }
+            true => self.store.set_span(name, span, builtin),
         };
+        self.retry(name);
         self.refresh();
         done
     }

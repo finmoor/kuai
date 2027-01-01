@@ -128,104 +128,12 @@ pub enum Cmd {
     Sync(SyncCmd),
 }
 
-/// 同步的几类。
-#[derive(Clone, Copy, ValueEnum)]
-pub enum ClassArg {
-    Hosts,
-    Ssh,
-    Plugins,
-    Presets,
-    Notify,
-    Forges,
-    Mcp,
-    Skills,
-    Memory,
-    Look,
-}
-
-impl From<ClassArg> for fr_core::ledger::Class {
-    fn from(arg: ClassArg) -> Self {
-        match arg {
-            ClassArg::Hosts => Self::Hosts,
-            ClassArg::Ssh => Self::Ssh,
-            ClassArg::Plugins => Self::Plugins,
-            ClassArg::Presets => Self::Presets,
-            ClassArg::Notify => Self::Notify,
-            ClassArg::Forges => Self::Forges,
-            ClassArg::Mcp => Self::Mcp,
-            ClassArg::Skills => Self::Skills,
-            ClassArg::Memory => Self::Memory,
-            ClassArg::Look => Self::Look,
-        }
-    }
-}
-
 #[derive(Subcommand)]
 pub enum SyncCmd {
-    #[command(about = tr("查看各台主机、各类内容的同步状态"))]
+    #[command(about = tr("查看各台主机的同步状态"))]
     Status,
     #[command(about = tr("立即同步"))]
     Now,
-    #[command(about = tr("开启一类内容的同步"))]
-    On {
-        #[arg(value_name = trc("参数名", "类别"))]
-        class: ClassArg,
-        #[arg(value_name = trc("参数名", "主机"), help = tr("名称或机器标识。省略时为全部主机"))]
-        host: Option<String>,
-    },
-    #[command(about = tr("关闭一类内容的同步。已有的内容保留"))]
-    Off {
-        #[arg(value_name = trc("参数名", "类别"))]
-        class: ClassArg,
-        #[arg(value_name = trc("参数名", "主机"), help = tr("名称或机器标识。省略时为全部主机"))]
-        host: Option<String>,
-    },
-    #[command(about = tr("列出与其他主机不同的内容：等待采用、未能同步、不参与同步"))]
-    Pending,
-    #[command(about = tr("采用其他主机上的更改"))]
-    Adopt {
-        #[arg(required = true, value_name = trc("参数名", "编号"), help = tr("- 表示从标准输入读取"))]
-        items: Vec<String>,
-    },
-    #[command(about = tr("不采用更改，各台主机改回此主机的内容"))]
-    Restore {
-        #[arg(required = true, value_name = trc("参数名", "编号"), help = tr("- 表示从标准输入读取"))]
-        items: Vec<String>,
-    },
-    #[command(about = tr("不再同步某项，此主机使用自己的"))]
-    Leave {
-        #[arg(required = true, value_name = trc("参数名", "编号"), help = tr("- 表示从标准输入读取"))]
-        items: Vec<String>,
-    },
-    #[command(about = tr("恢复同步某项，此主机换成其他主机上的"))]
-    Join {
-        #[arg(required = true, value_name = trc("参数名", "编号"), help = tr("- 表示从标准输入读取"))]
-        items: Vec<String>,
-        #[arg(long, help = tr("其他主机换成此主机的"))]
-        mine: bool,
-    },
-    #[command(about = tr("重试未能同步的内容"))]
-    Retry {
-        #[arg(required = true, value_name = trc("参数名", "编号"), help = tr("- 表示从标准输入读取"))]
-        items: Vec<String>,
-    },
-    #[command(about = tr("直接采用某台主机的更改。未直接连接过的须核对设备码"))]
-    Trust {
-        #[arg(value_name = trc("参数名", "主机"), help = tr("名称或机器标识"))]
-        host: String,
-        #[arg(long, value_name = trc("参数名", "设备码"), help = tr("此主机未直接连接过的主机须填写，在那台主机上运行 kuai sync status 查看"))]
-        code: Option<String>,
-    },
-    #[command(about = tr("不直接采用某台主机的更改，需逐项确认"))]
-    Untrust {
-        #[arg(value_name = trc("参数名", "主机"), help = tr("名称或机器标识"))]
-        host: String,
-    },
-    #[command(about = tr("从同步中移除不再使用的主机"))]
-    Forget {
-        #[arg(value_name = trc("参数名", "主机"), help = tr("名称或机器标识"))]
-        host: String,
-    },
 }
 
 #[derive(Subcommand)]
@@ -511,8 +419,10 @@ pub enum PluginCmd {
     Enable {
         #[arg(required = true, value_name = trc("参数名", "名称"), help = tr("可写多个，- 表示从标准输入读取"))]
         names: Vec<String>,
+        #[arg(long, value_name = trc("参数名", "主机"), help = tr("在哪些主机上使用：all（所有主机）或主机名，用逗号分隔"))]
+        hosts: Option<String>,
     },
-    #[command(about = tr("停用"))]
+    #[command(about = tr("在所有主机上停用"))]
     Disable {
         #[arg(value_name = trc("参数名", "名称"))]
         name: String,
@@ -1435,14 +1345,14 @@ pub struct PresetFields {
     pub runner: Option<String>,
     #[arg(long = "with", value_name = trc("参数名", "名称=值"), requires = "runner", help = tr("运行环境要填的项，可重复，如 --with image=node:22"))]
     pub with: Vec<String>,
-    #[arg(long, value_name = "yes|no", help = tr("是否在「新建终端」菜单中显示"))]
-    pub shown: Option<Toggle>,
+    #[arg(long, value_name = trc("参数名", "主机"), help = tr("在哪些主机上使用：all（所有主机）、none（均不使用），或主机名，用逗号分隔"))]
+    pub hosts: Option<String>,
     #[arg(long, value_name = trc("参数名", "文件"), help = tr("从 JSON 文件读取全部字段"))]
     pub from: Option<PathBuf>,
 }
 
 impl PresetFields {
-    /// 除了「显示」还改了别的：内置预设不许。
+    /// 除了用在哪几台还改了别的：内置预设不许。
     pub fn edits(&self) -> bool {
         self.name.is_some()
             || self.command.is_some()

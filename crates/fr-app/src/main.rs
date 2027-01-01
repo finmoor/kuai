@@ -5,8 +5,10 @@ mod command_palette;
 mod forges_page;
 mod heir_dialog;
 mod host_clock;
+mod host_code;
 mod host_load;
-mod interlink_page;
+mod hosts_page;
+
 mod join_dialog;
 mod keys_page;
 mod link_window;
@@ -23,7 +25,6 @@ mod plugin_log;
 mod plugin_page;
 mod plugin_panels;
 mod plugin_view;
-mod plugins_copy;
 mod plugins_page;
 mod programs_page;
 mod prompt;
@@ -34,7 +35,6 @@ mod shelf;
 mod skill;
 mod skill_page;
 mod source_page;
-mod sync_page;
 mod term_overview;
 #[cfg(test)]
 mod testkit;
@@ -251,9 +251,6 @@ pub(crate) fn wire(app: &Entity<AppState>, cx: &mut App) {
         },
         front_window: |cx, f| windows::with_front_window(cx, f),
         host_page: |page, cx| {
-            if matches!(page, hooks::HostPage::LocalSync) {
-                return windows::open_section(fr_ui::machines::LOCAL, manager::Section::Sync, cx);
-            }
             windows::with_front(cx, move |ws, window, cx| match page {
                 hooks::HostPage::Presets => ws.open_host_presets(window, cx),
                 hooks::HostPage::Daemon => {
@@ -261,9 +258,6 @@ pub(crate) fn wire(app: &Entity<AppState>, cx: &mut App) {
                 }
                 hooks::HostPage::Programs => {
                     ws.open_host_section(manager::Section::Programs, window, cx)
-                }
-                hooks::HostPage::Sync | hooks::HostPage::LocalSync => {
-                    ws.open_host_section(manager::Section::Sync, window, cx)
                 }
             })
         },

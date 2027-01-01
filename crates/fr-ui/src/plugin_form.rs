@@ -1534,13 +1534,11 @@ impl PluginForm {
         (control, right)
     }
 
-    /// 一格的名字；各台分别填写的，开着同步时后面写「仅此主机」。
+    /// 一格的名字；各台分别填写的，不止一台主机时后面写「仅此主机」。
     fn cell_name(&self, index: usize, cx: &mut App) -> Div {
         let cell = &self.cells[index].0;
         let own = cell.local
-            && (self.host.as_ref()).is_some_and(|(app, key)| {
-                crate::sync::shared(app, key, fr_core::ledger::Class::Plugins, cx)
-            });
+            && (self.host.as_ref()).is_some_and(|(app, key)| crate::sync::shared(app, key, cx));
         name(&cell.label, cell.required, cx).when(own, |name| {
             name.flex_wrap().child(
                 div()

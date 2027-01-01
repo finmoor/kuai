@@ -197,6 +197,7 @@
     <string name="camera_missing">カメラアプリが見つかりません</string>
     <string name="grant">許可</string>
     <string name="add_host">ホストを追加</string>
+    <string name="add_remote_host">リモートホストを追加</string>
     <string name="hosts_to_access">接続先ホスト</string>
     <string name="phone_name">スマートフォン名</string>
     <string name="add">追加</string>
@@ -592,11 +593,7 @@
     <string name="notify_sent">テスト通知を送信しました</string>
     <string name="notify_remove_title">通知チャンネルを削除しますか？</string>
     <string name="notify_remove_body">「%1$s」とその設定が削除されます。この操作は取り消せません。</string>
-    <string name="sync">同期</string>
     <string name="sync_now">今すぐ同期</string>
-    <string name="sync_alone">他のホストはまだありません。ホストを追加すると、すべてのホストで設定が同期されます。</string>
-    <string name="sync_class">%1$s を同期</string>
-    <string name="sync_off">オフ</string>
     <string name="host_access">他のホストに接続可能</string>
     <string name="access_on">一覧のすべてのホストに接続できます</string>
     <string name="access_off">他のホストからの接続のみ受け付けます</string>
@@ -612,20 +609,7 @@
     <string name="join_hint">新しいホストの「既存のホストに参加」に貼り付けるか、上の 3 項目を入力してください。</string>
     <string name="join_copied">コピーしました</string>
     <string name="join_copy">参加コードをコピー</string>
-    <string name="sync_check">確認するデバイスコード</string>
     <string name="sync_failed">未同期</string>
-    <string name="sync_recent">最近の変更</string>
-    <string name="sync_theirs">他のホスト側の設定を使う</string>
-    <string name="sync_mine">他のホストに適用</string>
-    <string name="sync_verify">確認…</string>
-    <string name="sync_verify_title">%1$s のデバイスコードを確認</string>
-    <string name="sync_verify_body">%1$s で \"このホストを管理 › 同期\" を開いてください。一番下のデバイスコードが以下のコードと一致すれば、そのホストの変更がそのまま反映されます。</string>
-    <string name="sync_same">一致しています</string>
-    <string name="sync_no_code">そのホストのデバイスコードはまだ届いていません</string>
-    <string name="sync_code">このホストのデバイスコード：%1$s</string>
-    <string name="sync_forget">同期から外す…</string>
-    <string name="sync_forget_title">\"%1$s\" を同期から外しますか？</string>
-    <string name="sync_forget_body">各ホストの一覧に表示されなくなります。同期済みの内容には影響しません。</string>
     <string name="only_here">このホストのみ</string>
     <string name="provider">プロバイダー</string>
     <string name="provider_of">%1$s のプロバイダー</string>
@@ -655,11 +639,6 @@
     <string name="disable">無効にする</string>
     <string name="uninstall">アンインストール</string>
     <string name="check_updates">アップデートを確認</string>
-    <string name="copy_to">コピー先を選択…</string>
-    <string name="copy_plugin_title">プラグイン「%1$s」を他のホストにコピー</string>
-    <string name="copy_plugin_note">コピーは「未確認」になり、コピー先のホストで有効にするまで実行されません。</string>
-    <string name="copied_plugin">コピー済み（未有効化）</string>
-    <string name="go_enable">有効化画面へ</string>
     <string name="plugin_install">プラグインをインストール…</string>
     <string name="plugin_install_title">プラグインをインストール</string>
     <string name="plugin_source_hint">このホスト上のディレクトリ、または git URL</string>
@@ -726,9 +705,7 @@
     <string name="pdf_page">%1$d ページ</string>
     <string name="pdf_locked">この PDF にはパスワードが必要です</string>
     <string name="pdf_broken">この PDF を表示できません</string>
-    <string name="interlink">セッション間メッセージ</string>
     <string name="host_code">ホストコード</string>
-    <string name="other_hosts">他のホスト</string>
     <string name="number_unreachable">このスマートフォンからは、このセッション番号のホストに接続できません</string>
     <string name="mcp_sub">Kuai から起動したセッションで使用します</string>
     <string name="mcp_none">MCP サーバーはありません</string>
@@ -855,4 +832,9 @@
     <string name="mem_text">内容</string>
     <string name="mem_own_note">以下はこのプログラムだけが使います。オンにすると、このプロジェクトの各プログラムが 1 つのメモリを共有します。</string>
     <string name="mem_allow">許可…</string>
+    <string name="all_hosts">すべてのホスト</string>
+    <string name="not_in_effect">まだ反映されていません</string>
+    <string name="hosts_share">すべてのホストで 1 つの設定を共有しており、どのホストで変更しても同じです。セッション、リポジトリ、スケジュール、各プログラムのログインはそれぞれのホストに残ります。</string>
+    <string name="hosts_alone">追加したホストは、パスワードやトークンも含めてこのホストと設定を共有します。</string>
+    <string name="notify_channels">通知チャネル</string>
 </resources>

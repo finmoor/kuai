@@ -172,15 +172,15 @@ pub struct Merged {
     pub name: String,
 }
 
-/// 参与同步的一台主机。`name`、`key`、`digests`、`at` 只由它自己写；`switches`、`gone` 谁都能改，各取后改的。
+/// 参与同步的一台主机。`gone` 谁都能改，取后改的；别的只由它自己写。
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(from = "KeptMember")]
+#[serde(default)]
 pub struct Member {
     pub name: String,
     /// 它签名用的公钥
     #[serde(skip_serializing_if = "String::is_empty")]
     pub key: String,
-    /// 它手上各类的摘要（键是 [`Class::id`]，关着的没有）：和本机的一样就是已同步
+    /// 它手上各类的摘要（键是 [`Class::id`]）：和本机的一样就是已同步
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     pub digests: BTreeMap<String, String>,
     /// 它登录别的主机用的公钥（见 [`crate::pass`]）
@@ -206,10 +206,7 @@ pub struct Member {
     pub projects: Vec<crate::project::Spot>,
     /// 它最后一次更新上面这些的时刻（Unix 毫秒）
     pub at: u64,
-    /// 各类在它上面开没开（键同上，没有的是开着）
-    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
-    pub switches: BTreeMap<String, Switch>,
-    /// 什么时候从同步里去掉的（[`Replica::forget`]）。开关留着：去掉一台不能把它关着的打开
+    /// 什么时候从同步里去掉的（[`Replica::forget`]）
     #[serde(skip_serializing_if = "Option::is_none")]
     pub gone: Option<Stamp>,
 }
@@ -248,113 +245,14 @@ impl Member {
     }
 }
 
-/// 文件里的 [`Member`]：2.24 以前只有「远程」页的数据，一个开关。
-#[derive(Default, Deserialize)]
-#[serde(default)]
-struct KeptMember {
-    name: String,
-    key: String,
-    digests: BTreeMap<String, String>,
-    login: String,
-    user: String,
-    ssh: SshState,
-    addrs: Vec<String>,
-    sig: String,
-    lets: Vec<String>,
-    projects: Vec<crate::project::Spot>,
-    at: u64,
-    switches: BTreeMap<String, Switch>,
-    gone: Option<Stamp>,
-    off: bool,
-    switched: Option<Stamp>,
-}
-
-impl From<KeptMember> for Member {
-    fn from(kept: KeptMember) -> Member {
-        let mut switches = kept.switches;
-        if kept.off || kept.switched.is_some() {
-            let old = Switch {
-                off: kept.off,
-                at: kept.switched.unwrap_or_default(),
-            };
-            switches.entry(Class::Ssh.id().into()).or_insert(old);
-        }
-        Member {
-            name: kept.name,
-            key: kept.key,
-            digests: kept.digests,
-            login: kept.login,
-            user: kept.user,
-            ssh: kept.ssh,
-            addrs: kept.addrs,
-            sig: kept.sig,
-            lets: kept.lets,
-            projects: kept.projects,
-            at: kept.at,
-            switches,
-            gone: kept.gone,
-        }
-    }
-}
-
-/// 一类的开关，和最后一次拨它的时间戳。
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
-pub struct Switch {
-    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-    pub off: bool,
-    pub at: Stamp,
-}
-
-/// 参与的主机和各类的总开关：不管哪一类开没开都交换。
+/// 参与的主机。
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Roll {
     #[serde(default)]
     pub members: BTreeMap<String, Member>,
-    #[serde(default)]
-    pub classes: BTreeMap<String, Switch>,
     /// 登录权。合并要验签名，不在 [`Replica::merge_roll`] 里做（见 [`Passes::merge`]）
     #[serde(default, skip_serializing_if = "Passes::is_empty")]
     pub passes: Passes,
-}
-
-/// 给名单的是哪台。
-#[derive(Debug, Clone, Copy)]
-pub struct Teller<'a> {
-    /// 机器标识
-    pub machine: &'a str,
-    /// 它能登录本机：说重新打开了哪个也算数
-    pub login: bool,
-}
-
-/// 几个开关各取后拨的，时间戳晚过 `limit` 的不收。`starts`：没拨过的开着没有。`login`：说的那台能登录本机；不能的
-/// 说重新打开了不算数。
-fn merge_switches(
-    mine: &mut BTreeMap<String, Switch>,
-    theirs: &BTreeMap<String, Switch>,
-    (login, limit): (bool, u64),
-) {
-    for (class, switch) in theirs {
-        let kept = mine.get(class);
-        let newer = kept.is_none_or(|kept| switch.at > kept.at);
-        let on = kept.is_none_or(|kept| !kept.off);
-        if newer && switch.at.at <= limit && (login || switch.off || on) {
-            mine.insert(class.clone(), switch.clone());
-        }
-    }
-}
-
-/// 拨过的开关盖上时间戳。
-fn stamp_switches(
-    before: Option<&BTreeMap<String, Switch>>,
-    after: &mut BTreeMap<String, Switch>,
-    now: &Stamp,
-) {
-    for (class, switch) in after {
-        let was = before.and_then(|all| all.get(class));
-        if was.map_or(switch.at == Stamp::default(), |was| was.off != switch.off) {
-            switch.at = now.clone();
-        }
-    }
 }
 
 /// [`Store`] 里同步要记的：各条记录的时间戳、墓碑、并掉的重复项、参与的主机。
@@ -371,9 +269,6 @@ pub struct Replica {
     /// 按机器标识
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub members: BTreeMap<String, Member>,
-    /// 各类的总开关（键是 [`Class::id`]，没有的是开着）
-    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
-    pub classes: BTreeMap<String, Switch>,
     /// 各台的登录权
     #[serde(default, skip_serializing_if = "Passes::is_empty")]
     pub passes: Passes,
@@ -396,19 +291,7 @@ impl Replica {
         settle(&self.merged, SERVER, id)
     }
 
-    /// `class` 类的总开关。
-    pub fn class_on(&self, class: Class) -> bool {
-        (self.classes.get(class.id())).is_none_or(|switch| !switch.off)
-    }
-
-    /// `class` 类在 `machine` 上开着：总开关开着，单独这台的没关。
-    pub fn on(&self, class: Class, machine: &str) -> bool {
-        let member = self.members.get(machine);
-        let switch = member.and_then(|member| member.switches.get(class.id()));
-        self.class_on(class) && switch.is_none_or(|switch| !switch.off)
-    }
-
-    /// 除了本机 `me`，还有别的主机参与（不管哪几类开着）。
+    /// 除了本机 `me`，还有别的主机参与。
     pub fn others(&self, me: &str) -> bool {
         (self.members.iter()).any(|(machine, member)| machine != me && !member.is_gone())
     }
@@ -428,30 +311,11 @@ impl Replica {
         true
     }
 
-    /// 单独在 `machine` 上关掉的几类（[`Class::id`]）。
-    pub fn offs(&self, machine: &str) -> Vec<String> {
-        let switches = self.members.get(machine).map(|member| &member.switches);
-        (switches.into_iter().flatten())
-            .filter(|(_, switch)| switch.off)
-            .map(|(class, _)| class.clone())
-            .collect()
-    }
-
     pub fn roll(&self) -> Roll {
         Roll {
             members: self.members.clone(),
-            classes: self.classes.clone(),
             passes: self.passes.clone(),
         }
-    }
-
-    /// 本机 `me` 给 `to` 的一份：没有一类两台都开着的，只说这两台。
-    pub fn roll_for(&self, me: &str, to: &str) -> Roll {
-        let mut roll = self.roll();
-        if !(Class::ALL.into_iter()).any(|class| self.on(class, me) && self.on(class, to)) {
-            (roll.members).retain(|machine, _| machine == me || machine == to);
-        }
-        roll
     }
 
     /// 名单里要告诉别处的变没变，凭它比：各台的摘要、时刻每次交换都在变，不算。
@@ -463,9 +327,8 @@ impl Replica {
         roll
     }
 
-    /// 并进 `from` 给的名单和开关。`me` 是本机：它的名称、摘要只由本机写。本机登录过去的那些说重新打开了哪个不算数，
-    /// 用户关掉的只能在能登录本机的主机上打开。返回变没变。
-    pub fn merge_roll(&mut self, theirs: &Roll, me: &str, from: Teller, wall: u64) -> bool {
+    /// 并进 `from`（机器标识）给的名单。`me` 是本机：它的名称、摘要只由本机写。返回变没变。
+    pub fn merge_roll(&mut self, theirs: &Roll, me: &str, from: &str, wall: u64) -> bool {
         let limit = wall.saturating_add(AHEAD);
         let before = self.roll();
         for (machine, member) in theirs.members.iter().filter(|(id, _)| id_ok(id)) {
@@ -473,13 +336,12 @@ impl Replica {
             // 取新的；它自己来说的就是现在的，别处转来过更新的也照它
             let said = |one: &Member| Member {
                 at: 0,
-                switches: BTreeMap::new(),
                 gone: None,
                 ..one.clone()
             };
-            let own = machine == from.machine && said(member) != said(mine);
+            let own = machine == from && said(member) != said(mine);
             // 签名公钥认下了，别处说它换了不算，要它自己来说
-            let same = mine.key.is_empty() || mine.key == member.key || machine == from.machine;
+            let same = mine.key.is_empty() || mine.key == member.key || machine == from;
             if (member.at > mine.at || own)
                 && same
                 && (1..=limit).contains(&member.at)
@@ -487,7 +349,6 @@ impl Replica {
             {
                 *mine = Member {
                     at: member.at.max(mine.at + 1),
-                    switches: std::mem::take(&mut mine.switches),
                     gone: mine.gone.take(),
                     ..member.clone()
                 };
@@ -495,20 +356,15 @@ impl Replica {
             if (member.gone.as_ref()).is_some_and(|gone| gone.at <= limit) {
                 mine.gone = member.gone.clone().max(mine.gone.take());
             }
-            merge_switches(&mut mine.switches, &member.switches, (from.login, limit));
         }
         // 去掉了的又来了：还在用
-        if let Some(mine) = self.members.get_mut(from.machine)
+        if let Some(mine) = self.members.get_mut(from)
             && let Some(gone) = &mine.gone
         {
             mine.at = mine.at.max(gone.at + 1);
         }
-        merge_switches(&mut self.classes, &theirs.classes, (from.login, limit));
-        let members = theirs.members.values();
-        let switches = (members.clone().map(|member| &member.switches)).chain([&theirs.classes]);
-        let seen = (switches.flat_map(|switches| switches.values()))
-            .map(|switch| switch.at.at)
-            .chain(members.filter_map(|member| Some(member.gone.as_ref()?.at)))
+        let seen = (theirs.members.values())
+            .filter_map(|member| Some(member.gone.as_ref()?.at))
             .filter(|at| *at <= limit)
             .max();
         self.clock = self.clock.max(seen.unwrap_or(0));
@@ -574,7 +430,7 @@ fn key_ok(key: &str) -> bool {
 pub const AHEAD: u64 = 365 * 24 * 60 * 60 * 1000;
 
 impl Shared {
-    /// 只留 `class` 这一类的：发出去的、收下的都过一遍，关着的那类混不进来。
+    /// 只留 `class` 这一类的：发出去的、收下的都过一遍，别的类混不进来。
     pub fn only(mut self, class: Class) -> Shared {
         let kinds = kinds_of(class);
         let ours =
@@ -776,15 +632,7 @@ pub fn stamp(before: &Store, after: &mut Store, me: &str, wall: u64) {
         .flat_map(|kind| table(after, kind).into_iter().map(|(id, _)| key(kind, &id)))
         .collect();
     after.replica.meta.retain(|key, _| live.contains(key));
-    for (machine, member) in &mut after.replica.members {
-        let was = (before.replica.members.get(machine)).map(|member| &member.switches);
-        stamp_switches(was, &mut member.switches, &now);
-    }
-    stamp_switches(
-        Some(&before.replica.classes),
-        &mut after.replica.classes,
-        &now,
-    );
+
     after.replica.clock = match issued(after) {
         true => clock.last,
         false => start,
@@ -1793,7 +1641,6 @@ pub fn touch_member(store: &mut Store, me: &str, now: Member, wall: u64) -> bool
     let member = store.replica.members.entry(me.to_string()).or_default();
     let next = Member {
         at: member.at,
-        switches: member.switches.clone(),
         gone: member.gone.clone(),
         ..now
     };

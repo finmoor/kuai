@@ -3,7 +3,6 @@
 use super::*;
 use crate::pair::Origin;
 use fr_core::pass::{PassAsk, PassState};
-use fr_core::replica::Stamp;
 
 /// `from` 登录进了 `to`（用密码、原来的密钥），再同步。
 fn enter(from: &Shared, to: &Shared) -> Result<()> {
@@ -198,7 +197,7 @@ fn 添加的主机默认不能登录别的_打开了才行() {
     assert!(lets(&desk, &nas) && lets(&server, &nas));
 }
 
-/// 各台自己报的地址、主机公钥传到各台；别处改了它的主机公钥、换了签名公钥的不收，拨过的开关照收。
+/// 各台自己报的地址、主机公钥传到各台；别处改了它的主机公钥、换了签名公钥的不收。
 #[test]
 fn 各台报自己的地址和主机公钥_别处改不了() {
     let dir = TempDir::new();
@@ -234,14 +233,6 @@ fn 各台报自己的地址和主机公钥_别处改不了() {
         let mut fake = told(&server);
         fake.ssh = facts("AAAAfake").ssh;
         fake.at += 1000;
-        let off = replica::Switch {
-            off: true,
-            at: Stamp {
-                at: fake.at,
-                by: id(&server),
-            },
-        };
-        fake.switches.insert("look".into(), off);
         if own {
             fake.key = key.public();
             fake.sig = key.sign(&fake.text(&id(&laptop)));
@@ -254,7 +245,6 @@ fn 各台报自己的地址和主机公钥_别处改不了() {
         sync(&desk, &server);
         assert_eq!(told(&desk).ssh, facts("AAAAreal").ssh);
         assert_eq!(listed(&desk), known);
-        assert!(told(&desk).switches["look"].off);
     }
 }
 
@@ -421,10 +411,10 @@ fn 移除以后告诉它_它清掉名单() {
     enter(&desk, &laptop).unwrap();
     sync(&laptop, &server);
     // 还在名单里的听了没有变化
-    bid(&desk, &id(&laptop), |ask| answer(&laptop, ask.clone())).unwrap();
+    bid(&desk, |ask| answer(&laptop, ask.clone())).unwrap();
     assert_eq!(hosts_of(&laptop).len(), 3);
     let_in::expel(&desk, &[id(&laptop)]).unwrap();
-    bid(&desk, &id(&laptop), |ask| answer(&laptop, ask.clone())).unwrap();
+    bid(&desk, |ask| answer(&laptop, ask.clone())).unwrap();
     assert_eq!(hosts_of(&laptop).len(), 1);
     assert!(!lets(&laptop, &desk));
     assert!(laptop.replica.status(&laptop).out, "要告诉用户");
@@ -682,7 +672,7 @@ fn 两台的标识一样_不和它们同步_两边都知道() {
     let [desk, server, _] = three(&dir);
     let say = |run: &str| Exchange {
         run: run.into(),
-        ..exchange_of(&server, &desk)
+        ..exchange_of(&server)
     };
     answer(&desk, say("a")).unwrap();
     answer(&desk, say("b")).unwrap();
@@ -696,7 +686,7 @@ fn 两台的标识一样_不和它们同步_两边都知道() {
     told_twin(&desk, &err);
     assert_eq!(desk.replica.status(&desk).twins, [id(&server)]);
     // 冒出来一台说自己就是本机的
-    let mut own = exchange_of(&server, &desk);
+    let mut own = exchange_of(&server);
     (own.from, own.run) = (id(&desk), "c".into());
     assert!(answer(&desk, own).is_err());
     assert_eq!(desk.replica.status(&desk).twins.len(), 2);
@@ -704,7 +694,7 @@ fn 两台的标识一样_不和它们同步_两边都知道() {
     assert!(crate::twin::renew(&desk, "c").is_err());
 }
 
-/// `from` 对 `to` 说的头一句。
-fn exchange_of(from: &Shared, to: &Shared) -> Exchange {
-    say(from, &BTreeSet::new(), &id(to), &BTreeSet::new()).unwrap()
+/// `from` 说的头一句。
+fn exchange_of(from: &Shared) -> Exchange {
+    say(from, &BTreeSet::new(), &BTreeSet::new()).unwrap()
 }

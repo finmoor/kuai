@@ -8,7 +8,6 @@ use std::cell::Cell;
 use std::rc::Rc;
 
 use fr_core::i18n::{tr, trc};
-use fr_core::ledger::Class;
 use fr_core::protocol::CAP_WORKTREE;
 use fr_core::tf;
 use fr_front::servers::{self, ServerGroup};
@@ -54,8 +53,8 @@ pub enum ManagerEvent {
     Terminals(RepoEntry),
     /// 在这个仓库里新开一个终端，运行选的这个（None 是只开 shell），到会话页显示
     RunInTerminal(RepoEntry, Option<fr_ui::presets::Start>),
-    /// 到主机（设备键）的插件页（那里有窗口就用那个窗口）
-    Plugins(String),
+    /// 去这台主机（名单里的编号，空的是窗口这台）的「连接」
+    HostConn(String),
     /// 在这台主机的临时目录里新开一个终端运行它（「AI 程序」的安装、更新、登录），到会话页显示
     RunCommand(fr_ui::presets::Start),
 }
@@ -69,6 +68,8 @@ pub struct ManagerView {
     host: String,
     /// 左边选的是哪一项
     section: Section,
+    /// 设置里开着的是共用的哪一页
+    shared: Option<Section>,
     /// 仓库列表按工作区筛：空的是全部，`-` 是未加入工作区的，别的是工作区的 id
     filter: String,
     /// 左边选了经这台主机连的另一台（「经此主机连接」下面的）：右边看它
@@ -99,8 +100,10 @@ pub struct ManagerView {
     skills: Option<Entity<crate::skill_page::SkillsPage>>,
     /// 记忆那一页（见 [`Self::memory_page`]）
     memory: Option<Entity<crate::memory_page::MemoryPage>>,
+    /// 记忆页看的是哪台主机（设备键）；None 是窗口的这台
+    memory_at: Option<String>,
     /// 「插件」那一页（哪台主机的）：「AI 程序」的提供方、左栏的数也读它
-    plugins: Option<(Entity<crate::plugins_page::PluginsPage>, Subscription)>,
+    plugins: Option<Entity<crate::plugins_page::PluginsPage>>,
     /// 「来源」那一页（哪台主机的）
     sources: Option<(Entity<crate::source_page::SourcePage>, Subscription)>,
     /// 右边那一块滚到哪了；插件库看完介绍回来停在原处
@@ -109,11 +112,12 @@ pub struct ManagerView {
     notify: Option<Entity<crate::notify_page::NotifyPage>>,
     /// 「托管平台」那一页（哪台主机的）
     forges: Option<Entity<crate::forges_page::ForgesPage>>,
-    /// 「同步」那一页（哪台主机的）
-    sync: Option<(Entity<crate::sync_page::SyncPage>, Subscription)>,
+    /// 「主机」那一页（读的是哪台主机上的）
+    hosts: Option<(Entity<crate::hosts_page::HostsPage>, Subscription)>,
     /// 本机的「连接」页
     own: Option<Entity<crate::own_conn::OwnConn>>,
-    interlink: Option<Entity<crate::interlink_page::InterlinkPage>>,
+    /// 「连接」里的「主机编号」（哪台主机的）
+    code: Option<Entity<crate::host_code::HostCode>>,
     /// 「网页」那一页（哪台主机的）
     web: Option<Entity<crate::web_page::WebPage>>,
     _subscriptions: Vec<Subscription>,
@@ -153,15 +157,45 @@ pub enum Section {
     Notify,
     /// 各主机名是哪种托管平台（见 `forges_page.rs`）
     Forges,
-    /// 和别的主机同步哪几类（见 `sync_page.rs`）
-    Sync,
-    /// 主机编号、会话号（见 `interlink_page.rs`）
-    Interlink,
+    /// 共用这份设置的各台主机（见 `hosts_page.rs`）
+    Hosts,
     /// 常驻进程内置的网页访问（见 `web_page.rs`）
     Web,
     Conn,
     Daemon,
     Maps,
+}
+
+impl Section {
+    /// 各台主机共用的，在设置里，照 [`SHARED`] 的先后；别的是这台主机自己的，在「管理此主机」里。
+    pub fn shared(self) -> bool {
+        self == Section::Notify || SHARED.contains(&self)
+    }
+}
+
+/// 设置里由这边画的几页
+const SHARED: [Section; 8] = [
+    Section::Presets,
+    Section::Mcp,
+    Section::Skills,
+    Section::Memory,
+    Section::Plugins,
+    Section::Sources,
+    Section::Forges,
+    Section::Hosts,
+];
+
+/// 设置左栏里的一页：名称后面写几个，要人处理的画点或写出来。
+#[derive(Clone)]
+pub struct SharedRow {
+    pub section: Section,
+    pub icon: IconName,
+    pub label: &'static str,
+    pub count: Option<usize>,
+    /// 悬停点看的话；没有要处理的是空的
+    pub need: String,
+    /// 写在后面的话（「2 个未确认」），橙的
+    pub warn: String,
 }
 
 /// 这台电脑的名称（本机那一页上写的）：Windows 取 `COMPUTERNAME`，别的系统读内核记的主机名。
@@ -245,6 +279,7 @@ impl ManagerView {
             board,
             host: LOCAL.to_string(),
             section: Section::Overview,
+            shared: None,
             filter: String::new(),
             selected: None,
             visible: false,
@@ -260,14 +295,15 @@ impl ManagerView {
             mcp: None,
             skills: None,
             memory: None,
+            memory_at: None,
             plugins: None,
             sources: None,
             scroll: ScrollHandle::new(),
             notify: None,
             forges: None,
-            sync: None,
+            hosts: None,
             own: None,
-            interlink: None,
+            code: None,
             web: None,
             _subscriptions: subscriptions,
         }
@@ -651,7 +687,7 @@ fn connect_time(elapsed: std::time::Duration) -> String {
 
 impl ManagerView {
     /// 这一页管的主机：窗口看的那台（已经移除了就是本机）。
-    fn host_key(&self, cx: &App) -> String {
+    pub fn host_key(&self, cx: &App) -> String {
         match self.app.read(cx).server_gone(&self.host) {
             true => LOCAL.to_string(),
             false => self.host.clone(),
@@ -760,34 +796,8 @@ impl ManagerView {
     fn shown_section(&self, host: &str, cx: &App) -> Section {
         match self.section {
             Section::Overview if !self.has_overview(host, cx) => Section::Repos,
-            // 从有这一页的主机换到旧版的
-            Section::Mcp if self.lacks(fr_core::protocol::CAP_MCP, host, cx) => {
-                self.first_section(host, cx)
-            }
-            Section::Skills if self.lacks(fr_core::protocol::CAP_SKILL_LIB, host, cx) => {
-                self.first_section(host, cx)
-            }
-            Section::Memory if self.lacks(fr_core::protocol::CAP_MEMORY, host, cx) => {
-                self.first_section(host, cx)
-            }
-            Section::Sources if self.lacks(fr_core::protocol::CAP_SOURCES, host, cx) => {
-                self.first_section(host, cx)
-            }
             section => section,
         }
-    }
-
-    fn first_section(&self, host: &str, cx: &App) -> Section {
-        match self.has_overview(host, cx) {
-            true => Section::Overview,
-            false => Section::Repos,
-        }
-    }
-
-    /// 连着、不认得 `cap` 的主机。
-    fn lacks(&self, cap: &str, host: &str, cx: &App) -> bool {
-        let conn = self.app.read(cx).live_conn(host);
-        conn.is_some_and(|conn| !conn.can(cap))
     }
 
     /// 「概览」那一页：换了主机重新建。
@@ -851,7 +861,7 @@ impl ManagerView {
     }
 
     /// 「记忆」那一页：主机认得 `memory` 才有，换了主机重新建。
-    pub(crate) fn memory_page(
+    fn memory_page(
         &mut self,
         key: &str,
         cx: &mut Context<Self>,
@@ -865,11 +875,34 @@ impl ManagerView {
             return kept.cloned();
         }
         let app = self.app.clone();
-        let page = cx.new(|cx| MemoryPage::new(app, key, cx));
+        let manager = cx.weak_entity();
+        let pick = std::rc::Rc::new(move |key: String, cx: &mut App| {
+            let _ = manager.update(cx, |this, cx| {
+                this.memory_at = Some(key);
+                cx.notify();
+            });
+        });
+        let page = cx.new(|cx| MemoryPage::new(app, key, pick, cx));
         // 左栏的数、点跟着它变
         cx.observe(&page, |_, _, cx| cx.notify()).detach();
         self.memory = Some(page.clone());
         Some(page)
+    }
+
+    /// 记忆页看哪台：选过、还连着的那台，不然是窗口的这台。
+    fn memory_host(&self, cx: &App) -> String {
+        let app = self.app.read(cx);
+        let live = |key: &&String| app.live_conn(key).is_some();
+        let picked = self.memory_at.as_ref().filter(live).cloned();
+        picked.unwrap_or_else(|| self.host_key(cx))
+    }
+
+    /// 打开主机 `host` 上的项目 `key`。
+    pub(crate) fn show_memory(&mut self, host: &str, key: &str, cx: &mut Context<Self>) {
+        self.memory_at = None;
+        if let Some(page) = self.memory_page(host, cx) {
+            page.update(cx, |page, cx| page.show(key, cx));
+        }
     }
 
     /// 「插件」那一页：主机认得 `plugins` 才有，换了主机重新建。
@@ -878,12 +911,11 @@ impl ManagerView {
         key: &str,
         cx: &mut Context<Self>,
     ) -> Option<Entity<crate::plugins_page::PluginsPage>> {
-        use crate::plugins_page::{PluginsEvent, PluginsPage};
+        use crate::plugins_page::PluginsPage;
         let can = (self.app.read(cx).live_conn(key))
             .is_some_and(|conn| conn.can(fr_core::protocol::CAP_PLUGINS));
-        let kept = (self.plugins.as_ref())
-            .filter(|(page, _)| page.read(cx).key() == key)
-            .map(|(page, _)| page.clone());
+        let kept = (self.plugins.as_ref()).filter(|page| page.read(cx).key() == key);
+        let kept = kept.cloned();
         // 断开以后页面留着（上面写着没连接），左栏那一项不显示
         if !can || kept.is_some() {
             return kept;
@@ -893,10 +925,7 @@ impl ManagerView {
         let page = cx.new(|cx| PluginsPage::new(app, key, scroll, cx));
         // 左栏的数跟着它变
         cx.observe(&page, |_, _, cx| cx.notify()).detach();
-        let watch = cx.subscribe(&page, |_, _, event: &PluginsEvent, cx| match event {
-            PluginsEvent::Show(key) => cx.emit(ManagerEvent::Plugins(key.clone())),
-        });
-        self.plugins = Some((page.clone(), watch));
+        self.plugins = Some(page.clone());
         Some(page)
     }
 
@@ -929,7 +958,7 @@ impl ManagerView {
         let app = self.app.clone();
         let page = cx.new(|cx| SourcePage::new(app, key, cx));
         let watch = cx.subscribe(&page, |this, _, _: &Moved, cx| {
-            if let Some((plugins, _)) = &this.plugins {
+            if let Some(plugins) = &this.plugins {
                 plugins.update(cx, |page, cx| page.sources_moved(cx));
             }
         });
@@ -959,40 +988,52 @@ impl ManagerView {
         Some(page)
     }
 
-    /// 「同步」那一页：换了主机重新建。
-    fn sync_page(
+    /// 「主机」那一页：换了主机重新建。
+    fn hosts_page(
         &mut self,
         key: &str,
         cx: &mut Context<Self>,
-    ) -> Entity<crate::sync_page::SyncPage> {
-        use crate::sync_page::{AddHost, SyncPage};
-        let kept = self.sync.as_ref().map(|(page, _)| page);
+    ) -> Entity<crate::hosts_page::HostsPage> {
+        use crate::hosts_page::{HostsEvent, HostsPage};
+        let kept = self.hosts.as_ref().map(|(page, _)| page);
         if let Some(page) = kept.filter(|page| page.read(cx).key() == key) {
             return page.clone();
         }
         let app = self.app.clone();
-        let page = cx.new(|cx| SyncPage::new(app, key, cx));
-        let added = cx.subscribe(&page, |_, _, _: &AddHost, cx| {
-            cx.emit(ManagerEvent::AddHost)
+        let page = cx.new(|cx| HostsPage::new(app, key, cx));
+        let heard = cx.subscribe(&page, |_, _, event: &HostsEvent, cx| match event {
+            HostsEvent::Add => cx.emit(ManagerEvent::AddHost),
+            HostsEvent::Open(server) => cx.emit(ManagerEvent::HostConn(server.clone())),
         });
-        self.sync = Some((page.clone(), added));
+        self.hosts = Some((page.clone(), heard));
         page
     }
 
-    /// 「会话互联」那一页：换了主机重新建。
-    fn interlink_page(
+    /// 「连接」里的「主机编号」：换了主机重新建。
+    fn host_code(
         &mut self,
         key: &str,
         cx: &mut Context<Self>,
-    ) -> Entity<crate::interlink_page::InterlinkPage> {
-        use crate::interlink_page::InterlinkPage;
-        if let Some(page) = (self.interlink.as_ref()).filter(|page| page.read(cx).key() == key) {
-            return page.clone();
+    ) -> Entity<crate::host_code::HostCode> {
+        use crate::host_code::HostCode;
+        if let Some(code) = (self.code.as_ref()).filter(|code| code.read(cx).key() == key) {
+            return code.clone();
         }
         let app = self.app.clone();
-        let page = cx.new(|cx| InterlinkPage::new(app, key, cx));
-        self.interlink = Some(page.clone());
-        page
+        let code = cx.new(|cx| HostCode::new(app, key, cx));
+        self.code = Some(code.clone());
+        code
+    }
+
+    /// 通知渠道：设置的「通知」页下面那一块；主机不认得的没有。
+    pub fn notify(
+        &mut self,
+        cx: &mut Context<Self>,
+    ) -> Option<Entity<crate::notify_page::NotifyPage>> {
+        let host = self.host_key(cx);
+        let conn = self.app.read(cx).live_conn(&host);
+        let can = conn.is_none_or(|conn| conn.can(fr_core::protocol::CAP_NOTIFY));
+        can.then(|| self.notify_page(&host, cx))
     }
 
     /// 「通知」那一页：换了主机重新建。
@@ -1085,6 +1126,7 @@ impl ManagerView {
             self.selected = None;
             self.worktrees = None;
             self.section = Section::Overview;
+            self.memory_at = None;
             self.filter.clear();
             if self.visible {
                 self.want_scan(cx);
@@ -1155,13 +1197,28 @@ impl ManagerView {
         self.adding = None;
         self.selected = None;
         self.worktrees = None;
-        if self.section == Section::Skills && section != Section::Skills {
-            self.left_skills(cx);
-        }
         self.section = section;
         if let Some(filter) = filter {
             self.filter = filter;
         }
+        self.reread(section, cx);
+        cx.notify();
+    }
+
+    /// 在设置里打开（`Some`）、离开共用的一页。
+    pub fn show_shared(&mut self, section: Option<Section>, cx: &mut Context<Self>) {
+        if self.shared == Some(Section::Skills) && section != self.shared {
+            self.left_skills(cx);
+        }
+        self.shared = section;
+        if let Some(section) = section {
+            self.reread(section, cx);
+        }
+        cx.notify();
+    }
+
+    /// 回到 `section` 那一页：再读一遍，别处可能改过。
+    fn reread(&mut self, section: Section, cx: &mut Context<Self>) {
         // 回到「AI 程序」：再问一遍（可能刚在终端里装完、登录完）
         if section == Section::Programs
             && let Some((page, _)) = &self.programs
@@ -1206,7 +1263,7 @@ impl ManagerView {
         }
         // 「插件」和「AI 程序」的提供方：再读一遍（命令行可能装过、改过，文件可能变了）
         if matches!(section, Section::Programs | Section::Plugins)
-            && let Some((page, _)) = &self.plugins
+            && let Some(page) = &self.plugins
         {
             page.update(cx, |page, cx| {
                 page.home(cx);
@@ -1237,7 +1294,6 @@ impl ManagerView {
         {
             card.update(cx, |card, cx| card.reload(cx));
         }
-        cx.notify();
     }
 
     /// 筛选现在算哪个：选的工作区已经删了就是全部。
@@ -1436,16 +1492,16 @@ impl ManagerView {
         if let Some(page) = &self.memory {
             page.update(cx, |page, cx| page.load(cx));
         }
-        if let Some((page, _)) = &self.plugins {
+        if let Some(page) = &self.plugins {
             page.update(cx, |page, cx| page.load(cx));
         }
-        if self.section == Section::Notify
+        if self.shared == Some(Section::Notify)
             && let Some(page) = &self.notify
         {
             page.update(cx, |page, cx| page.load(cx));
         }
         if let Some(page) = &self.forges {
-            let on = self.section == Section::Forges;
+            let on = self.shared == Some(Section::Forges);
             page.update(
                 cx,
                 |page, cx| if on { page.enter(cx) } else { page.load(cx) },
@@ -1455,10 +1511,7 @@ impl ManagerView {
     }
 
     /// 这一页不显示了。
-    pub fn hidden(&mut self, cx: &mut Context<Self>) {
-        if self.visible && self.section == Section::Skills {
-            self.left_skills(cx);
-        }
+    pub fn hidden(&mut self) {
         self.visible = false;
     }
 
@@ -1710,6 +1763,95 @@ impl ManagerView {
         }
     }
 
+    /// 设置左栏里由这边画的几页，照 [`SHARED`] 的先后；主机不认得的没有。
+    pub fn shared_rows(&mut self, cx: &mut Context<Self>) -> Vec<SharedRow> {
+        use fr_core::protocol as p;
+        let host = self.host_key(cx);
+        // 要写有几个等着确认、几个服务、几个主机名
+        let mcp = (self.mcp_page(&host, cx)).and_then(|page| page.read(cx).side());
+        let skills = (self.skills_page(&host, cx)).and_then(|page| page.read(cx).side());
+        let at = self.memory_host(cx);
+        let memory = (self.memory_page(&at, cx)).and_then(|page| page.read(cx).side());
+        let plugins = self.plugins_page(&host, cx);
+        let waiting = plugins.map_or(0, |page| page.read(cx).waiting(cx));
+        let forges = (self.forges_page(&host, cx)).and_then(|page| page.read(cx).count());
+        let conn = self.app.read(cx).live_conn(&host);
+        let sources = crate::source_page::has(conn.as_deref());
+        let can = |cap: &str| conn.as_ref().is_some_and(|conn| conn.can(cap));
+        let row = |section: Section| SharedRow {
+            section,
+            icon: IconName::Rocket,
+            label: "",
+            count: None,
+            need: String::new(),
+            warn: String::new(),
+        };
+        (SHARED.into_iter())
+            .filter_map(|section| {
+                let (on, icon, label) = match section {
+                    Section::Presets => (true, IconName::Rocket, tr("预设")),
+                    Section::Mcp => (can(p::CAP_MCP), IconName::Wrench, "MCP"),
+                    Section::Skills => (can(p::CAP_SKILL_LIB), IconName::Layers, tr("技能")),
+                    Section::Memory => (can(p::CAP_MEMORY), IconName::Brain, tr("记忆")),
+                    Section::Plugins => (can(p::CAP_PLUGINS), IconName::Plug, trc("列表", "插件")),
+                    Section::Sources => (sources, IconName::Library, trc("列表", "来源")),
+                    Section::Forges => {
+                        (can(p::CAP_FORGES), IconName::GitPullRequest, tr("托管平台"))
+                    }
+                    _ => (can(p::CAP_SYNC), IconName::Monitor, tr("主机")),
+                };
+                let seen = |count: u32| (count > 0).then_some(count as usize);
+                let row = SharedRow {
+                    icon,
+                    label,
+                    ..row(section)
+                };
+                on.then(|| match section {
+                    Section::Presets => SharedRow {
+                        count: Some(fr_ui::presets::all(&host, cx).len()),
+                        ..row
+                    },
+                    Section::Mcp => SharedRow {
+                        count: mcp.as_ref().and_then(|side| seen(side.count)),
+                        need: (mcp.as_ref()).map_or(String::new(), |side| side.need.clone()),
+                        ..row
+                    },
+                    Section::Skills => SharedRow {
+                        count: skills.as_ref().and_then(|side| seen(side.count)),
+                        need: (skills.as_ref()).map_or(String::new(), |side| side.need.clone()),
+                        ..row
+                    },
+                    Section::Memory => SharedRow {
+                        count: memory.as_ref().and_then(|side| seen(side.count)),
+                        need: (memory.as_ref()).map_or(String::new(), |side| side.need.clone()),
+                        ..row
+                    },
+                    Section::Plugins if waiting > 0 => SharedRow {
+                        warn: tf!("{n} 个未确认", n = waiting),
+                        ..row
+                    },
+                    Section::Forges => SharedRow {
+                        count: forges.filter(|n| *n > 0),
+                        ..row
+                    },
+                    _ => row,
+                })
+            })
+            .collect()
+    }
+
+    /// 共用的那一页 `section`：设置里右边那一块。
+    pub fn render_shared(
+        &mut self,
+        section: Section,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let host = self.host_key(cx);
+        let compact = window.viewport_size().width.as_f32() < fr_git::repo_rows::COMPACT_BELOW;
+        self.render_section(section, &host, compact, window, cx)
+    }
+
     /// 左边：顶上是这台主机，下面是它的各项；经它连的别的主机列在后面；最下面「移除主机…」。别的主机
     /// 不在这一页出现（在标题栏的主机菜单里）。
     fn render_side(&self, selected: &str, width: f32, cx: &mut Context<Self>) -> AnyElement {
@@ -1733,55 +1875,8 @@ impl ManagerView {
         let programs =
             (app.live_conn(&host)).is_some_and(|conn| conn.can(fr_core::protocol::CAP_PROGRAMS));
         let web = (app.live_conn(&host)).is_some_and(|conn| conn.can(fr_core::protocol::CAP_WEB));
-        let notify =
-            (app.live_conn(&host)).is_some_and(|conn| conn.can(fr_core::protocol::CAP_NOTIFY));
-        let sources = crate::source_page::has(app.live_conn(&host).as_deref());
         let syncs =
             (app.live_conn(&host)).is_some_and(|conn| conn.can(fr_core::protocol::CAP_SYNC));
-        let interlinks =
-            (app.live_conn(&host)).is_some_and(|conn| conn.can(fr_core::protocol::CAP_MAIL));
-        let forges = (app.live_conn(&host))
-            .is_some_and(|conn| conn.can(fr_core::protocol::CAP_FORGES))
-            .then(|| {
-                (self.forges.as_ref())
-                    .filter(|page| page.read(cx).key() == host)
-                    .and_then(|page| page.read(cx).count())
-            });
-        // 主机认得 `mcp` 才有「MCP」；有要处理的画一个点
-        let servers = (app.live_conn(&host))
-            .is_some_and(|conn| conn.can(fr_core::protocol::CAP_MCP))
-            .then(|| {
-                (self.mcp.as_ref())
-                    .filter(|page| page.read(cx).key() == host)
-                    .and_then(|page| page.read(cx).side())
-                    .unwrap_or_default()
-            });
-        // 主机认得 `skill_lib` 才有「技能」，同「MCP」
-        let skills = (app.live_conn(&host))
-            .is_some_and(|conn| conn.can(fr_core::protocol::CAP_SKILL_LIB))
-            .then(|| {
-                (self.skills.as_ref())
-                    .filter(|page| page.read(cx).key() == host)
-                    .and_then(|page| page.read(cx).side())
-                    .unwrap_or_default()
-            });
-        // 主机认得 `memory` 才有「记忆」；数是开着的项目，有索引满了的画一个点
-        let memory = (app.live_conn(&host))
-            .is_some_and(|conn| conn.can(fr_core::protocol::CAP_MEMORY))
-            .then(|| {
-                (self.memory.as_ref())
-                    .filter(|page| page.read(cx).key() == host)
-                    .and_then(|page| page.read(cx).side())
-                    .unwrap_or_default()
-            });
-        // 主机认得 `plugins` 才有「插件」；等着确认的有几个写在后面
-        let plugins = (app.live_conn(&host))
-            .is_some_and(|conn| conn.can(fr_core::protocol::CAP_PLUGINS))
-            .then(|| {
-                (self.plugins.as_ref())
-                    .filter(|(page, _)| page.read(cx).key() == host)
-                    .map_or(0, |(page, _)| page.read(cx).waiting(cx))
-            });
         let shown = self.shown_section(&host, cx);
         let item = |section: Section, icon: IconName, label: &'static str, count: Option<usize>| {
             side_row::nav_row_at(label, icon, label, on_host && shown == section, cx)
@@ -1806,105 +1901,9 @@ impl ManagerView {
             )
             .into_any_element(),
         );
-        let preset_count = fr_ui::presets::all(&self.host_key(cx), cx).len();
-        rows.push(
-            item(
-                Section::Presets,
-                IconName::Rocket,
-                tr("预设"),
-                Some(preset_count),
-            )
-            .into_any_element(),
-        );
         if programs {
             rows.push(
                 item(Section::Programs, IconName::Bot, tr("AI 程序"), None).into_any_element(),
-            );
-        }
-        let need_dot = |id: &'static str, need: String| {
-            (!need.is_empty()).then(|| {
-                let tip = SharedString::from(need);
-                div()
-                    .id(id)
-                    .test_support()
-                    .aria_label(tip.clone())
-                    .flex_none()
-                    .mr(px(8.))
-                    .size(px(7.))
-                    .rounded_full()
-                    .bg(ui::tones(cx).wait_dot)
-                    .tooltip(move |window, cx| ui::tip(tip.clone(), window, cx))
-            })
-        };
-        let need_count = |count: u32| {
-            (count > 0).then(|| side_row::nav_note(count.to_string(), look.muted).mr(px(6.)))
-        };
-        if let Some(side) = servers {
-            rows.push(
-                item(Section::Mcp, IconName::Wrench, "MCP", None)
-                    .children(need_dot("mcp-need", side.need))
-                    .children(need_count(side.count))
-                    .into_any_element(),
-            );
-        }
-        if let Some(side) = skills {
-            rows.push(
-                item(Section::Skills, IconName::Layers, tr("技能"), None)
-                    .children(need_dot("skill-need", side.need))
-                    .children(need_count(side.count))
-                    .into_any_element(),
-            );
-        }
-        if let Some(side) = memory {
-            rows.push(
-                item(Section::Memory, IconName::Brain, tr("记忆"), None)
-                    .children(need_dot("mem-need", side.need))
-                    .children(need_count(side.count))
-                    .into_any_element(),
-            );
-        }
-        if let Some(waiting) = plugins {
-            rows.push(
-                item(Section::Plugins, IconName::Plug, trc("列表", "插件"), None)
-                    .when(waiting > 0, |row| {
-                        let said = tf!("{n} 个未确认", n = waiting);
-                        row.child(side_row::nav_note(said, look.warning).mr(px(6.)))
-                    })
-                    .into_any_element(),
-            );
-        }
-        if sources {
-            let label = trc("列表", "来源");
-            rows.push(item(Section::Sources, IconName::Library, label, None).into_any_element());
-        }
-        if notify {
-            rows.push(item(Section::Notify, IconName::Bell, tr("通知"), None).into_any_element());
-        }
-        if let Some(count) = forges {
-            rows.push(
-                item(
-                    Section::Forges,
-                    IconName::GitPullRequest,
-                    tr("托管平台"),
-                    count.filter(|n| *n > 0),
-                )
-                .into_any_element(),
-            );
-        }
-        if syncs {
-            rows.push(
-                item(Section::Sync, IconName::RefreshCw, tr("同步"), None).into_any_element(),
-            );
-        }
-        if interlinks {
-            rows.push(
-                item(
-                    Section::Interlink,
-                    IconName::Waypoints,
-                    tr("会话互联"),
-                    None,
-                )
-                .into_any_element(),
             );
         }
         if !local || syncs {
@@ -2992,16 +2991,17 @@ impl ManagerView {
         fr_tasks::tasks::daemon::render(&self.app, key, proxy, window, cx)
     }
 
-    /// 右边：这台主机选中的那一项。
+    /// 右边：这台主机的 `section` 那一项。
     fn render_section(
         &mut self,
+        section: Section,
         host: &str,
         compact: bool,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let none = || div();
-        match self.shown_section(host, cx) {
+        match section {
             Section::Overview => self.overview_page(host, cx).into_any_element(),
             Section::Programs => self.programs_page(host, cx).into_any_element(),
             Section::Notify => self.notify_page(host, cx).into_any_element(),
@@ -3018,7 +3018,7 @@ impl ManagerView {
                 Some(page) => page.into_any_element(),
                 None => self.offline_page(tr("技能"), cx),
             },
-            Section::Memory => match self.memory_page(host, cx) {
+            Section::Memory => match self.memory_page(&self.memory_host(cx), cx) {
                 Some(page) => page.into_any_element(),
                 None => self.offline_page(tr("记忆"), cx),
             },
@@ -3030,12 +3030,12 @@ impl ManagerView {
                 Some(page) => page.into_any_element(),
                 None => self.offline_page(tr("托管平台"), cx),
             },
-            Section::Sync => self.sync_page(host, cx).into_any_element(),
-            Section::Interlink => self.interlink_page(host, cx).into_any_element(),
+            Section::Hosts => self.hosts_page(host, cx).into_any_element(),
             Section::Conn if host == LOCAL => {
+                let code = self.host_code(host, cx);
                 let page = self.own.get_or_insert_with(|| {
                     let app = self.app.clone();
-                    cx.new(|cx| crate::own_conn::OwnConn::new(app, window, cx))
+                    cx.new(|cx| crate::own_conn::OwnConn::new(app, code, window, cx))
                 });
                 page.clone().into_any_element()
             }
@@ -3043,7 +3043,8 @@ impl ManagerView {
                 // 表单在左（和添加主机页是同一张），状态在右；窄了状态排到下面
                 let form = self.conn_form(host, cx);
                 let card = self.render_conn_card(host, cx);
-                let form = div().children(form);
+                let code = self.host_code(host, cx);
+                let form = v_flex().gap(px(14.)).children(form).child(code);
                 lay::form_page("server-main", trc("标题", "连接"), none(), form, card, cx)
                     .into_any_element()
             }
@@ -3070,9 +3071,7 @@ impl ManagerView {
             }
             Section::Presets => {
                 let note = fr_ui::presets::host_note(&self.app, host, cx);
-                let sync = fr_ui::sync::pill(&self.app, host, Class::Presets, cx);
-                let buttons = h_flex().flex_none().children(sync);
-                let head = lay::page_head(tr("预设"), note, buttons, cx);
+                let head = lay::page_head(tr("预设"), note, none(), cx);
                 let presets = fr_ui::presets::host_section(&self.app, host, cx);
                 let loaded = self.app.read(cx).machine(host).is_some();
                 let skill = loaded.then(|| self.skill_card(host, cx)).flatten();
@@ -3110,16 +3109,13 @@ impl Render for ManagerView {
         let width = fr_ui::side_split::sidebar_open(&self.app.read(cx).settings.layout, viewport);
         let selected = self.selected(cx);
         let host = self.host_key(cx);
-        // 左栏要写有几个等着确认、几个服务、几个主机名
-        self.mcp_page(&host, cx);
-        self.skills_page(&host, cx);
-        self.memory_page(&host, cx);
-        self.plugins_page(&host, cx);
-        self.forges_page(&host, cx);
         let side = self.render_side(&selected, width, cx);
         let compact = viewport < fr_git::repo_rows::COMPACT_BELOW;
         let main = match selected == host {
-            true => self.render_section(&host, compact, window, cx),
+            true => {
+                let section = self.shown_section(&host, cx);
+                self.render_section(section, &host, compact, window, cx)
+            }
             false => self.render_relay(&selected, compact, window, cx),
         };
         h_flex()

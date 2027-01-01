@@ -1,5 +1,7 @@
 //! 几台主机之间同步：各是一个隔离的常驻进程，经替身的 ssh 连着。
 
+use std::collections::BTreeMap;
+
 use super::library::{change, hub, official, publish};
 use super::*;
 
@@ -37,20 +39,9 @@ fn preset(home: &Home, name: &str) -> Option<String> {
     Some(one["command"].as_str().unwrap().to_string())
 }
 
-/// 和各台不一样的 `key`：等着采用、没换上。
-fn pending(home: &Home, key: &str) -> Option<Value> {
-    let listed = home.json(&["sync", "pending"]);
-    let mut all = listed["items"].as_array().unwrap().iter();
-    all.find(|one| one["key"] == key).cloned()
-}
-
 impl Home {
     fn sees<T>(&self, what: &str, check: impl FnMut() -> Option<T>) -> T {
-        self.wait_or(what, check, || {
-            let said = |args: &[&str]| self.run(args).1;
-            let status = said(&["sync", "status", "--json"]);
-            format!("{status}\n{}", said(&["sync", "pending", "--json"]))
-        })
+        self.wait_or(what, check, || self.run(&["sync", "status", "--json"]).1)
     }
 }
 
@@ -107,43 +98,8 @@ fn 插件_预设_通知跟着过去_服务器上改的也用上() {
         (preset(&pc, "审查").as_deref() == Some("echo 0")).then_some(())
     });
 
-    // 说了不直接采用的：等人采用
-    pc.kuai(&["sync", "untrust", "server"]);
-    server.kuai(&["preset", "set", "审查", "--command", "echo 2"]);
-    let edited = pc.sees("等着采用的预设", || {
-        let listed = pc.json(&["sync", "pending"]);
-        let mut all = listed["items"].as_array().unwrap().iter();
-        let one = all.find(|one| one["name"] == "审查")?;
-        Some(one["key"].as_str().unwrap().to_string())
-    });
-    assert_eq!(preset(&pc, "审查").as_deref(), Some("echo 0"));
-    // 不带 --yes 的写明会怎样，不动
-    let err = pc.fails(&["sync", "adopt", &edited]);
-    assert!(err.contains("echo 2"), "{err}");
-    pc.kuai(&["sync", "adopt", &edited, "--yes"]);
-    assert_eq!(preset(&pc, "审查").as_deref(), Some("echo 2"));
-    pc.sees("都处理完", || {
-        let listed = pc.json(&["sync", "pending"]);
-        listed["items"].as_array().unwrap().is_empty().then_some(())
-    });
-
-    // 另一台电脑经服务器认识这台：先等人采用；核对过设备码以后直接用
+    // 另一台电脑经服务器认识这台：一样直接用上
     reaches(&mut laptop, &[("server", &server)]);
-    laptop.sees("经服务器转来的", || pending(&laptop, "plg:todo"));
-    assert_eq!(preset(&laptop, "审查"), None);
-    let ours = pc.json(&["sync", "status"]);
-    let code = ours["code"].as_str().unwrap();
-    let hosts = ours["hosts"].as_array().unwrap();
-    let me = hosts.iter().find(|host| host["me"] == true).unwrap();
-    let me = me["machine"].as_str().unwrap();
-    laptop.sees("认识这台电脑", || {
-        let theirs = laptop.json(&["sync", "status"]);
-        let mut hosts = theirs["hosts"].as_array().unwrap().iter();
-        hosts.any(|host| host["machine"] == me).then_some(())
-    });
-    let err = laptop.fails(&["sync", "trust", me, "--code", "0000-0000-0000-0000"]);
-    assert!(err.contains("设备码不一致"), "{err}");
-    laptop.kuai(&["sync", "trust", me, "--code", code]);
     laptop.sees("插件", || {
         (plugin(&laptop, "todo") == on(&first)).then_some(())
     });
@@ -168,27 +124,156 @@ fn 插件_预设_通知跟着过去_服务器上改的也用上() {
     for home in [&server, &laptop] {
         home.sees("卸载", || plugin(home, "todo").is_none().then_some(()));
     }
-
-    // 在服务器上关掉预设的同步：以后各改各的，已有的留着
-    pc.kuai(&["sync", "off", "presets", "server"]);
-    server.sees("关掉了", || {
-        let status = server.json(&["sync", "status"]);
-        let mut hosts = status["hosts"].as_array().unwrap().iter();
-        let me = hosts.find(|host| host["me"] == true)?;
-        (me["classes"]["presets"]["on"] == false).then_some(())
-    });
-    pc.kuai(&["preset", "add", "--name", "只在这台", "--command", "echo 3"]);
-    pc.kuai(&["notify", "set", &channel(&pc), "--name", "值班群"]);
-    server.sees("别的照样同步", || {
-        let board = server.json(&["notify", "list"]);
-        (board["destinations"][0]["name"] == "值班群").then_some(())
-    });
-    assert_eq!(preset(&server, "只在这台"), None);
-    assert!(preset(&server, "审查").is_some());
 }
 
-/// 头一个通知渠道的编号。
-fn channel(home: &Home) -> String {
-    let board = home.json(&["notify", "list"]);
-    board["destinations"][0]["id"].as_str().unwrap().to_string()
+/// 换成旧版的常驻进程。
+fn older(home: &mut Home, old: &std::path::Path) {
+    let bin = home.dir.join(".kuai").join("1.0.0-older");
+    std::fs::create_dir_all(&bin).unwrap();
+    for one in std::fs::read_dir(home.exe.parent().unwrap())
+        .unwrap()
+        .flatten()
+    {
+        link(&one.path(), &bin.join(one.file_name()));
+    }
+    let exe = bin.join(home.exe.file_name().unwrap());
+    std::fs::remove_file(&exe).unwrap();
+    std::fs::copy(old, &exe).unwrap();
+    home.exe = exe;
+}
+
+/// 旧版的停下，起新版的 `exe`。
+fn upgrade(home: &mut Home, exe: PathBuf) {
+    home.kuai(&["daemon", "stop", "--yes"]);
+    for (name, value) in &mut home.env {
+        if name == "FR_TEST_KUAID" {
+            *value = exe.to_string_lossy().into_owned();
+        }
+    }
+    home.exe = exe;
+    home.kuai(&["daemon", "start"]);
+}
+
+/// 这台上列得出来的预设：名称 → 命令。列着的不写 `shown`。
+fn usable(home: &Home) -> BTreeMap<String, String> {
+    let listed = home.json(&["preset", "list"]);
+    let text = |one: &Value, field: &str| one[field].as_str().unwrap().to_string();
+    (listed["items"].as_array().unwrap().iter())
+        .filter(|one| one["shown"] != false)
+        .map(|one| (text(one, "name"), text(one, "command")))
+        .collect()
+}
+
+/// 上一版的三台：同步过，后来两台关了预设的同步，各改各的。一台台换成这一版以后共用一份，什么都不丢，各台能用的和
+/// 原来一样。要上一版的 kuaid：`KUAID_OLD=<路径> cargo test -p kuaid --test plugins 从上一版升级 -- --ignored`。
+#[test]
+#[ignore = "KUAID_OLD 指着上一版的 kuaid 时跑"]
+fn 从上一版升级_什么都不丢_各台能用的和原来一样() {
+    let old = PathBuf::from(std::env::var_os("KUAID_OLD").expect("KUAID_OLD"));
+    let (Some(mut pc), Some(mut server), Some(mut laptop)) =
+        (Home::new(), Home::new(), Home::new())
+    else {
+        return;
+    };
+    let new = [&pc, &server, &laptop].map(|home| home.exe.clone());
+    for home in [&mut pc, &mut server, &mut laptop] {
+        older(home, &old);
+    }
+    // 电脑那台等替身的 ssh 备好再起
+    for home in [&server, &laptop] {
+        home.kuai(&["daemon", "start"]);
+    }
+    reaches(&mut pc, &[("server", &server), ("laptop", &laptop)]);
+    pc.kuai(&["preset", "add", "--name", "审查", "--command", "echo 1"]);
+    for home in [&server, &laptop] {
+        home.sees("预设", || preset(home, "审查"));
+        home.kuai(&["sync", "off", "presets"]);
+    }
+    server.kuai(&["preset", "set", "审查", "--command", "echo server"]);
+    server.kuai(&["preset", "add", "--name", "服务器的", "--command", "echo s"]);
+    server.kuai(&["preset", "set", "codex", "--shown", "no"]);
+    laptop.kuai(&["preset", "delete", "审查", "--yes"]);
+    pc.kuai(&["preset", "add", "--name", "电脑的", "--command", "echo p"]);
+    pc.kuai(&["preset", "set", "opencode", "--shown", "no"]);
+    pc.kuai(&["sleep", "enable", "--after", "60"]);
+    server.kuai(&["sleep", "disable"]);
+    pc.kuai(&["memory", "on", "--import", "none", "--yes"]);
+    let before = [&pc, &server, &laptop].map(usable);
+    assert!(before.iter().all(|one| one.contains_key("Claude Code")));
+
+    let [a, b, c] = new;
+    upgrade(&mut server, b);
+    upgrade(&mut pc, a);
+    let digests = |home: &Home| home.api("sync.status", json!({}))["digests"].clone();
+    pc.sees("两台一样", || {
+        (digests(&pc) == digests(&server)).then_some(())
+    });
+    upgrade(&mut laptop, c);
+    pc.wait_or(
+        "三台一样",
+        || {
+            // 刚断开的过一分钟才重连，不等它
+            pc.kuai(&["sync", "now"]);
+            let all = [&pc, &server, &laptop].map(digests);
+            all.iter().all(|one| *one == all[0]).then_some(())
+        },
+        || format!("{:#?}", [&pc, &server, &laptop].map(digests)),
+    );
+    assert_eq!([&pc, &server, &laptop].map(usable), before);
+    let all = pc.json(&["preset", "list"]);
+    let names: Vec<&str> = (all["items"].as_array().unwrap().iter())
+        .filter_map(|one| one["name"].as_str())
+        .collect();
+    for name in ["审查", "服务器的", "电脑的"] {
+        assert!(names.contains(&name), "{names:?}");
+    }
+    let power = |home: &Home| home.json(&["sleep", "status"]);
+    assert_eq!(power(&pc), power(&server));
+    for home in [&pc, &server, &laptop] {
+        assert_eq!(home.api("memory.list", json!({}))["on"], true);
+        let backups = home.dir.join(".kuai/backup");
+        assert!(std::fs::read_dir(&backups).is_ok_and(|mut all| all.next().is_some()));
+    }
+}
+
+/// 先升级的那台删了预设、明着选了所有主机，另一台之后才升级：删了的不回来，选的不被它原来的盖掉。
+#[test]
+#[ignore = "KUAID_OLD 指着上一版的 kuaid 时跑"]
+fn 从上一版升级_晚升级的那台不盖掉已经改了的() {
+    let old = PathBuf::from(std::env::var_os("KUAID_OLD").expect("KUAID_OLD"));
+    let (Some(mut pc), Some(mut laptop)) = (Home::new(), Home::new()) else {
+        return;
+    };
+    let new = [&pc, &laptop].map(|home| home.exe.clone());
+    for home in [&mut pc, &mut laptop] {
+        older(home, &old);
+    }
+    laptop.kuai(&["daemon", "start"]);
+    reaches(&mut pc, &[("laptop", &laptop)]);
+    for name in ["不要的", "留着的"] {
+        pc.kuai(&["preset", "add", "--name", name, "--command", "echo 1"]);
+        laptop.sees("预设", || preset(&laptop, name));
+    }
+    laptop.kuai(&["preset", "set", "codex", "--shown", "no"]);
+    laptop.kuai(&["preset", "set", "留着的", "--shown", "no"]);
+
+    let [a, b] = new;
+    upgrade(&mut pc, a);
+    pc.kuai(&["preset", "delete", "不要的", "--yes"]);
+    pc.kuai(&["preset", "set", "codex", "--hosts", "all"]);
+    pc.kuai(&["preset", "add", "--name", "新加的", "--command", "echo 2"]);
+    upgrade(&mut laptop, b);
+    let digests = |home: &Home| home.api("sync.status", json!({}))["digests"].clone();
+    pc.sees("两台一样", || {
+        pc.kuai(&["sync", "now"]);
+        (digests(&pc) == digests(&laptop)).then_some(())
+    });
+    for home in [&pc, &laptop] {
+        assert!(preset(home, "不要的").is_none());
+    }
+    let (pc, laptop) = (usable(&pc), usable(&laptop));
+    assert!(pc.contains_key("留着的") && !laptop.contains_key("留着的"));
+    for name in ["Codex", "新加的"] {
+        assert!(pc.contains_key(name) && laptop.contains_key(name), "{name}");
+    }
 }

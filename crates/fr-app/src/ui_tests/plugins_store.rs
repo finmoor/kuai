@@ -207,21 +207,14 @@ async fn 插件库_搜索_看介绍_装上_启用_更新和停用前说关掉哪
     in_window(cx, handle, |window, cx| window.click("ok", cx));
     cx.wait_for(handle, WAIT, closed).await;
     cx.wait_for(handle, WAIT, move |window, _| {
-        !shown(window, ("plugin-enable", row)) && ready(window, ("plugin-more", row))
+        plugin_on(window, row) == Some(true)
     })
     .await;
     in_window(cx, handle, move |window, cx| {
-        window.click(("plugin-more", row), cx)
-    });
-    cx.wait_for(handle, WAIT, |window, _| {
-        shown(window, "plugin-menu-disable")
-    })
-    .await;
-    in_window(cx, handle, |window, cx| {
-        window.click("plugin-menu-disable", cx)
+        window.click(plugin_switch(row), cx)
     });
     cx.wait_for(handle, WAIT, move |window, _| {
-        ready(window, ("plugin-enable", row))
+        plugin_on(window, row) == Some(false)
     })
     .await;
     assert!(in_window(cx, handle, |window, cx| closed(window, cx)));
@@ -229,12 +222,12 @@ async fn 插件库_搜索_看介绍_装上_启用_更新和停用前说关掉哪
     // 别处（命令行、另一端）启用、停用的，这一页跟着变；刚在这里停用、别处马上又启用的也跟得上
     ui.kuai(&["plugin", "enable", "alpha", "-y"]);
     cx.wait_for(handle, WAIT, move |window, _| {
-        !shown(window, ("plugin-enable", row)) && shown(window, ("plugin-more", row))
+        plugin_on(window, row) == Some(true)
     })
     .await;
     ui.kuai(&["plugin", "disable", "alpha", "-y"]);
     cx.wait_for(handle, WAIT, move |window, _| {
-        ready(window, ("plugin-enable", row))
+        plugin_on(window, row) == Some(false)
     })
     .await;
 
@@ -883,7 +876,7 @@ async fn 已安装里一起启用_用键盘勾选打开_缺设置的点过去填
     until(cx, handle, "列出来了", move |window, _| {
         ready(window, ("plugin-enable", alpha))
             && ready(window, ("plugin-enable", beta))
-            && shown(window, ("plugin-disable", gamma))
+            && plugin_on(window, gamma) == Some(true)
     })
     .await;
 

@@ -14,6 +14,7 @@ use fr_core::repo::StatusItem;
 use fr_core::secrets::SecretRef;
 use fr_core::ssh::Target;
 use fr_core::store::{Op, Reach, RepoRef, Server, Store};
+use fr_core::sync_view::used_on;
 use fr_core::tf;
 use serde_json::{Value, json};
 
@@ -684,7 +685,15 @@ fn edit_preset(preset: &mut Preset, fields: &PresetFields) -> Result<()> {
     if let Some(resume) = &fields.resume {
         preset.resume = resume.clone();
     }
-    preset.shown = toggle(fields.shown, preset.shown);
+    Ok(())
+}
+
+/// `--hosts`。
+fn preset_hosts(client: &mut Client, preset: &mut Preset, fields: &PresetFields) -> Result<()> {
+    if let Some(text) = &fields.hosts {
+        let span = super::pick::span(client, text)?;
+        preset.put_span(span, &client.hello.machine);
+    }
     Ok(())
 }
 
@@ -752,20 +761,18 @@ fn preset_once(ctx: &Ctx, cmd: PresetCmd) -> Result<()> {
                 return out::ids(list.iter().map(|preset| preset.id.as_str()));
             }
             let mut table =
-                Table::new(&[tr("编号"), tr("名称"), tr("命令"), tr("默认")]).cap(2, 60);
+                Table::new(&[tr("编号"), tr("名称"), tr("命令"), tr("主机"), tr("默认")])
+                    .cap(2, 60);
             for preset in &list {
-                let mut flags = Vec::new();
-                if preset.id == default {
-                    flags.push(tr("默认运行"));
-                }
-                if !preset.shown {
-                    flags.push(tr("隐藏"));
-                }
                 table.row(vec![
                     preset.id.clone(),
                     preset.name.clone(),
                     preset.command.clone(),
-                    flags.join(tr("、")),
+                    used_on(&store, &client.hello.machine, &preset.span),
+                    match preset.id == default {
+                        true => tr("默认运行").into(),
+                        false => String::new(),
+                    },
                 ]);
             }
             table.print()
@@ -793,7 +800,10 @@ fn preset_once(ctx: &Ctx, cmd: PresetCmd) -> Result<()> {
                     (preset.resume_command(&client.hello.machine)).unwrap_or_default(),
                 ),
                 (tr("内置"), out::yes_no(preset.builtin())),
-                (tr("在菜单中显示"), out::yes_no(preset.shown)),
+                (
+                    tr("主机"),
+                    used_on(&store, &client.hello.machine, &preset.span),
+                ),
                 (tr("默认运行"), out::yes_no(preset.id == default)),
             ])
         }
@@ -808,7 +818,9 @@ fn preset_once(ctx: &Ctx, cmd: PresetCmd) -> Result<()> {
                     icon: String::new(),
                     hue: None,
                     shown: true,
+                    span: Default::default(),
                     places: Vec::new(),
+                    menu_only: false,
                     background: false,
                     program: String::new(),
                     home: String::new(),
@@ -819,6 +831,7 @@ fn preset_once(ctx: &Ctx, cmd: PresetCmd) -> Result<()> {
             if preset.name.trim().is_empty() || preset.command.trim().is_empty() {
                 return Err(out::usage(tr("请指定 --name 和 --command")));
             }
+            preset_hosts(&mut client, &mut preset, &fields)?;
             preset_runner(&mut client, &mut preset, &fields)?;
             fr_core::preset::check(&preset).map_err(out::usage)?;
             // 没给图标的用程序的（和桌面端「添加预设」一样）
@@ -837,10 +850,10 @@ fn preset_once(ctx: &Ctx, cmd: PresetCmd) -> Result<()> {
         }
         PresetCmd::Set { preset, fields } => {
             let at = find(&list, &preset)?;
-            // 内置预设的内容照程序表：只能开关「显示」
+            // 内置预设的内容照程序表：只能改用在哪几台
             if list[at].builtin() && fields.edits() {
                 return Err(out::usage(tr(
-                    "内置预设无法修改，仅可用 --shown 设置是否显示。",
+                    "内置预设无法修改，仅可用 --hosts 设置在哪些主机上使用。",
                 )));
             }
             if let Some(path) = &fields.from {
@@ -849,6 +862,7 @@ fn preset_once(ctx: &Ctx, cmd: PresetCmd) -> Result<()> {
                 list[at] = read;
             }
             edit_preset(&mut list[at], &fields)?;
+            preset_hosts(&mut client, &mut list[at], &fields)?;
             preset_runner(&mut client, &mut list[at], &fields)?;
             // 和新建、桌面端一样：名称、命令空着的不存，原来的留着
             fr_core::preset::check(&list[at]).map_err(out::usage)?;
@@ -860,7 +874,7 @@ fn preset_once(ctx: &Ctx, cmd: PresetCmd) -> Result<()> {
                 .collect::<Result<Vec<_>>>()?;
             if let Some(builtin) = picked.iter().find(|preset| preset.builtin()) {
                 return Err(out::usage(tf!(
-                    "内置预设 {name} 无法删除。隐藏请用 kuai preset set {id} --shown no",
+                    "内置预设 {name} 无法删除。不再使用请运行 kuai preset set {id} --hosts none",
                     name = builtin.name.as_str(),
                     id = builtin.id.as_str()
                 )));

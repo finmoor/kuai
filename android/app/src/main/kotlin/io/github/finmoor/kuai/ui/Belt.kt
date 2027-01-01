@@ -167,7 +167,7 @@ private fun Block(tile: Tile, spot: Spot, on: Boolean, modifier: Modifier, onCli
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
                 textAlign = TextAlign.Center,
-                modifier = Modifier.padding(top = 8.dp).wrapContentWidth(unbounded = true).width(86.dp).graphicsLayer { alpha = shown.coerceAtMost(1f) },
+                modifier = Modifier.padding(top = 8.dp).wrapContentWidth(unbounded = true).width(spot.label.dp).graphicsLayer { alpha = shown.coerceAtMost(1f) },
             )
         }
     }

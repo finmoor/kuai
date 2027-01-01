@@ -166,6 +166,7 @@
 .pre-cmd small svg { width: 11px; height: 11px; }
 .pre-cmd small span { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
 .pre-own { min-width: calc(28px * var(--k)); }
+.pre-hosts { flex: none; width: calc(230px * var(--k)); min-width: 0; }
 .pre-act { flex: none; width: 56px; display: flex; justify-content: flex-end; }
 .pre-foot { display: flex; flex-wrap: wrap; gap: 6px; padding-top: 8px; }
 .pdragimg { position: fixed; left: -1000px; top: -1000px; padding: 4px 8px; border-radius: 6px; background: var(--pop); color: var(--fg); font: var(--t) var(--ui); white-space: nowrap; box-shadow: var(--float); }
@@ -181,6 +182,7 @@
 @media (max-width: 760px) {
   .pre-cmd, .pre-own { display: none; }
   .pre-act { width: auto; }
+  .pre-hosts { width: auto; max-width: 45%; }
   .pre-act .ib { width: 34px; height: 34px; }
   .pre-skill { flex-wrap: wrap; }
   .pre-who { flex: 1 0 60%; width: auto; }
@@ -222,20 +224,10 @@
 .phb.on { border-color: var(--pri); }
 .phb i { width: 14px; height: 14px; border-radius: 50%; background: currentColor; }
 .pplaces { display: flex; flex-wrap: wrap; gap: 16px; }
+.phosts { align-self: flex-start; display: inline-flex; flex-wrap: wrap; gap: 2px; padding: 2px; border-radius: 6px; background: var(--hov); }
+.phosts button { height: 26px; padding: 0 12px; border-radius: 4px; color: var(--mute); }
+.phosts button.on { background: var(--pri); color: var(--on); }
 .pbad { margin: 10px 0 0; font-size: var(--t); color: var(--bad); }
-/* 从其他主机复制：600 宽；列表圆角 6、纵 4；行横 8、纵 4、隔 12；图标加名字 170，状态 40 */
-.pcopy { display: flex; flex-direction: column; gap: 12px; outline: none; }
-.pcopy .dbtns { margin-top: 8px; }
-.pcopy-h { display: flex; align-items: center; gap: 12px; font-size: var(--t); } .pcopy-h .sp { flex: 1; } .pcopy-h small { font-size: var(--s); }
-.pcopy-list { padding: 4px 0; border-radius: 6px; background: var(--field); box-shadow: var(--face); }
-.pcrow { display: flex; align-items: center; gap: 12px; padding: 4px 8px; font-size: var(--t); }
-.pcrow.same { color: var(--mute); }
-.pcn { width: 170px; flex: none; min-width: 0; display: flex; align-items: center; gap: 8px; }
-.pcn .tx { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.pcrow .cmd { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font: var(--s) var(--mono); }
-.pcst { width: 40px; flex: none; font-size: var(--s); }
-.pcst.same { color: var(--mute); } .pcst.replace { color: var(--wait); }
-.pcempty { padding: 4px 8px; font-size: var(--t); color: var(--mute); }
 /* 添加技能目录 */
 .pskadd { display: flex; flex-direction: column; gap: 4px; }
 .pskin { display: flex; align-items: center; gap: 8px; font-size: var(--t); } .pskin .field { flex: 1; min-width: 0; }

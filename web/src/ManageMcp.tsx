@@ -25,7 +25,6 @@ import {
   mcp_save,
   mcp_save_new,
   mcp_side,
-  mcp_sync_key,
   mcp_takeover,
   mcp_took,
   source_service,
@@ -39,7 +38,7 @@ import { Aside, Btn, Card, Drop, Free, Line, List, ListRow, Name, Nothing, PrefP
 import { call, can, connection, core, generation, go, link, quietOn, tick } from "./state";
 import { ItemDialog, ItemNames, type PickOffer } from "./repoPick";
 import { Shelf, type ShelfNow, type ShelfRow, type ShelfSection, sources } from "./shelf";
-import { SyncButton, useSync, withAlso } from "./sync";
+import { useSync, withAlso } from "./sync";
 import { autofocus, Cancel, confirm, copyText, Dialog, fail, menu, type MenuEntry, reason, Switch, useChanged } from "./ui";
 import { offsetAt } from "./zone";
 import "./manageMcp.css";
@@ -359,7 +358,7 @@ function flip(id: string, seat: Seat): void {
 }
 
 async function remove(id: string): Promise<void> {
-  const ask = read<Ask | null>(mcp_removal(raw.value, id, withAlso(mcp_sync_key(id))));
+  const ask = read<Ask | null>(mcp_removal(raw.value, id, withAlso()));
   // 删掉以后那一页自己回到清单
   if (ask && (await asked(ask, true))) await change("mcp.remove", { id });
 }
@@ -616,13 +615,12 @@ function ListPage(props: { off: boolean }) {
   const page = raw.value ? read<Page>(mcp_page(raw.value, checking.value)) : null;
   const side = (
     <>
-      <SyncButton of="mcp" />
       <RefreshButton busy={checking.value.length > 0} title={t("检查连接")} disabled={off || !page || checking.value.length > 0 || checkable().length === 0} onClick={() => void check(checkable())} />
       <CreateButton text={t("添加…")} disabled={off || !page} onClick={() => go(`${HOME}/add`)} />
     </>
   );
   return (
-    <PrefPage title="MCP" note={t("由 Kuai 启动的会话使用以下服务")} side={side} back="/manage" wide class="mcp">
+    <PrefPage title="MCP" note={t("由 Kuai 启动的会话使用以下服务")} side={side} back="/settings" wide class="mcp">
       <Section>
         <List>
           {!page && <Nothing>{error.value || (link.value.phase === "live" ? t("正在读取…") : t("主机未连接"))}</Nothing>}
@@ -1638,7 +1636,7 @@ export function McpSection(props: { add: boolean; server?: string }) {
   // 旧版主机没有这一页（换过来的、收藏的网址）
   const none = live && !can("mcp");
   useEffect(() => {
-    if (none) go("/manage", true);
+    if (none) go("/settings", true);
   }, [none]);
   useEffect(
     () => () => {

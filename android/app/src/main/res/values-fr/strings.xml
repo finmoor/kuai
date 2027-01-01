@@ -201,6 +201,7 @@
     <string name="camera_missing">Aucune application d’appareil photo trouvée</string>
     <string name="grant">Autoriser</string>
     <string name="add_host">Ajouter un hôte</string>
+    <string name="add_remote_host">Ajouter un hôte distant</string>
     <string name="hosts_to_access">Hôtes auxquels se connecter</string>
     <string name="phone_name">Nom du téléphone</string>
     <string name="add">Ajouter</string>
@@ -606,11 +607,7 @@
     <string name="notify_sent">Notification de test envoyée</string>
     <string name="notify_remove_title">Supprimer le canal de notification ?</string>
     <string name="notify_remove_body">« %1$s » et ses paramètres seront supprimés. Cette action est irréversible.</string>
-    <string name="sync">Synchronisation</string>
     <string name="sync_now">Synchroniser maintenant</string>
-    <string name="sync_alone">Aucun autre hôte pour l’instant. Une fois d’autres hôtes ajoutés, les paramètres restent identiques sur tous les hôtes.</string>
-    <string name="sync_class">Synchroniser %1$s</string>
-    <string name="sync_off">Désactivées</string>
     <string name="host_access">Peut se connecter aux autres hôtes</string>
     <string name="access_on">Peut se connecter à tous les hôtes de la liste</string>
     <string name="access_off">Les autres hôtes peuvent s’y connecter, mais pas l’inverse</string>
@@ -626,20 +623,7 @@
     <string name="join_hint">Collez-le dans « Rejoindre des hôtes existants » sur le nouvel hôte, ou saisissez les trois valeurs ci-dessus.</string>
     <string name="join_copied">Copié</string>
     <string name="join_copy">Copier le code d’invitation</string>
-    <string name="sync_check">Code d’appareil à vérifier</string>
     <string name="sync_failed">Non synchronisé</string>
-    <string name="sync_recent">Modifications récentes</string>
-    <string name="sync_theirs">Utiliser les paramètres des autres hôtes</string>
-    <string name="sync_mine">Appliquer aux autres hôtes</string>
-    <string name="sync_verify">Vérifier…</string>
-    <string name="sync_verify_title">Vérifier le code d’appareil de %1$s</string>
-    <string name="sync_verify_body">Sur %1$s, ouvrez \"Gérer cet hôte › Synchronisation\". Si le code d’appareil affiché en bas correspond à celui ci-dessous, les modifications de cet hôte s’appliquent directement.</string>
-    <string name="sync_same">Les codes correspondent</string>
-    <string name="sync_no_code">Le code d’appareil de cet hôte n’a pas encore été reçu</string>
-    <string name="sync_code">Code d’appareil de cet hôte : %1$s</string>
-    <string name="sync_forget">Retirer de la synchronisation…</string>
-    <string name="sync_forget_title">Retirer \"%1$s\" de la synchronisation ?</string>
-    <string name="sync_forget_body">Il n’apparaîtra plus dans les listes des hôtes. Le contenu déjà synchronisé est conservé.</string>
     <string name="only_here">Cet hôte uniquement</string>
     <string name="provider">Fournisseur</string>
     <string name="provider_of">Fournisseur pour %1$s</string>
@@ -669,11 +653,6 @@
     <string name="disable">Désactiver</string>
     <string name="uninstall">Désinstaller</string>
     <string name="check_updates">Rechercher des mises à jour</string>
-    <string name="copy_to">Copier vers…</string>
-    <string name="copy_plugin_title">Copier l’extension « %1$s » vers d’autres hôtes</string>
-    <string name="copy_plugin_note">La copie porte le statut « Non confirmée » et ne s’exécute pas tant que vous ne l’activez pas sur cet hôte.</string>
-    <string name="copied_plugin">Copiée, pas encore activée</string>
-    <string name="go_enable">Accéder à l’activation</string>
     <string name="plugin_install">Installer une extension…</string>
     <string name="plugin_install_title">Installer une extension</string>
     <string name="plugin_source_hint">Un dossier sur cet hôte ou une URL git</string>
@@ -740,9 +719,7 @@
     <string name="pdf_page">Page %1$d</string>
     <string name="pdf_locked">Ce PDF nécessite un mot de passe</string>
     <string name="pdf_broken">Impossible d’afficher ce PDF</string>
-    <string name="interlink">Messages entre sessions</string>
     <string name="host_code">Code de l\'hôte</string>
-    <string name="other_hosts">Autres hôtes</string>
     <string name="number_unreachable">Ce téléphone ne peut pas joindre l\'hôte de ce numéro de session</string>
     <string name="mcp_sub">Utilisés par les sessions lancées depuis Kuai</string>
     <string name="mcp_none">Aucun serveur MCP</string>
@@ -870,4 +847,9 @@
     <string name="mem_text">Texte</string>
     <string name="mem_own_note">Utilisée par ce programme uniquement. Une fois activée, la mémoire est partagée par tous les programmes de ce projet.</string>
     <string name="mem_allow">Autoriser…</string>
+    <string name="all_hosts">Tous les hôtes</string>
+    <string name="not_in_effect">Pas encore appliqué</string>
+    <string name="hosts_share">Tous les hôtes partagent les mêmes réglages : peu importe où vous les modifiez. Les sessions, les dépôts, les tâches planifiées et les connexions des programmes restent sur chaque hôte.</string>
+    <string name="hosts_alone">Les hôtes ajoutés partagent les réglages de celui-ci, mots de passe et jetons compris.</string>
+    <string name="notify_channels">Canaux de notification</string>
 </resources>

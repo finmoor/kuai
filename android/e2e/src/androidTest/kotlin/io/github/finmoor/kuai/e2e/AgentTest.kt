@@ -6,20 +6,16 @@ import org.json.JSONObject
 import org.junit.After
 import org.junit.Test
 
-/** 主机页的记忆、来源、技能：开记忆、两个项目共用一份，添加、移除来源，接管程序自己目录里的技能。 */
+/** 设置里的记忆、来源、技能：开记忆、两个项目共用一份，添加、移除来源，接管程序自己目录里的技能。 */
 class AgentTest : Flow() {
     @After
     fun bare() = Host.bare()
 
-    private fun hostPage(name: String) {
+    private fun settings(name: String) {
         open()
-        tap(Host.name(), 30)
-        see("主机")
-        tap(Host.name())
-        // 在第一屏下面，页面出来了再翻
-        see("主机地址")
-        downTo(name)
-        tap(name)
+        see(Host.name(), 30)
+        tap("设置")
+        tap(name, 30)
     }
 
     /** 添加页右上角的「来源」（来源那一排也叫这个名字）。 */
@@ -44,7 +40,7 @@ class AgentTest : Flow() {
         val note = JSONObject().put("dir", Host.place("code/shop")).put("about", "提交说明用英文").put("text", "提交说明一律用英文。")
         Host.kuai("api", "memory.save", note.toString())
         switch(false)
-        hostPage("记忆")
+        settings("记忆")
         tap("使用记忆", 30)
         see("使用记忆？")
         see("所有项目")
@@ -73,7 +69,7 @@ class AgentTest : Flow() {
 
     @Test
     fun 添加来源_从里面添加技能_移除() {
-        hostPage("技能")
+        settings("技能")
         tap("添加技能", 30)
         see("添加技能")
         toSources()
@@ -108,7 +104,7 @@ class AgentTest : Flow() {
     @Test
     fun 接管程序自己的技能_留在原处() {
         Host.ownSkill("greet")
-        hostPage("技能")
+        settings("技能")
         downTo("greet")
         tap("greet")
         tap("由 Kuai 管理…")

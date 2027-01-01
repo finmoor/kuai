@@ -1,5 +1,5 @@
 //! 「管理此主机 → 预设」（同电脑版 `fr-ui/src/presets.rs`、`preset_form.rs`）：主机上的预设列表、默认运行、
-//! 显示开关、拖动排序、删除、添加示例、添加和编辑的表单、从其他主机复制。改了整份写回（`SetPresets`）；
+//! 用在哪几台、拖动排序、删除、添加示例、添加和编辑的表单。改了整份写回（`SetPresets`）；
 //! 排序、复制、表单里的纯计算在 [`fr_core::preset_edit`]，电脑版也用它。
 
 use anyhow::{Result, anyhow, bail};
@@ -7,8 +7,7 @@ use fr_core::dir::tilde;
 use fr_core::i18n::tr;
 use fr_core::preset::{self, Place, Preset};
 use fr_core::preset_edit::{
-    self, Compared, HomeState, compare, copy_into, drop_index, duplicate, home_state, icon_for,
-    lift_home, same_login,
+    self, HomeState, drop_index, duplicate, home_state, icon_for, lift_home, same_login,
 };
 use fr_core::program::Program;
 use fr_core::programs::{Home, Login};
@@ -18,6 +17,7 @@ use fr_core::store::Op;
 use fr_core::task::PROGRAM_NONE;
 use fr_core::tf;
 use fr_front::runner::{self, RunnerLook, RunnerMark, Runners, Runs, Spot};
+use fr_front::sync::{HostTags, host_tags, picked};
 use fr_front::task_edit::Filling;
 use serde::{Deserialize, Serialize};
 
@@ -56,7 +56,8 @@ pub struct PresetRow {
     pub resume: String,
     /// 没填、照程序表得出的（「自动」，悬停看它）
     pub resume_auto: Option<String>,
-    pub shown: bool,
+    /// 用在哪几台
+    pub hosts: HostTags,
     /// 选了的运行环境；在主机上运行的没有
     pub runner: Option<RunnerMark>,
 }
@@ -68,6 +69,14 @@ pub struct PresetsPage {
     pub default: String,
     /// 「添加示例」的两项（名称）
     pub examples: Vec<String>,
+}
+
+/// 刚删的一个，撤销用。
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct HeldPreset {
+    preset: Preset,
+    at: usize,
+    default: bool,
 }
 
 /// 表单要的：程序的选项。`id` 空的是「按命令识别」，`none` 是「无 · 仅运行命令」。
@@ -120,15 +129,6 @@ pub struct FormView {
     pub programs: Vec<ProgramChoice>,
     pub places: Vec<(Place, String)>,
     pub runner: RunnerLook,
-}
-
-/// 「从其他主机复制」里的一行：那边的一个自己的预设和这台比。
-#[derive(Debug, Clone, PartialEq, Serialize)]
-pub struct CopyRow {
-    pub preset: Preset,
-    pub icon: IconView,
-    /// `same`（这台有一样的，不能勾）、`replace`（这台有同一个、内容不一样，默认不勾）、`new`（默认勾）
-    pub state: &'static str,
 }
 
 fn runs_of(preset: &Preset) -> Option<String> {
@@ -249,7 +249,7 @@ impl Board {
                     command: preset.command.clone(),
                     resume: preset.resume.clone(),
                     resume_auto,
-                    shown: preset.shown,
+                    hosts: host_tags(store, self.machine(), &preset.span),
                     runner: runners.mark(preset.runner.as_ref()),
                 }
             })
@@ -274,12 +274,13 @@ impl Board {
         self.presets_edit(move |_, default| *default = id)
     }
 
-    /// 「显示」开关。
-    pub fn preset_set_shown(&self, id: &str, on: bool) -> Vec<Op> {
-        let id = id.to_string();
-        self.presets_edit(move |list, _| {
+    /// 「用在哪几台」里点了 `pick`（见 [`picked`]）。
+    pub fn preset_pick_host(&self, id: &str, pick: &str) -> Vec<Op> {
+        let (store, me) = (self.store(), self.machine());
+        self.presets_edit(|list, _| {
             if let Some(preset) = list.iter_mut().find(|preset| preset.id == id) {
-                preset.shown = on;
+                let span = picked(store, me, &preset.span, pick);
+                preset.put_span(span, me);
             }
         })
     }
@@ -295,6 +296,35 @@ impl Board {
                 let to = drop_index(from, index).min(list.len());
                 list.insert(to, preset);
             }
+        })
+    }
+
+    /// 删除 `id` 以前先记下它：在第几个，是不是默认运行的。撤销时交给 [`Self::preset_put_back`]。
+    pub fn preset_held(&self, id: &str) -> Option<HeldPreset> {
+        let list = self.presets();
+        let at = list.iter().position(|preset| preset.id == id)?;
+        Some(HeldPreset {
+            preset: list[at].clone(),
+            at,
+            default: self.store().preset_default == id,
+        })
+    }
+
+    /// 撤销删除：放回原来的位置。
+    pub fn preset_put_back(&self, held: HeldPreset) -> Vec<Op> {
+        self.presets_edit(move |list, default| {
+            let HeldPreset {
+                preset,
+                at,
+                default: was,
+            } = held;
+            if list.iter().any(|have| have.id == preset.id) {
+                return;
+            }
+            if was {
+                *default = preset.id.clone();
+            }
+            list.insert(at.min(list.len()), preset);
         })
     }
 
@@ -329,7 +359,9 @@ impl Board {
                 icon: "play".to_string(),
                 hue: None,
                 shown: true,
+                span: Default::default(),
                 places: Vec::new(),
+                menu_only: false,
                 background: false,
                 program: String::new(),
                 home: String::new(),
@@ -471,36 +503,6 @@ impl Board {
         }))
     }
 
-    /// 别的主机上的预设（那边的 `Store.presets` 展开后的）和这台比：只列那边自己加的。
-    pub fn presets_compare(&self, theirs: Vec<Preset>) -> Vec<CopyRow> {
-        let mine = self.presets();
-        (theirs.into_iter())
-            .filter(|preset| !preset.builtin())
-            .map(|preset| CopyRow {
-                icon: icon_view(&preset.icon, preset.hue),
-                state: match compare(&mine, &preset) {
-                    Compared::Same => "same",
-                    Compared::Replace => "replace",
-                    Compared::New => "new",
-                },
-                preset,
-            })
-            .collect()
-    }
-
-    /// 复制勾选的进来：这台有同一个的换成那边的（默认运行指着它的跟着改），没有的加在最后。
-    pub fn presets_copy(&self, picks: Vec<Preset>) -> Vec<Op> {
-        self.presets_edit(move |list, default| {
-            for preset in picks {
-                if let Some((old, new)) = copy_into(list, preset)
-                    && *default == old
-                {
-                    *default = new;
-                }
-            }
-        })
-    }
-
     /// 改预设：`f` 改列表和「默认运行」，算出写回主机的那一步。默认运行指着的预设没了就改回只开 shell
     /// （[`preset::settle_default`]）。
     pub(crate) fn presets_edit(&self, f: impl FnOnce(&mut Vec<Preset>, &mut String)) -> Vec<Op> {
@@ -527,7 +529,9 @@ impl Board {
             icon: start.icon.clone(),
             hue: None,
             shown: true,
+            span: Default::default(),
             places: Vec::new(),
+            menu_only: false,
             background: false,
             program: String::new(),
             home: String::new(),
@@ -616,10 +620,6 @@ pub fn skill_rows(list: &SkillList, home: &str, windows: bool) -> Vec<SkillRow> 
 }
 
 /// 别的主机 `state.get` 读来的 `Store` 里的预设展开（内置的照程序表补齐，那台的插件带来的不算）。
-pub fn presets_of(store: &fr_core::store::Store) -> Vec<Preset> {
-    preset::resolved("", store)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -805,46 +805,5 @@ mod tests {
             Some("cw.cmd 运行 Claude Code，设置 CLAUDE_CONFIG_DIR=~/.cw")
         );
         assert_eq!(preset_suggest("x", "没有这家", ""), None);
-    }
-
-    #[test]
-    fn 复制别的主机的_同名替换_新的加上() {
-        let mut board = board();
-        let mut draft = board.preset_draft("", false);
-        (draft.preset.name, draft.preset.command) = ("构建".into(), "make".into());
-        let ops = board.preset_save(draft).unwrap();
-        applied(&mut board, ops);
-        let mine = board.presets_page().rows.last().unwrap().id.clone();
-        let theirs = vec![
-            Preset {
-                id: "custom-other".into(),
-                command: "make all".into(),
-                ..board.preset_draft(&mine, false).preset
-            },
-            Preset {
-                id: "custom-new".into(),
-                name: "测试".into(),
-                command: "make test".into(),
-                ..board.preset_draft(&mine, false).preset
-            },
-        ];
-        let rows = board.presets_compare(theirs.clone());
-        assert_eq!(
-            rows.iter().map(|row| row.state).collect::<Vec<_>>(),
-            ["replace", "new"]
-        );
-        let ops = board.presets_copy(theirs);
-        applied(&mut board, ops);
-        let page = board.presets_page();
-        let custom: Vec<_> = page
-            .rows
-            .iter()
-            .filter(|row| !row.builtin)
-            .map(|row| (row.id.as_str(), row.command.as_str()))
-            .collect();
-        assert_eq!(
-            custom,
-            [("custom-other", "make all"), ("custom-new", "make test")]
-        );
     }
 }

@@ -7,13 +7,13 @@ import { t } from "./i18n";
 import { Cell, CreateButton, PickChip } from "./lay";
 import { type BatchBar, BatchBarView, type BatchNote, BatchNoteView, drawInstalled, PickBox, type StorePick } from "./pluginBatch";
 import { ViewIcon } from "./PluginBlocks";
-import { disablePlugin, pluginDialog, updateAsked } from "./PluginDialogs";
+import { mayClose, pluginDialog, updateAsked } from "./PluginDialogs";
 import { FindField, introUrl, PluginIntro, query, StoreBar, StoreFoot, StoreList, StoreTools, storeWhen } from "./PluginStore";
 import { loadPlugins, plugins, pluginsBusy, pluginsRaw, runPlugin, works, type PluginRow } from "./plugins";
 import { Aside, Btn, List, ListRow, Nothing, PrefPage } from "./prefs";
-import { generation, go, link, otherHosts } from "./state";
-import { RetryButton, SyncButton, syncOf, syncShared, useSync, type SyncOdd } from "./sync";
-import { fail, input, menu, Switch, type MenuEntry } from "./ui";
+import { core, generation, go, link } from "./state";
+import { HostCell, hostsBoard, RetryButton, useSync, type HostTags, type Span, type SyncOdd } from "./sync";
+import { fail, input, menu, type MenuEntry } from "./ui";
 import "./pluginStore.css";
 
 /** 从此主机上的目录、git 地址安装。 */
@@ -34,10 +34,7 @@ export async function installAsked(): Promise<void> {
 function rowMenu(row: PluginRow): MenuEntry[] {
   const items: MenuEntry[] = [];
   if (row.settings) items.push({ text: t("设置…"), run: () => pluginDialog("settings", row.name) });
-  if (row.disable) items.push({ text: t("停用"), run: () => void disablePlugin(row.name) });
   if (row.update) items.push({ text: t("更新"), run: () => void updateAsked(row.name) });
-  // 同步着的那边自己会装
-  if (row.copy && otherHosts().length > 0 && !(row.travels && syncShared("plugins"))) items.push({ text: t("复制到…"), run: () => pluginDialog("copy", row.name) });
   items.push({ text: t("查看日志"), run: () => pluginDialog("log", row.name) });
   if (row.remove) {
     items.push({ sep: true });
@@ -83,6 +80,32 @@ interface InstalledRow {
 
 const tag = signal("");
 
+/** 用在哪几台主机上。 */
+function hostTags(row: PluginRow): HostTags {
+  return JSON.parse(core()!.host_tags(JSON.stringify(row.span))) as HostTags;
+}
+
+/** 点了标签菜单里的一项。这台不再用的，有开着的先问一句。 */
+async function pickHost(row: PluginRow, pick: string): Promise<void> {
+  const span = core()!.host_picked(JSON.stringify(row.span), pick);
+  if (row.disable && !core()!.span_here(span) && !(await mayClose(row.name, "disable"))) return;
+  await runPlugin("plugin.span", { name: row.name, span: JSON.parse(span) as Span });
+}
+
+/** 用在哪几台；还没确认的是「启用…」，确认了才有。 */
+export function PluginHosts(props: { row: PluginRow; busy: boolean }) {
+  const { row, busy } = props;
+  if (row.enable?.primary) {
+    return (
+      <Btn disabled={busy} onClick={() => pluginDialog("enable", row.name)}>
+        {row.enable.label}
+      </Btn>
+    );
+  }
+  if (!row.enable && !row.disable) return null;
+  return <HostCell tags={hostTags(row)} name={row.name} none={t("已停用")} alone={row.alone} disabled={busy} onPick={(pick) => void pickHost(row, pick)} />;
+}
+
 function draw(): InstalledView | null {
   return pluginsRaw.value ? drawInstalled<InstalledView>(query.value, tag.value) : null;
 }
@@ -105,8 +128,8 @@ function Doing(props: { text: string }) {
 function Row(props: { row: PluginRow; at: InstalledRow; odd?: SyncOdd }) {
   const { row, at, odd } = props;
   const own = works.value.some((one) => one.name === row.name && !one.error);
-  const doing = at.doing || (odd?.act === "wait" ? odd.text : own ? t("正在更新…") : "");
-  const failed = odd?.act === "retry" ? odd : undefined;
+  const doing = at.doing || (odd && !odd.failed ? odd.text : own ? t("正在更新…") : "");
+  const failed = odd?.failed ? odd : undefined;
   const busy = pluginsBusy.value || doing !== "" || link.value.phase !== "live";
   const open = row.intro ? () => go(introUrl("installed", row.name)) : undefined;
   // 做什么；没写的写它给哪家程序、提供哪几样。悬停看全，另装的后面写来源
@@ -156,11 +179,8 @@ function Row(props: { row: PluginRow; at: InstalledRow; odd?: SyncOdd }) {
                 <Icon name="gear" />
               </button>
             )}
-            {/* 没启用的点了先确认，确认了才开 */}
-            <span class="plg-sw" title={row.enable ? row.enable.label : row.disable ? t("停用") : undefined}>
-              {(row.enable || row.disable) && (
-                <Switch small on={!row.enable} label={row.name} disabled={busy} onChange={() => (row.enable ? pluginDialog("enable", row.name) : void disablePlugin(row.name))} />
-              )}
+            <span class="plg-sw">
+              <PluginHosts row={row} busy={busy} />
             </span>
           </>
         )}
@@ -173,10 +193,10 @@ function Row(props: { row: PluginRow; at: InstalledRow; odd?: SyncOdd }) {
 function Installed() {
   const live = link.value.phase === "live";
   const now = plugins.value;
-  const odds = syncOf("plugins")?.odds ?? [];
+  const odds = hostsBoard()?.odds ?? [];
   const rows = now?.view?.rows ?? [];
   // 别的主机上装了、这台还没装上的
-  const coming = now?.view ? odds.filter((odd) => odd.key.startsWith("plg:") && odd.act !== "join" && !rows.some((row) => `plg:${row.name}` === odd.key)) : [];
+  const coming = now?.view ? odds.filter((odd) => odd.key.startsWith("plg:") && !rows.some((row) => `plg:${row.name}` === odd.key)) : [];
   const view = draw();
   // 正在装的还不知道是什么用途：只在没筛、没搜的时候列
   const whole = !view || (view.tag === "" && query.value.trim() === "");
@@ -194,7 +214,7 @@ function Installed() {
           <span class="ly-words">
             <b>{odd.name}</b>
           </span>
-          {odd.act === "retry" ? (
+          {odd.failed ? (
             <>
               <Cell tone="bad" class="plg-said">
                 <span>{odd.text}</span>
@@ -241,7 +261,6 @@ export function PluginsSection(props: { view?: "store" | "installed"; plugin?: s
   const busy = pluginsBusy.value;
   const side = (
     <>
-      <SyncButton of="plugins" />
       {store ? (
         <StoreTools />
       ) : (
@@ -267,7 +286,7 @@ export function PluginsSection(props: { view?: "store" | "installed"; plugin?: s
     </>
   );
   return (
-    <PrefPage key={store ? "store" : "installed"} title={t("插件|列表")} note={store ? storeWhen() : undefined} side={side} bar={bar} foot={store ? <StoreFoot /> : <InstalledFoot />} back="/manage" wide>
+    <PrefPage key={store ? "store" : "installed"} title={t("插件|列表")} note={store ? storeWhen() : undefined} side={side} bar={bar} foot={store ? <StoreFoot /> : <InstalledFoot />} back="/settings" wide>
       {store ? <StoreList /> : <Installed />}
     </PrefPage>
   );

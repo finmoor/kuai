@@ -86,9 +86,22 @@ export function List(props: { class?: string; children: ComponentChildren }) {
 }
 
 /** 表里的一行。 */
-export function ListRow(props: { class?: string; onClick?: (event: MouseEvent) => void; menu?: () => MenuEntry[]; children: ComponentChildren }) {
+export function ListRow(props: { class?: string; onClick?: () => void; menu?: () => MenuEntry[]; children: ComponentChildren }) {
+  const { onClick } = props;
+  // 能点的 Tab 停得到，Enter、空格同点一下；焦点在行里的按钮上时归那个按钮
+  const press = (event: KeyboardEvent) => {
+    if (event.target !== event.currentTarget || (event.key !== "Enter" && event.key !== " ")) return;
+    event.preventDefault();
+    onClick?.();
+  };
   return (
-    <div class={`pf-row ${props.onClick ? "click" : ""} ${props.class ?? ""}`} onClick={props.onClick} onContextMenu={props.menu && ((event) => menu(event, props.menu!()))}>
+    <div
+      class={`pf-row ${onClick ? "click" : ""} ${props.class ?? ""}`}
+      role={onClick && "button"}
+      tabIndex={onClick && 0}
+      onClick={onClick}
+      onKeyDown={onClick && press}
+      onContextMenu={props.menu && ((event) => menu(event, props.menu!()))}>
       {props.children}
     </div>
   );

@@ -1,26 +1,34 @@
-// 网页端自己的设置：都存在这个浏览器里。主机上的设置（代理、预设这些）在「管理此主机」里改。
-// 照电脑版设置页（fr-app/src/settings_page.rs）：左栏顶上搜索、下面各页，右边是一页一页的分组。
+// 设置（同电脑版 fr-app/src/settings_page.rs）：左栏顶上是几台主机共用、搜索，下面各页分几组，右边是一页一页的分
+// 组。外观、终端这几页存在这个浏览器里；预设、插件这些由各台主机共用（见 sections.ts），由它们各自的文件画。
 import { signal } from "@preact/signals";
 import { Fragment, type ComponentChildren } from "preact";
-import { useState } from "preact/hooks";
-import { logout, rename, type Me } from "./api";
+import { useEffect } from "preact/hooks";
+import type { Me } from "./api";
 import { auto_fetch_choices, auto_fetch_label, core_version, term_palette } from "./core/fr_web";
 import { Icon } from "./icons";
 import { languageOptions } from "./languages";
 import { ZoneDrop } from "./HostClock";
 import { lang, langChoice, setLangChoice, t, tf, tk } from "./i18n";
-import { leaving } from "./leave";
 import { autoFetchMinutes, setAutoFetch } from "./gitFetch";
 import { FilterField, Nt } from "./lay";
 import { Mark } from "./marks";
 import { canNotify, notifying, setNotifying } from "./notify";
 import { KeysPage } from "./KeysPage";
 import { PhonesSection } from "./ManagePhones";
-import { Aside, Btn, Card, Choice, Free, Line, PrefPage, Section, Stepper } from "./prefs";
-import { can, generation, go, handshake, narrow, route } from "./state";
+import { SectionButton } from "./Manage";
+import { loadMcp } from "./ManageMcp";
+import { loadMemory } from "./ManageMemory";
+import { NotifyChannels } from "./ManageNotify";
+import { loadSkills } from "./ManageSkills";
+import { loadForges } from "./forge";
+import { loadPlugins } from "./plugins";
+import { SHARED } from "./sections";
+import { hostsBoard, useSync } from "./sync";
+import { Aside, Btn, Card, Choice, Drop, Free, Line, PrefPage, Section, Stepper } from "./prefs";
+import { call, can, core, generation, go, handshake, hostName, link, narrow, route, tick } from "./state";
 import { CURSORS, LINE_HEIGHTS, SCROLLBACKS, SIZE, TERM_DEFAULTS, setTermPrefs, termPrefs, type TermCursor, type TermPrefs } from "./termPrefs";
 import { CHAT_SIZES, fontChoices, isLight, look, setLook, setTheme, theme, UI_SIZE, UI_SIZES, type Theme } from "./theme";
-import { clock, fail, Switch } from "./ui";
+import { attempt, fail, Switch } from "./ui";
 import "./settings.css";
 
 /** 浏览器说「可以装成应用」时给的事件：留着，点「安装」时用。 */
@@ -38,9 +46,19 @@ window.addEventListener("appinstalled", () => (installer.value = null));
 /** 左栏的搜索 */
 const query = signal("");
 
+/** 休眠的几项（同 ManageDaemon.tsx 读的那一份）。 */
+interface SleepView {
+  sleep?: boolean;
+  sleep_after: number;
+  sleep_text: string;
+  sleep_choices: [number, string][];
+}
+
 interface Item {
   label: string;
   note?: string;
+  /** 搜得到、不写出来的 */
+  words?: string;
   control?: () => ComponentChildren;
   /** 整行自己画的（预览） */
   whole?: () => ComponentChildren;
@@ -173,18 +191,7 @@ function pages(me: Me): Page[] {
             },
           ],
         },
-        {
-          title: t("对话视图"),
-          items: [
-            fontItem(t("跟随界面"), now.chatFont, (chatFont) => setLook({ chatFont })),
-            {
-              label: t("字号"),
-              reset: now.chatSize ? () => setLook({ chatSize: 0 }) : undefined,
-              control: () => <Choice label={t("字号")} options={[[0, t("跟随界面")], ...CHAT_SIZES.map(px)]} value={now.chatSize} onPick={(chatSize) => setLook({ chatSize })} />,
-            },
-            { label: "", whole: () => <ChatPreview /> },
-          ],
-        },
+        { title: t("左栏"), items: [termSwitch("lastLine", t("显示最后一行输出"), t("在会话页的终端名称下显示。同屏显示的终端将减少。"))] },
       ],
     },
     {
@@ -256,18 +263,15 @@ function pages(me: Me): Page[] {
             termSwitch("ctrlV", t("Ctrl+V 交给程序"), t("启用后，使用 Ctrl+Shift+V 或 Shift+Insert 粘贴。")),
           ],
         },
-        {
-          title: t("新建终端"),
-          items: [{ label: t("预设"), note: t("保存在各主机上"), control: () => <Btn onClick={() => go("/manage/presets")}>{t("管理此主机的预设…")}</Btn> }],
-        },
       ],
     },
     {
       key: "alerts",
       icon: "bell",
-      title: t("提醒"),
+      title: t("通知"),
       groups: [
         {
+          title: t("Kuai 打开时"),
           items: [
             {
               label: t("会话待查看时发送浏览器通知"),
@@ -287,18 +291,13 @@ function pages(me: Me): Page[] {
             },
           ],
         },
-        {
-          title: t("终端列表"),
-          items: [
-            termSwitch("lastLine", t("显示最后一行输出"), t("在会话页的终端名称下显示。同屏显示的终端将减少。")),
-          ],
-        },
+        ...(can("notify") ? [{ title: t("Kuai 未打开时也发送"), plain: true, items: [{ label: "", words: t("通知渠道"), whole: () => <NotifyChannels /> }] }] : []),
       ],
     },
     {
-      key: "sessions",
+      key: "chat",
       icon: "messageSquare",
-      title: t("AI 会话"),
+      title: t("对话"),
       groups: [
         {
           items: [
@@ -320,40 +319,23 @@ function pages(me: Me): Page[] {
             },
           ],
         },
-      ],
-    },
-    { key: "keys", icon: "keyboard", title: t("快捷键"), groups: [], custom: () => <KeysPage /> },
-    ...(can("pair") ? [{ key: "phones", icon: "phone", title: t("手机"), groups: [], custom: () => <PhonesSection /> }] : []),
-    {
-      key: "browser",
-      icon: "globe",
-      title: t("此浏览器"),
-      groups: [
         {
+          title: t("字体"),
           items: [
-            { label: t("名称"), note: t("显示在主机的已登录浏览器列表中。"), control: () => <BrowserName me={me} /> },
+            fontItem(t("跟随界面"), now.chatFont, (chatFont) => setLook({ chatFont })),
             {
-              label: `${me.user}@${me.host}`,
-              note: tf("登录有效期至 {time}", { time: clock(me.browser.expires) }),
-              control: () => (
-                <Btn icon="logout" onClick={async () => (await leaving(t("退出登录？"), t("退出登录"))) && void logout().then(() => location.reload())}>
-                  {t("退出登录")}
-                </Btn>
-              ),
+              label: t("字号"),
+              reset: now.chatSize ? () => setLook({ chatSize: 0 }) : undefined,
+              control: () => <Choice label={t("字号")} options={[[0, t("跟随界面")], ...CHAT_SIZES.map(px)]} value={now.chatSize} onPick={(chatSize) => setLook({ chatSize })} />,
             },
-            ...(installer.value
-              ? [
-                  {
-                    label: t("安装为应用"),
-                    note: t("在独立窗口中打开，Ctrl+W、Ctrl+T 等按键可传入终端。"),
-                    control: () => <Btn onClick={() => void installer.value?.prompt()}>{t("安装")}</Btn>,
-                  },
-                ]
-              : []),
+            { label: "", whole: () => <ChatPreview /> },
           ],
         },
       ],
     },
+    powerPage(),
+    { key: "keys", icon: "keyboard", title: t("快捷键"), groups: [], custom: () => <KeysPage /> },
+    ...(can("pair") ? [{ key: "phones", icon: "phone", title: t("手机"), groups: [], custom: () => <PhonesSection /> }] : []),
     {
       key: "about",
       icon: "info",
@@ -377,6 +359,19 @@ function pages(me: Me): Page[] {
             },
           ],
         },
+        ...(installer.value
+          ? [
+              {
+                items: [
+                  {
+                    label: t("安装为应用"),
+                    note: t("在独立窗口中打开，Ctrl+W、Ctrl+T 等按键可传入终端。"),
+                    control: () => <Btn onClick={() => void installer.value?.prompt()}>{t("安装")}</Btn>,
+                  },
+                ],
+              },
+            ]
+          : []),
         { title: t("更新"), items: [{ label: t("更新记录"), control: () => <OpenLink url={`${REPO}/blob/main/CHANGELOG.md`} /> }] },
         {
           title: t("支持"),
@@ -404,7 +399,57 @@ function pages(me: Me): Page[] {
   ];
 }
 
-/** 对话视图底下的预览：一句话、一段回答，按现在的字体和字号画（同电脑版 `font_preview`）。 */
+/** 额度和休眠：各台主机的常驻进程都照着做，存在连着的这台上，由它同步给别的。 */
+function powerPage(): Page {
+  void tick.value;
+  const host = core();
+  const off = link.value.phase !== "live";
+  const apply = (ops: string) => void attempt(() => call("state.apply", { ops: JSON.parse(ops) as unknown[] }));
+  const items: { quota: Item[]; sleep: Item[] } = { quota: [], sleep: [] };
+  if (host) {
+    const now = JSON.parse(host.quota_setting()) as { on: boolean; every: number; text: string; go_on: boolean; choices: [number, string][] };
+    const view = JSON.parse(host.daemon_view("", hostName(), handshake()?.os === "windows", JSON.stringify(handshake()?.capabilities ?? []))) as SleepView;
+    if (can("quota_set"))
+      items.quota.push({
+        label: t("定时查询用量"),
+        note: t("Claude Code、Codex、Antigravity CLI 的订阅；查询不消耗额度，关闭后不显示额度。"),
+        control: () => (
+          <>
+            {now.on && <Drop text={now.text} disabled={off} items={() => now.choices.map(([minutes, text]) => ({ text, on: minutes === now.every, run: () => apply(host.set_quota(true, minutes)) }))} />}
+            <Switch small on={now.on} label={t("定时查询用量")} disabled={off} onChange={(on) => apply(host.set_quota(on, 0))} />
+          </>
+        ),
+      });
+    if (can("go_on"))
+      items.quota.push({
+        label: t("额度重置后自动继续"),
+        note: t("会话因额度用完停下的，重置后自动发送“继续”；可在会话中单独开关。"),
+        control: () => <Switch small on={now.go_on} label={t("额度重置后自动继续")} disabled={off} onChange={(on) => apply(host.set_go_on(on))} />,
+      });
+    if (view.sleep !== undefined)
+      items.sleep.push({
+        label: t("休眠闲置的 AI 会话"),
+        note: t("结束程序以释放内存，可随时恢复。"),
+        control: () => (
+          <>
+            {view.sleep && <Drop text={view.sleep_text} disabled={off} items={() => view.sleep_choices.map(([minutes, text]) => ({ text, on: minutes === view.sleep_after, run: () => apply(host.set_sleep(true, minutes)) }))} />}
+            <Switch small on={view.sleep ?? false} label={t("休眠闲置的 AI 会话")} disabled={off} onChange={(on) => apply(host.set_sleep(on, 0))} />
+          </>
+        ),
+      });
+  }
+  return {
+    key: "power",
+    icon: "gauge",
+    title: t("额度和休眠"),
+    groups: [
+      { title: t("额度"), items: items.quota },
+      { title: t("休眠"), items: items.sleep },
+    ].filter((group) => group.items.length > 0),
+  };
+}
+
+/** 对话页底下的预览：一句话、一段回答，按现在的字体和字号画（同电脑版 `font_preview`）。 */
 function ChatPreview() {
   return (
     <div class="st-chat">
@@ -487,47 +532,59 @@ function cursorLabel(cursor: TermCursor): string {
   return cursor === "block" ? t("方块") : cursor === "bar" ? t("竖线") : t("下划线");
 }
 
-function BrowserName(props: { me: Me }) {
-  const { me } = props;
-  const [name, setName] = useState(me.browser.name);
-  return (
-    <input
-      class="field st-name"
-      aria-label={t("名称")}
-      value={name}
-      maxLength={60}
-      onInput={(event) => setName(event.currentTarget.value)}
-      onBlur={() => name.trim() && name !== me.browser.name && void rename(name.trim())}
-      onKeyDown={(event) => event.key === "Enter" && event.currentTarget.blur()}
-    />
-  );
-}
-
 /** 只留下名称、说明里有 `needle` 的；页名、组名对上的整个留着。一项也没有时是 null。 */
 function found(page: Page, needle: string): Page | null {
   const has = (text?: string) => Boolean(text?.toLowerCase().includes(needle));
   if (!needle || has(page.title)) return page;
-  const groups = page.groups.map((group) => (has(group.title) ? group : { ...group, items: group.items.filter((item) => has(item.label) || has(item.note)) })).filter((group) => group.items.length > 0);
+  const groups = page.groups.map((group) => (has(group.title) ? group : { ...group, items: group.items.filter((item) => has(item.label) || has(item.note) || has(item.words)) })).filter((group) => group.items.length > 0);
   return groups.length > 0 ? { ...page, groups } : null;
 }
 
-/** 列在左栏的几页、看着的那一页：搜索时正看着的没有匹配的，看头一个有的。 */
+/** 设置自己的几页，看着的那一页：搜索时正看着的没有匹配的，看头一个有的。 */
 function shown(me: Me): { all: Page[]; now?: Page } {
-  const needle = query.value.trim().toLowerCase();
-  const all = pages(me).flatMap((page) => found(page, needle) ?? []);
+  const all = pages(me).flatMap((page) => found(page, needleOf()) ?? []);
   const at = route.value;
   const key = (at.page === "settings" ? at.section : undefined) ?? "general";
   return { all, now: all.find((page) => page.key === key) ?? all[0] };
 }
 
+const needleOf = () => query.value.trim().toLowerCase();
+
+/** 左栏从上到下的几组；共用的几页（sections.ts）接在自己的几页后面。 */
+const GROUPS = [["general", "appearance", "terminal", "chat", "keys", "alerts"], ["power"], [], ["phones"], ["about"]];
+
 export function SettingsSide(props: { me: Me }) {
   void lang.value;
+  useSync();
   const { all, now } = shown(props.me);
   const at = route.value;
+  // 共用的几页后面的数：连上了读一次（各页自己还会再读）
+  const phase = link.value.phase;
+  useEffect(() => {
+    void loadMcp();
+    void loadSkills();
+    void loadMemory();
+    void loadPlugins();
+    if (can("forges")) void loadForges();
+  }, [phase, generation.value]);
   // 手机宽时列表是单独一页：还没点进哪一页
   const listing = narrow.value && at.page === "settings" && !at.section;
+  const board = hostsBoard();
+  const own = (key: string) => {
+    const page = all.find((one) => one.key === key);
+    return page ? [<PageButton key={key} page={page} on={!listing && at.page === "settings" && key === now?.key} />] : [];
+  };
+  const groups = GROUPS.map((keys, index) => {
+    const rows = (SHARED[index - 1] ?? []).filter((row) => (row.when?.() ?? true) && row.text().toLowerCase().includes(needleOf()));
+    return [...rows.map((row) => <SectionButton key={row.key} section={row} on={at.page === "manage" && at.section === row.key} />), ...keys.flatMap(own)];
+  }).filter((rows) => rows.length > 0);
   return (
     <div class="side">
+      {board?.shared && (
+        <button class="st-scope" onClick={() => go("/manage/hosts")}>
+          {board.note}
+        </button>
+      )}
       <div class="st-head">
         <FilterField
           search
@@ -538,19 +595,28 @@ export function SettingsSide(props: { me: Me }) {
         />
       </div>
       <div class="sbody">
-        {all.map((page) => (
-          <button key={page.key} class={`nr ${!listing && page.key === now?.key ? "on" : ""}`} onClick={() => go(`/settings/${page.key}`)}>
-            <Icon name={page.icon} />
-            <span class="nt">{page.title}</span>
-          </button>
+        {groups.map((rows, index) => (
+          <div key={index} class="st-group">
+            {rows}
+          </div>
         ))}
-        {all.length === 0 && narrow.value && (
+        {groups.length === 0 && narrow.value && (
           <div class="st-none">
             <Nt>{t("没有匹配的设置")}</Nt>
           </div>
         )}
       </div>
     </div>
+  );
+}
+
+function PageButton(props: { page: Page; on: boolean }) {
+  const { page } = props;
+  return (
+    <button class={`nr ${props.on ? "on" : ""}`} onClick={() => go(`/settings/${page.key}`)}>
+      <Icon name={page.icon} />
+      <span class="nt">{page.title}</span>
+    </button>
   );
 }
 

@@ -1,19 +1,20 @@
-//! 界面设置里各台电脑一致的部分（[`Part`]）和本机 kuaid 存的那份（[`fr_core::store::Store::look`]）对着改：
-//! 这边改了写过去，别的电脑改的同步过来以后用上。
+//! 设置里各台主机共用的部分（[`Part`]，一页一部分）和本机 kuaid 存的那份（[`fr_core::store::Store::look`]）对着改：
+//! 这边改了写过去，别处改的传过来以后用上。
 //!
 //! 存在这台电脑设置文件里的照旧是界面用的那份，本机 kuaid 连不上时也有。上次对过以后这边改了哪几项，照
-//! [`Settings::look_seen`] 看出来，kuaid 存成了才记。
+//! [`Settings::look_seen`] 看出来，kuaid 存成了才记。头一次对，两边都写了、写得不一样的用各台现在用的那份：加进来的
+//! 电脑照已有的主机。
 //!
-//! 头一次对，这边写着的和别的电脑同步来的不一样：这台照旧用自己的，不参与那一部分（[`method::SYNC_LEAVE`]），
-//! 照哪边在「同步」页选。
+//! 提醒、系统通知升级时一律关：默认改成了关，原来存着的多半只是那时的默认。
+//! [`Part::Power`] 是常驻进程自己用的，不在这边。
 
 use std::time::Duration;
 
-use fr_core::ledger::{self, Fields};
-use fr_core::look::Part;
-use fr_core::protocol::{CAP_LOOK, method};
+use fr_core::i18n::Language;
+use fr_core::ledger::Fields;
+use fr_core::look::{Part, SHELL};
+use fr_core::protocol::CAP_LOOK;
 use fr_core::store::Op;
-use fr_core::sync::Pick;
 use fr_core::tf;
 use gpui_kit::Context;
 use serde::de::DeserializeOwned;
@@ -22,49 +23,77 @@ use serde::{Deserialize, Serialize};
 use crate::app_state::AppState;
 use crate::machines::LOCAL;
 use crate::mapping::Notice;
-use crate::settings::{Settings, ThemeChoice};
+use crate::settings::{SessionShow, Settings, TermAlerts, ThemeChoice, UpdateChannel};
 
-/// 外观的几项。
-#[derive(Clone, Serialize, Deserialize)]
-struct Theme {
-    theme: ThemeChoice,
-    light_theme: String,
-    dark_theme: String,
-    ui_font: String,
-    ui_font_size: u8,
-    chat_font: String,
-    chat_font_size: Option<u8>,
-    code_font_size: u8,
-    tab_width: u8,
-}
+/// 一部分有哪几项，名字、写法和设置文件里的一样。
+macro_rules! part {
+    ($(#[$doc:meta])* $name:ident { $($field:ident: $kind:ty,)* }) => {
+        $(#[$doc])*
+        #[derive(Clone, Serialize, Deserialize)]
+        struct $name { $($field: $kind,)* }
 
-impl Theme {
-    fn of(settings: &Settings) -> Theme {
-        Theme {
-            theme: settings.theme,
-            light_theme: settings.light_theme.clone(),
-            dark_theme: settings.dark_theme.clone(),
-            ui_font: settings.ui_font.clone(),
-            ui_font_size: settings.ui_font_size,
-            chat_font: settings.chat_font.clone(),
-            chat_font_size: settings.chat_font_size,
-            code_font_size: settings.code_font_size,
-            tab_width: settings.tab_width,
+        impl $name {
+            fn of(settings: &Settings) -> $name {
+                $name { $($field: settings.$field.clone(),)* }
+            }
+
+            fn put(self, settings: &mut Settings) {
+                $(settings.$field = self.$field;)*
+            }
         }
-    }
-
-    fn put(self, settings: &mut Settings) {
-        settings.theme = self.theme;
-        settings.light_theme = self.light_theme;
-        settings.dark_theme = self.dark_theme;
-        settings.ui_font = self.ui_font;
-        settings.ui_font_size = self.ui_font_size;
-        settings.chat_font = self.chat_font;
-        settings.chat_font_size = self.chat_font_size;
-        settings.code_font_size = self.code_font_size;
-        settings.tab_width = self.tab_width;
-    }
+    };
 }
+
+part!(
+    /// 常规：语言、退出、Git 和代码的选项、外部工具、更新。
+    General {
+        language: Language,
+        confirm_quit: bool,
+        tab_close_button: bool,
+        auto_fetch_minutes: u32,
+        stash_before_switch: bool,
+        pull_autostash: bool,
+        confirm_discard: bool,
+        changes_single: bool,
+        diff_tool: String,
+        diff_tool_cmd: String,
+        merge_tool: String,
+        merge_tool_cmd: String,
+        check_updates: bool,
+        update_channel: Option<UpdateChannel>,
+    }
+);
+
+part!(
+    /// 外观。
+    Theme {
+        theme: ThemeChoice,
+        light_theme: String,
+        dark_theme: String,
+        ui_font: String,
+        ui_font_size: u8,
+        code_font_size: u8,
+        tab_width: u8,
+    }
+);
+
+part!(
+    /// 对话：字体、字号，会话打开时先显示哪个。
+    Chat {
+        chat_font: String,
+        chat_font_size: Option<u8>,
+        session_show: SessionShow,
+    }
+);
+
+part!(
+    /// 通知：提醒、系统通知、静默多久算待查看。
+    Notify {
+        notify_terminal_stopped: bool,
+        notify_terminal_system: bool,
+        term_alerts: TermAlerts,
+    }
+);
 
 /// `now` 里和 `base` 不一样的几项。
 fn apart<T: Serialize>(now: &T, base: &T) -> Fields {
@@ -96,8 +125,18 @@ impl Settings {
     pub fn look(&self, part: Part) -> Fields {
         let base = Settings::default();
         match part {
+            Part::General => apart(&General::of(self), &General::of(&base)),
             Part::Theme => apart(&Theme::of(self), &Theme::of(&base)),
-            Part::Terminal => apart(&self.terminal, &base.terminal),
+            Part::Chat => apart(&Chat::of(self), &Chat::of(&base)),
+            Part::Notify => apart(&Notify::of(self), &Notify::of(&base)),
+            Part::Power => Fields::new(),
+            Part::Terminal => {
+                let mut fields = apart(&self.terminal, &base.terminal);
+                if !self.terminal_shell.is_empty() {
+                    fields.insert(SHELL.into(), self.terminal_shell.as_str().into());
+                }
+                fields
+            }
             Part::Keys => (self.keymap.iter())
                 .map(|(action, keys)| (action.clone(), keys.clone().into()))
                 .collect(),
@@ -112,8 +151,16 @@ impl Settings {
     fn set_look(&mut self, part: Part, fields: &Fields) {
         let base = Settings::default();
         match part {
+            Part::General => filled(General::of(&base), fields).put(self),
             Part::Theme => filled(Theme::of(&base), fields).put(self),
-            Part::Terminal => self.terminal = filled(base.terminal, fields),
+            Part::Chat => filled(Chat::of(&base), fields).put(self),
+            Part::Notify => filled(Notify::of(&base), fields).put(self),
+            Part::Power => {}
+            Part::Terminal => {
+                let shell = fields.get(SHELL).and_then(|shell| shell.as_str());
+                self.terminal_shell = shell.unwrap_or_default().to_string();
+                self.terminal = filled(base.terminal, fields);
+            }
             Part::Keys => {
                 let known = |(action, keys): (&String, &serde_json::Value)| {
                     Some((action.clone(), serde_json::from_value(keys.clone()).ok()?))
@@ -154,11 +201,6 @@ fn settle(seen: Option<&Fields>, mine: &Fields, theirs: Option<&Fields>) -> Fiel
     out
 }
 
-/// 两份都写了、写得不一样。
-fn clash(mine: &Fields, theirs: &Fields) -> bool {
-    (mine.iter()).any(|(name, value)| theirs.get(name).is_some_and(|other| other != value))
-}
-
 /// 没存成的过这么久再交
 const REST: Duration = Duration::from_secs(30);
 
@@ -175,8 +217,6 @@ pub(crate) struct LookSync {
 #[derive(Default)]
 struct Sending {
     ops: Vec<Op>,
-    /// 先不参与的
-    leave: Vec<Part>,
     /// 存成以后记的 [`Settings::look_seen`]
     seen: Vec<(Part, Fields)>,
 }
@@ -195,17 +235,16 @@ impl AppState {
         let mut sending = Sending::default();
         let (mut looks, mut noted) = (false, false);
         for part in Part::ALL {
+            if part == Part::Power {
+                continue;
+            }
             let theirs = store.get(part.id());
             let seen = self.settings.look_seen.get(part.id());
             let mine = self.settings.look(part);
             if theirs.is_none() && mine.is_empty() {
                 continue;
             }
-            let split = seen.is_none() && theirs.is_some_and(|theirs| clash(&mine, theirs));
-            let agreed = match split {
-                true => mine.clone(),
-                false => settle(seen, &mine, theirs),
-            };
+            let agreed = settle(seen, &mine, theirs);
             if agreed != mine {
                 self.settings.set_look(part, &agreed);
                 looks = true;
@@ -218,9 +257,6 @@ impl AppState {
                     noted = true;
                 }
                 continue;
-            }
-            if split {
-                sending.leave.push(part);
             }
             let fields = agreed;
             sending.ops.push(Op::SetLook { part, fields });
@@ -242,31 +278,11 @@ impl AppState {
     /// 交给本机 kuaid，存成了记下，再对一遍（交的时候各台又改了的）。没存成的提示一次，隔一会儿再交。
     fn send_look(&mut self, sending: Sending, cx: &mut Context<Self>) {
         self.look.wait = true;
-        let Sending { ops, leave, seen } = sending;
-        let conn = self.live_conn(LOCAL);
-        let leaving: Vec<_> = (conn.iter())
-            .flat_map(|conn| {
-                leave.iter().map(|part| {
-                    let key = ledger::key(ledger::LOOK, part.id());
-                    let pick = Pick {
-                        key,
-                        ..Pick::default()
-                    };
-                    let pick = serde_json::to_value(pick).unwrap_or_default();
-                    conn.sync_act(method::SYNC_LEAVE, pick)
-                })
-            })
-            .collect();
+        let Sending { ops, seen } = sending;
         cx.spawn(async move |this, cx| {
-            let mut done = Ok(());
-            for call in leaving {
-                done = done.and(call.await.map_err(|err| format!("{err:#}")));
-            }
-            if done.is_ok() {
-                let heard = this.update(cx, |this, cx| this.apply_heard(LOCAL, ops, cx));
-                let Ok(heard) = heard else { return };
-                done = heard.await;
-            }
+            let heard = this.update(cx, |this, cx| this.apply_heard(LOCAL, ops, cx));
+            let Ok(heard) = heard else { return };
+            let done = heard.await;
             let Err(err) = done else {
                 this.update(cx, |this, cx| {
                     let seen = seen.into_iter().map(|(part, now)| (part.id().into(), now));
@@ -321,9 +337,10 @@ mod tests {
         settings.keymap.insert("palette".into(), keys);
         settings.zone = "Asia/Tokyo".into();
         let theme = settings.look(Part::Theme);
+        assert_eq!(theme, fields(json!({ "theme": "light" })));
         assert_eq!(
-            theme,
-            fields(json!({ "theme": "light", "chat_font_size": 16 }))
+            settings.look(Part::Chat),
+            fields(json!({ "chat_font_size": 16 }))
         );
         assert_eq!(settings.look(Part::Terminal).len(), 2);
 
@@ -341,18 +358,6 @@ mod tests {
         );
         assert_eq!(other.terminal.font_size, 13.);
         assert_eq!(other.terminal.cursor, TerminalCursor::Block);
-    }
-
-    #[test]
-    fn 都写了又不一样才算撞上() {
-        let mine = fields(json!({ "theme": "light", "tab_width": 2 }));
-        assert!(clash(&mine, &fields(json!({ "theme": "dark" }))));
-        assert!(!clash(
-            &mine,
-            &fields(json!({ "theme": "light", "ui_font_size": 15 }))
-        ));
-        assert!(!clash(&mine, &fields(json!({ "ui_font_size": 15 }))));
-        assert!(!clash(&Fields::new(), &mine));
     }
 
     #[test]

@@ -17,6 +17,8 @@ struct Shape {
     size: [f32; 6],
     alpha: [f32; 6],
     up: f32,
+    /// 名称最宽是方块的几倍：越往外挨得越近，挨着的两个不碰
+    label: f32,
 }
 
 const WIDE: Shape = Shape {
@@ -24,6 +26,7 @@ const WIDE: Shape = Shape {
     size: [112., 72., 62., 52., 44., 38.],
     alpha: [1., 1., 0.92, 0.66, 0.34, 0.],
     up: 10.,
+    label: 1.2,
 };
 /// 手机上：露出五个
 const SLIM: Shape = Shape {
@@ -31,6 +34,7 @@ const SLIM: Shape = Shape {
     size: [100., 62., 50., 40., 34., 30.],
     alpha: [1., 1., 0.62, 0., 0., 0.],
     up: 9.,
+    label: 1.,
 };
 
 /// 拖过这么远才算拖，不然是点
@@ -56,6 +60,8 @@ pub struct Spot {
     pub up: f32,
     /// 方块的边长
     pub size: f32,
+    /// 名称最宽多少
+    pub label: f32,
     /// 0 的不画、也点不到
     pub alpha: f32,
     /// 离正中间多近（1 是正中间）：名称、影子照它深浅
@@ -264,9 +270,11 @@ impl Belt {
         true
     }
 
-    /// 直接到位。
+    /// 直接到位；正拖着的照旧跟着手。
     pub fn settle(&mut self) {
-        self.spin = Spring::on(self.to);
+        if !self.hold.is_some_and(|hold| hold.dragging) {
+            self.spin = Spring::on(self.to);
+        }
         (self.open, self.grip) = (Spring::on(1.), Spring::on(1.));
         // 不逐帧走的也不记时间：不放开的话，滚过一次就再也滚不动
         self.since = PAUSE;
@@ -294,6 +302,7 @@ impl Belt {
                     x,
                     up: shape.up * near * self.grip.at(),
                     size,
+                    label: size * shape.label,
                     alpha: if alpha < 0.03 { 0. } else { alpha },
                     near,
                     z: 20 - (gap.abs() * 2.).round() as i32,
@@ -573,6 +582,25 @@ mod tests {
         }
         run(&mut belt);
         assert_eq!(belt.at(), 57 % 9);
+    }
+
+    #[test]
+    fn 挨着的名称不碰到() {
+        for slim in [false, true] {
+            let mut belt = Belt::new(slim);
+            belt.resize(900.);
+            belt.fill(11, 0);
+            belt.settle();
+            let spots = belt.spots();
+            for pair in spots[1..6].windows(2).filter(|pair| pair[1].alpha > 0.) {
+                let room = pair[1].x - pair[0].x - (pair[0].label + pair[1].label) / 2.;
+                assert!(
+                    room >= 5.,
+                    "slim {slim} 第 {} 个后面只剩 {room}",
+                    pair[0].index
+                );
+            }
+        }
     }
 
     #[test]

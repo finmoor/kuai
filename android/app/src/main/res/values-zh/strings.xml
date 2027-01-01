@@ -190,6 +190,7 @@
     <string name="camera_missing">未找到相机应用</string>
     <string name="grant">授予权限</string>
     <string name="add_host">添加主机</string>
+    <string name="add_remote_host">添加远程主机</string>
     <string name="hosts_to_access">将访问的主机</string>
     <string name="phone_name">手机名称</string>
     <string name="add">添加</string>
@@ -572,11 +573,7 @@
     <string name="notify_sent">测试通知已发送</string>
     <string name="notify_remove_title">删除通知渠道？</string>
     <string name="notify_remove_body">将删除「%1$s」及其设置，此操作无法撤销。</string>
-    <string name="sync">同步</string>
     <string name="sync_now">立即同步</string>
-    <string name="sync_alone">暂无其他主机。添加后，配置在各台主机之间保持一致。</string>
-    <string name="sync_class">同步%1$s</string>
-    <string name="sync_off">已关闭</string>
     <string name="host_access">可连接其他主机</string>
     <string name="access_on">可连接名单中的所有主机</string>
     <string name="access_off">仅供其他主机连接</string>
@@ -592,20 +589,7 @@
     <string name="join_hint">在新主机的「加入已有主机」中粘贴，或手动输入以上三项。</string>
     <string name="join_copied">已复制</string>
     <string name="join_copy">复制加入码</string>
-    <string name="sync_check">待核对设备码</string>
     <string name="sync_failed">未能同步</string>
-    <string name="sync_recent">最近的更改</string>
-    <string name="sync_theirs">使用其他主机的</string>
-    <string name="sync_mine">应用到其他主机</string>
-    <string name="sync_verify">核对…</string>
-    <string name="sync_verify_title">核对 %1$s 的设备码</string>
-    <string name="sync_verify_body">在 %1$s 上打开「管理此主机 › 同步」。底部的设备码与下面的一致时，它的更改直接生效。</string>
-    <string name="sync_same">一致</string>
-    <string name="sync_no_code">尚未收到该主机的设备码</string>
-    <string name="sync_code">此主机的设备码：%1$s</string>
-    <string name="sync_forget">从同步中移除…</string>
-    <string name="sync_forget_title">从同步中移除「%1$s」？</string>
-    <string name="sync_forget_body">各台主机不再列出它，不影响已同步的内容。</string>
     <string name="only_here">仅此主机</string>
     <string name="provider">提供方</string>
     <string name="provider_of">%1$s 的提供方</string>
@@ -635,11 +619,6 @@
     <string name="disable">停用</string>
     <string name="uninstall">卸载</string>
     <string name="check_updates">检查更新</string>
-    <string name="copy_to">复制到…</string>
-    <string name="copy_plugin_title">复制插件「%1$s」到其他主机</string>
-    <string name="copy_plugin_note">复制后为「未确认」，在该主机上启用前不会运行。</string>
-    <string name="copied_plugin">已复制，尚未启用</string>
-    <string name="go_enable">前往启用</string>
     <string name="plugin_install">安装插件…</string>
     <string name="plugin_install_title">安装插件</string>
     <string name="plugin_source_hint">此主机上的目录，或 git 地址</string>
@@ -706,9 +685,7 @@
     <string name="pdf_page">第 %1$d 页</string>
     <string name="pdf_locked">此 PDF 需要密码</string>
     <string name="pdf_broken">无法显示此 PDF</string>
-    <string name="interlink">会话互联</string>
     <string name="host_code">主机编号</string>
-    <string name="other_hosts">其他主机</string>
     <string name="number_unreachable">手机无法连接此会话号所在的主机</string>
     <string name="mcp_sub">由 Kuai 启动的会话使用以下服务</string>
     <string name="mcp_none">暂无 MCP 服务</string>
@@ -835,4 +812,9 @@
     <string name="mem_text">内容</string>
     <string name="mem_own_note">以下仅此程序使用。开启后，此项目中的各程序共用一份记忆。</string>
     <string name="mem_allow">允许…</string>
+    <string name="all_hosts">所有主机</string>
+    <string name="not_in_effect">尚未生效</string>
+    <string name="hosts_share">各台共用一份设置，在哪台修改都一样。会话、仓库、定时任务和各程序的登录留在各台主机上。</string>
+    <string name="hosts_alone">添加的主机与此主机共用一份设置，包括密码和令牌。</string>
+    <string name="notify_channels">通知渠道</string>
 </resources>

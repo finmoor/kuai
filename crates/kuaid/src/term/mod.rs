@@ -28,7 +28,7 @@ mod starts;
 mod tall;
 mod tree;
 
-pub use shells::{default_shell, installed_shells};
+pub use shells::{choose_shell, default_shell, installed_shells};
 
 use crate::sync::{CondvarExt as _, LockExt as _};
 use fr_core::i18n::tr;

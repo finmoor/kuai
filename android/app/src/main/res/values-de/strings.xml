@@ -201,6 +201,7 @@
     <string name="camera_missing">Keine Kamera-App gefunden</string>
     <string name="grant">Zulassen</string>
     <string name="add_host">Host hinzufügen</string>
+    <string name="add_remote_host">Remote-Host hinzufügen</string>
     <string name="hosts_to_access">Hosts für den Zugriff</string>
     <string name="phone_name">Name des Smartphones</string>
     <string name="add">Hinzufügen</string>
@@ -606,11 +607,7 @@
     <string name="notify_sent">Testbenachrichtigung gesendet</string>
     <string name="notify_remove_title">Benachrichtigungskanal löschen?</string>
     <string name="notify_remove_body">„%1$s“ und die zugehörigen Einstellungen werden gelöscht. Das lässt sich nicht rückgängig machen.</string>
-    <string name="sync">Synchronisierung</string>
     <string name="sync_now">Jetzt synchronisieren</string>
-    <string name="sync_alone">Noch keine weiteren Hosts. Sobald weitere Hosts hinzugefügt werden, bleiben die Einstellungen auf allen Hosts gleich.</string>
-    <string name="sync_class">%1$s synchronisieren</string>
-    <string name="sync_off">Aus</string>
     <string name="host_access">Darf Verbindungen zu anderen Hosts herstellen</string>
     <string name="access_on">Kann Verbindungen zu allen Hosts in der Liste herstellen</string>
     <string name="access_off">Andere Hosts können sich mit ihm verbinden, umgekehrt nicht</string>
@@ -626,20 +623,7 @@
     <string name="join_hint">Fügen Sie ihn auf dem neuen Host unter „Vorhandenen Hosts beitreten“ ein oder geben Sie die drei Werte oben ein.</string>
     <string name="join_copied">Kopiert</string>
     <string name="join_copy">Beitrittscode kopieren</string>
-    <string name="sync_check">Zu prüfender Gerätecode</string>
     <string name="sync_failed">Nicht synchronisiert</string>
-    <string name="sync_recent">Letzte Änderungen</string>
-    <string name="sync_theirs">Einstellungen der anderen Hosts übernehmen</string>
-    <string name="sync_mine">Auf andere Hosts anwenden</string>
-    <string name="sync_verify">Überprüfen…</string>
-    <string name="sync_verify_title">Gerätecode von %1$s überprüfen</string>
-    <string name="sync_verify_body">Öffnen Sie auf %1$s \"Diesen Host verwalten › Synchronisierung\". Stimmt der Gerätecode ganz unten mit dem unten angezeigten Code überein, werden die Änderungen dieses Hosts direkt übernommen.</string>
-    <string name="sync_same">Die Codes stimmen überein</string>
-    <string name="sync_no_code">Der Gerätecode dieses Hosts ist noch nicht eingegangen</string>
-    <string name="sync_code">Gerätecode dieses Hosts: %1$s</string>
-    <string name="sync_forget">Aus der Synchronisierung entfernen…</string>
-    <string name="sync_forget_title">\"%1$s\" aus der Synchronisierung entfernen?</string>
-    <string name="sync_forget_body">Der Host wird nicht mehr in den Listen der anderen Hosts angezeigt. Bereits synchronisierte Inhalte bleiben erhalten.</string>
     <string name="only_here">Nur dieser Host</string>
     <string name="provider">Anbieter</string>
     <string name="provider_of">Anbieter für %1$s</string>
@@ -669,11 +653,6 @@
     <string name="disable">Deaktivieren</string>
     <string name="uninstall">Deinstallieren</string>
     <string name="check_updates">Nach Updates suchen</string>
-    <string name="copy_to">Kopieren nach…</string>
-    <string name="copy_plugin_title">Plugin „%1$s“ auf andere Hosts kopieren</string>
-    <string name="copy_plugin_note">Die Kopie erhält den Status „Nicht bestätigt“ und wird erst ausgeführt, wenn Sie sie auf diesem Host aktivieren.</string>
-    <string name="copied_plugin">Kopiert, noch nicht aktiviert</string>
-    <string name="go_enable">Zur Aktivierung</string>
     <string name="plugin_install">Plugin installieren…</string>
     <string name="plugin_install_title">Plugin installieren</string>
     <string name="plugin_source_hint">Ein Verzeichnis auf diesem Host oder eine git-URL</string>
@@ -740,9 +719,7 @@
     <string name="pdf_page">Seite %1$d</string>
     <string name="pdf_locked">Dieses PDF erfordert ein Passwort</string>
     <string name="pdf_broken">Dieses PDF kann nicht angezeigt werden</string>
-    <string name="interlink">Sitzungsnachrichten</string>
     <string name="host_code">Hostcode</string>
-    <string name="other_hosts">Weitere Hosts</string>
     <string name="number_unreachable">Dieses Telefon erreicht den Host dieser Sitzungsnummer nicht</string>
     <string name="mcp_sub">Wird in von Kuai gestarteten Sitzungen verwendet</string>
     <string name="mcp_none">Keine MCP-Server</string>
@@ -870,4 +847,9 @@
     <string name="mem_text">Text</string>
     <string name="mem_own_note">Nur dieses Programm verwendet sie. Nach dem Einschalten teilen sich alle Programme in diesem Projekt dieselben Erinnerungen.</string>
     <string name="mem_allow">Zulassen…</string>
+    <string name="all_hosts">Alle Hosts</string>
+    <string name="not_in_effect">Noch nicht wirksam</string>
+    <string name="hosts_share">Alle Hosts teilen sich dieselben Einstellungen; es ist egal, auf welchem sie geändert werden. Sitzungen, Repositorys, geplante Aufgaben und Programmanmeldungen bleiben auf dem jeweiligen Host.</string>
+    <string name="hosts_alone">Hinzugefügte Hosts teilen sich die Einstellungen mit diesem, einschließlich Passwörtern und Tokens.</string>
+    <string name="notify_channels">Benachrichtigungskanäle</string>
 </resources>

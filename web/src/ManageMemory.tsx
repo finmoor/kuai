@@ -38,8 +38,8 @@ import { type AiNow, type AiSeat, OneshotPanel, PickDrop, PickRow } from "./pick
 import { DiffFile } from "./PluginBlocks";
 import { Aside, Btn, Card, Drop, Free, Line, List, ListRow, Nothing, PrefPage, Section } from "./prefs";
 import { ItemDialog, ItemNames, ItemPick, type PickItem, type PickOffer } from "./repoPick";
-import { call, can, core, generation, go, link, narrow, route, tick } from "./state";
-import { SyncButton, useSync, withAlso } from "./sync";
+import { call, can, core, generation, go, hostName, link, narrow, otherHosts, route, switchHost, tick } from "./state";
+import { useSync, withAlso } from "./sync";
 import { autofocus, Cancel, Check, confirm, Dialog, fail, type MenuEntry, reason, say, Switch } from "./ui";
 import { offsetAt } from "./zone";
 import "./manageMemory.css";
@@ -504,9 +504,11 @@ function MainCard(props: { page: Home; off: boolean }) {
 
 function ListPage(props: { off: boolean }) {
   const { off } = props;
+  // 开关、整理的设置各台共用，项目按主机列：换一台看就是换到那台的这一页
+  const hosts = otherHosts().filter((one) => one.name !== hostName());
   const page = raw.value ? read<Home>(mem_home(raw.value, filter.value)) : null;
   return (
-    <PrefPage title={t("记忆")} note={t("同一项目中，各程序共用一份")} side={<SyncButton of="memory" />} back="/manage" wide class="mem">
+    <PrefPage title={t("记忆")} note={t("同一项目中，各程序共用一份")} back="/settings" wide class="mem">
       {!page && (
         <List>
           <Nothing>{waiting()}</Nothing>
@@ -533,6 +535,18 @@ function ListPage(props: { off: boolean }) {
       )}
       {page?.on && (
         <Section title={t("项目|记忆")} count={page.rows.length || undefined} side={page.idle && <Cell>{page.idle}</Cell>}>
+          {hosts.length > 0 && (
+            <div class="phosts mem-hosts" role="group" aria-label={t("主机")}>
+              <button type="button" class="on" aria-pressed={true}>
+                {hostName()}
+              </button>
+              {hosts.map((one) => (
+                <button key={one.chain} type="button" aria-pressed={false} onClick={() => void switchHost(one.chain, one.name, "/manage/memory")}>
+                  {one.name}
+                </button>
+              ))}
+            </div>
+          )}
           <List>
             {page.filter && <FilterField class="mem-find" value={filter.value} placeholder={t("筛选项目")} onInput={(text) => (filter.value = text)} />}
             {page.rows.length === 0 && <Nothing>{page.filter ? t("没有匹配的项目") : t("暂无记忆")}</Nothing>}
@@ -800,7 +814,7 @@ function NoteView(props: { place: Place; item: Item; rev: string; edit: boolean;
   const note = got?.note ? read<Note>(mem_note(got.note, ...now())) : null;
   const act = (name: string) => () => void send("memory.change", { key: place.key, names: [item.name], act: name });
   const remove = async () => {
-    const ask = read<Ask>(mem_removal(item.about, item.sync ? withAlso(item.sync) : ""));
+    const ask = read<Ask>(mem_removal(item.about, item.sync ? withAlso() : ""));
     if (await confirm({ ...ask, danger: true })) act("remove")();
   };
   /** 正文里指着别的记忆的链接：换过去；别的相对地址打不开，网址在新标签页开（链接自己带着） */
@@ -1216,7 +1230,7 @@ export function MemorySection(props: { project?: string }) {
   // 旧版主机没有这一页（换过来的、收藏的网址）
   const none = live && !can("memory");
   useEffect(() => {
-    if (none) go("/manage", true);
+    if (none) go("/settings", true);
   }, [none]);
   return props.project ? <OnePage key={props.project} project={props.project} off={!live} /> : <ListPage off={!live} />;
 }

@@ -5,14 +5,11 @@
 use fr_core::i18n::tr;
 use fr_core::protocol::{DaemonStatus, LogonState};
 use fr_core::proxy::Proxy;
-use fr_core::store::{Op, QUOTA_CHOICES, every_text, sleep_text};
+use fr_core::store::{Op, QUOTA_CHOICES, SLEEP_CHOICES, every_text, sleep_text};
 use fr_core::tf;
 use serde::Serialize;
 
 use crate::board::Board;
-
-/// 休眠的时长能选的（分钟）。
-const SLEEP_CHOICES: [u32; 7] = [15, 30, 60, 120, 240, 360, 720];
 
 /// 一行状态：`tone` 是 `ok`、`warn`、`mut`（颜色）。
 #[derive(Debug, Clone, PartialEq, Serialize)]

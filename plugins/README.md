@@ -87,7 +87,7 @@ kuai plugin list                 # 装着哪些
 kuai plugin log <名字>            # 日志：收发的消息、标准错误输出、什么时候起停。-f 一直看着
 kuai plugin outdated             # 哪些有新版本
 kuai plugin update <名字>         # 照安装时的来源更新，有改动的要重新 enable
-kuai plugin disable <名字>
+kuai plugin disable <名字>        # 在所有主机上停用
 kuai plugin remove <名字>         # 加 --data：它保存的数据、设置一起删
 kuai plugin copy <名字> --to <主机>  # 装到另一台主机，在那边再 enable
 kuai plugin programs             # 各家 AI 程序的各组现在由谁做

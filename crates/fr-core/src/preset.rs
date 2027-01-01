@@ -4,6 +4,8 @@
 //! 随主机；连着这台主机的电脑、手机看到、改的是同一份。内置的那几个和界面在客户端（fr-ui 的
 //! `presets.rs`）；主机上没改过时不存列表，各客户端用自己内置的。
 
+use std::collections::BTreeMap;
+
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
@@ -12,6 +14,8 @@ use crate::ledger::Fields;
 use crate::program::{Place as ResumePlace, Program, PromptArg, moved};
 use crate::runners::{self, Knot};
 use crate::shell::Quote;
+use crate::span::Span;
+use crate::store::Store;
 use crate::task::{PROGRAM_ENV, PROGRAM_NONE, Shell};
 use crate::tf;
 
@@ -33,13 +37,19 @@ pub struct Preset {
     /// 颜色：工作区那一组里的第几种；None 是默认的
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub hue: Option<usize>,
-    /// 在新建终端的菜单里列出来
+    /// 用在哪几台主机上，各台共用
+    #[serde(default, skip_serializing_if = "Span::is_default")]
+    pub span: Span,
+    /// 在这台的「新建终端」菜单里列出来：由 [`Self::span`]、[`Self::menu_only`] 得出（[`Self::settle`]）
     #[serde(default = "yes", skip_serializing_if = "is_yes")]
     pub shown: bool,
     /// 还出现在哪些右键菜单里（提交、分支、文件）：命令里可以用 `$sha`、`$branch`、`$file`、`$repo`、
     /// `$remote`，点的时候换成点的那个对象
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub places: Vec<Place>,
+    /// 只出现在这些右键菜单里，不在「新建终端」里；[`Self::places`] 空着时不算
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub menu_only: bool,
     /// 从右键菜单运行时不开终端，在后台运行、输出显示在底部的「输出」里
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub background: bool,
@@ -56,7 +66,55 @@ pub struct Preset {
     pub runner: Option<runners::Picked>,
 }
 
+/// 移除了几台（机器标识 → 接替它的那台，没有的是空的）：用在哪几台里去掉它们，有接替的换成接替的。返回变没变。
+pub fn hand_on(store: &mut Store, removed: &BTreeMap<String, String>, me: &str) -> bool {
+    let mut changed = false;
+    for preset in store.presets.iter_mut().flatten() {
+        for (machine, heir) in removed {
+            changed |= preset.span.hand_on(machine, heir);
+        }
+        preset.settle(me);
+    }
+    changed
+}
+
 impl Preset {
+    /// 主机 `me` 上列不列，照 [`Self::span`]。
+    pub fn settle(&mut self, me: &str) {
+        self.shown = self.span.on(me) && !self.aside();
+    }
+
+    /// 只在右键菜单里。
+    pub fn aside(&self) -> bool {
+        self.menu_only && !self.places.is_empty()
+    }
+
+    /// 改成用在 `span` 这几台；`me` 是看着的这台。
+    pub fn put_span(&mut self, span: Span, me: &str) {
+        self.span = span;
+        self.settle(me);
+    }
+
+    /// 带来它的插件不在这台上的内置预设 `id`：只存编号和用在哪几台。
+    pub fn absent(id: &str) -> Preset {
+        Preset {
+            id: id.to_string(),
+            name: String::new(),
+            command: String::new(),
+            resume: String::new(),
+            icon: String::new(),
+            hue: None,
+            span: Span::default(),
+            shown: true,
+            places: Vec::new(),
+            menu_only: false,
+            background: false,
+            program: String::new(),
+            home: String::new(),
+            runner: None,
+        }
+    }
+
     /// 运行的是程序表里的哪家：指定了的照指定的，没指定的按命令认。都不是的是 None。
     pub fn program(&self) -> Option<Program> {
         match self.program.trim() {
@@ -112,7 +170,7 @@ impl Preset {
         out
     }
 
-    /// 内置的预设（程序表里有的）：内容照程序表，不能改、不能删，只能开关「显示」、挪位置。
+    /// 内置的预设（程序表里有的）：内容照程序表，不能改、不能删，只能选用在哪几台、挪位置。
     pub fn builtin(&self) -> bool {
         builtin_of(&self.id).is_some()
     }
@@ -191,8 +249,10 @@ fn builtin_preset(program: Program) -> Option<Preset> {
         resume: builtin.resume.to_string(),
         icon: program.logo.unwrap_or_default().to_string(),
         hue: None,
+        span: Span::default(),
         shown: true,
         places: Vec::new(),
+        menu_only: false,
         background: false,
         program: String::new(),
         home: String::new(),
@@ -212,7 +272,7 @@ pub fn builtin_on(host: &str, id: &str) -> Option<Preset> {
     (Program::all_on(host).find(|program| program.id == id)).and_then(builtin_preset)
 }
 
-/// 存着的内置预设（只有 id 和「显示」），带来它的插件不在主机 `host` 上、停用、卸掉了：不列出来，存着，插件
+/// 存着的内置预设（只有 id 和用在哪几台），带来它的插件不在主机 `host` 上、停用、卸掉了：不列出来，存着，插件
 /// 回来时照旧。
 fn absent(host: &str, preset: &Preset) -> bool {
     preset.command.is_empty() && builtin_on(host, &preset.id).is_none()
@@ -220,7 +280,7 @@ fn absent(host: &str, preset: &Preset) -> bool {
 
 /// 主机 `host` 上存的预设 `saved`（没改过是 None）加上内置的，就是界面上列的。
 ///
-/// 内置预设始终都在：内容照程序表（存的只有 id 和「显示」，命令那些空着），位置、「显示」照存的；
+/// 内置预设始终都在：内容照程序表（存的只有 id 和用在哪几台，命令那些空着），位置、用在哪几台照存的；
 /// 程序表里新增的插在表里它前面那个内置预设后面，默认显示；程序表里的内置预设全关着的（只用自己加的），新增的也
 /// 关着。各台主机因此一样，不会因为存得早而少几个；插件带来的只列在装着它的那台上，装上就显示。
 ///
@@ -230,12 +290,14 @@ pub fn arrange(host: &str, saved: Option<&[Preset]>) -> Vec<Preset> {
     let Some(saved) = saved else {
         return builtins(host);
     };
-    let old = !saved
-        .iter()
-        .any(|preset| preset.command.is_empty() && preset.builtin());
-    let mut list = complete(host, saved, old);
+    let mut list = complete(host, saved, is_old(saved));
     list.retain(|preset| !absent(host, preset));
     list
+}
+
+/// 2.18 以前存的一份：一个只有 id 的内置预设都没有。
+fn is_old(saved: &[Preset]) -> bool {
+    !saved.iter().any(|preset| preset.command.is_empty())
 }
 
 /// `saved` 加上内置的，[`absent`] 的留着。`old`：是 2.18 以前存的一份（见 [`arrange`]）；不是的，内置预设的内容一律照程序表
@@ -250,16 +312,8 @@ fn complete(host: &str, saved: &[Preset], old: bool) -> Vec<Preset> {
         if list.iter().any(|one| one.id == builtin.id) {
             continue;
         }
-        builtin.shown = preset.shown;
-        let edited = old
-            && !preset.command.is_empty()
-            && Preset {
-                shown: true,
-                ..preset.clone()
-            } != Preset {
-                shown: true,
-                ..builtin.clone()
-            };
+        (builtin.shown, builtin.span) = (preset.shown, preset.span.clone());
+        let edited = old && !preset.command.is_empty() && *preset != builtin;
         if edited {
             let id = format!("{CUSTOM}{}", preset.id);
             if !saved.iter().any(|other| other.id == id) {
@@ -268,7 +322,7 @@ fn complete(host: &str, saved: &[Preset], old: bool) -> Vec<Preset> {
                     ..preset.clone()
                 });
             }
-            builtin.shown = false;
+            (builtin.shown, builtin.span) = (false, Span::none());
         }
         list.push(builtin);
     }
@@ -279,7 +333,9 @@ fn complete(host: &str, saved: &[Preset], old: bool) -> Vec<Preset> {
         if list.iter().any(|preset| preset.id == builtin.id) {
             continue;
         }
-        builtin.shown = !old && !(closed && Program::in_table(&builtin.id));
+        if old || (closed && Program::in_table(&builtin.id)) {
+            (builtin.shown, builtin.span) = (false, Span::none());
+        }
         // 插在表里它前面那个内置预设后面；前面的一个都不在就放最前
         let at = all[..order]
             .iter()
@@ -291,7 +347,7 @@ fn complete(host: &str, saved: &[Preset], old: bool) -> Vec<Preset> {
     list
 }
 
-/// [`arrange`] 反过来：界面上列的 `list` 存进主机 `host` 的写法。内置的只存 id 和「显示」；和内置的全部
+/// [`arrange`] 反过来：界面上列的 `list` 存进主机 `host` 的写法。内置的只存 id 和用在哪几台；和内置的全部
 /// 一样（一个没加、都显示、先后没动）就不存，是 None。`before`：原来存着的，里面没列出来的（[`absent`]）
 /// 接着存在它前面那个后面。
 pub fn stored(host: &str, list: &[Preset], before: &[Preset]) -> Option<Vec<Preset>> {
@@ -522,9 +578,58 @@ pub fn started_with(all: &[Preset], name: &str, command: &str) -> Option<(String
         })
 }
 
-/// 主机 `host`（它的标识；kuaid 自己用空的）上现在的预设：存的加上内置的（[`arrange`]）。
+/// 主机 `host`（它的标识；kuaid 自己用空的）上现在的预设：存的加上内置的（[`arrange`]），照各台共用的先后排。
 pub fn resolved(host: &str, store: &crate::store::Store) -> Vec<Preset> {
-    arrange(host, store.presets.as_deref())
+    ordered(arrange(host, store.presets.as_deref()), &store.preset_order)
+}
+
+/// 同 [`resolved`]，带来它的插件不在这台上的也在：同步要的是它。
+pub fn kept(store: &crate::store::Store) -> Vec<Preset> {
+    let list = match store.presets.as_deref() {
+        Some(saved) => complete("", saved, is_old(saved)),
+        None => builtins(""),
+    };
+    ordered(list, &store.preset_order)
+}
+
+/// 照 `order`（编号）排；没写到的跟在它原来前面那个后面。
+fn ordered(list: Vec<Preset>, order: &[String]) -> Vec<Preset> {
+    let at = |preset: &Preset| order.iter().position(|id| *id == preset.id);
+    let mut last = None;
+    let mut ranked: Vec<(Option<usize>, Preset)> = (list.into_iter())
+        .map(|preset| {
+            last = at(&preset).or(last);
+            (last, preset)
+        })
+        .collect();
+    ranked.sort_by_key(|(rank, _)| *rank);
+    ranked.into_iter().map(|(_, preset)| preset).collect()
+}
+
+/// 换成 `list` 这一份以后各台共用的先后：别的主机才有的（`before` 里没有、`order` 里写着的）跟在它前面那个后面。
+pub fn order_of(list: &[Preset], before: &[Preset], order: &[String]) -> Vec<String> {
+    let mut all: Vec<String> = list.iter().map(|preset| preset.id.clone()).collect();
+    for (at, id) in order.iter().enumerate() {
+        let here = before.iter().any(|preset| preset.id == *id);
+        if here || all.contains(id) {
+            continue;
+        }
+        let after = (order[..at].iter().rev())
+            .find_map(|before| all.iter().position(|one| one == before))
+            .map_or(0, |at| at + 1);
+        all.insert(after, id.clone());
+    }
+    all
+}
+
+/// 「默认运行」的那个，在 `list`（[`resolved`]）里：这台上不列它的用列着的头一个；没设的是 None，只开 shell。
+pub fn default_in<'a>(list: &'a [Preset], default: &str) -> Option<&'a Preset> {
+    let mut shown = list.iter().filter(|preset| preset.shown);
+    let first = shown.clone().find(|preset| !preset.background);
+    match default.is_empty() {
+        true => None,
+        false => shown.find(|preset| preset.id == default).or(first),
+    }
 }
 
 /// 改过预设以后「默认运行」指着谁：`now` 指着的没了，改回只开 shell。原来就没列出来的 `was`（带来它的插件停用着）
@@ -577,15 +682,22 @@ pub fn check_runner(preset: &Preset, host: &str, windows: bool) -> Result<(), St
 }
 
 impl Preset {
-    /// 同步到别的主机的几个字段（[`crate::ledger`]）：编号在键里，「显示」只归本机，空着的不写。在主目录
-    /// `home` 下的配置目录写成 `~/…`，各台用自己的主目录。`windows`：这台是不是 Windows。
+    /// 同步到别的主机的几个字段（[`crate::ledger`]）：编号在键里，空着的不写。在主目录 `home` 下的配置目录写成
+    /// `~/…`，各台用自己的主目录。`windows`：这台是不是 Windows。内置的只有用在哪几台：内容各台照自己的程序表。
     pub fn fields(&self, home: &str, windows: bool) -> Fields {
+        let mut spanned = Fields::new();
+        if !self.id.starts_with(CUSTOM) {
+            self.span.put(&mut spanned);
+            return spanned;
+        }
+        self.span.settled().put(&mut spanned);
         let mut whole = match serde_json::to_value(self) {
             Ok(Value::Object(map)) => map,
             _ => return Fields::new(),
         };
         whole.remove("id");
         whole.remove("shown");
+        whole.remove("span");
         whole.insert("home".into(), shared_home(&self.home, home, windows).into());
         (whole.into_iter())
             .filter(|(_, value)| match value {
@@ -594,31 +706,33 @@ impl Preset {
                 Value::Array(list) => !list.is_empty(),
                 _ => true,
             })
+            .chain(spanned)
             .collect()
     }
 
-    /// [`Self::fields`] 反过来。`now` 是本机现在的那个：「显示」照它的，配置目录指的是同一处就留着它的写法。
+    /// [`Self::fields`] 反过来，只管自己加的；在主机 `me` 上列不列照用在哪几台算。`now` 是本机现在的那个：配置目录指的是
+    /// 同一处就留着它的写法。
     pub fn of_fields(
         id: &str,
         fields: &Fields,
         now: Option<&Preset>,
-        home: &str,
-        windows: bool,
+        me: &str,
+        (home, windows): (&str, bool),
     ) -> Result<Preset, String> {
-        let mut whole: serde_json::Map<String, Value> = (fields.iter())
-            .map(|(k, v)| (k.clone(), v.clone()))
-            .collect();
+        let mut fields = fields.clone();
+        let span = Span::take(&mut fields);
+        let mut whole: serde_json::Map<String, Value> = fields.into_iter().collect();
         whole.insert("id".into(), id.into());
         for name in ["name", "command"] {
             whole.entry(name).or_insert_with(|| "".into());
         }
         let mut made: Preset =
             serde_json::from_value(Value::Object(whole)).map_err(|err| err.to_string())?;
-        if let Some(now) = now {
-            made.shown = now.shown;
-            if shared_home(&now.home, home, windows) == made.home {
-                made.home = now.home.clone();
-            }
+        made.put_span(span, me);
+        if let Some(now) = now
+            && shared_home(&now.home, home, windows) == made.home
+        {
+            made.home = now.home.clone();
         }
         check(&made)?;
         Ok(made)
@@ -967,8 +1081,10 @@ mod tests {
             resume: String::new(),
             icon: String::new(),
             hue: None,
+            span: Span::default(),
             shown: true,
             places: Vec::new(),
+            menu_only: false,
             background: false,
             program: String::new(),
             home: String::new(),
@@ -1184,6 +1300,31 @@ mod tests {
         assert!(back.iter().all(|p| p.shown != p.builtin()));
         assert_eq!(back.iter().filter(|p| p.builtin()).count(), all.len());
         // 只剩自己加的也算新的一份吗？不算：一个内置的都没存是以前的写法，见下一条
+    }
+
+    #[test]
+    fn 先后各台共用_别的主机才有的留着位置() {
+        let ids = |list: &[Preset]| -> Vec<String> { list.iter().map(|p| p.id.clone()).collect() };
+        let all = ["a", "b", "c", "d"].map(|id| preset(&format!("custom-{id}"), id, id));
+        let order = ["custom-c", "acme/pi", "custom-a"].map(String::from);
+        // 没写到的跟在原来前面那个后面；头几个就没写到的在最前
+        let now = ordered(all.to_vec(), &order);
+        assert_eq!(ids(&now), ["custom-c", "custom-d", "custom-a", "custom-b"]);
+        assert_eq!(ids(&ordered(all.to_vec(), &[])), ids(&all));
+        // 删了 a：别的主机才有的还在 c 后面
+        let left = vec![all[3].clone(), all[2].clone()];
+        assert_eq!(
+            order_of(&left, &all, &order),
+            ["custom-d", "custom-c", "acme/pi"]
+        );
+        // 默认的在这台上不列：用头一个
+        let mut list = all.to_vec();
+        list[1].shown = false;
+        let of = |default: &str| default_in(&list, default).map(|preset| preset.name.as_str());
+        assert_eq!(
+            (of("custom-c"), of("custom-b"), of("")),
+            (Some("c"), Some("a"), None)
+        );
     }
 
     #[test]
@@ -1462,8 +1603,10 @@ mod tests {
             resume: "claude-f -c".into(),
             icon: "claude".into(),
             hue: Some(2),
+            span: Span::only(["m2".into()]),
             shown: false,
             places: vec![Place::Commit],
+            menu_only: false,
             background: true,
             program: "claude".into(),
             home: r"C:\Users\me\.claude-f".into(),
@@ -1478,6 +1621,7 @@ mod tests {
             "background",
             "command",
             "home",
+            "hosts",
             "hue",
             "icon",
             "name",
@@ -1490,13 +1634,14 @@ mod tests {
         assert_eq!(fields["home"], "~/.claude-f");
 
         let back = |now: Option<&Preset>, home: &str, windows| {
-            Preset::of_fields(&whole.id, &fields, now, home, windows).unwrap()
+            let me = if windows { "m1" } else { "m2" };
+            Preset::of_fields(&whole.id, &fields, now, me, (home, windows)).unwrap()
         };
-        // 别的主机上：新来的显示出来，配置目录在它自己的主目录下
+        // 别的主机上：用在它上面的列出来，配置目录在它自己的主目录下
         let there = back(None, "/home/me", false);
         assert_eq!((there.shown, there.home.as_str()), (true, "~/.claude-f"));
         assert_eq!(there.fields("/home/me", false), fields);
-        // 本机的「显示」、配置目录的写法不动
+        // 本机的配置目录的写法不动
         assert_eq!(back(Some(&whole), r"c:\users\ME", true), whole);
 
         let plain = Preset {
@@ -1504,9 +1649,17 @@ mod tests {
             ..preset("custom-1", "a", "npm run dev")
         };
         let fields = plain.fields("/home/me", false);
-        assert_eq!(fields.keys().collect::<Vec<_>>(), ["command", "name"]);
-        let of = |fields: &Fields| Preset::of_fields("custom-1", fields, None, "/", false);
-        assert_eq!(of(&fields), Ok(plain));
+        // 没选过用在哪几台的写明是所有主机
+        assert_eq!(
+            fields.keys().collect::<Vec<_>>(),
+            ["command", "hosts", "name"]
+        );
+        let of = |fields: &Fields| Preset::of_fields("custom-1", fields, None, "m", ("/", false));
+        let every = Preset {
+            span: Span::every(),
+            ..plain
+        };
+        assert_eq!(of(&fields), Ok(every));
         let nameless = Fields::from([("command".to_string(), "x".into())]);
         assert!(of(&nameless).is_err() && of(&Fields::new()).is_err());
     }

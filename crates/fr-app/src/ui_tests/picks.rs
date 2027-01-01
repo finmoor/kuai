@@ -56,7 +56,7 @@ async fn 新建会话_在弹层里换预设_各记着上次选的_终端在最�
     let ui = Ui::new(cx);
     let _fakes = Fakes::new(&ui);
     for own in ["opencode", "agy", "pi"] {
-        ui.kuai(&["preset", "set", own, "--shown", "no"]);
+        ui.kuai(&["preset", "set", own, "--hosts", "none"]);
     }
     let repo = changed_repo(&ui, "picks");
     let mut settings = Ui::settings();

@@ -7,13 +7,9 @@ import org.junit.Test
 class StoreTest : Flow() {
     private fun library() {
         open()
-        tap(Host.name(), 30)
-        see("主机")
-        tap(Host.name())
-        // 在第一屏下面，页面出来了再翻
-        see("主机地址")
-        downTo("插件")
-        tap("插件")
+        see(Host.name(), 30)
+        tap("设置")
+        tap("插件", 30)
         tap("插件库")
         see("blue", 30)
     }

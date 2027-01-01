@@ -5,6 +5,8 @@ use anyhow::Result;
 use fr_core::form::{self, Field, Values};
 use fr_core::i18n::{tr, trc};
 use fr_core::runners::{self, Kinds, Picked};
+use fr_core::span::Span;
+use fr_core::sync_view::tags;
 use fr_core::{steps, task, tf};
 use serde_json::json;
 
@@ -62,6 +64,39 @@ pub fn fields(fields: &[Field]) -> String {
         false => format!("[{}]", field.id),
     });
     shown.collect::<Vec<_>>().join(" ")
+}
+
+/// `--hosts` 写的：`all`、`none`，或用逗号分隔的主机名（`-` 是命令所在的这台）。
+pub fn span(client: &mut Client, text: &str) -> Result<Span> {
+    match text.trim() {
+        "all" => return Ok(Span::every()),
+        "none" => return Ok(Span::none()),
+        _ => {}
+    }
+    let me = client.hello.machine.clone();
+    let tags = tags(&client.store()?, &me, &Span::default());
+    let mut machines = Vec::new();
+    for name in text.split([',', '，']).map(str::trim) {
+        match name {
+            "" => {}
+            "-" => machines.push(me.clone()),
+            name => {
+                let tag = out::resolve(&tags, name, trc("对象", "主机"), |tag| {
+                    (&tag.machine, &tag.name)
+                })?;
+                machines.push(tag.machine.clone());
+            }
+        }
+    }
+    if machines.is_empty() {
+        return Err(out::usage(tr("请指定主机：all、none 或主机名")));
+    }
+    Ok(
+        match tags.iter().all(|tag| machines.contains(&tag.machine)) {
+            true => Span::every(),
+            false => Span::only(machines),
+        },
+    )
 }
 
 /// 主机上能用的运行环境。

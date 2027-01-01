@@ -2,6 +2,7 @@ package io.github.finmoor.kuai.e2e
 
 import android.os.SystemClock
 import androidx.test.uiautomator.By
+import java.util.regex.Pattern
 import org.junit.Test
 
 /** 新建会话，和选、拍、附着发。 */
@@ -12,7 +13,7 @@ class NewTest : Flow() {
         open()
         tap("新建会话")
         tap("临时会话")
-        tapPart("code/shop")
+        find(By.text(Pattern.compile(".*code[/\\\\]shop")), "shop 的目录").click()
         type("新会话的第一句")
         tap("开始")
         reads("收到：新会话的第一句", 30)

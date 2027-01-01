@@ -17,6 +17,10 @@ impl Shared {
         // 设了代理的，git 从一开始就带上
         if !cfg!(test) {
             crate::twin::finish(Workspaces::default_file().path());
+            crate::replica::unify::prepare(
+                Workspaces::default_file().path(),
+                &crate::dirs::kuai_root(),
+            );
             crate::proxy::init(Workspaces::default_file().path().to_path_buf());
         }
         Self::build(

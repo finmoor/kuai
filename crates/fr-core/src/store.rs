@@ -28,8 +28,11 @@ use std::path::{Path, PathBuf};
 
 use anyhow::{Context as _, Result, bail};
 use serde::{Deserialize, Serialize};
+use serde_json::Value;
 
 use crate::i18n::tr;
+use crate::ledger::Fields;
+use crate::look::Part;
 use crate::preset::Preset;
 use crate::tf;
 
@@ -62,7 +65,10 @@ pub struct Store {
     /// None。界面上列的用 [`crate::preset::resolved`]
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub presets: Option<Vec<Preset>>,
-    /// 「默认运行」的预设（它的 id）；空着是只开 shell
+    /// 各台共用的先后（预设的 id），别的主机才有的也在里面；空着照 [`Self::presets`] 的
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub preset_order: Vec<String>,
+    /// 「默认运行」的预设（它的 id）；空着是只开 shell。这台上不列它的，见 [`crate::preset::default_in`]
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub preset_default: String,
     /// 远程页的主机：由这台电脑发起连接，连着这台的 Kuai 都能改
@@ -224,6 +230,9 @@ pub const QUOTA_EVERY: u32 = 5;
 pub const QUOTA_EVERY_MAX: u32 = 24 * 60;
 /// 界面上列的间隔（分钟）
 pub const QUOTA_CHOICES: [u32; 6] = [5, 10, 15, 30, 60, 120];
+
+/// 闲置多久休眠能选的几档，分钟
+pub const SLEEP_CHOICES: [u32; 7] = [15, 30, 60, 120, 240, 360, 720];
 
 /// 间隔写成字：「每 5 分钟」。
 pub fn every_text(minutes: u32) -> String {
@@ -883,13 +892,6 @@ pub enum Op {
     RemoveKey {
         id: String,
     },
-    /// 开、关 `class` 类的同步：一台主机的（机器标识），空着是各台的总开关
-    SetSync {
-        class: crate::ledger::Class,
-        #[serde(default)]
-        machine: String,
-        on: bool,
-    },
     /// 记下主机上次连接的时刻（Unix 秒）。kuaid 连上时自己记；没有这台主机就不记
     TouchHost {
         id: String,
@@ -973,6 +975,10 @@ fn said_name(replica: &crate::replica::Replica, server: &Server) -> Option<Strin
     Some(member.name.trim().to_string()).filter(|name| !name.is_empty())
 }
 
+fn ids(presets: &[Preset]) -> Vec<String> {
+    presets.iter().map(|preset| preset.id.clone()).collect()
+}
+
 impl Store {
     /// 这台电脑（机器标识是 `machine`）叫什么：名单里自己那条的名称（在哪台改的都算）；没有的用起的名字，也没有是
     /// `computer`（计算机名）。
@@ -1015,8 +1021,21 @@ impl Store {
             });
             return std::iter::once(op).chain(named).collect();
         }
-        let Op::SetServer { mut server } = op else {
-            return vec![op];
+        let mut server = match op {
+            Op::SetServer { server } => server,
+            Op::SetPresets {
+                presets: Some(mut presets),
+                default,
+            } => {
+                if let Some(me) = machine {
+                    presets.iter_mut().for_each(|preset| preset.settle(me));
+                }
+                return vec![Op::SetPresets {
+                    presets: Some(presets),
+                    default,
+                }];
+            }
+            op => return vec![op],
         };
         let kept = self.servers.iter().find(|one| one.id == server.id);
         if let Some(kept) = kept
@@ -1334,13 +1353,23 @@ impl Store {
                 }
             }
             Op::SetPresets { presets, default } => {
-                let before = self.presets.as_deref().unwrap_or_default();
+                use crate::preset;
+                let before = preset::kept(self);
                 // 主机自己照自己的插件算；各端先改着自己手里那份时，送来的已经是存的写法
-                let list = (presets.clone()).unwrap_or_else(|| crate::preset::builtins(""));
-                self.presets = crate::preset::stored("", &list, before);
+                let list = (presets.clone()).unwrap_or_else(|| preset::builtins(""));
+                self.presets = preset::stored("", &list, &before);
+                let now = self.presets.clone();
+                let now = now.unwrap_or_else(|| preset::builtins(""));
+                self.preset_order = preset::order_of(&now, &before, &self.preset_order);
+                if self.preset_order == ids(&preset::builtins("")) {
+                    self.preset_order.clear();
+                }
                 self.preset_default = default.clone();
             }
             Op::SetLook { part, fields } => {
+                if *part == Part::Power {
+                    self.set_power(fields);
+                }
                 self.look.insert(part.id().to_string(), fields.clone());
             }
             Op::PutHost { host } => {
@@ -1451,28 +1480,6 @@ impl Store {
                     }
                 }
             }
-            Op::SetSync { class, machine, on } => {
-                let replica = &mut self.replica;
-                let switches = match machine.trim() {
-                    "" => &mut replica.classes,
-                    machine => {
-                        let member = replica.members.entry(machine.into()).or_default();
-                        &mut member.switches
-                    }
-                };
-                match switches.get_mut(class.id()) {
-                    Some(switch) => switch.off = !*on,
-                    // 本来就是这样
-                    None if *on => {}
-                    None => {
-                        let switch = crate::replica::Switch {
-                            off: !*on,
-                            ..Default::default()
-                        };
-                        switches.insert(class.id().into(), switch);
-                    }
-                }
-            }
             Op::TouchHost { id, at } => {
                 if self.host(id).is_some() {
                     self.recent.insert(id.clone(), *at);
@@ -1527,7 +1534,10 @@ impl Store {
             Op::SetOpencodeStandalone { on } => self.opencode_standalone = *on,
             Op::SetAwake { on } => self.awake_off = !*on,
             Op::SetTray { on } => self.tray_off = !*on,
-            Op::SetGoOn { on } => self.go_on_off = !*on,
+            Op::SetGoOn { on } => {
+                self.go_on_off = !*on;
+                self.note_power();
+            }
             Op::SetQuota { on, every } => {
                 if *every > QUOTA_EVERY_MAX {
                     bail!(
@@ -1539,6 +1549,7 @@ impl Store {
                 if *every > 0 {
                     self.quota_every = *every;
                 }
+                self.note_power();
             }
             Op::SetSleep { on, after } => {
                 if *after > SLEEP_AFTER_MAX {
@@ -1551,6 +1562,7 @@ impl Store {
                 if *after > 0 {
                     self.sleep_after = *after;
                 }
+                self.note_power();
             }
             Op::SetWorktree { path, setup } => {
                 let key = (self.worktrees.keys())
@@ -1573,6 +1585,43 @@ impl Store {
             .find(|(key, _)| same_path(key, path, windows))
             .map(|(_, setup)| setup.clone())
             .unwrap_or_default()
+    }
+
+    /// 额度和休眠里和默认不一样的几项：各台主机共用。
+    fn power(&self) -> Fields {
+        let on = |off: bool| off.then(|| off.into());
+        let minutes = |minutes: u32| (minutes > 0).then(|| minutes.into());
+        let all = [
+            ("sleep_off", on(self.sleep_off)),
+            ("sleep_after", minutes(self.sleep_after)),
+            ("quota_off", on(self.quota_off)),
+            ("quota_every", minutes(self.quota_every)),
+            ("go_on_off", on(self.go_on_off)),
+        ];
+        (all.into_iter())
+            .filter_map(|(name, value)| Some((name.to_string(), value?)))
+            .collect()
+    }
+
+    fn set_power(&mut self, fields: &Fields) {
+        let on = |name: &str| fields.get(name).and_then(Value::as_bool) == Some(true);
+        let minutes = |name: &str| {
+            let minutes = fields.get(name).and_then(Value::as_u64);
+            minutes.map_or(0, |minutes| u32::try_from(minutes).unwrap_or(u32::MAX))
+        };
+        self.sleep_off = on("sleep_off");
+        self.sleep_after = minutes("sleep_after").min(SLEEP_AFTER_MAX);
+        self.quota_off = on("quota_off");
+        self.quota_every = minutes("quota_every").min(QUOTA_EVERY_MAX);
+        self.go_on_off = on("go_on_off");
+    }
+
+    /// 额度和休眠改过了，或者升级以前就改过：记进共用的里面。
+    pub fn note_power(&mut self) {
+        let power = self.power();
+        if !power.is_empty() || self.look.contains_key(Part::Power.id()) {
+            self.look.insert(Part::Power.id().to_string(), power);
+        }
     }
 
     /// AI 会话闲置多少分钟后休眠（没设是 [`SLEEP_AFTER`]）。
@@ -2650,6 +2699,36 @@ mod tests {
     }
 
     #[test]
+    fn 额度和休眠_改了就记进共用的_别处改的照着换() {
+        let mut store = Store::default();
+        store.note_power();
+        assert!(store.look.is_empty());
+        let ops = [
+            Op::SetSleep {
+                on: true,
+                after: 60,
+            },
+            Op::SetQuota {
+                on: false,
+                every: 0,
+            },
+        ];
+        store.apply(&ops, false).unwrap();
+        let fields = store.look["power"].clone();
+        assert_eq!(fields.len(), 2);
+
+        let mut other = Store::default();
+        let part = Part::Power;
+        other.apply(&[Op::SetLook { part, fields }], false).unwrap();
+        assert_eq!((other.sleep_minutes(), other.quota_off), (60, true));
+        // 改回默认的也传过去
+        let fields = Fields::new();
+        other.apply(&[Op::SetLook { part, fields }], false).unwrap();
+        assert_eq!(other.sleep_after, 0);
+        assert!(!other.quota_off && other.look.contains_key("power"));
+    }
+
+    #[test]
     fn 主机编号_改了旧的还认_和名单里的重复不让用_照编号找主机() {
         let mut store = Store::default();
         let set = |code: &str| Op::SetCode { code: code.into() };
@@ -2801,8 +2880,10 @@ mod tests {
             resume: String::new(),
             icon: "play".into(),
             hue: None,
+            span: Default::default(),
             shown: true,
             places: Vec::new(),
+            menu_only: false,
             background: false,
             program: String::new(),
             home: String::new(),

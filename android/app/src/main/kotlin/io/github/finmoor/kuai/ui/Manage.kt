@@ -55,15 +55,10 @@ import io.github.finmoor.kuai.core.HostDetail
 import io.github.finmoor.kuai.core.HostStatus
 import io.github.finmoor.kuai.core.HostView
 import io.github.finmoor.kuai.core.SessionActions
-import io.github.finmoor.kuai.core.mcpSide
-import io.github.finmoor.kuai.core.memSide
-import io.github.finmoor.kuai.core.skillSide
-import io.github.finmoor.kuai.front.McpSide
-import io.github.finmoor.kuai.front.MemSide
+import io.github.finmoor.kuai.front.InterlinkPage
 import io.github.finmoor.kuai.front.RollAct
 import io.github.finmoor.kuai.front.RollView
 import io.github.finmoor.kuai.front.RunnerMark
-import io.github.finmoor.kuai.front.SkillSide
 import io.github.finmoor.kuai.front.ViewTab
 import kotlin.math.roundToInt
 import kotlinx.coroutines.Dispatchers
@@ -216,8 +211,8 @@ internal fun Field(label: String, value: String, mono: Boolean = false, note: St
 /** 「重新连接」最多转多久（毫秒） */
 private const val REDIAL = 15_000L
 
-/** 主机页：占用、网速、占用最多的进程（点占用进「概览」，见 HostInfo.kt），地址、账户、连接方式；下面是「AI 程序」「MCP」「技能」
- * 「插件」「通知」「同步」（各进一页，见 Plugins.kt、Mcp.kt、Skills.kt、Memory.kt、Notify.kt、Sync.kt）。主机有这几项功能才有。没连着的写原因，底下是去连接、去处理的按钮。
+/** 主机页：占用、网速、占用最多的进程（点占用进「概览」，见 HostInfo.kt），地址、账户、连接方式；下面是「AI 程序」和主机编号，
+ * 主机有这几项功能才有；插件、技能这些各台主机共用的在设置里（Hosts.kt）。没连着的写原因，底下是去连接、去处理的按钮。
  * 电脑另有主机密钥；经它连接的主机由电脑核对主机密钥。「移除主机…」：电脑是从手机上移除，别的从各台的名单里移除。
  * `hub` 是电脑，`others` 是经它连接的主机有几台，`roll` 是电脑的主机名单。 */
 @Composable
@@ -237,37 +232,18 @@ fun HostScreen(
     var detail by remember { mutableStateOf<HostDetail?>(null) }
     var removing by remember { mutableStateOf(false) }
     var error by remember { mutableStateOf<String?>(null) }
-    // 「概览」「AI 程序」「插件」「通知」：主机有哪几项、等着确认的插件有几个、开着哪一页
+    // 「概览」「AI 程序」：主机有哪几项、开着哪一页
     var extras by remember { mutableStateOf<List<String>>(emptyList()) }
-    var waiting by remember { mutableStateOf(0u) }
-    var notify by remember { mutableStateOf(false) }
-    // MCP 服务有几个、要处理的；旧版主机没有这一行
-    var mcp by remember { mutableStateOf<McpSide?>(null) }
-    // 技能，同上
-    var skills by remember { mutableStateOf<SkillSide?>(null) }
-    // 开着记忆的项目，同上
-    var memory by remember { mutableStateOf<MemSide?>(null) }
-    // 来源；旧版主机没有这一行
-    var sources by remember { mutableStateOf(false) }
     // 主机编号；旧版主机没有
-    var code by remember { mutableStateOf("") }
+    var code by remember { mutableStateOf<InterlinkPage?>(null) }
+    var coding by remember { mutableStateOf(false) }
     var sub by rememberSaveable { mutableStateOf<String?>(null) }
     val access = rememberAccess()
     LaunchedEffect(host.id, host.status) { detail = call { core.hostDetail(host.id) }.getOrNull() }
-    // 从那两页回来再读一遍（可能刚确认过）
-    LaunchedEffect(host.id, host.status, sub) {
-        if (sub != null) return@LaunchedEffect
+    LaunchedEffect(host.id, host.status, sub, coding) {
+        if (sub != null || coding) return@LaunchedEffect
         extras = call { core.hostExtras(host.id) }.getOrDefault(emptyList())
-        waiting = if ("plugins" in extras) call { core.plugins(host.id).waiting }.getOrDefault(0u) else 0u
-        notify = call { core.canNotify(host.id) }.getOrDefault(false)
-        val servers = call { core.canMcp(host.id) }.getOrDefault(false)
-        mcp = if (servers) call { mcpSide(core.mcpList(host.id)) }.getOrDefault(McpSide(0u, "")) else null
-        val shelf = call { core.canSkills(host.id) }.getOrDefault(false)
-        skills = if (shelf) call { skillSide(core.skillsList(host.id)) }.getOrDefault(SkillSide(0u, "")) else null
-        val minds = call { core.canMemory(host.id) }.getOrDefault(false)
-        memory = if (minds) call { memSide(core.memoryList(host.id)) }.getOrDefault(MemSide(false, 0u, "")) else null
-        sources = call { core.canSources(host.id) }.getOrDefault(false)
-        code = call { core.interlink(host.id).code }.getOrDefault("")
+        code = call { core.interlink(host.id) }.getOrNull()?.takeIf { it.code.isNotEmpty() }
     }
     val connected = host.status is HostStatus.Connected
     val load = rememberLoad(host.id, on = connected && "system" in extras && (sub == null || sub == "overview")) {
@@ -278,16 +254,7 @@ fun HostScreen(
     when (sub) {
         "overview" -> return LoadScreen(stringResource(R.string.overview), host.name, connected, load) { sub = null }
         "programs" -> return ProgramsScreen(core, host.id) { sub = null }
-        "mcp" -> return McpScreen(core, host.id, connected, onPlugins = { sub = "plugins" }) { sub = null }
-        "skills" -> return SkillsScreen(core, host.id, connected) { sub = null }
-        "memory" -> return ProjectMemoryScreen(core, host.id, connected) { sub = null }
-        "plugins" -> return PluginsScreen(core, host.id) { sub = null }
-        "sources" -> return SourcesScreen(core, host.id, connected) { sub = null }
-        "notify" -> return NotifyScreen(core, host.id) { sub = null }
-        "sync" -> return SyncScreen(core, host.id, host.name) { sub = null }
-        "interlink" -> return InterlinkScreen(core, host.id, host.name, host.status is HostStatus.Connected) { sub = null }
     }
-    val sync = rememberSync(core, host.id, connected)
     // 点了「重新连接」：换上新的连接以前转着，等太久不再转
     var redial by remember { mutableStateOf<ULong?>(null) }
     LaunchedEffect(redial) {
@@ -372,33 +339,13 @@ fun HostScreen(
             if (d.hub) Field(stringResource(R.string.host_key), d.hostKey, mono = true)
             AccessRow(core, host, hub, access)
             ErrorLine(access.error)
-            val (programs, plugins) = listOf("programs" in extras, "plugins" in extras)
-            val (servers, shelf, minds) = Triple(mcp, skills, memory)
-            if (programs || plugins || notify || servers != null || shelf != null || minds != null || connected) {
+            val programs = "programs" in extras
+            val number = code
+            if (programs || number != null) {
                 SectionLabel(stringResource(R.string.this_host))
                 if (programs) ValueRow(stringResource(R.string.ai_programs), "") { sub = "programs" }
-                if (servers != null) {
-                    val text = servers.need.ifEmpty { if (servers.count > 0u) servers.count.toString() else "" }
-                    ValueRow("MCP", text, valueColor = if (servers.need.isEmpty()) null else p.wait) { sub = "mcp" }
-                }
-                if (shelf != null) {
-                    val text = shelf.need.ifEmpty { if (shelf.count > 0u) shelf.count.toString() else "" }
-                    ValueRow(stringResource(R.string.skills), text, valueColor = if (shelf.need.isEmpty()) null else p.wait) { sub = "skills" }
-                }
-                if (minds != null) {
-                    val text = minds.need.ifEmpty { if (minds.count > 0u) minds.count.toString() else "" }
-                    ValueRow(stringResource(R.string.memories), text, valueColor = if (minds.need.isEmpty()) null else p.wait) { sub = "memory" }
-                }
-                if (plugins) {
-                    // 等着确认的插件有几个（未确认、文件变了）
-                    ValueRow(stringResource(R.string.plugins), if (waiting > 0u) waiting.toString() else "", valueColor = p.wait) { sub = "plugins" }
-                }
-                if (sources) ValueRow(stringResource(R.string.sources), "") { sub = "sources" }
-                if (notify) ValueRow(stringResource(R.string.notify), "") { sub = "notify" }
-                if (connected) {
-                    val (state, color) = syncState(sync.board)
-                    ValueRow(stringResource(R.string.sync), state, valueColor = color) { sub = "sync" }
-                    if (code.isNotEmpty()) ValueRow(stringResource(R.string.interlink), code) { sub = "interlink" }
+                if (number != null) {
+                    ValueRow(stringResource(R.string.host_code), number.code, sub = number.note, onClick = if (connected) ({ coding = true }) else null)
                 }
             }
             Spacer(Modifier.height(18.dp))
@@ -414,6 +361,7 @@ fun HostScreen(
         }
     }
     AccessSheet(access)
+    if (coding) CodeSheet(core, host.id, code?.code.orEmpty()) { coding = false }
     if (removing && !host.hub) {
         var act by remember { mutableStateOf<RollAct?>(null) }
         LaunchedEffect(host.id) {
@@ -690,10 +638,16 @@ private fun AboutSection(updater: Updater) {
     if (license) Sheet({ license = false }, stringResource(R.string.license), scroll = true) { SheetText(stringResource(R.string.license_text)) }
 }
 
-/** 设置：显示、通知、安全、此手机（名称、密钥指纹）、更新、关于。 */
+/** 设置：各台主机共用的几页（Hosts.kt，在电脑 `hub` 上），显示、通知、安全、此手机（名称、密钥指纹）、更新、关于。`onHost`：看一台主机。 */
 @Composable
-fun SettingsScreen(app: Kuai, core: Core, updater: Updater, notifier: Notifier, onUpdate: () -> Unit, onBack: () -> Unit) {
+fun SettingsScreen(app: Kuai, core: Core, hub: HostView?, updater: Updater, notifier: Notifier, onHost: (String) -> Unit, onUpdate: () -> Unit, onBack: () -> Unit) {
     BackHandler(onBack = onBack)
+    var shared by rememberSaveable { mutableStateOf<String?>(null) }
+    // 从共用的几页回来还在原处
+    val scroll = rememberScrollState()
+    shared?.let { page ->
+        if (hub != null) return SharedScreen(core, hub, page, onHost = { onHost(if (it.me) hub.id else it.server) }, onOpen = { shared = it }) { shared = null }
+    }
     var name by remember { mutableStateOf("") }
     var fingerprint by remember { mutableStateOf("") }
     LaunchedEffect(Unit) {
@@ -701,7 +655,8 @@ fun SettingsScreen(app: Kuai, core: Core, updater: Updater, notifier: Notifier, 
         fingerprint = call { core.keyFingerprint() }.getOrDefault("")
     }
     Page(head = { TopBar(stringResource(R.string.settings), onBack) }) { pad ->
-        Rolling(pad) {
+        Rolling(pad, scroll) {
+            if (hub != null) SharedRows(core, hub, shared) { shared = it }
             DisplaySection(app)
             NotifySection(notifier)
             SecuritySection(app)

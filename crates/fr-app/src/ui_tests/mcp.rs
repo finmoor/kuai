@@ -195,7 +195,8 @@ async fn 粘贴网址添加_按程序开关_改使用范围_删除(cx: &mut Test
     let row = kept(&ui, "local").expect("没加上");
     assert_eq!(row.server.at(), url);
     assert!(!in_window(cx, handle, |window, _| shown(
-        window, "mcp-need"
+        window,
+        "settings-need-MCP"
     )));
 
     // 清单里点程序的图标：停用；再点又启用
@@ -393,7 +394,7 @@ async fn 要密钥的先填_编辑时留空不改_左栏画点(cx: &mut TestAppC
     ui.kuai(&["api", "mcp.save", &json!({ "server": server }).to_string()]);
     // 别处改的自己换过来，不用重新打开
     until(cx, handle, "写缺少密钥", |window, _| {
-        label(window, "mcp-strip").contains("缺少密钥") && shown(window, "mcp-need")
+        label(window, "mcp-strip").contains("缺少密钥") && shown(window, "settings-need-MCP")
     })
     .await;
     ui.finish(cx);
@@ -417,7 +418,7 @@ async fn 会话里加的先确认_允许以后检查(cx: &mut TestAppContext) {
     open(cx, handle, &ws);
     until(cx, handle, "待确认的", |window, _| {
         label(window, ("mcp-state", 0usize)) == "由 Codex 添加 · 待确认"
-            && shown(window, "mcp-need")
+            && shown(window, "settings-need-MCP")
     })
     .await;
     assert!(
@@ -434,7 +435,7 @@ async fn 会话里加的先确认_允许以后检查(cx: &mut TestAppContext) {
     );
     click(cx, handle, "mcp-allow");
     until(cx, handle, "允许了，检查完", |window, _| {
-        label(window, ("mcp-state", 0usize)) == "2 个工具" && !shown(window, "mcp-need")
+        label(window, ("mcp-state", 0usize)) == "2 个工具" && !shown(window, "settings-need-MCP")
     })
     .await;
     ui.finish(cx);
@@ -613,7 +614,7 @@ async fn 接管各程序自己配的_选放在哪_移走后又出现_去掉(
 }
 
 #[gpui_kit::test]
-async fn 别的主机加的自己出现_右上角是同步(cx: &mut TestAppContext) {
+async fn 别的主机加的自己出现(cx: &mut TestAppContext) {
     let mut ui = Ui::new(cx);
     ui.own_home();
     let server = ui.server();
@@ -627,7 +628,7 @@ async fn 别的主机加的自己出现_右上角是同步(cx: &mut TestAppConte
     ui.kuai(&["host", "add", "server", "ops@server", "-q"]);
     server.kuai(&["mcp", "add", "--name", "far", "http://127.0.0.1:9/mcp"]);
     until(cx, handle, "传来了", |window, _| {
-        label(window, ("mcp-row", 0usize)) == "far" && shown(window, "sync-pill-mcp")
+        label(window, ("mcp-row", 0usize)) == "far"
     })
     .await;
     ui.finish(cx);

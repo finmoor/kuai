@@ -33,6 +33,7 @@ import { gitUrl, nameOf, pathOf } from "./gitState";
 import { activeOf, filesUrl } from "./filesState";
 import { SettingsPage, SettingsSide } from "./Settings";
 import { ManagePage, ManageSide, manageListing } from "./Manage";
+import { inSettings } from "./sections";
 import { MemoryDialogs } from "./ManageMemory";
 import { Quota } from "./Quota";
 import { SourceSettings } from "./RemoteSource";
@@ -181,10 +182,10 @@ export function Shell(props: { me: Me }) {
           <FilesSide at={at} />
         ) : at.page === "ssh" ? (
           <SshSide at={at} />
+        ) : inSettings(at) ? (
+          <SettingsSide me={props.me} />
         ) : at.page === "manage" ? (
           <ManageSide at={at} />
-        ) : at.page === "settings" ? (
-          <SettingsSide me={props.me} />
         ) : at.page === "plugin" ? (
           <PluginSide at={at} />
         ) : (
@@ -311,7 +312,7 @@ function pageName(at: Route): string {
     case "ssh":
       return t("远程|标签");
     case "manage":
-      return t("管理此主机");
+      return inSettings(at) ? t("设置") : t("管理此主机");
     case "plugin":
       return pageTab(at)?.name ?? at.plugin;
     default:
@@ -550,8 +551,8 @@ function TitleBar(props: { me: Me; login: string }) {
       {(at.page === "manage" || at.page === "settings") && (
         <div class="ptabs admin">
           <span class="ptab on">
-            <Icon name={at.page === "settings" ? "gear" : "monitor"} />
-            <span class="pl">{at.page === "settings" ? t("设置") : props.me.host}</span>
+            <Icon name={inSettings(at) ? "gear" : "monitor"} />
+            <span class="pl">{inSettings(at) ? t("设置") : hostName()}</span>
           </span>
           <button class="ib ax" title={t("关闭")} onClick={closeAdmin}>
             <Icon name="x" />
@@ -565,7 +566,7 @@ function TitleBar(props: { me: Me; login: string }) {
       <button class="ib" title={withKey(t("快速打开"), "quick")} onClick={() => (paletteOpen.value = true)}>
         <Icon name="search" />
       </button>
-      <button class={`ib ${inPage("settings")}`} title={t("设置（Ctrl+,）")} onClick={() => (at.page === "settings" ? closeAdmin() : go("/settings"))}>
+      <button class={`ib ${inSettings(at) ? "on" : ""}`} title={t("设置（Ctrl+,）")} onClick={() => (inSettings(at) ? closeAdmin() : go("/settings"))}>
         <Icon name="gear" />
       </button>
     </div>
@@ -804,7 +805,7 @@ function Main(props: { at: Route; me: Me }) {
     case "ssh":
       return <SshPage at={at} />;
     case "manage":
-      return <ManagePage at={at} />;
+      return <ManagePage at={at} me={props.me} />;
     case "plugin":
       return <PluginPage at={at} />;
     default:

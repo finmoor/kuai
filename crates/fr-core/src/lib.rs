@@ -104,6 +104,7 @@ pub mod skill;
 pub mod skills;
 pub mod socket;
 pub mod source;
+pub mod span;
 pub mod ssh;
 pub mod ssh_export;
 pub mod ssh_hello;

@@ -54,9 +54,8 @@ impl Plugins {
         for (host, one) in &all {
             let key = ledger::key(ledger::FORGE, host);
             if one.dropped {
-                // 没处补的（只有这台、这一条不同步），就是用户不要了
-                let spare =
-                    others && ledger.rows.contains_key(&key) && !ledger.alone.contains(&key);
+                // 没处补的（只有这台），就是用户不要了
+                let spare = others && ledger.rows.contains_key(&key);
                 let ready = self.hidden(&chest, plugin_of(&one.forge), &safe_id(host));
                 match (spare, ready) {
                     (false, _) => gone.push(host),

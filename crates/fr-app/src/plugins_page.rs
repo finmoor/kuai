@@ -9,6 +9,7 @@ mod shots;
 mod store;
 
 use std::collections::HashMap;
+use std::rc::Rc;
 use std::sync::{Arc, Weak};
 
 use fr_channel::Connection;
@@ -16,7 +17,7 @@ use fr_core::i18n::{tr, trc};
 use fr_core::ledger::{self, Class};
 use fr_core::library::Listing;
 use fr_core::plugins::{Pick, PluginRow, Plugins, Source, View, method};
-use fr_core::sync_view::{Act, Odd};
+use fr_core::sync_view::Odd;
 use fr_front::store::{InstalledRow, installed_view};
 use fr_ui::app_state::AppState;
 use fr_ui::hooks::PluginPlace;
@@ -29,7 +30,6 @@ use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::dialog::DialogFooter;
 use gpui_kit::component::input::{InputEvent, InputState};
 use gpui_kit::component::menu::{DropdownMenu as _, PopupMenuItem};
-use gpui_kit::component::switch::Switch;
 use gpui_kit::component::{
     ActiveTheme as _, Disableable as _, Sizable as _, WindowExt as _, h_flex, v_flex,
 };
@@ -43,13 +43,6 @@ use shots::Shots;
 
 /// 窗口宽过它：介绍分两栏
 const WIDE: f32 = 1100.;
-
-pub enum PluginsEvent {
-    /// 到主机（设备键）的插件页：复制过去的插件要在那里启用
-    Show(String),
-}
-
-impl EventEmitter<PluginsEvent> for PluginsPage {}
 
 /// 看的是哪一页。
 #[derive(Clone, PartialEq, Eq)]
@@ -417,16 +410,6 @@ impl PluginsPage {
         });
     }
 
-    /// 「复制到…」：选其他主机。
-    fn copy_dialog(&mut self, name: String, window: &mut Window, cx: &mut Context<Self>) {
-        let page = cx.entity().downgrade();
-        let show = move |key: String, _: &mut Window, cx: &mut App| {
-            page.update(cx, |_, cx| cx.emit(PluginsEvent::Show(key)))
-                .ok();
-        };
-        crate::plugins_copy::open(&self.app.clone(), &self.key, name, show, window, cx);
-    }
-
     /// 「更多操作」：一个装着的插件能做的都在里面，行里、介绍里另给常用的几个按钮。没有能做的是 None。
     fn menu_button(
         &self,
@@ -435,11 +418,6 @@ impl PluginsPage {
         big: bool,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        // 只有这一台主机时没有别处可复制
-        let elsewhere = !self.key.is_empty() || !self.app.read(cx).settings.servers().is_empty();
-        // 同步着的那边自己会装
-        let sent = row.travels && fr_ui::sync::shared(&self.app, &self.key, Class::Plugins, cx);
-        let copy = row.copy && elsewhere && !sent;
         let live = self.live(cx).is_some();
         let (this, row) = (cx.entity().downgrade(), row.clone());
         Button::new(("plugin-more", at))
@@ -473,17 +451,6 @@ impl PluginsPage {
                             |this, name, window, cx| this.settings(&name, window, cx),
                         ))
                     })
-                    .when(row.disable, |menu| {
-                        menu.item(item(
-                            "plugin-menu-disable",
-                            tr("停用"),
-                            false,
-                            |this, name, window, cx| {
-                                this.host
-                                    .update(cx, |host, cx| host.disable(name, window, cx))
-                            },
-                        ))
-                    })
                     .when(row.update, |menu| {
                         menu.item(item(
                             "plugin-menu-update",
@@ -493,14 +460,6 @@ impl PluginsPage {
                                 this.host
                                     .update(cx, |host, cx| host.update(name, window, cx))
                             },
-                        ))
-                    })
-                    .when(copy, |menu| {
-                        menu.item(item(
-                            "plugin-menu-copy",
-                            tr("复制到…"),
-                            false,
-                            |this, name, window, cx| this.copy_dialog(name, window, cx),
                         ))
                     })
                     .item(item(
@@ -552,11 +511,11 @@ impl PluginsPage {
         let own = (self.host.read(cx).works().iter())
             .any(|one| one.name == row.name && one.error.is_empty());
         let working = match odd {
-            Some(odd) if odd.act == Act::Wait => Some(odd.text.clone()),
+            Some(odd) if !odd.failed => Some(odd.text.clone()),
             _ if !shown.doing.is_empty() => Some(shown.doing.clone()),
             _ => own.then(|| tr("正在更新…").to_string()),
         };
-        let failed = odd.filter(|odd| odd.act == Act::Retry);
+        let failed = odd.filter(|odd| odd.failed);
         let busy = self.busy(cx) || working.is_some() || !live;
         let aside = |text: String| {
             div()
@@ -678,42 +637,11 @@ impl PluginsPage {
                 // 留着齿轮的位置，前面那一列各行对齐
                 tools = tools.child(div().flex_none().w(px(24.)));
             }
-            // 开关：没启用的点了先确认，确认了才开
-            let name = row.name.clone();
             tools = tools.child(
-                h_flex().flex_none().w(px(36.)).justify_end().children(
-                    match (&row.enable, row.disable) {
-                        (Some(enable), _) => Some(
-                            Switch::new(("plugin-enable", index))
-                                .small()
-                                .accessibility_label(row.name.clone())
-                                .checked(false)
-                                .disabled(busy)
-                                .tooltip(enable.label.clone())
-                                .on_click(cx.listener(move |this, _: &bool, window, cx| {
-                                    (this.host).update(cx, |host, cx| {
-                                        host.enable_dialog(&name, window, cx)
-                                    });
-                                    cx.notify();
-                                })),
-                        ),
-                        (None, true) => Some(
-                            Switch::new(("plugin-disable", index))
-                                .small()
-                                .accessibility_label(row.name.clone())
-                                .checked(true)
-                                .disabled(busy)
-                                .tooltip(tr("停用"))
-                                .on_click(cx.listener(move |this, _: &bool, window, cx| {
-                                    (this.host).update(cx, |host, cx| {
-                                        host.disable(name.clone(), window, cx)
-                                    });
-                                    cx.notify();
-                                })),
-                        ),
-                        (None, false) => None,
-                    },
-                ),
+                div()
+                    .flex_none()
+                    .w(px(170.))
+                    .children(self.hosts_cell(index, row, busy, cx)),
             );
         }
         let tools = tools.child(self.menu_button(index, row, false, cx));
@@ -761,6 +689,42 @@ impl PluginsPage {
         self.reach(line, &stop, act, cx).into_any_element()
     }
 
+    /// 用在哪几台主机上的标签；还没确认的是「启用…」，确认了才有。都不能的是 None。
+    fn hosts_cell(
+        &self,
+        index: usize,
+        row: &PluginRow,
+        busy: bool,
+        cx: &mut Context<Self>,
+    ) -> Option<AnyElement> {
+        let name = row.name.clone();
+        if let Some(enable) = row.enable.as_ref().filter(|enable| enable.primary) {
+            let button = prefs::button(("plugin-enable", index), enable.label.clone())
+                .disabled(busy)
+                .on_click(cx.listener(move |this, _, window, cx| {
+                    (this.host).update(cx, |host, cx| host.enable_dialog(&name, window, cx));
+                    cx.notify();
+                }));
+            return Some(button.into_any_element());
+        }
+        if row.enable.is_none() && !row.disable {
+            return None;
+        }
+        let host = self.host.clone();
+        let set: fr_ui::sync::SetSpan = Rc::new(move |span, window, cx| {
+            host.update(cx, |host, cx| host.spread(name.clone(), span, window, cx));
+        });
+        Some(fr_ui::sync::host_cell(
+            &self.app,
+            &self.key,
+            (format!("plugin-hosts-{index}").into(), &row.name),
+            &row.span,
+            (tr("已停用"), row.alone),
+            (!busy).then_some(set),
+            cx,
+        ))
+    }
+
     /// 照别的主机没换成的：再试一次。
     fn retry_button(&self, index: usize, odd: &Odd, off: bool, cx: &mut Context<Self>) -> Button {
         let key = odd.key.clone();
@@ -780,8 +744,8 @@ impl PluginsPage {
                 .flex_1()
                 .text_size(ui::text_px(13.5)),
         );
-        match odd.act {
-            Act::Retry => line
+        match odd.failed {
+            true => line
                 .child(
                     ui::clipped(("plugin-coming-note", index), odd.text.clone())
                         .flex_shrink(1.)
@@ -790,7 +754,7 @@ impl PluginsPage {
                         .text_color(look.danger),
                 )
                 .child(self.retry_button(index, odd, self.live(cx).is_none(), cx)),
-            _ => line.child(doing_now(index, odd.text.clone(), look)),
+            false => line.child(doing_now(index, odd.text.clone(), look)),
         }
         .into_any_element()
     }
@@ -847,10 +811,7 @@ impl PluginsPage {
                 let coming = odds.iter().filter(|odd| {
                     let id = ledger::id_of(&odd.key);
                     let plugin = odd.key == ledger::key(ledger::PLUGIN, id);
-                    whole
-                        && plugin
-                        && odd.act != Act::Join
-                        && !rows.iter().any(|row| row.name == id)
+                    whole && plugin && !rows.iter().any(|row| row.name == id)
                 });
                 let coming = coming.enumerate();
                 all.extend(coming.map(|(ix, odd)| self.render_coming(rows.len() + ix, odd, cx)));
@@ -976,11 +937,9 @@ impl Render for PluginsPage {
         let find = self.query(window, cx);
         let live = self.live(cx).is_some();
         let busy = self.busy(cx);
-        let sync = fr_ui::sync::pill(&self.app, &self.key, Class::Plugins, cx);
         let buttons = h_flex()
             .flex_none()
             .gap(px(6.))
-            .children(sync)
             .when(store, |head| head.child(self.store_tools(window, cx)))
             .when(!store, |head| {
                 head.child(

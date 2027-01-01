@@ -13,7 +13,8 @@ use gpui_kit::test::{
 use gpui_kit::{AnyWindowHandle, Entity, TestAppContext, px, size};
 
 use crate::testkit::{
-    Ui, WAIT, click_label, closed, cut, dump, find_in, git, in_window, ready, settled, shown, wait,
+    Ui, WAIT, click_label, closed, cut, dump, find_in, git, in_window, plugin_on, plugin_switch,
+    ready, settled, shown, wait,
 };
 use crate::workspace::Workspace;
 
@@ -594,7 +595,7 @@ async fn 在别处关闭常驻进程_很快写明已关闭_在别处启动_跟�
 }
 
 #[gpui_kit::test]
-async fn 常驻进程里改休眠的闲置时长_关掉开关_主机上跟着改(
+async fn 设置里改休眠的闲置时长_关掉开关_主机上跟着改(
     cx: &mut TestAppContext,
 ) {
     let ui = Ui::new(cx);
@@ -602,13 +603,12 @@ async fn 常驻进程里改休眠的闲置时长_关掉开关_主机上跟着改
     ui.local_ready(&app, cx).await;
     in_window(cx, handle, |window, cx| {
         ws.update(cx, |ws, cx| {
-            ws.open_host_section(crate::manager::Section::Daemon, window, cx)
+            ws.open_settings_at(crate::settings_page::Page::Power, window, cx)
         })
     });
-    cx.wait_for(handle, WAIT, |window, _| {
-        ready(window, "daemon-sleep-after")
-    })
-    .await;
+    let (switch, after) = ("setting-1-休眠闲置的 AI 会话", "setting-1-闲置时长");
+    cx.wait_for(handle, WAIT, |window, _| ready(window, after))
+        .await;
     let sleep = |ui: &Ui| -> serde_json::Value {
         serde_json::from_str(&ui.kuai(&["sleep", "status", "--json"])).unwrap()
     };
@@ -618,25 +618,21 @@ async fn 常驻进程里改休眠的闲置时长_关掉开关_主机上跟着改
         (Some(true), Some(360)),
         "默认开、6 小时"
     );
-    in_window(cx, handle, |window, cx| {
-        window.click("daemon-sleep-after", cx)
-    });
+    in_window(cx, handle, |window, cx| window.click(after, cx));
     cx.wait_for(handle, WAIT, |window, _| {
-        !window.find_all_by_label("闲置 1 小时").is_empty()
+        !window.find_all_by_label("1 小时").is_empty()
     })
     .await;
-    in_window(cx, handle, |window, cx| {
-        click_label(window, "闲置 1 小时", cx)
-    });
+    in_window(cx, handle, |window, cx| click_label(window, "1 小时", cx));
     wait(cx, "主机上改成 1 小时", |_| {
         sleep(&ui)["after"] == 60
     })
     .await;
-    in_window(cx, handle, |window, cx| window.click("daemon-sleep", cx));
+    in_window(cx, handle, |window, cx| window.click(switch, cx));
     wait(cx, "主机上关了", |_| sleep(&ui)["on"] == false).await;
-    // 关着时不能选时长
+    // 关着时不列时长
     cx.wait_for(handle, WAIT, |window, _| {
-        shown(window, "daemon-sleep-after") && !ready(window, "daemon-sleep-after")
+        shown(window, switch) && !shown(window, after)
     })
     .await;
     assert_eq!(sleep(&ui)["after"], 60, "关开关不改时长");
@@ -1945,17 +1941,17 @@ async fn 插件页安装一个插件_确认后启用_停用_卸载_主机上跟�
     assert_eq!(state(&ui), Some(State::Unconfirmed), "还没确认");
     in_window(cx, handle, |window, cx| window.click("ok", cx));
     cx.wait_for(handle, WAIT, |window, _| {
-        ready(window, ("plugin-disable", ROW))
+        plugin_on(window, ROW) == Some(true)
     })
     .await;
     assert_eq!(state(&ui), Some(State::Enabled));
 
     // 停用：不用确认
     in_window(cx, handle, |window, cx| {
-        window.click(("plugin-disable", ROW), cx)
+        window.click(plugin_switch(ROW), cx)
     });
     cx.wait_for(handle, WAIT, |window, _| {
-        ready(window, ("plugin-enable", ROW))
+        plugin_on(window, ROW) == Some(false)
     })
     .await;
     assert_eq!(state(&ui), Some(State::Disabled));
@@ -2009,7 +2005,7 @@ async fn 随_kuai_提供的插件_停用以后再启用都不用确认_页面不
         window.scroll(("plugin-name", 0usize), down, cx);
     });
     cx.wait_for(handle, WAIT, |window, _| {
-        ready(window, ("plugin-disable", row))
+        plugin_on(window, row) == Some(true)
     })
     .await;
     assert!(!in_window(cx, handle, |window, _| shown(
@@ -2017,18 +2013,18 @@ async fn 随_kuai_提供的插件_停用以后再启用都不用确认_页面不
         ("page-plugin", 0usize)
     )));
     in_window(cx, handle, |window, cx| {
-        window.click(("plugin-disable", row), cx)
+        window.click(plugin_switch(row), cx)
     });
     cx.wait_for(handle, WAIT, |window, _| {
-        ready(window, ("plugin-enable", row))
+        plugin_on(window, row) == Some(false)
     })
     .await;
     assert_eq!(state(&ui), Some(State::Disabled));
     in_window(cx, handle, |window, cx| {
-        window.click(("plugin-enable", row), cx)
+        window.click(plugin_switch(row), cx)
     });
     cx.wait_for(handle, WAIT, |window, _| {
-        ready(window, ("plugin-disable", row))
+        plugin_on(window, row) == Some(true)
     })
     .await;
     assert!(in_window(cx, handle, |window, cx| closed(window, cx)));

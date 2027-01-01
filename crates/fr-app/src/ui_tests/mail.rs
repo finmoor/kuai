@@ -82,11 +82,9 @@ async fn 会话号点了复制_来信是卡片_点会话号打开_编号能改(
     })
     .await;
 
-    // 「会话互联」页：写着编号，改了以后会话号跟着变
+    // 「连接」页：写着编号，改了以后会话号跟着变
     in_window(cx, handle, |window, cx| {
-        ws.update(cx, |ws, cx| {
-            ws.open_host_section(Section::Interlink, window, cx)
-        })
+        ws.update(cx, |ws, cx| ws.open_host_section(Section::Conn, window, cx))
     });
     until(cx, handle, "此主机编号", |window, _| {
         label(window, "host-code") == "desk"

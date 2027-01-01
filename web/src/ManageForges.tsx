@@ -26,7 +26,7 @@ import { introUrl } from "./PluginStore";
 import { loadPlugins } from "./plugins";
 import { Btn, Drop, List, ListRow, Nothing, PrefPage, RefreshButton } from "./prefs";
 import { generation, go, link } from "./state";
-import { SyncButton, useSync, withAlso } from "./sync";
+import { useSync, withAlso } from "./sync";
 import { autofocus, Cancel, confirm, Dialog, reason, useChanged } from "./ui";
 import "./forge.css";
 
@@ -131,7 +131,7 @@ function SiteForm(props: { open: SiteDialog; close: (forge: string | null) => vo
   const remove = async () => {
     const ok = await confirm({
       title: t("删除托管平台？"),
-      body: withAlso(`frg:${open.host}`, tf("将删除 {host} 的设置和令牌，此操作无法撤销。", { host: open.host })),
+      body: withAlso(tf("将删除 {host} 的设置和令牌，此操作无法撤销。", { host: open.host })),
       action: t("删除"),
       danger: true,
     });
@@ -306,13 +306,12 @@ export function ForgesSection() {
     all.kinds.find((one) => one.key === all.sites.find((site) => site.host === host)?.forge);
   const side = (
     <>
-      <SyncButton of="forges" />
       <RefreshButton busy={checking.value} disabled={off || checking.value} onClick={() => void loadForges(true)} />
       <CreateButton text={t("添加…")} disabled={off || !now?.now} onClick={() => void openSite("add")} />
     </>
   );
   return (
-    <PrefPage title={t("托管平台")} side={side} back="/manage" wide>
+    <PrefPage title={t("托管平台")} side={side} back="/settings" wide>
       <List>
         {!now && <Nothing>{live ? t("正在读取…") : t("主机未连接")}</Nothing>}
         {now?.error && <Nothing>{now.error}</Nothing>}

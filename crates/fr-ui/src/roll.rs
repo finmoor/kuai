@@ -196,7 +196,7 @@ fn verify(app: &Entity<AppState>, ask: PassAsk, window: &mut Window, cx: &mut Ap
         return window.push_notification(note, cx);
     };
     let text = tf!(
-        "在 {name} 上打开「管理此主机 › 同步」，核对底部的设备码。与下面的不一致时，请勿允许。",
+        "在 {name} 上打开「管理此主机 › 连接」，核对底部的设备码。与下面的不一致时，请勿允许。",
         name = name.as_str()
     );
     let app = app.clone();

@@ -215,17 +215,12 @@ fn preset_of(board: &Board, id: &str) -> Result<Option<Preset>> {
 pub fn new_form(board: &Board) -> NewForm {
     let store = board.store();
     let runners = Runners::of(board.machine());
-    let presets: Vec<PresetView> = listed(board.presets())
-        .iter()
+    let listed = listed(board.presets());
+    let presets: Vec<PresetView> = (listed.iter())
         .map(|preset| preset_view(board, &runners, preset))
         .collect();
-    let default = match presets
-        .iter()
-        .any(|preset| preset.id == store.preset_default)
-    {
-        true => store.preset_default.clone(),
-        false => String::new(),
-    };
+    let default = preset::default_in(&listed, &store.preset_default);
+    let default = default.map_or(String::new(), |preset| preset.id.clone());
     NewForm {
         presets,
         default,
@@ -485,10 +480,8 @@ pub fn term_choices(board: &Board) -> TermChoices {
     let shown: Vec<Preset> = (board.presets().into_iter())
         .filter(|preset| preset.shown)
         .collect();
-    let default = (shown.iter())
-        .find(|preset| preset.id == store.preset_default)
-        .map(|preset| preset.id.clone())
-        .unwrap_or_default();
+    let default = preset::default_in(&shown, &store.preset_default);
+    let default = default.map_or(String::new(), |preset| preset.id.clone());
     TermChoices {
         presets: shown.iter().map(view).collect(),
         resumable: (shown.iter())
@@ -601,11 +594,11 @@ pub fn custom_commands(board: &Board, place: &str) -> Vec<CustomView> {
     let Ok(place) = serde_json::from_value::<preset::Place>(json!(place)) else {
         return Vec::new();
     };
-    let runners = Runners::of(board.machine());
+    let (me, runners) = (board.machine(), Runners::of(board.machine()));
     board
         .presets()
         .iter()
-        .filter(|preset| preset.places.contains(&place))
+        .filter(|preset| preset.places.contains(&place) && preset.span.on(me))
         .map(|preset| CustomView {
             preset: preset_view(board, &runners, preset),
             background: preset.background,
@@ -879,7 +872,9 @@ pub(crate) mod tests {
             icon: "play".into(),
             hue: None,
             shown: true,
+            span: Default::default(),
             places,
+            menu_only: false,
             background,
             program: String::new(),
             home: String::new(),

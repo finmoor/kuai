@@ -404,7 +404,7 @@ function SshForm(props: { id?: string; group?: string; adding?: Adding }) {
     <AddButtons step={step} busy={busy} onConnect={() => void connect()} onKeep={() => void keep()} onClose={leave} />
   );
   return (
-    <FormPage title={editing ? base.name || base.address : t("添加主机")} buttons={buttons} card={<FormCard at={step}>{card}</FormCard>} onBack={leave} onKeyDown={onEnter(enter)}>
+    <FormPage title={editing ? base.name || base.address : t("添加远程主机")} buttons={buttons} card={<FormCard at={step}>{card}</FormCard>} onBack={leave} onKeyDown={onEnter(enter)}>
       {props.adding?.kinds(step === "ready")}
       <FormLine
         label={t("主机地址")}
@@ -831,7 +831,7 @@ function PlugForm(props: { way: string; id?: string; group?: string; adding?: Ad
     </AddButtons>
   );
   return (
-    <FormPage title={editing ? base.name || view.name : t("添加主机")} buttons={buttons} card={<FormCard at={step}>{card}</FormCard>} onBack={leave} onKeyDown={onEnter(enter)}>
+    <FormPage title={editing ? base.name || view.name : t("添加远程主机")} buttons={buttons} card={<FormCard at={step}>{card}</FormCard>} onBack={leave} onKeyDown={onEnter(enter)}>
       {props.adding?.kinds(false)}
       <div ref={box}>
         <PluginForm

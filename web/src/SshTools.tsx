@@ -11,7 +11,6 @@ import { CreateButton } from "./lay";
 import * as S from "./sshState";
 import { call, connection, core, generation, go, narrow, servers, tick } from "./state";
 import { autofocus, confirm, copyText, fail, menu, type MenuEntry, Popup, reason, say, Switch, useWidth } from "./ui";
-import { SyncButton } from "./sync";
 
 interface Store {
   hosts?: { id: string; name: string; run?: string; connect?: object }[];
@@ -856,7 +855,6 @@ export function KeysPage() {
   return (
     <div class="ssht" ref={measure}>
       <PageHead title={t("密钥|列表")}>
-        <SyncButton of="ssh" />
         <button class="btn h30" disabled={saving} onClick={importKey}>
           {t("导入…")}
         </button>

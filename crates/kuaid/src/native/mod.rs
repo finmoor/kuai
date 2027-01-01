@@ -435,6 +435,7 @@ impl Native {
 
     /// 读另装的插件和各家程序的选择（`root` 是 `~/.kuai`）。`machine` 是这台的机器标识。
     pub fn load_plugins(&self, root: std::path::PathBuf, machine: &str) {
+        self.0.plugins.meet(machine);
         self.0.plugins.load(root.clone());
         self.0.archives.load(&root);
         self.0.compare.load(&root);
@@ -579,6 +580,10 @@ impl Native {
             "plugin.disable" => {
                 let ask: Named = serde_json::from_value(params).map_err(bad)?;
                 plugins.disable(&ask.name)
+            }
+            fr_core::plugins::method::SPAN => {
+                let ask: fr_core::plugins::Spread = serde_json::from_value(params).map_err(bad)?;
+                plugins.spread(&ask.name, ask.span)
             }
             "plugin.configure" => {
                 let ask: fr_core::plugins::Configure =

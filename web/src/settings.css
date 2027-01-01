@@ -1,4 +1,8 @@
 /* 设置（同电脑版 settings_page.rs）：各页的样子在 prefs.css */
+/* 几台主机共用：点了到「主机」 */
+.st-scope { flex: none; align-self: flex-start; margin: 10px 0 0 16px; padding: 0; border: 0; background: none; color: var(--mute); font-size: calc(12px * var(--k)); cursor: pointer; }
+.st-scope:hover { color: var(--fg); }
+.st-group + .st-group { margin-top: 12px; }
 .st-head { flex: none; padding: 8px 11px 8px 8px; }
 .st-none { flex: 1; display: grid; place-items: center; padding: 24px; }
 /* 对话视图的预览 */

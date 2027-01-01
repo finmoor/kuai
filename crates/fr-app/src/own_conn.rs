@@ -21,6 +21,8 @@ pub struct OwnConn {
     app: Entity<AppState>,
     name: Entity<InputState>,
     public: Entity<InputState>,
+    /// 「主机编号」那一行
+    code: Entity<crate::host_code::HostCode>,
     /// 表单里原来填的（名称、公网地址）；还没读到是 None
     base: Option<(String, String)>,
     problem: Option<SharedString>,
@@ -28,7 +30,12 @@ pub struct OwnConn {
 }
 
 impl OwnConn {
-    pub fn new(app: Entity<AppState>, window: &mut Window, cx: &mut Context<Self>) -> Self {
+    pub fn new(
+        app: Entity<AppState>,
+        code: Entity<crate::host_code::HostCode>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
         let name = cx.new(|cx| InputState::new(window, cx));
         let public = cx.new(|cx| {
             let hint = tf!("例如 {example}", example = "example.com:2222");
@@ -55,6 +62,7 @@ impl OwnConn {
             app,
             name,
             public,
+            code,
             base: None,
             problem: None,
             _subscriptions: subscriptions,
@@ -205,6 +213,7 @@ impl OwnConn {
                 cx,
             ))
             .child(lay::form_row(tr("SSH 服务"), ssh, cx))
+            .child(self.code.clone())
             .children(switch)
             .children(self.problem.clone().map(|problem| {
                 div()

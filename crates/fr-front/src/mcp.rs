@@ -1619,12 +1619,7 @@ pub(crate) fn agreeing(seat: &Seat, on: bool) -> McpAsk {
     }
 }
 
-/// 同步的账上它叫什么：问「别的主机跟不跟着删」（`sync_also_gone`）用。
-pub fn sync_key(id: &str) -> String {
-    format!("mcp:{id}")
-}
-
-/// 删除。`also` 是别的主机跟着删的那一句（[`fr_core::sync_view::also_gone`]），只在这台的是空的。
+/// 删除。`also` 是别的主机跟着删的那一句（[`crate::sync::also_gone`]），只在这台的是空的。
 pub fn removal(board: &Board, id: &str, also: &str) -> Option<McpAsk> {
     let row = find(board, id)?;
     let name = &row.server.name;

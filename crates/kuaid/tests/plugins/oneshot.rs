@@ -64,11 +64,11 @@ impl Desk {
         }
         // 起替身要写完整的路径：Windows 上程序的 `PATH` 是照系统的重新拼的
         for (name, command) in ["claude", "codex"].into_iter().zip(&commands) {
-            home.kuai(&["preset", "set", name, "--shown", "no"]);
+            home.kuai(&["preset", "set", name, "--hosts", "none"]);
             home.kuai(&["preset", "add", "--name", name, "--command", command]);
         }
         for name in ["opencode", "pi"] {
-            home.kuai(&["preset", "set", name, "--shown", "no"]);
+            home.kuai(&["preset", "set", name, "--hosts", "none"]);
         }
         // 用户名长的、带括号的 Windows 电脑，临时目录是这样的；空的 MCP 配置写在里面，路径是参数
         let temp = home.dir.join("LONGNA~1 (x)");

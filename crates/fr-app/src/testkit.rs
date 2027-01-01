@@ -21,7 +21,7 @@ use fr_ui::settings::Settings;
 use gpui_kit::test::{ElementSnapshot, TestEventExt as _, TestQueryExt as _, TestWindowExt};
 use gpui_kit::{
     AnyWindowHandle, App, AppContext as _, Bounds, ElementId, Entity, MouseButton, Pixels, Point,
-    TestAppContext, Window, WindowBounds, WindowOptions, px, size,
+    SharedString, TestAppContext, Window, WindowBounds, WindowOptions, px, size,
 };
 
 use crate::workspace::{Role, Workspace};
@@ -488,6 +488,15 @@ pub async fn until(
 /// 登记了、看得见。露出一点就算，动画可能还在走；要点会动的东西用 [`settled`]。
 pub fn shown(window: &Window, id: impl Into<ElementId>) -> bool {
     window.try_find(id).is_some_and(|element| element.visible())
+}
+
+/// 插件页第 `row` 行用不用的开关（只有一台主机时）；没确认过的没有，先点「启用…」。
+pub fn plugin_switch(row: usize) -> SharedString {
+    format!("plugin-hosts-{row}").into()
+}
+
+pub fn plugin_on(window: &Window, row: usize) -> Option<bool> {
+    window.try_find(plugin_switch(row))?.checked()
 }
 
 /// 看得见、而且停稳了：连着两帧在同一处。滑进来的通知按真实的时间走，机器慢时两帧之间挪得远，

@@ -9,11 +9,10 @@ use std::sync::Weak;
 
 use fr_channel::Connection;
 use fr_core::i18n::{tr, trc};
-use fr_core::ledger::Class;
 use fr_core::mcp::Agree;
 use fr_core::memory::{Range, Shelf, method};
 use fr_core::oneshot::Setting;
-use fr_core::protocol::{ApiError, ErrorCode};
+use fr_core::protocol::{ApiError, CAP_MEMORY, ErrorCode};
 use fr_front::mcp::McpAsk;
 use fr_front::memory::{self, MemHome, MemPending, MemPick, MemProject, MemSet, MemSide};
 use fr_front::sync::Clock;
@@ -149,8 +148,13 @@ fn relist(shelf: &mut Shelf, list: Vec<String>) {
     }
 }
 
+/// 点了一排主机里的一台（设备键）
+pub type PickHost = Rc<dyn Fn(String, &mut App)>;
+
 pub struct MemoryPage {
     host: Host,
+    /// 换一台主机看：开关、整理的设置各台共用，项目按主机列
+    pick: PickHost,
     /// 读到的；读到之前留着上次的
     shelf: Option<Shelf>,
     /// 没读到的原因
@@ -174,10 +178,11 @@ pub struct MemoryPage {
 }
 
 impl MemoryPage {
-    pub fn new(app: Entity<AppState>, key: &str, cx: &mut Context<Self>) -> Self {
+    pub fn new(app: Entity<AppState>, key: &str, pick: PickHost, cx: &mut Context<Self>) -> Self {
         let watch = cx.observe(&app, |this: &mut Self, _, cx| this.follow(cx));
         let mut page = Self {
             host: Host::new(app, key),
+            pick,
             shelf: None,
             error: None,
             order: Rc::default(),
@@ -548,14 +553,36 @@ impl MemoryPage {
         prefs::card(rows, cx)
     }
 
+    /// 一排主机：看哪台上的项目。只有一台时没有。
+    fn render_hosts(&self, cx: &App) -> Option<Div> {
+        let app = self.host.app.read(cx);
+        let own = app.machine_id(&self.host.key).to_string();
+        let mut seen = std::collections::BTreeSet::new();
+        let hosts: Vec<(String, SharedString, bool)> = (app.machine_keys().into_iter())
+            .filter(|key| (app.live_conn(key)).is_some_and(|conn| conn.can(CAP_MEMORY)))
+            .filter(|key| seen.insert(app.machine_id(key).to_string()))
+            .map(|key| {
+                let on = app.machine_id(&key) == own;
+                let name = app.machine_name(&key);
+                (key, name, on)
+            })
+            .collect();
+        (hosts.len() > 1).then(|| {
+            let chips = (hosts.into_iter().enumerate()).map(|(at, (key, name, on))| {
+                let pick = self.pick.clone();
+                ui::seg(("mem-host", at), name.clone(), on, cx)
+                    .test_support()
+                    .aria_label(name)
+                    .on_click(move |_, _, cx| pick(key.clone(), cx))
+            });
+            h_flex()
+                .mb(px(8.))
+                .child(ui::segs(cx).flex_wrap().children(chips))
+        })
+    }
+
     fn render_list(&mut self, off: bool, window: &mut Window, cx: &mut Context<Self>) -> Div {
-        let sync = fr_ui::sync::pill(&self.host.app, &self.host.key, Class::Memory, cx);
-        let head = lay::page_head(
-            tr("记忆"),
-            tr("同一项目中，各程序共用一份"),
-            h_flex().flex_none().children(sync),
-            cx,
-        );
+        let head = lay::page_head(tr("记忆"), tr("同一项目中，各程序共用一份"), div(), cx);
         let query = (self.find.as_ref()).map(|(find, _)| find.read(cx).value().to_string());
         let page = (self.shelf.as_ref())
             .map(|shelf| memory::home(shelf, query.as_deref().unwrap_or_default()));
@@ -614,7 +641,9 @@ impl MemoryPage {
                 .children(count.map(|n| n.to_string()))
                 .child(div().flex_1())
                 .children(idle);
-            let list = v_flex().child(title).child(prefs::list(rows, cx));
+            let list = (v_flex().child(title))
+                .children(self.render_hosts(cx))
+                .child(prefs::list(rows, cx));
             parts.push(prefs::section(None, list, cx).into_any_element());
             let setup = self.render_setup(off, window, cx);
             parts.push(prefs::section(Some(tr("自动整理").into()), setup, cx).into_any_element());

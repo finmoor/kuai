@@ -1,5 +1,5 @@
 // 管理此主机 → 预设（同电脑版 fr-ui/src/presets.rs、preset_form.rs，技能卡同 fr-app/src/skill.rs）：列表、默认运行、
-// 显示开关、拖动排序、添加和编辑、复制为新预设、添加示例、从其他主机复制、kuai 技能。数据和规则在核心（fr-web 的 presets.rs）。
+// 用在哪几台、拖动排序、添加和编辑、复制为新预设、添加示例、kuai 技能。数据和规则在核心（fr-web 的 presets.rs）。
 import { Fragment, type ComponentChildren } from "preact";
 import { useEffect, useRef, useState } from "preact/hooks";
 import { preset_home_choices, preset_home_ok, preset_lift, preset_suggest, skill_rows } from "./core/fr_web";
@@ -10,10 +10,10 @@ import { Cell, Strip } from "./lay";
 import { PluginForm, sourceOf, typedOf, type FormCell } from "./PluginForm";
 import { Btn, Card, Drop, Lead, Line, List, ListRow, Nothing, PrefPage, Section } from "./prefs";
 import { focusWrong, pickRunner, runnerErrors, runnerItems, type Boxes, type RunnerLook, type RunnerMark } from "./Runner";
-import { call, can, core, generation, go, handshake, hostName, link, otherHosts, reconnect, storeOf, tick } from "./state";
-import { SyncButton, syncShared, useSync, withAlso } from "./sync";
+import { call, can, core, generation, go, handshake, hostName, link, reconnect, tick } from "./state";
+import { HostCell, shared, useSync, type HostTags, type Span } from "./sync";
 import { Lacking, Mark, type Filling } from "./taskParts";
-import { attempt, autofocus, Cancel, confirm, Dialog, menu, Popup, reason, say, Switch, useChanged } from "./ui";
+import { attempt, autofocus, Cancel, Dialog, menu, Popup, reason, say, useChanged } from "./ui";
 
 export interface IconView {
   name: string;
@@ -31,7 +31,7 @@ interface Row {
   command: string;
   resume: string;
   resume_auto?: string;
-  shown: boolean;
+  hosts: HostTags;
 }
 interface Page {
   rows: Row[];
@@ -46,8 +46,10 @@ interface Preset {
   resume?: string;
   icon: string;
   hue?: number | null;
-  shown?: boolean;
+  span?: Span;
   places?: Place[];
+  /** 只在右键菜单里 */
+  menu_only?: boolean;
   background?: boolean;
   program?: string;
   home?: string;
@@ -126,12 +128,20 @@ export function dragImage(event: DragEvent, name: string): void {
   window.setTimeout(() => ghost.remove(), 0);
 }
 
-/** 删除一个。别的主机上的也跟着删时先确认。 */
+/** 删除一个，各台一起删；提示条上能撤销。 */
 async function remove(row: Row): Promise<void> {
-  const also = withAlso(`pre:${row.id}`);
-  if (also && !(await confirm({ title: tf("删除预设「{name}」？", { name: row.name }), body: also, action: t("删除"), danger: true }))) return;
   const host = core();
-  if (host) await apply(JSON.parse(host.preset_delete(row.id)));
+  if (!host) return;
+  const held = host.preset_held(row.id);
+  if (!(await apply(JSON.parse(host.preset_delete(row.id))))) return;
+  const text = shared() ? tf("已从所有主机删除「{name}」", { name: row.name }) : tf("已删除「{name}」", { name: row.name });
+  // 断着没存成的，提示条再出来，连上再点
+  const offer = () => say({ text, done: true, action: { label: t("撤销"), run: () => void back() } });
+  const back = async () => {
+    const now = core();
+    if (!now || !(await apply(JSON.parse(now.preset_put_back(held))))) offer();
+  };
+  offer();
 }
 
 export function PresetsSection() {
@@ -139,12 +149,11 @@ export function PresetsSection() {
   const host = core();
   const live = link.value.phase === "live";
   const [editing, setEditing] = useState<Preset | null>(null);
-  const [copying, setCopying] = useState(false);
   const [drag, setDrag] = useState<{ from: number; over: number | null } | null>(null);
   // 按下的是行里的按钮、开关：不拖行
   const pressed = useRef<EventTarget | null>(null);
   const head = (note: string, body: ComponentChildren) => (
-    <PrefPage title={t("预设")} note={note} side={<SyncButton of="presets" />} back="/manage" wide>
+    <PrefPage title={t("预设")} note={note} back="/settings" wide>
       {body}
     </PrefPage>
   );
@@ -159,7 +168,6 @@ export function PresetsSection() {
     );
   const page = JSON.parse(host.presets_page()) as Page;
   const draft = (id: string, copy: boolean) => setEditing(JSON.parse(host.preset_draft(id, copy)) as Preset);
-  const others = otherHosts();
   const drop = (index: number) => {
     if (drag) void apply(JSON.parse(host.preset_move(drag.from, index)));
     setDrag(null);
@@ -171,7 +179,7 @@ export function PresetsSection() {
   };
   const end = page.rows.length;
   return head(
-    tf("{n} 个预设 · 连接此主机的设备共用", { n: page.rows.length }),
+    tf("{n} 个预设", { n: page.rows.length }),
     <>
       {/* 断开了：照旧列出来、不能改，上面一条说明（同电脑版） */}
       {!live && (
@@ -246,13 +254,9 @@ export function PresetsSection() {
                 )}
               </span>
               <span class="ly-cell pre-own">{row.builtin && t("内置")}</span>
-              <Switch
-                small
-                on={row.shown}
-                label={t("在「新建终端」菜单中显示")}
-                disabled={!live}
-                onChange={(on) => void apply(JSON.parse(host.preset_set_shown(row.id, on)))}
-              />
+              <span class="pre-hosts">
+                <HostCell tags={row.hosts} name={row.name} none={t("不显示")} disabled={!live} onPick={(pick) => void apply(JSON.parse(host.preset_pick_host(row.id, pick)))} />
+              </span>
               <span class="pre-act">
                 {row.builtin ? (
                   <button class="ib" title={t("复制为新预设")} disabled={!live} onClick={() => draft(row.id, true)}>
@@ -298,19 +302,40 @@ export function PresetsSection() {
             <span class="tx">{t("添加示例")}</span>
             <Icon name="down" />
           </button>
-          {/* 同步着的不用一台台复制 */}
-          {!syncShared("presets") && (
-            <Btn icon="copy" disabled={!live || others.length === 0} onClick={() => setCopying(true)}>
-              {t("从其他主机复制…")}
-            </Btn>
-          )}
         </div>
         <p class="pf-lead after">{t("在仓库目录中运行，程序退出后返回 shell。")}</p>
       </Section>
       {can("skill") && !can("skill_lib") && <SkillCard presets={page.rows} />}
       {editing && <PresetForm draft={editing} onClose={() => setEditing(null)} />}
-      {copying && <CopyDialog onClose={() => setCopying(false)} />}
     </>,
+  );
+}
+
+/** 用在哪几台：一排小牌，去掉最后一台回到所有主机；只有一台主机时没有。 */
+function HostChips(props: { span: Span; onPick: (span: Span) => void }) {
+  const host = core();
+  if (!host) return null;
+  const now = JSON.stringify(props.span);
+  const tags = JSON.parse(host.host_tags(now)) as HostTags;
+  if (tags.tags.length < 2) return null;
+  const pick = (key: string) => {
+    const span = host.host_picked(now, key);
+    props.onPick((JSON.parse(host.host_tags(span)) as HostTags).none ? {} : (JSON.parse(span) as Span));
+  };
+  return (
+    <div class="pf pf2">
+      <span class="pfl">{t("主机")}</span>
+      <div class="phosts">
+        <button type="button" class={tags.all ? "on" : ""} aria-pressed={tags.all} onClick={() => pick("all")}>
+          {t("所有主机")}
+        </button>
+        {tags.tags.map((tag) => (
+          <button key={tag.machine} type="button" class={tag.on && !tags.all ? "on" : ""} aria-pressed={tag.on && !tags.all} onClick={() => pick(tag.machine)}>
+            {tag.name}
+          </button>
+        ))}
+      </div>
+    </div>
   );
 }
 
@@ -595,10 +620,11 @@ function PresetForm(props: { draft: Preset; onClose: () => void }) {
               ))}
             </div>
           </div>
+          <HostChips span={draft.span ?? {}} onPick={(span) => set({ span })} />
           <div class="pf pf2">
             <span class="pfl">{t("出现在")}</span>
             <div class="pplaces">
-              <PCheck label={t("新建终端")} on={draft.shown ?? true} onChange={(on) => set({ shown: on })} />
+              <PCheck label={t("新建终端")} on={places.length === 0 || !draft.menu_only} onChange={(on) => places.length > 0 && set({ menu_only: !on })} />
               {view.places.map(([place, label]) => (
                 <PCheck key={place} label={label} on={places.includes(place)} onChange={(on) => togglePlace(place, on)} />
               ))}
@@ -669,127 +695,6 @@ function PresetRunner(props: { look: RunnerLook; now: Filling | null; tried: boo
       </div>
       {rest.length > 0 && form(rest)}
     </>
-  );
-}
-
-interface CopyRow {
-  preset: Preset;
-  icon: IconView;
-  state: "same" | "replace" | "new";
-}
-
-/**
- * 从其他主机复制：挑那边自己加的预设复制到这台。同名的替换，没有的加上。来源同电脑版：读到了的（连得上）
- * 才列，登录的这台在最前、其余按名字。
- */
-function CopyDialog(props: { onClose: () => void }) {
-  const host = core();
-  const [stores, setStores] = useState<Record<string, { store?: unknown; error?: string }>>({});
-  const [chosenSource, setSource] = useState<string | null>(null);
-  const [picked, setPicked] = useState<string[] | null>(null);
-  const candidates = otherHosts();
-  useEffect(() => {
-    for (const one of candidates) {
-      void storeOf(one.chain).then(
-        (store) => setStores((now) => ({ ...now, [one.chain]: { store } })),
-        (err) => setStores((now) => ({ ...now, [one.chain]: { error: reason(err) } })),
-      );
-    }
-  }, []);
-  if (!host) return null;
-  const sources = candidates
-    .filter((one) => stores[one.chain]?.store !== undefined)
-    .sort((a, b) => Number(a.chain !== "") - Number(b.chain !== "") || a.name.localeCompare(b.name));
-  const pending = candidates.some((one) => !stores[one.chain]);
-  const source = chosenSource ?? sources[0]?.chain ?? null;
-  const got = source !== null ? stores[source] : undefined;
-  const compared = (store: unknown) => JSON.parse(host.presets_compare(JSON.stringify(store))) as CopyRow[];
-  const rows = got?.store ? compared(got.store) : [];
-  const chosen = picked ?? rows.filter((row) => row.state === "new").map((row) => row.preset.id);
-  const toggle = (id: string, on: boolean) => setPicked(on ? [...chosen, id] : chosen.filter((one) => one !== id));
-  const picks = rows.filter((row) => row.state !== "same" && chosen.includes(row.preset.id)).map((row) => row.preset);
-  const copy = async () => {
-    if (picks.length === 0) return;
-    if (await apply(JSON.parse(host.presets_copy(JSON.stringify(picks))))) props.onClose();
-  };
-  const name = sources.find((one) => one.chain === source)?.name ?? "";
-  return (
-    <Dialog title={t("从其他主机复制预设")} onClose={props.onClose} width={600} class="mdlg">
-      <div
-        class="pcopy"
-        onKeyDown={(event) => {
-          if (event.key === "Enter" && !event.isComposing && (event.target as HTMLElement).tagName !== "BUTTON") {
-            event.preventDefault();
-            void copy();
-          }
-        }}
-        tabIndex={-1}
-        ref={autofocus}
-      >
-        <div class="pcopy-h">
-          <span class="mut">{t("来源")}</span>
-          {sources.length > 0 && (
-            <Popup
-              align="left"
-              button={(open, toggle) => (
-                <button class={`btn sm ${open ? "on" : ""}`} onClick={toggle}>
-                  <Caret>
-                    <span class="tx">{name}</span>
-                  </Caret>
-                </button>
-              )}
-            >
-              {(close) => (
-                <>
-                  {sources.map((one) => (
-                    <PickItem
-                      key={one.chain}
-                      text={tf("{name} · {n} 个预设", { name: one.name, n: compared(stores[one.chain].store).length })}
-                      on={one.chain === source}
-                      onClick={() => {
-                        close();
-                        setSource(one.chain);
-                        setPicked(null);
-                      }}
-                    />
-                  ))}
-                </>
-              )}
-            </Popup>
-          )}
-          <span class="sp" />
-          <small class="mut">{tf("复制到 {name}", { name: hostName() })}</small>
-        </div>
-        <div class="pcopy-list">
-          {source === null && pending && <div class="pcempty">{t("正在读取…")}</div>}
-          {(source !== null || !pending) && rows.length === 0 && <div class="pcempty">{t("暂无自定义预设")}</div>}
-          {rows.map((row) => (
-            <div key={row.preset.id} class={`pcrow ${row.state}`}>
-              <PCheck label="" disabled={row.state === "same"} on={row.state !== "same" && chosen.includes(row.preset.id)} onChange={(on) => toggle(row.preset.id, on)} />
-              <span class="pcn">
-                <PresetIcon icon={row.icon} />
-                <span class="tx" title={row.preset.name}>
-                  {row.preset.name}
-                </span>
-              </span>
-              <span class="cmd" title={row.preset.command}>
-                {row.preset.command}
-              </span>
-              <span class={`pcst ${row.state}`}>{row.state === "same" ? t("相同") : row.state === "replace" ? t("替换") : t("新增")}</span>
-            </div>
-          ))}
-        </div>
-        <small class="mut">{t("同名预设将被替换。")}</small>
-        <div class="dbtns">
-          <button class="btn" onClick={props.onClose}>
-            {t("取消")}
-          </button>
-          <button class="btn pri" disabled={picks.length === 0} onClick={() => void copy()}>
-            {tf("复制 {n} 个", { n: picks.length })}
-          </button>
-        </div>
-      </div>
-    </Dialog>
   );
 }
 
