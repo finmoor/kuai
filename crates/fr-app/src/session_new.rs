@@ -260,7 +260,7 @@ pub struct NewSession {
     /// 这一页打开后问过能力的（主机、程序、命令），见 [`Self::sync_caps`]
     caps_asked: Vec<(String, Program, String)>,
     /// 上次去读模型列表时问的是哪个程序的（变了才再读）
-    looked: Option<(Program, String)>,
+    looked: Option<(String, Program, String)>,
     placeholder: Option<SharedString>,
     /// `/ $ @` 菜单（开成对话时）
     menu: TokenMenu,
@@ -959,8 +959,8 @@ impl NewSession {
         let now = self.chosen(cx).and_then(|preset| {
             let program = Program::with_args_on(&self.on(cx), &preset.run());
             let program = program.filter(|p| p.lists_models())?;
-            // 带上配置目录：不同账号的模型不一样，和取的时候（[`Self::term_models`]）同一个键
-            Some((program, preset.run()))
+            // 带上配置目录：不同账号的模型不一样，和取的时候（[`Self::term_models`]）同一个键。各台主机的也不一样
+            Some((self.target(), program, preset.run()))
         });
         if (self.looked == now && !again) || !self.takes_model(cx) {
             return;
@@ -972,7 +972,7 @@ impl NewSession {
         }
         self.looked = now.clone();
         cx.defer(move |cx| {
-            if let Some((program, command)) = now {
+            if let Some((_, program, command)) = now {
                 app.update(cx, |app, cx| {
                     let failed = matches!(
                         app.task_models(&host, program, &command),

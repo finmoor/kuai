@@ -172,8 +172,9 @@ fn merged(all: Vec<(u16, bool, u32)>) -> Vec<(u16, bool, u32)> {
 fn fixed(pid: u32, name: &str) -> bool {
     let me = crate::exe().ok();
     let me = me.as_ref().and_then(|exe| exe.file_name()?.to_str());
-    // 常驻进程、终端的托管进程：结束了会话就没了
-    if pid == std::process::id() || me.is_some_and(|me| name.eq_ignore_ascii_case(me)) {
+    // 常驻进程、终端的托管进程：结束了会话就没了；桌面端：没保存的就没了
+    let ours = me.is_some_and(|me| name.eq_ignore_ascii_case(me)) || plain(name) == "kuai";
+    if pid == std::process::id() || ours {
         return true;
     }
     #[cfg(windows)]
@@ -189,12 +190,41 @@ fn fixed(pid: u32, name: &str) -> bool {
         // 内核线程没有程序文件
         pid <= 2
             || theirs.ok() != Some(own)
+            || above().contains(&pid)
+            || vital(name)
             || std::fs::read(format!("/proc/{pid}/cmdline")).is_ok_and(|line| line.is_empty())
     }
     #[cfg(not(any(windows, target_os = "linux")))]
     {
         true
     }
+}
+
+/// 这个常驻进程的上级（`systemd --user` 这些）：结束了它也跟着没了。
+#[cfg(target_os = "linux")]
+fn above() -> &'static [u32] {
+    static ABOVE: std::sync::OnceLock<Vec<u32>> = std::sync::OnceLock::new();
+    ABOVE.get_or_init(|| {
+        let up = |pid: &u32| {
+            let stat = std::fs::read_to_string(format!("/proc/{pid}/stat")).ok()?;
+            // 进程名里可以有空格、括号：从最后一个右括号往后数
+            let rest = stat.rsplit_once(')')?.1;
+            rest.split_whitespace().nth(1)?.parse().ok()
+        };
+        std::iter::successors(up(&std::process::id()), up)
+            .take_while(|pid| *pid > 1)
+            .collect()
+    })
+}
+
+/// 结束了就连不上、登不进这台主机的：以 root 运行时这些也是「自己的」。
+#[cfg(target_os = "linux")]
+fn vital(name: &str) -> bool {
+    name.starts_with("systemd")
+        || matches!(
+            name,
+            "sshd" | "dropbear" | "init" | "dbus-daemon" | "dbus-broker" | "NetworkManager"
+        )
 }
 
 /// 进程名小写、去掉 `.exe`。

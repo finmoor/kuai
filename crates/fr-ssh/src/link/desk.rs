@@ -79,6 +79,8 @@ pub(super) struct DeskView {
     road: Option<Road>,
     /// 这次断线以后自己试了几次
     tries: u32,
+    /// 现在这次连接是按「所有显示器」连的：全屏由控件自己做
+    spread: bool,
     _dial: Option<Task<()>>,
     _subscriptions: Vec<Subscription>,
 }
@@ -88,6 +90,7 @@ pub(super) struct Moved {
     live: Option<Live>,
     state: State,
     look: Look,
+    spread: bool,
     login: Option<Login>,
     road: Option<Road>,
 }
@@ -141,6 +144,7 @@ impl DeskView {
             password,
             road: None,
             tries: 0,
+            spread: false,
             _dial: None,
             _subscriptions: subscriptions,
         }
@@ -152,6 +156,10 @@ impl DeskView {
 
     pub(super) fn look(&self) -> Look {
         self.look
+    }
+
+    pub(super) fn spread(&self) -> bool {
+        self.spread
     }
 
     /// 登录用的账户。
@@ -170,6 +178,7 @@ impl DeskView {
             live: self.view.update(cx, |view, cx| view.take(cx)),
             state: self.state.clone(),
             look: self.look,
+            spread: self.spread,
             login: self.login.take(),
             road: self.road.take(),
         }
@@ -186,7 +195,7 @@ impl DeskView {
         (this.look, this.login, this.road) = (moved.look, moved.login, moved.road);
         match (moved.live, moved.state) {
             (Some(live), State::Up) => {
-                this.state = State::Up;
+                (this.state, this.spread) = (State::Up, moved.spread);
                 (this.view).update(cx, |view, cx| view.adopt(live, window, cx));
             }
             // 正在连、正在填的从头来
@@ -265,6 +274,7 @@ impl DeskView {
             title: self.to.name(self.app.read(cx)).to_string(),
             look: self.look,
         };
+        self.spread = self.look.all_monitors;
         self.view.update(cx, |view, cx| view.connect(plan, cx));
         let again = self.tries > 0;
         self.set_state(if again { State::Again } else { State::Dialing }, cx);
@@ -333,7 +343,8 @@ impl DeskView {
 
     /// 「更改登录信息…」
     pub(super) fn change_login(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.tries = 0;
+        // 正在找路、等着再连的也停下，不然过一会儿把填到一半的冲掉
+        (self.tries, self._dial) = (0, None);
         self.view.update(cx, |view, cx| view.disconnect(cx));
         let user = self.login.take().map(|login| login.user);
         self.view.read(cx).focus_handle(cx).focus(window, cx);

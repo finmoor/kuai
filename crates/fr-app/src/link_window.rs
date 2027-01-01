@@ -116,12 +116,21 @@ impl LinkWindow {
     fn dock(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let parcel = self.page.update(cx, |page, cx| page.pack(window, cx));
         let (owner, handle) = (self.owner.clone(), window.window_handle());
+        let to = self.page.read(cx).to().clone();
         cx.defer(move |cx| {
             let all = crate::windows::all(cx);
-            let home = all.into_iter().find(|open| open.workspace == owner);
+            // 原来的窗口藏起来了的，移到看得见的那个里
+            let shown = |ws: &WeakEntity<Workspace>| {
+                (ws.upgrade()).is_some_and(|ws| !ws.read(cx).is_parked())
+            };
+            let home = (all.into_iter())
+                .find(|open| open.workspace == owner && shown(&open.workspace));
             let Some(open) = home.or_else(|| crate::windows::front(cx)) else {
                 return;
             };
+            if open.workspace != owner {
+                owner.update(cx, |ws, cx| ws.link_closed(&to, cx)).ok();
+            }
             crate::windows::on(&open, cx, |ws, window, cx| {
                 window.activate_window();
                 ws.dock_link(parcel, window, cx);

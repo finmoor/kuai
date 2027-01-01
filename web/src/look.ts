@@ -7,7 +7,7 @@ import { langPick, setLangChoice } from "./i18n";
 import { known, type Lang } from "./languages";
 import { ENTRIES, keymap, keysOf, setKeys } from "./keys";
 import { type Fields, keyOf, pick, put, same, settle, type Shared, type Spot } from "./lookMerge";
-import { call, can, generation, link, machine, sharedLook } from "./state";
+import { call, can, generation, link, machine, sharedLook, stated } from "./state";
 import { setTermPrefs, TERM_DEFAULTS, type TermPrefs, termPrefs } from "./termPrefs";
 import { look, setLook, setTheme, type Look, type Theme, theme, UI_SIZE } from "./theme";
 import { pickZone, picked } from "./zone";
@@ -99,7 +99,15 @@ function seenOf(): Record<string, Fields> {
 }
 
 /** 交出去、还没看到主机那份变过来的。这期间不对：那份还是旧的，会把这边刚改的又换回去 */
-let sent: { host: string; parts: Shared; now: Fields } | null = null;
+interface Sent {
+  host: string;
+  parts: Shared;
+  now: Fields;
+  /** 哪次连接交的 */
+  round: number;
+  failed?: boolean;
+}
+let sent: Sent | null = null;
 /** 没交成的过这么久再交（毫秒） */
 const REST = 30_000;
 
@@ -112,8 +120,9 @@ function check(): void {
   const [host, shared, live] = [machine(), sharedLook.value, link.value.phase === "live"];
   // 先都读一遍：哪一项改了都要再来
   const mine = BOUNDS.map((one) => one.get());
-  if (!live || !host || !can("shared")) return;
-  if (sent?.host === host) {
+  // 刚连上、还没收到它那份的：手上空的、旧的，不能照着对
+  if (!stated.value || !live || !host || !can("shared")) return;
+  if (sent?.host === host && sent.round === generation.value && !sent.failed) {
     const { parts, now } = sent;
     if (!Object.entries(parts).every(([part, fields]) => same(shared[part] ?? {}, fields))) return;
     note(host, now);
@@ -133,7 +142,7 @@ function check(): void {
     if (value !== undefined) now[keyOf(one)] = value;
   }
   if (Object.keys(parts).length === 0) return note(host, now);
-  const mark = (sent = { host, parts, now });
+  const mark: Sent = (sent = { host, parts, now, round: generation.value });
   // 没交成、别处同时又改了的：歇一会儿重新对
   const again = () => {
     if (sent !== mark) return;
@@ -141,7 +150,7 @@ function check(): void {
     check();
   };
   const ops = Object.entries(parts).map(([part, fields]) => ({ op: "set_look", part, fields }));
-  call("state.apply", { ops }).catch(() => {});
+  call("state.apply", { ops }).catch(() => (mark.failed = true));
   setTimeout(again, REST);
 }
 

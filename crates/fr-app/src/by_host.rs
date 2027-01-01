@@ -210,10 +210,10 @@ impl<P: 'static> ByHost<P> {
         let mut body: Vec<AnyElement> = Vec::new();
         for (host, part) in parts {
             let all = many && one.is_none();
-            let mut part = match part {
-                Some(part) => part,
+            let (mut part, unread) = match part {
+                Some(part) => (part, false),
                 None if all => continue,
-                None => Part::default(),
+                None => (Part::default(), true),
             };
             if all && part.count == 0 {
                 continue;
@@ -222,6 +222,7 @@ impl<P: 'static> ByHost<P> {
                 let waiting = host.filter(|host| !host.live || self.peer(host).is_none());
                 part.rows.push(match waiting {
                     Some(host) if !host.me => self.absent(host, cx),
+                    _ if unread => prefs::nothing(tr("正在读取…"), cx),
                     _ => prefs::nothing(words.none, cx),
                 });
             }

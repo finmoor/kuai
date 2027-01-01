@@ -288,6 +288,7 @@ impl Listing {
     }
 
     fn set(&mut self, list: Vec<String>, window: &mut Window, cx: &mut Context<Self>) {
+        let before = self.shelf.clone();
         relist(&mut self.shelf, list.clone());
         cx.notify();
         let ask = json!({ "list": list });
@@ -297,7 +298,17 @@ impl Listing {
             let _one = order.lock().await;
             ask.await
         };
-        then(ask, window, cx, |_, _, _| {});
+        cx.spawn_in(window, async move |this, cx| {
+            let Err(err) = ask.await else { return };
+            this.update_in(cx, |this, window, cx| {
+                // 没存上：勾回原来的样子
+                this.shelf = before;
+                window.push_notification(fr_ui::failure::from_text(&err.message), cx);
+                cx.notify();
+            })
+            .ok();
+        })
+        .detach();
     }
 }
 
@@ -920,6 +931,11 @@ impl Form {
 
     /// 主机上的变了：换成现在的（不要写着的），或者把写着的盖上去。
     fn again(&mut self, over: bool, window: &mut Window, cx: &mut Context<Self>) {
+        if std::mem::replace(&mut self.saving, true) {
+            return;
+        }
+        self.bad = None;
+        cx.notify();
         let pick = Pick {
             key: self.key.clone(),
             name: self.first.name.clone(),
@@ -927,6 +943,7 @@ impl Form {
         let ask = self.host.call::<Note>(method::READ, json!(pick), cx);
         let ask = async move { ask.await.map_err(|err| err.message) };
         leave::wait(ask, window, cx, move |form, got, window, cx| {
+            form.saving = false;
             let note = match got {
                 Ok(note) => note,
                 Err(why) => {
@@ -988,10 +1005,12 @@ impl Render for Form {
                 .gap(px(8.))
                 .child(
                     prefs::button("mem-reload", tr("重新载入"))
+                        .disabled(self.saving)
                         .on_click(cx.listener(|this, _, window, cx| this.again(false, window, cx))),
                 )
                 .child(
                     prefs::button("mem-over", tr("覆盖保存"))
+                        .disabled(self.saving)
                         .on_click(cx.listener(|this, _, window, cx| this.again(true, window, cx))),
                 )
         });
@@ -1059,14 +1078,15 @@ pub(crate) fn from_session(
         let mut footer = DialogFooter::new().child(manage).child(div().flex_1());
         if let Some(view) = view {
             let (tidy, add) = (pane.clone(), pane.clone());
-            footer = footer.child(pane::more(&pane, &view, false));
+            let off = pane.read(cx).is_off(cx);
+            footer = footer.child(pane::more(&pane, &view, off));
             if view.edit {
                 footer = footer
                     .child(
                         Button::new("mem-dialog-tidy")
                             .secondary()
                             .label(memory::tidy_label())
-                            .disabled(view.busy)
+                            .disabled(off || view.busy || !view.project.tidy)
                             .on_click(move |_, window, cx| {
                                 tidy.update(cx, |pane, cx| pane.tidy(window, cx))
                             }),
@@ -1075,6 +1095,7 @@ pub(crate) fn from_session(
                         Button::new("mem-dialog-new")
                             .secondary()
                             .label(tr("新建…"))
+                            .disabled(off)
                             .on_click(move |_, window, cx| {
                                 add.update(cx, |pane, cx| pane.add(window, cx))
                             }),

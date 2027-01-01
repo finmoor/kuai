@@ -7,7 +7,7 @@ import { BySeg, type By, cells, hostsRaw, type InfoView, infoOf, knownHost, load
 import { Icon } from "./icons";
 import { lang, t, tf } from "./i18n";
 import { Bar as LoadBar, type Part } from "./marks";
-import { go, hostName, link, switchHost, via } from "./state";
+import { can, go, hostName, link, switchHost, via } from "./state";
 import { Popup } from "./ui";
 import { turned } from "./zone";
 import "./status.css";
@@ -148,8 +148,10 @@ function Detail(props: { chain: string; close: () => void }) {
   const [again, setAgain] = useState(0);
   const [bad, setBad] = useState("");
   const [busy, setBusy] = useState(false);
+  // 看着的这台太旧，给不出占用
+  const stale = chain === via && link.value.phase === "live" && !can("system");
   useWatch(
-    { method: "system.watch", params: {}, on: chain, again },
+    stale ? null : { method: "system.watch", params: {}, on: chain, again },
     (text) => {
       const { net } = JSON.parse(text) as { net?: Net };
       if (net) setNets((old) => [...old, net].slice(-KEPT));
@@ -167,8 +169,9 @@ function Detail(props: { chain: string; close: () => void }) {
   );
   const row = knownHost(chain);
   // 停用的、太旧的再连也没有数
-  const barred = row && !row.on && (row.disabled || row.state === t("需要更新 Kuai"));
-  const on = Boolean(sample) || (row?.on ?? (chain === via && link.value.phase === "live"));
+  const barred = stale || (row && !row.on && (row.disabled || row.state === t("需要更新 Kuai")));
+  const state = stale ? t("需要更新 Kuai") : row?.state;
+  const on = !stale && (Boolean(sample) || (row?.on ?? (chain === via && link.value.phase === "live")));
   const name = called(chain, row);
   const info = sample ? infoOf(sample, name) : row?.info;
   const over = () => {
@@ -180,7 +183,7 @@ function Detail(props: { chain: string; close: () => void }) {
     <div class="hs-one">
       <header>
         <b>{name}</b>
-        <small title={on ? info?.brief : undefined}>{on ? info?.brief : (row?.state ?? t("未连接"))}</small>
+        <small title={on ? info?.brief : undefined}>{on ? info?.brief : (state ?? t("未连接"))}</small>
         {on && (
           <button onClick={over}>
             {t("概览")}
@@ -193,7 +196,7 @@ function Detail(props: { chain: string; close: () => void }) {
       ) : (
         <div class="hs-off">
           <Icon name="cloudOff" />
-          <span>{row?.why || (barred ? row.state : bad || t("连接后显示占用、网络和进程"))}</span>
+          <span>{row?.why || (barred ? state : bad || t("连接后显示占用、网络和进程"))}</span>
           {!barred && (
             <button
               class="btn sm"

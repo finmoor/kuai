@@ -1310,7 +1310,7 @@ impl Tasks {
             return false;
         };
         going.end = Some(End::Interrupted);
-        going.stopped = true;
+        (going.stopped, going.pending) = (true, false);
         self.close_run(shared, &mut file, run, true);
         file.trim_snaps();
         self.commit(&file);
@@ -1624,7 +1624,8 @@ impl Tasks {
             return;
         };
         run.pending = false;
-        if let Some(reason) = reason {
+        // 还没输完就被用户停下的，不是没送到
+        if let Some(reason) = reason.filter(|_| !run.stopped) {
             add_reason(run, tr(reason));
         }
         if failed {
@@ -2282,11 +2283,11 @@ impl Tasks {
         // 没跑完就结束的是用户停下的
         let halfway = (shared.terms.get(term).filter(|_| !stale)).is_some_and(|session| {
             (file.runs.iter().find(|run| run.id == id))
-                .is_some_and(|run| self.halfway(shared, run, &session))
+                .is_some_and(|run| run.pending || self.halfway(shared, run, &session))
         });
         if let Some(run) = file.run_mut(&id).filter(|_| halfway) {
             run.end = Some(End::Interrupted);
-            run.stopped = true;
+            (run.stopped, run.pending) = (true, false);
         }
         self.close_run(shared, &mut file, &id, !stale);
         self.commit(&file);

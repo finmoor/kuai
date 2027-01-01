@@ -1152,6 +1152,11 @@ impl Workspace {
     }
 
     /// 主窗口藏不藏着（同时记到窗口登记表里：找最前面的窗口时要知道）。
+    /// 藏着：别的窗口还开着时关了主窗口。
+    pub(crate) fn is_parked(&self) -> bool {
+        self.parked.get()
+    }
+
     fn set_parked(&self, parked: bool) {
         if self.primary {
             self.parked.set(parked);

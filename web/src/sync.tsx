@@ -54,6 +54,7 @@ export interface HostTags {
 /** 上一次问到的（原样的 JSON），和按哪次连接、哪一版名单、第几次变过的情况问的 */
 const status = signal<string | null>(null);
 let asked = "";
+let from = -1;
 
 function refresh(now: boolean): void {
   const board = core();
@@ -73,6 +74,9 @@ export function useSync(): void {
   const round = generation.value;
   const live = can("sync") && link.value.phase === "live";
   useEffect(() => {
+    // 几页共用：换页不算换了连接
+    if (from === round) return;
+    from = round;
     status.value = null;
     asked = "";
   }, [round]);
@@ -180,6 +184,11 @@ export function HostsSection() {
   useSync();
   const live = link.value.phase === "live";
   const board = hostsBoard();
+  // 旧版主机没有这一页（换过来的、收藏的网址）
+  const none = live && !can("sync");
+  useEffect(() => {
+    if (none) go("/settings", true);
+  }, [none]);
   const side = (
     <>
       {!via && board && !board.shared && <Aside onClick={openJoin}>{t("加入已有主机…")}</Aside>}

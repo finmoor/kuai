@@ -529,7 +529,7 @@ impl LinkPage {
         let Some((desk, _)) = &self.desk else {
             return;
         };
-        let spread = desk.read(cx).look().all_monitors;
+        let spread = desk.read(cx).spread();
         desk.update(cx, |desk, cx| desk.set_full(full, cx));
         // 铺满所有显示器的那种是控件自己开的窗口，这边不动
         if spread || self.full == full {

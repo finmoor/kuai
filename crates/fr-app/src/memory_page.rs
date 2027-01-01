@@ -174,6 +174,8 @@ pub struct MemoryPage {
     open: Option<(Entity<Pane>, Subscription)>,
     /// 从别处点来的，等画的时候打开
     going: Option<String>,
+    /// 同上，在别的主机上的：主机、项目
+    going_on: Option<(String, String)>,
     _watch: Subscription,
 }
 
@@ -206,6 +208,7 @@ impl MemoryPage {
             writer: None,
             open: None,
             going: None,
+            going_on: None,
             _watch: watch,
         };
         page.follow(cx);
@@ -224,7 +227,7 @@ impl MemoryPage {
     /// 回到清单。
     pub fn home(&mut self, cx: &mut Context<Self>) {
         self.open = None;
-        self.going = None;
+        (self.going, self.going_on) = (None, None);
         for peer in self.by.iter().flat_map(ByHost::peers) {
             peer.update(cx, |peer, cx| peer.home(cx));
         }
@@ -237,20 +240,26 @@ impl MemoryPage {
         if host == self.host.key {
             return self.show(key, cx);
         }
-        let hosts = self.hosts(cx);
-        let found = hosts.iter().find(|one| one.key == host);
-        let peer = (self.by.as_ref()).and_then(|by| by.peer(found?).cloned());
-        if let Some(peer) = peer {
-            peer.update(cx, |peer, cx| peer.show(key, cx));
-        }
+        self.going_on = Some((host.to_string(), key.to_string()));
+        self.hosts(cx);
+        cx.notify();
     }
 
     fn hosts(&mut self, cx: &mut Context<Self>) -> Vec<by_host::Host> {
         let app = self.host.app.clone();
-        let by = self.by.as_mut();
-        by.map_or(Vec::new(), |by| {
-            by.hosts(cx, |key, cx| Self::on(app.clone(), key, cx))
-        })
+        let Some(by) = self.by.as_mut() else {
+            return Vec::new();
+        };
+        let hosts = by.hosts(cx, |key, cx| Self::on(app.clone(), key, cx));
+        // 刚打开这一页时还不知道有哪几台：知道了再去
+        let at = |host: &str| hosts.iter().find(|one| one.key == host);
+        let peer = (self.going_on.as_ref()).and_then(|(host, _)| by.peer(at(host)?).cloned());
+        if let Some(peer) = peer
+            && let Some((_, key)) = self.going_on.take()
+        {
+            peer.update(cx, |peer, cx| peer.show(&key, cx));
+        }
+        hosts
     }
 
     /// 打开项目 `key`。

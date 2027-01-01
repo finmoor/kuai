@@ -618,7 +618,8 @@ export function OverviewSection() {
   const [span, setSpan] = useState(0);
   const [sample, setSample] = useState<string | null>(null);
   const [lag, setLag] = useState<number | null>(null);
-  useWatch(on ? { method: "system.watch", params: {} } : null, setSample, { lag: setLag });
+  const known = can("system");
+  useWatch(on && known ? { method: "system.watch", params: {} } : null, setSample, { lag: setLag });
   const trend = useTrend(on && more, spans[span][0], spans[span][2]);
   const info = sample ? infoOf(sample, hostName()) : null;
   const total = useMemo(() => (sample ? (JSON.parse(sample) as { mem: { total: number } }).mem.total : 0), [sample]);
@@ -626,7 +627,7 @@ export function OverviewSection() {
   return (
     <PrefPage
       title={t("概览")}
-      note={live ? (info ? info.brief : t("正在读取…")) : undefined}
+      note={live && known ? (info ? info.brief : t("正在读取…")) : undefined}
       back="/manage"
       class="ov-page"
       box={page}
