@@ -516,10 +516,13 @@ impl Running {
 
     /// 闲了多久；正用着的不算闲。
     pub fn idle(&self) -> Duration {
-        match self.working.load(Ordering::SeqCst) {
-            0 => (self.used.lock().unwrap_or_else(|e| e.into_inner())).elapsed(),
-            _ => Duration::ZERO,
-        }
+        self.rested().unwrap_or_default()
+    }
+
+    /// 上次用完有多久了；正用着的是 None。
+    pub fn rested(&self) -> Option<Duration> {
+        (self.working.load(Ordering::SeqCst) == 0)
+            .then(|| (self.used.lock().unwrap_or_else(|e| e.into_inner())).elapsed())
     }
 
     /// 它回过第几次心跳。

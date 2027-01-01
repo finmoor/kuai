@@ -1316,6 +1316,9 @@ impl Plugins {
         }
         let lock = || self.running.lock().unwrap_or_else(|e| e.into_inner());
         let alive = || lock().get(name).filter(|found| found.alive()).cloned();
+        if let Some(found) = alive() {
+            self.settle(&found);
+        }
         let old = match alive() {
             Some(found) if self.outdated(&found, name) => Some((found.instance, Stale::Files)),
             Some(found) if self.rerouted(&found) => Some((found.instance, Stale::Proxy)),
@@ -1435,6 +1438,17 @@ impl Plugins {
     /// 起它以后改了、清了代理，现在停得下来。正在做事的、有连接和文件开着的先不换，等它们完了。
     fn rerouted(&self, running: &Running) -> bool {
         running.dated() && running.idle() >= SETTLED && !self.opens.held_in(running.instance)
+    }
+
+    /// 代理改了、又刚用过的：等它静下来再看换不换。不等的话，改完代理紧接着用到的还是旧的那个。正在做事的、有连接
+    /// 和文件开着的不等，那样的换不了。
+    fn settle(&self, running: &Running) {
+        let busy = || self.opens.held_in(running.instance);
+        if let Some(rested) = running.rested().filter(|_| running.dated() && !busy())
+            && let Some(left) = SETTLED.checked_sub(rested)
+        {
+            std::thread::sleep(left);
+        }
     }
 
     // ---------- 装、确认、选（`plugin.*`） ----------
