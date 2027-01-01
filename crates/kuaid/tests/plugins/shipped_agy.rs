@@ -205,6 +205,8 @@ fn 随_kuai_提供的_agy_说话_批准_打断_出错() {
         args.contains(r#"["--effort","high","--mode","auto"]"#),
         "{args}"
     );
+    // 它起来一阵以后自己重画一次：正好这时发话会叫人重试
+    std::thread::sleep(LATE);
     desk.send(&term, "你好");
     desk.said(&term, "收到：你好");
     let shown = home.talking(&term, "idle");

@@ -122,13 +122,13 @@ class AgentTest : Flow() {
     fun 各程序自有的技能按主机列_选一台只看它_在那台上接管() {
         Host.ownSkill("near")
         Host.ownSkill("far", other = true)
-        val server = Host.kuai("host", "add", "build", "ops@server", "-q").substringAfterLast('\n').trim()
+        val server = Host.kuai("host", "add", "study", "ops@server", "-q").substringAfterLast('\n').trim()
         try {
             settings("技能")
             // 两台的都列着，一台一组
             downTo("far")
             upTo("near")
-            tap("build")
+            tap("study")
             gone("near")
             downTo("far")
             tap("far")
@@ -143,7 +143,7 @@ class AgentTest : Flow() {
             }
             check(managed("far") == null) { "这台上也有了" }
             // 列在上面，写明只有那台能用
-            upTo("仅用于 build")
+            upTo("仅用于 study")
             tap("全部")
             downTo("near")
         } finally {
