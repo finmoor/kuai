@@ -549,10 +549,8 @@ fn 同步_照提交号自己取_同名的不盖掉() {
         };
     });
     here.switch("a", "codex", false);
-    here.write("src/b/SKILL.md", &skill("b", ""));
-    here.add("src", &["b"]).unwrap();
     let items = here.lib.read_sync().unwrap().items;
-    assert_eq!(items.len(), 1, "从目录装的、内置的不同步");
+    assert_eq!(items.len(), 1, "内置的不同步");
 
     let put = |from: Option<Fields>, to: Option<Fields>| {
         let step = Step {
@@ -604,11 +602,210 @@ fn 同步_照提交号自己取_同名的不盖掉() {
     assert_eq!(put(Some(open.clone()), None).unwrap(), None);
     assert!(!there.at("claude/a").exists());
     there.write("src/a/SKILL.md", &skill("a", "own"));
-    there.add("src", &["a"]).unwrap();
+    let key = there.fetch("src").key;
+    there
+        .ask(m::ADD, json!({ "key": key, "names": ["a"], "stay": true }))
+        .unwrap();
     assert!(
         put(None, Some(open)).unwrap_err().contains('a'),
-        "从别处装的同名技能不盖掉"
+        "只在这台的同名技能不盖掉"
     );
+}
+
+/// 照 `from` 现在的换到 `to` 上，缺正文就要，一直到换好、换不成。
+fn carry(from: &Bench, to: &Bench, name: &str) -> Result<(), String> {
+    use crate::replica::homes::{Held, Swap};
+    use fr_core::ledger::{Fields, Step};
+    let key = format!("skl:{name}");
+    let now = |bench: &Bench| -> Option<Fields> {
+        let items = bench.lib.read_sync().unwrap().items;
+        let found = items.into_iter().find(|item| item.key == key);
+        found.map(|item| item.fields)
+    };
+    from.lib.shelf();
+    to.lib.shelf();
+    let step = Step {
+        key: key.clone(),
+        from: now(to),
+        to: now(from),
+        into: None,
+    };
+    let secrets = BTreeMap::new();
+    for _ in 0..50 {
+        let swap = Swap {
+            step: &step,
+            secrets: &secrets,
+            folded: &|_| None,
+        };
+        match to.lib.put_sync(&swap) {
+            Ok(made) => {
+                assert_eq!(made, step.to, "换好了就是账上的样子");
+                return Ok(());
+            }
+            Err(Held::Busy) => {}
+            Err(Held::Failed(why)) => return Err(why),
+            Err(Held::Moved | Held::Part(_)) => return Err("moved".into()),
+        }
+        let lacks = to.lib.lacks();
+        assert_eq!(lacks.len(), 1);
+        to.lib.take_in(&from.lib.give(&lacks));
+    }
+    Err("没给完".into())
+}
+
+#[test]
+fn 从文件夹来的_正文由有的那台给_改了各台都换_换掉的先备份() {
+    let (here, there) = (Bench::new(), Bench::new());
+    here.write("src/a/SKILL.md", &skill("a", "one"));
+    here.write("src/a/bin/run.sh", "#!/bin/sh\n");
+    here.write("src/a/old.md", "old");
+    here.add("src", &["a"]).unwrap();
+    here.switch("a", "codex", false);
+    carry(&here, &there, "a").unwrap();
+    let row = there.row("a");
+    assert!(row.skill.off.contains("codex"));
+    assert!(there.read("claude/a/SKILL.md").unwrap().contains("one"));
+    assert_eq!(there.read("claude/a/old.md").as_deref(), Some("old"));
+    #[cfg(unix)]
+    assert!(tree::executable(&there.at(".kuai/skills/a/bin/run.sh")));
+    // 来自哪个文件夹照原来那台的写；这台没有那个文件夹
+    assert_eq!(row.skill.source, here.row("a").skill.source);
+    std::fs::rename(here.at("src"), here.at("away")).unwrap();
+    assert_eq!(there.lib.shelf().far, [row.skill.source]);
+
+    // 那台上运行过、改过：运行时留下的不算改动，不带回来，也不去掉
+    there.write(".kuai/skills/a/__pycache__/x.pyc", "1");
+    let before = there.lib.read_sync().unwrap().items;
+    there.lib.shelf();
+    assert_eq!(there.lib.read_sync().unwrap().items, before);
+    here.write(".kuai/skills/a/__pycache__/y.pyc", "2");
+    here.write(".kuai/skills/a/SKILL.md", &skill("a", "two"));
+    std::fs::remove_file(here.at(".kuai/skills/a/old.md")).unwrap();
+    carry(&here, &there, "a").unwrap();
+    assert!(there.read("claude/a/SKILL.md").unwrap().contains("two"));
+    assert!(there.read("claude/a/old.md").is_none());
+    assert!(there.read("claude/a/__pycache__/x.pyc").is_some());
+    assert!(there.read("claude/a/__pycache__/y.pyc").is_none());
+    let kept = |bench: &Bench, text: &str| {
+        let root = bench.at(".kuai/backups/skills");
+        let all = tree::walk(&root, false).unwrap_or_default();
+        (all.iter()).any(|item| std::fs::read_to_string(&item.path).unwrap().contains(text))
+    };
+    assert!(kept(&there, "one") && kept(&there, "old"));
+
+    // 删了跟着删，正文有备份
+    here.ask(m::REMOVE, json!({ "name": "a" })).unwrap();
+    carry(&here, &there, "a").unwrap();
+    assert!(!there.at("claude/a").exists() && !there.at(".kuai/skills/a").exists());
+    assert!(kept(&there, "two") && kept(&here, "two"));
+}
+
+#[test]
+fn 正文刚在这台改过的_不拿别处的盖掉() {
+    use crate::replica::homes::{Held, Swap};
+    let (here, there) = (Bench::new(), Bench::new());
+    here.write("src/a/SKILL.md", &skill("a", "one"));
+    here.add("src", &["a"]).unwrap();
+    carry(&here, &there, "a").unwrap();
+    let of = |bench: &Bench| Some(bench.lib.read_sync().unwrap().items[0].fields.clone());
+    let from = of(&there);
+    here.write(".kuai/skills/a/SKILL.md", &skill("a", "two"));
+    here.lib.shelf();
+    there.write(".kuai/skills/a/SKILL.md", &skill("a", "mine"));
+    let step = fr_core::ledger::Step {
+        key: "skl:a".into(),
+        from,
+        to: of(&here),
+        into: None,
+    };
+    let secrets = BTreeMap::new();
+    let swap = Swap {
+        step: &step,
+        secrets: &secrets,
+        folded: &|_| None,
+    };
+    assert!(matches!(there.lib.put_sync(&swap), Err(Held::Moved)));
+    assert!(there.read("claude/a/SKILL.md").unwrap().contains("mine"));
+}
+
+#[test]
+fn 正文一截一截地给_换了一家给的从头来_坏的不要() {
+    let (here, there) = (Bench::new(), Bench::new());
+    here.write("src/a/SKILL.md", &skill("a", ""));
+    // 压不小的三兆
+    let mut seed = 7u64;
+    let noise: Vec<u8> = (0..3 << 20)
+        .map(|_| {
+            seed = seed
+                .wrapping_mul(6364136223846793005)
+                .wrapping_add(1442695040888963407);
+            (seed >> 56) as u8
+        })
+        .collect();
+    std::fs::write(here.at("src/a/data.bin"), &noise).unwrap();
+    here.add("src", &["a"]).unwrap();
+    let to = here.lib.read_sync().unwrap().items[0].fields.clone();
+    let tree = to["tree"].as_str().unwrap().to_string();
+    assert!(there.lib.unpacked(&tree).is_err());
+    let first = here.lib.give(&there.lib.lacks());
+    assert!(!there.lib.take_in(&first), "一次给不完");
+    let got = there.lib.lacks()[&tree];
+    assert!(got > 0 && got < first[&tree].all);
+    // 别处打的包不一样：丢掉收到的
+    let mut other = here.lib.give(&there.lib.lacks());
+    other.get_mut(&tree).unwrap().of = "else".into();
+    assert!(!there.lib.take_in(&other));
+    assert_eq!(there.lib.lacks()[&tree], 0);
+    carry(&here, &there, "a").unwrap();
+    assert_eq!(std::fs::read(there.at("claude/a/data.bin")).unwrap(), noise);
+    assert!(there.lib.lacks().is_empty());
+
+    // 没有那一份的给不出来；内容对不上的不要，写明原因
+    let lacks = BTreeMap::from([("0".to_string(), 0)]);
+    assert!(here.lib.give(&lacks).is_empty());
+    assert!(there.lib.unpacked("0").is_err());
+    let mut wrong = here.lib.give(&BTreeMap::from([(tree.clone(), 0)]));
+    let mut piece = wrong.remove(&tree).unwrap();
+    (piece.all, piece.at) = (piece.text.len() as u64, 0);
+    assert!(
+        there
+            .lib
+            .take_in(&BTreeMap::from([("0".to_string(), piece)]))
+    );
+    assert!(matches!(
+        there.lib.unpacked("0"),
+        Err(crate::replica::homes::Held::Failed(_))
+    ));
+    assert!(there.lib.lacks().is_empty(), "坏的不再要");
+    there.lib.lack_only(&BTreeSet::new());
+}
+
+#[test]
+fn 正文里的路径走不出技能的目录() {
+    let bench = Bench::new();
+    for bad in ["../x", "a/../../x", "/x", "C:/x", "con"] {
+        bench.write("src/SKILL.md", &skill("a", ""));
+        let text = skill("a", "");
+        let list = json!([["SKILL.md", text.len(), false], [bad, 1, false]]);
+        let mut out = flate2::write::DeflateEncoder::new(Vec::new(), Default::default());
+        std::io::Write::write_all(&mut out, format!("{list}\n{text}x").as_bytes()).unwrap();
+        let text = fr_core::b64::encode(&out.finish().unwrap());
+        let _ = bench.lib.unpacked("t");
+        let piece = fr_core::sync::Piece {
+            of: "x".into(),
+            at: 0,
+            all: text.len() as u64,
+            text,
+        };
+        assert!(
+            bench
+                .lib
+                .take_in(&BTreeMap::from([("t".to_string(), piece)]))
+        );
+        assert!(bench.lib.unpacked("t").is_err(), "{bad}");
+        assert!(!bench.at(".kuai/skills-new/x").exists() && !bench.at(".kuai/x").exists());
+        bench.lib.lack_only(&BTreeSet::new());
+    }
 }
 
 #[test]

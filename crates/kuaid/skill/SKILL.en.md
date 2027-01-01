@@ -325,7 +325,7 @@ kuai daemon password status | set [--stdin] | clear         # Windows hosts: the
 
 ## Skills
 
-Install a skill once and Kuai puts it in the directory each program reads. Those installed from Git sync between hosts.
+Install a skill once and Kuai puts it in the directory each program reads. Skills sync between hosts, except those left in a folder that is not in a Git repository.
 
 ```sh
 kuai skill list --json                        # Skills, the programs that use them, those in each program's own directory, and directories used with install

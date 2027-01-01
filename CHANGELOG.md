@@ -40,7 +40,7 @@
 - Check installed skills for updates. Files you changed yourself are kept unless you choose to replace them, and you can view what you changed.
 - Let Kuai manage skills already in your AI programs' directories, including ones linked from your own folder or repository. They can stay where they are, with skills you add to the folder later picked up automatically, or move to Kuai. The page also shows about how many tokens skills use at the start of a session.
 - An AI in a session can suggest a skill, which stays off until you have looked at it and allowed it.
-- Skills installed from Git sync between your hosts.
+- Skills sync between your hosts, including ones moved to Kuai from a folder: edit one on any host and the others follow. Skills left in their original folder stay on that host, unless the folder is in a Git repository.
 - The kuai skill moved from the Presets page to the Skills page.
 - New Sources page under Manage This Host. Add a Git repository, a folder on the host, an MCP registry or a website that publishes skills, and find its plugins, skills and MCP servers grouped by source when adding one. Kuai's own plugins, the official MCP registry and skills.sh are built in.
 - New commands: `kuai skill add`, `adopt`, `remove`, `on`, `off` and `update`, and `kuai source`.

@@ -47,7 +47,7 @@ pub enum Class {
     Forges,
     /// MCP 服务的清单（[`crate::mcp`]）
     Mcp,
-    /// 从 git 仓库装的技能（[`crate::skills`]）
+    /// 技能（[`crate::skills`]）
     Skills,
     /// 项目记忆（[`crate::memory`]）
     Memory,

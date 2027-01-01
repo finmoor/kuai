@@ -32,6 +32,7 @@ use crate::private::Stored;
 use crate::sync::LockExt as _;
 
 mod links;
+mod pack;
 mod pull;
 mod sync;
 #[cfg(test)]
@@ -136,6 +137,10 @@ pub struct Lib {
     stages: Mutex<BTreeMap<String, Stage>>,
     /// 别的主机加的，正在取正文
     taking: Mutex<BTreeMap<String, sync::Taking>>,
+    /// 别的主机给的正文
+    packs: Mutex<pack::Packs>,
+    /// 谁都能改的几个，上次看时的样子（[`tree::stamp`]）：没变的不用重算散列
+    stamps: Mutex<BTreeMap<String, String>>,
     /// 放、收一个一个来
     settling: Mutex<()>,
     /// 上次去各个来源看有没有新的是什么时候
@@ -289,6 +294,8 @@ impl Lib {
             kept: Mutex::new(Stored::open(root.join("skill-lib.json"))),
             stages: Mutex::default(),
             taking: Mutex::default(),
+            packs: Mutex::default(),
+            stamps: Mutex::default(),
             settling: Mutex::default(),
             pulled: Mutex::default(),
             root,
@@ -487,7 +494,8 @@ impl Lib {
     }
 
     /// 留在原处的、从文件夹拷来的谁都能改，没有来源可比：照现在的内容记下说明和散列。没了的不动，等用户说。
-    fn renew_loose(&self) {
+    /// 回有没有变了的。
+    fn renew_loose(&self) -> bool {
         let stays: Vec<Skill> = {
             let mut kept = self.kept.locked();
             let all = kept.get().skills.iter();
@@ -496,18 +504,30 @@ impl Lib {
                 .collect()
         };
         let mut fresh = BTreeMap::new();
+        let mut stamps = BTreeMap::new();
         for skill in stays {
             let body = self.body(&skill);
+            let Ok(stamp) = tree::stamp(&body) else {
+                continue;
+            };
+            let known = format!("{}|{stamp}", skill.digest());
+            let same = self.stamps.locked().get(&skill.name) == Some(&known);
+            if same {
+                stamps.insert(skill.name, known);
+                continue;
+            }
             let (Ok(text), Ok(files)) = (tree::read(&body, FILE, TEXT), sums(&body)) else {
                 continue;
             };
             let about = api::head(&text).1;
-            if (&about, &files) != (&skill.about, &skill.files) {
-                fresh.insert(skill.name, (about, files));
+            match (&about, &files) == (&skill.about, &skill.files) {
+                true => drop(stamps.insert(skill.name, known)),
+                false => drop(fresh.insert(skill.name, (about, files))),
             }
         }
+        *self.stamps.locked() = stamps;
         if fresh.is_empty() {
-            return;
+            return false;
         }
         self.kept.locked().apply(|kept| {
             for skill in &mut kept.skills {
@@ -516,6 +536,7 @@ impl Lib {
                 }
             }
         });
+        true
     }
 
     /// 以前装的没留原样：没改过的补一份。
@@ -633,8 +654,11 @@ impl Lib {
         });
     }
 
-    /// 有该放、还没放的（后来才装上的程序），副本旧了的，就放。
+    /// 有该放、还没放的（后来才装上的程序），副本旧了的，就放；正文有人改过的告诉别的主机。
     fn keep_up(&self) {
+        if self.renew_loose() {
+            (self.around.changed)();
+        }
         let known = (self.around.programs)();
         let (readers, paths) = self.readers(&known);
         let kept = self.kept.locked().get().clone();
@@ -886,7 +910,6 @@ impl Lib {
 
     pub fn shelf(&self) -> Shelf {
         self.keep_up();
-        self.renew_loose();
         let known = (self.around.programs)();
         let (readers, paths) = self.readers(&known);
         let kept = self.kept.locked().get().clone();
@@ -965,7 +988,13 @@ impl Lib {
                 skill,
             });
         }
+        let far: BTreeSet<String> = (skills.iter())
+            .filter(|row| matches!(row.skill.from, From::Dir { .. }))
+            .map(|row| row.skill.source.clone())
+            .filter(|dir| !dir.is_empty() && !Path::new(&crate::dirs::real(dir)).is_dir())
+            .collect();
         Shelf {
+            far: far.into_iter().collect(),
             auto: (self.around.sources.auto().into_iter())
                 .map(|(url, _)| url)
                 .collect(),
@@ -1681,6 +1710,10 @@ impl Lib {
         let edited: Vec<String> = self.edited(&skill).into_iter().filter(there).collect();
         if !edited.is_empty() {
             self.back_up(name, &self.home(name), &edited);
+        }
+        // 没有来源可以再装回来
+        if matches!(skill.from, From::Dir { .. }) && self.home(name).is_dir() {
+            self.back_up_all(name, &self.home(name));
         }
         self.kept
             .locked()

@@ -16,7 +16,7 @@
 //!   （[`replica::id_ok`]、[`replica::AHEAD`]），换一个标识、说自己是别的主机也不行（[`Op::SeenServer`]）。
 
 use crate::sync::{CondvarExt as _, LockExt as _};
-use std::collections::{BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::sync::{Arc, Condvar, Mutex, Weak};
 use std::time::{Duration, Instant};
 
@@ -662,7 +662,34 @@ fn exchange_with(
     if !whole.is_empty() || !last.need.is_empty() {
         last = call(say(shared, &whole, &last.need)?)?;
     }
-    agreed(shared, &last)
+    agreed(shared, &last)?;
+    // 别的都说好了：没给成的下次再说
+    if let Some(lib) = crate::skills::lib()
+        && let Err(err) = carry(shared, &lib, last, call)
+    {
+        crate::daemon::log(&format!("Sync: could not transfer skills: {err:#}"));
+    }
+    Ok(())
+}
+
+/// 两边缺的技能正文，一截一截地给（[`crate::skills`] 的 `pack`），给到谁都不缺、给不出来为止。
+fn carry(
+    shared: &Shared,
+    lib: &crate::skills::Lib,
+    mut last: Exchange,
+    call: impl Fn(Exchange) -> Result<Exchange>,
+) -> Result<()> {
+    let mut before = None;
+    loop {
+        let now = (lib.lacks(), last.lacks.clone());
+        if (now.0.is_empty() && now.1.is_empty()) || before.as_ref() == Some(&now) {
+            return Ok(());
+        }
+        let mut ask = say(shared, &BTreeSet::new(), &BTreeSet::new())?;
+        (ask.carry, ask.pieces) = (true, lib.give(&now.1));
+        last = call(ask)?;
+        before = Some(now);
+    }
 }
 
 /// `got` 给的名单里除了它自己没有别的主机：它一直只被别人连。
@@ -689,7 +716,11 @@ pub fn answer(shared: &Shared, ask: Exchange) -> Result<Exchange> {
     agreed(shared, &ask)?;
     // 不一样就回整份（它推过来合并了还不一样：它缺本机的）
     let whole = differ(shared, &ask.digests);
-    say(shared, &whole, &ask.need)
+    let mut said = say(shared, &whole, &ask.need)?;
+    if let Some(lib) = crate::skills::lib().filter(|_| ask.carry) {
+        said.pieces = lib.give(&ask.lacks);
+    }
+    Ok(said)
 }
 
 /// 说话的（`got`）是独一台，不是和别的主机共用一个标识的两台里的一台（见 [`crate::twin`]）：两台的混在一起，名单里那条
@@ -765,6 +796,9 @@ fn say(shared: &Shared, whole: &BTreeSet<Class>, need: &BTreeSet<String>) -> Res
         ssh: whole.contains(&Class::Ssh).then_some(ssh),
         config: config.part(whole, need),
         need: config.need(),
+        lacks: crate::skills::lib().map_or_else(BTreeMap::new, |lib| lib.lacks()),
+        carry: false,
+        pieces: BTreeMap::new(),
         from: me,
     })
 }
@@ -836,6 +870,7 @@ fn absorb(shared: &Shared, got: &Exchange, server: Option<&str>) -> Result<()> {
             }
         }
     }
+    let whole = crate::skills::lib().is_some_and(|lib| lib.take_in(&got.pieces));
     let got = config::Got {
         from: &got.from,
         key: &got.key,
@@ -843,6 +878,10 @@ fn absorb(shared: &Shared, got: &Exchange, server: Option<&str>) -> Result<()> {
         part: got.config.as_ref(),
     };
     settle(shared, Some(&got));
+    // 收齐了一份：别的主机可能也在等
+    if whole {
+        shared.replica.push();
+    }
     let kept = shared.workspaces.kept();
     if let Err(err) = crate::dial::pick::write(&kept) {
         crate::daemon::log(&format!("Could not write known hosts: {err:#}"));

@@ -50,6 +50,27 @@ pub struct Exchange {
     /// 账上有、手上没有的密码（[`crate::ledger::Secret::digest`]）
     #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
     pub need: BTreeSet<String>,
+    /// 账上有、手上没有的技能正文：摘要 → 已经收到多少
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub lacks: BTreeMap<String, u64>,
+    /// 这一次是来要、来给正文的：回的时候把 `lacks` 里的带上一截
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub carry: bool,
+    /// 对方缺的正文，按摘要
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub pieces: BTreeMap<String, Piece>,
+}
+
+/// 一份技能正文里的一截。
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Piece {
+    /// 哪一份：两台主机打的包不一定一样，混着接不起来
+    pub of: String,
+    /// 从哪里起
+    pub at: u64,
+    /// 一共多长
+    pub all: u64,
+    pub text: String,
 }
 
 /// `sync.status` 的结果。

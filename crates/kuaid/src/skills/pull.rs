@@ -446,7 +446,7 @@ impl Lib {
     }
 
     /// 整个目录备份一份。
-    fn back_up_all(&self, name: &str, dir: &Path) -> bool {
+    pub(super) fn back_up_all(&self, name: &str, dir: &Path) -> bool {
         let Ok(items) = tree::walk(dir, false) else {
             return false;
         };
