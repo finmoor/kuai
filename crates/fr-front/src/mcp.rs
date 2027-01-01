@@ -126,7 +126,7 @@ pub struct McpRow {
     pub seats: Vec<McpSeat>,
     /// 留在原处的：「留在 ~/.codex/config.toml」。不能编辑
     pub stay: String,
-    /// 另一台主机上留在原处的：「仅用于 T14P」（[`there`]）
+    /// 另一台主机上留在原处的：「仅用于 study」（[`there`]）
     pub only: String,
     /// 移走以后又出现了：「已再次写入 …，可能由其他软件维护」，给「再次移除」「改为留在原处」（`mcp.mend`）
     pub back: String,

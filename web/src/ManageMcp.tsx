@@ -75,7 +75,7 @@ interface Row {
   seats: Seat[];
   /** 「留在 <哪个文件>」：正文在那里，不能编辑 */
   stay: string;
-  /** 别的主机上留在原处的：「仅用于 T14P」 */
+  /** 别的主机上留在原处的：「仅用于 study」 */
   only: string;
   /** 移走以后又写回去了 */
   back: string;

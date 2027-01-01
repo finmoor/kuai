@@ -158,7 +158,7 @@ fn 一台卡住_别的主机照样同步() {
 
 /// 换成旧版的常驻进程。
 fn older(home: &mut Home, old: &std::path::Path) {
-    let bin = home.dir.join(".kuai").join("1.0.0-older");
+    let bin = home.dir.join(".kuai").join("0.9.0-older");
     std::fs::create_dir_all(&bin).unwrap();
     for one in std::fs::read_dir(home.exe.parent().unwrap())
         .unwrap()
@@ -182,6 +182,17 @@ fn upgrade(home: &mut Home, exe: PathBuf) {
     }
     home.exe = exe;
     home.kuai(&["daemon", "start"]);
+}
+
+/// 不停下，开着终端换成 `exe`。
+fn replace(home: &mut Home, exe: &std::path::Path) {
+    for (name, value) in &mut home.env {
+        if name == "FR_TEST_KUAID" {
+            *value = exe.to_string_lossy().into_owned();
+        }
+    }
+    home.exe = exe.to_path_buf();
+    home.kuai(&["daemon", "upgrade", "--yes"]);
 }
 
 /// 这台上列得出来的预设：名称 → 命令。列着的不写 `shown`。
@@ -227,7 +238,11 @@ fn 从上一版升级_什么都不丢_各台能用的和原来一样() {
     pc.kuai(&["preset", "set", "opencode", "--shown", "no"]);
     pc.kuai(&["sleep", "enable", "--after", "60"]);
     server.kuai(&["sleep", "disable"]);
-    pc.kuai(&["memory", "on", "--import", "none", "--yes"]);
+    // 3.5 还没有项目记忆
+    let memory = pc.run(&["memory", "list"]).0;
+    if memory {
+        pc.kuai(&["memory", "on", "--import", "none", "--yes"]);
+    }
     let before = [&pc, &server, &laptop].map(usable);
     assert!(before.iter().all(|one| one.contains_key("Claude Code")));
 
@@ -260,7 +275,7 @@ fn 从上一版升级_什么都不丢_各台能用的和原来一样() {
     let power = |home: &Home| home.json(&["sleep", "status"]);
     assert_eq!(power(&pc), power(&server));
     for home in [&pc, &server, &laptop] {
-        assert_eq!(home.api("memory.list", json!({}))["on"], true);
+        assert_eq!(home.api("memory.list", json!({}))["on"], memory);
         let backups = home.dir.join(".kuai/backup");
         assert!(std::fs::read_dir(&backups).is_ok_and(|mut all| all.next().is_some()));
     }
@@ -306,4 +321,102 @@ fn 从上一版升级_晚升级的那台不盖掉已经改了的() {
     for name in ["Codex", "新加的"] {
         assert!(pc.contains_key(name) && laptop.contains_key(name), "{name}");
     }
+}
+
+/// 已经共用一份的两台（3.6.0-preview.9 起）换成这一版，终端开着换：终端还在，原来的内容都在，两台还是一样，复制进
+/// Kuai 的技能连内容一起到另一台。
+#[test]
+#[ignore = "KUAID_OLD 指着已经共用一份的那版 kuaid 时跑"]
+fn 从已经共用的升级_终端和内容都在() {
+    let old = PathBuf::from(std::env::var_os("KUAID_OLD").expect("KUAID_OLD"));
+    let (Some(mut pc), Some(mut server)) = (Home::new(), Home::new()) else {
+        return;
+    };
+    let new = [&pc, &server].map(|home| home.exe.clone());
+    for home in [&mut pc, &mut server] {
+        older(home, &old);
+    }
+    server.kuai(&["daemon", "start"]);
+    reaches(&mut pc, &[("server", &server)]);
+    let skill = pc.dir.join("note");
+    std::fs::create_dir_all(&skill).unwrap();
+    let text = "---\nname: note\ndescription: Keep notes\n---\n\nWrite it down.\n";
+    std::fs::write(skill.join("SKILL.md"), text).unwrap();
+    let skill = skill.to_string_lossy().into_owned();
+    pc.kuai(&["preset", "add", "--name", "两台", "--command", "echo 1"]);
+    server.sees("预设", || preset(&server, "两台"));
+    let one = ["preset", "add", "--name", "一台", "--command", "echo 2"];
+    pc.kuai(&[&one[..], &["--hosts", "server"]].concat());
+    pc.kuai(&["preset", "set", "codex", "--hosts", "none"]);
+    pc.kuai(&[
+        "mcp",
+        "add",
+        "--name",
+        "docs",
+        "https://docs.example.com/mcp",
+    ]);
+    pc.kuai(&["skill", "add", &skill, "--copy"]);
+    let hook = "url=https://hook.example.com/a";
+    pc.kuai(&["notify", "add", "webhook", hook, "--name", "钩子"]);
+    pc.kuai(&["sleep", "enable", "--after", "45"]);
+    server.sees("预设", || preset(&server, "一台"));
+    let seen = |home: &Home| {
+        let mut servers = home.json(&["mcp", "list"])["servers"].clone();
+        for one in servers.as_array_mut().unwrap() {
+            *one = one["server"]["name"].clone();
+        }
+        let notify = home.kuai(&["notify", "list"]);
+        let sleep = home.json(&["sleep", "status"]);
+        json!([usable(home), servers, notify.contains("钩子"), sleep])
+    };
+    let before = [&pc, &server].map(seen);
+    assert!(
+        before[0][1][0] == "docs" && before[0][2] == true,
+        "{before:#?}"
+    );
+    let term = |home: &Home| {
+        let cwd = home.dir.to_string_lossy().into_owned();
+        home.kuai(&["session", "new", "-q", "--name", "留着的", "--cwd", &cwd])
+    };
+    let terms = [&pc, &server].map(term);
+
+    replace(&mut server, &new[1]);
+    // 一新一旧时两边照样收到对方改的
+    pc.kuai(&["preset", "add", "--name", "旧的加", "--command", "echo 3"]);
+    server.sees("旧的那台加的", || preset(&server, "旧的加"));
+    server.kuai(&["preset", "add", "--name", "新的加", "--command", "echo 4"]);
+    pc.sees("新的那台加的", || {
+        pc.kuai(&["sync", "now"]);
+        preset(&pc, "新的加")
+    });
+    assert_eq!(seen(&pc)[1], before[0][1]);
+    for name in ["旧的加", "新的加"] {
+        pc.kuai(&["preset", "delete", name, "--yes"]);
+    }
+    replace(&mut pc, &new[0]);
+    for (home, term) in [&pc, &server].into_iter().zip(&terms) {
+        assert_eq!(home.json(&["session", "show", term])["alive"], true);
+        home.kuai(&[
+            "session",
+            "send",
+            term,
+            "echo after-upgrade",
+            "--enter",
+            "--wait",
+        ]);
+    }
+    let digests = |home: &Home| home.api("sync.status", json!({}))["digests"].clone();
+    pc.wait_or(
+        "两台一样",
+        || {
+            pc.kuai(&["sync", "now"]);
+            (digests(&pc) == digests(&server)).then_some(())
+        },
+        || format!("{:#?}", [&pc, &server].map(digests)),
+    );
+    assert_eq!([&pc, &server].map(seen), before);
+    server.sees("技能的内容", || {
+        let (ok, out, _) = server.run(&["skill", "show", "note"]);
+        (ok && out.contains("Write it down.")).then_some(())
+    });
 }
