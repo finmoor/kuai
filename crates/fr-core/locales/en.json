@@ -6467,8 +6467,6 @@
   "由子任务继续，可使用工具": "A subtask continues from here and can use tools",
   "上一条": "Previous",
   "下一条": "Next",
-  "主机时间": "Host time",
-  "我的时间": "My time",
   "更改时区": "Change time zone",
   "界面中的时间按此时区显示，主机时区不同时附主机时间。": "Times are shown in this time zone. If the host’s differs, host time is added.",
   "语言和时区": "Language and time zone",
@@ -7245,5 +7243,8 @@
   "已更新「{name}」。新版本需要更多权限，请运行 kuai plugin enable {name} 确认": "Updated “{name}”. The new version needs more permissions; run kuai plugin enable {name} to confirm",
   "自动更新 Kuai 官方插件：已关闭": "Automatic updates for official Kuai plugins: off",
   "自动更新 Kuai 官方插件：已开启": "Automatic updates for official Kuai plugins: on",
-  "自动更新|开关": "Update Automatically"
+  "自动更新|开关": "Update Automatically",
+  "明天": "Tomorrow",
+  "延迟 {n} ms": "{n} ms latency",
+  "连接后显示占用、网络和进程": "Usage, network, and processes appear once connected"
 }

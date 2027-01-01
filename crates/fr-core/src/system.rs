@@ -33,6 +33,9 @@ pub struct SystemInfo {
     /// 主机名
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub host: String,
+    /// 那台主机的钟：在哪个时区
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub clock: Option<crate::tasks::Clock>,
     /// 开机多少秒了
     #[serde(default, skip_serializing_if = "is_zero")]
     pub uptime: u64,

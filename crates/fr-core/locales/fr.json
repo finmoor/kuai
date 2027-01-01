@@ -6467,8 +6467,6 @@
   "由子任务继续，可使用工具": "Une sous-tâche prend le relais et peut utiliser des outils",
   "上一条": "Précédente",
   "下一条": "Suivante",
-  "主机时间": "Heure de l’hôte",
-  "我的时间": "Mon heure",
   "更改时区": "Modifier le fuseau horaire",
   "界面中的时间按此时区显示，主机时区不同时附主机时间。": "Les heures sont affichées dans ce fuseau. Si celui de l’hôte diffère, l’heure de l’hôte est ajoutée.",
   "语言和时区": "Langue et fuseau horaire",
@@ -7245,5 +7243,8 @@
   "已更新「{name}」。新版本需要更多权限，请运行 kuai plugin enable {name} 确认": "« {name} » mise à jour. La nouvelle version demande plus d’autorisations ; exécutez kuai plugin enable {name} pour confirmer",
   "自动更新 Kuai 官方插件：已关闭": "Mise à jour automatique des extensions officielles de Kuai : désactivée",
   "自动更新 Kuai 官方插件：已开启": "Mise à jour automatique des extensions officielles de Kuai : activée",
-  "自动更新|开关": "Mettre à jour automatiquement"
+  "自动更新|开关": "Mettre à jour automatiquement",
+  "明天": "Demain",
+  "延迟 {n} ms": "Latence : {n} ms",
+  "连接后显示占用、网络和进程": "L’utilisation, le réseau et les processus s’affichent une fois connecté"
 }

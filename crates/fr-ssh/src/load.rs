@@ -410,25 +410,8 @@ impl Past {
                     )
                 };
                 for run in &runs {
-                    let (first, last) = (run[0], run[run.len() - 1]);
-                    let mut area = PathBuilder::fill();
-                    area.move_to(at((first.0, 1.)));
-                    for one in run {
-                        area.line_to(at(*one));
-                    }
-                    area.line_to(at((last.0, 1.)));
-                    area.close();
-                    if let Ok(area) = area.build() {
-                        window.paint_path(area, color.opacity(0.13));
-                    }
-                    let mut line = PathBuilder::stroke(px(1.5));
-                    line.move_to(at(first));
-                    for one in &run[1..] {
-                        line.line_to(at(*one));
-                    }
-                    if let Ok(line) = line.build() {
-                        window.paint_path(line, color);
-                    }
+                    let run: Vec<Point<Pixels>> = run.iter().map(|one| at(*one)).collect();
+                    draw_run(&run, bounds.bottom(), color, window);
                 }
             },
         )
@@ -436,6 +419,58 @@ impl Past {
         .inset_0()
         .size_full()
     }
+}
+
+/// 一段折线，和它到 `floor` 的淡底。
+fn draw_run(run: &[Point<Pixels>], floor: Pixels, color: Hsla, window: &mut Window) {
+    let (Some(first), Some(last)) = (run.first(), run.last()) else {
+        return;
+    };
+    let mut area = PathBuilder::fill();
+    area.move_to(point(first.x, floor));
+    for one in run {
+        area.line_to(*one);
+    }
+    area.line_to(point(last.x, floor));
+    area.close();
+    if let Ok(area) = area.build() {
+        window.paint_path(area, color.opacity(0.13));
+    }
+    let mut line = PathBuilder::stroke(px(1.5));
+    line.move_to(*first);
+    for one in &run[1..] {
+        line.line_to(*one);
+    }
+    if let Ok(line) = line.build() {
+        window.paint_path(line, color);
+    }
+}
+
+// ---------- 网速走势 ----------
+
+/// 网速走势，铺在所在的框（要是 `.relative()` 的）的底部。
+pub fn trend(rates: &[u64], kept: usize, color: Hsla) -> impl IntoElement + use<> {
+    let points = fr_front::system::trend(rates, kept);
+    canvas(
+        |_, _, _| (),
+        move |bounds, _, window, _| {
+            let at = |(x, y): &(f32, f32)| {
+                point(
+                    bounds.left() + bounds.size.width * *x,
+                    bounds.top() + px(2.) + (bounds.size.height - px(3.)) * *y,
+                )
+            };
+            let run: Vec<Point<Pixels>> = points.iter().map(at).collect();
+            if run.len() > 1 {
+                draw_run(&run, bounds.bottom(), color, window);
+            }
+        },
+    )
+    .absolute()
+    .left_0()
+    .bottom_0()
+    .w_full()
+    .h(px(28.))
 }
 
 // ---------- 占用最多的进程 ----------

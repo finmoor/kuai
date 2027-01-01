@@ -38,27 +38,29 @@ async fn 标题栏的主机占用_点开看进程和概览_主机菜单列全部
         .await;
 
     // 标题栏右边有本机的读数；点开是弹层，Esc、再点一下都关上
-    cx.wait_for(handle, WAIT, |window, _| measured(window, "host-load"))
+    cx.wait_for(handle, WAIT, |window, _| measured(window, "host-status"))
         .await;
     for close in ["escape", ""] {
-        in_window(cx, handle, |window, cx| window.click("host-load", cx));
-        cx.wait_for(handle, WAIT, |window, _| ready(window, "host-now-more"))
+        in_window(cx, handle, |window, cx| window.click("host-status", cx));
+        cx.wait_for(handle, WAIT, |window, _| ready(window, "host-status-over"))
             .await;
         in_window(cx, handle, |window, cx| match close {
-            "" => window.click("host-load", cx),
+            "" => window.click("host-status", cx),
             key => window.press(key, cx),
         });
         cx.wait_for(handle, WAIT, |window, _| {
-            window.find_all("host-now").is_empty()
+            window.find_all("host-status-now").is_empty()
         })
         .await;
     }
 
-    // 「更多」：到「管理此主机 → 概览」，有读数
-    in_window(cx, handle, |window, cx| window.click("host-load", cx));
-    cx.wait_for(handle, WAIT, |window, _| ready(window, "host-now-more"))
+    // 「概览」：到「管理此主机 → 概览」，有读数
+    in_window(cx, handle, |window, cx| window.click("host-status", cx));
+    cx.wait_for(handle, WAIT, |window, _| ready(window, "host-status-over"))
         .await;
-    in_window(cx, handle, |window, cx| window.click("host-now-more", cx));
+    in_window(cx, handle, |window, cx| {
+        window.click("host-status-over", cx)
+    });
     cx.wait_for(handle, WAIT, |window, _| measured(window, "overview-cpu"))
         .await;
     cx.read(|cx| {

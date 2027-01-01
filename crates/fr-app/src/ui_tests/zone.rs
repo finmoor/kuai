@@ -1,4 +1,4 @@
-//! 时区：主机和我不在一个时区时，标题栏的两只钟、设置里选时区、任务按谁的时区。
+//! 时区：主机和我不在一个时区时，标题栏和弹层里的时间、设置里选时区、任务按谁的时区。标题栏窄了怎么收也在这里。
 
 use super::*;
 use fr_core::zone::Zone;
@@ -26,33 +26,38 @@ fn apart(
 }
 
 #[gpui_kit::test]
-async fn 标题栏两只钟_点开能去改时区_选了和主机一样的只剩我的(
+async fn 标题栏只写我的时间_点时区去改_主机的时间在弹层里(
     cx: &mut TestAppContext,
 ) {
     let mut ui = Ui::new(cx);
     let (handle, _, app) = apart(&mut ui, cx);
     ui.local_ready(&app, cx).await;
-    cx.wait_for(handle, WAIT, |window, _| ready(window, "host-clock"))
-        .await;
-    let said = in_window(cx, handle, |window, _| label(window, "host-clock"));
+    cx.wait_for(handle, WAIT, |window, _| {
+        label(window, "host-status").contains('%')
+    })
+    .await;
+    let said = in_window(cx, handle, |window, _| label(window, "host-status"));
     assert!(
-        said.contains("上海 UTC+8") && said.contains("洛杉矶 UTC-"),
+        said.contains("上海 UTC+8") && !said.contains("洛杉矶"),
         "{said}"
     );
 
-    in_window(cx, handle, |window, cx| window.click("host-clock", cx));
-    cx.wait_for(handle, WAIT, settled("host-clock-change"))
-        .await;
+    in_window(cx, handle, |window, cx| window.click("host-status", cx));
+    cx.wait_for(handle, WAIT, settled("host-status-zone")).await;
+    let row = in_window(cx, handle, |window, _| {
+        label(window, ("host-status-row", 0usize))
+    });
+    assert!(row.contains("洛杉矶 UTC-"), "{row}");
     in_window(cx, handle, |window, cx| {
-        window.click("host-clock-change", cx)
+        window.click("host-status-zone", cx)
     });
     cx.wait_for(handle, WAIT, settled("zone")).await;
     assert!(!in_window(cx, handle, |window, _| shown(
         window,
-        "host-clock-change"
+        "host-status-zone"
     )));
 
-    // 搜到洛杉矶，选它：和主机一样了
+    // 搜到洛杉矶，选它：和主机一样了，弹层里只有我的
     in_window(cx, handle, |window, cx| window.click("zone", cx));
     cx.wait_for(handle, WAIT, |window, _| {
         ready(window, ("zone-item", 1usize))
@@ -65,49 +70,62 @@ async fn 标题栏两只钟_点开能去改时区_选了和主机一样的只剩
     .await;
     in_window(cx, handle, |window, cx| window.press("enter", cx));
     cx.wait_for(handle, WAIT, |window, _| {
-        let said = label(window, "host-clock");
-        said.contains("洛杉矶 UTC-") && !said.contains('\n')
+        label(window, "host-status").contains("洛杉矶 UTC-")
     })
     .await;
     cx.read(|cx| assert_eq!(app.read(cx).settings.zone, HOST));
+    in_window(cx, handle, |window, cx| window.click("host-status", cx));
+    cx.wait_for(handle, WAIT, settled("host-status-zone")).await;
+    assert!(!in_window(cx, handle, |window, _| shown(
+        window,
+        ("host-status-row", 0usize)
+    )));
     ui.finish(cx);
 }
 
 #[gpui_kit::test]
-async fn 我的钟一直显示_窗口窄了只收主机的_不把右边的按钮挤出去(
-    cx: &mut TestAppContext,
-) {
+async fn 窗口窄了逐级收_时间一直在_谁也不叠着谁(cx: &mut TestAppContext) {
     let mut ui = Ui::new(cx);
     let (handle, _, app) = apart(&mut ui, cx);
     ui.local_ready(&app, cx).await;
     cx.wait_for(handle, WAIT, |window, _| {
-        label(window, "host-clock").contains('\n')
+        label(window, "host-status").contains('%')
     })
     .await;
-    // 钟多宽，设置按钮的右边离窗口右边多远
-    let sizes = |window: &gpui_kit::Window| {
-        let settings = window.find("open-settings").bounds();
-        (
-            f32::from(window.find("host-clock").bounds().size.width),
-            f32::from(window.viewport_size().width - settings.right()),
-        )
-    };
+    // 多一个能关的标签：最挤的样子
+    in_window(cx, handle, |window, cx| window.click("open-settings", cx));
+    cx.wait_for(handle, WAIT, settled("tab-admin")).await;
     let mut at = |width: f32| {
         cx.simulate_window_resize(handle, size(px(width), px(800.)));
         // 量出来的位置下一帧才用上
-        for _ in 0..3 {
+        for _ in 0..4 {
             in_window(cx, handle, |window, _| window.refresh());
             cx.run_until_parked();
         }
-        in_window(cx, handle, |window, _| sizes(window))
+        in_window(cx, handle, |window, _| {
+            let of = |id: &'static str| window.find(id).bounds();
+            let (ssh, admin, status) = (of("page-ssh"), of("tab-admin"), of("host-status"));
+            let gap = window.viewport_size().width - of("open-settings").right();
+            assert!(status.size.width > px(70.), "{width}：{status:?}");
+            assert!(ssh.right() <= admin.left(), "{width}：{ssh:?} {admin:?}");
+            assert!(
+                admin.right() <= status.left(),
+                "{width}：{admin:?} {status:?}"
+            );
+            (f32::from(ssh.size.width), f32::from(gap))
+        })
     };
-    let (both, gap) = at(1400.);
-    for width in [1060., 1059., 980., 860., 720.] {
-        let (clock, now) = at(width);
-        assert_eq!(clock < both, width < 1060., "{width}：{clock}/{both}");
-        assert!(clock > 40., "{width}：{clock}");
+    let (full, gap) = at(1400.);
+    let mut last = full;
+    for width in [1200., 1060., 980., 860., 780., 720.] {
+        let (ssh, now) = at(width);
+        assert!(ssh <= last, "{width}：{ssh}/{last}");
         assert!((now - gap).abs() < 1., "{width}：{now}/{gap}");
+        last = ssh;
     }
+    assert!(last < full, "{last}/{full}");
+    // 拉宽了照旧写着字
+    assert_eq!(at(1400.).0, full);
     ui.finish(cx);
 }
 

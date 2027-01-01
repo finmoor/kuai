@@ -6467,8 +6467,6 @@
   "由子任务继续，可使用工具": "Una subtarea continúa y puede usar herramientas",
   "上一条": "Anterior",
   "下一条": "Siguiente",
-  "主机时间": "Hora del host",
-  "我的时间": "Mi hora",
   "更改时区": "Cambiar zona horaria",
   "界面中的时间按此时区显示，主机时区不同时附主机时间。": "Las horas se muestran en esta zona horaria. Si la del host es distinta, se añade la hora del host.",
   "语言和时区": "Idioma y zona horaria",
@@ -7245,5 +7243,8 @@
   "已更新「{name}」。新版本需要更多权限，请运行 kuai plugin enable {name} 确认": "«{name}» actualizado. La versión nueva necesita más permisos; ejecute kuai plugin enable {name} para confirmar",
   "自动更新 Kuai 官方插件：已关闭": "Actualización automática de los complementos oficiales de Kuai: desactivada",
   "自动更新 Kuai 官方插件：已开启": "Actualización automática de los complementos oficiales de Kuai: activada",
-  "自动更新|开关": "Actualizar automáticamente"
+  "自动更新|开关": "Actualizar automáticamente",
+  "明天": "Mañana",
+  "延迟 {n} ms": "Latencia: {n} ms",
+  "连接后显示占用、网络和进程": "El uso, la red y los procesos se muestran al conectar"
 }

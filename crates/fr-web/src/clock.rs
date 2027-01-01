@@ -41,11 +41,28 @@ pub fn host_said(secs: f64) -> String {
     clocks().host_said(secs as i64).unwrap_or_default()
 }
 
-/// 标题栏的钟（[`fr_front::clock::ClockView`]，JSON）；时区一样的 `host` 是 `null`。
+/// 我的时间（[`fr_front::clock::ClockRow`]，JSON）。
 #[wasm_bindgen]
-pub fn two_clocks(now: f64) -> String {
-    let host = HOST.with_borrow(Clone::clone);
-    crate::json(&fr_front::clock::view(host, now as i64))
+pub fn my_clock(now: f64) -> String {
+    crate::json(&fr_front::clock::mine(now as i64))
+}
+
+/// 各台主机现在几点：编号 → [`fr_front::clock::HostTime`]（JSON），不知道时区的没有。`all` 是 `system.watch` 带
+/// `hosts` 的一份，`current` 是看着的那台：它旧了没报时用握手时说的。
+#[wasm_bindgen]
+pub fn host_times(all: &str, current: &str, now: f64) -> Result<String, JsError> {
+    let all: fr_core::system::HostsInfo = serde_json::from_str(all)?;
+    let times: std::collections::BTreeMap<&str, _> = (all.hosts.iter())
+        .filter_map(|one| {
+            let told = one.info.as_ref().and_then(|info| info.clock.as_ref());
+            let zone = told.map(Zone::of_clock).or_else(|| {
+                let here = HOST.with_borrow(Clone::clone);
+                here.filter(|_| one.host == current)
+            })?;
+            Some((one.host.as_str(), fr_front::clock::host(&zone, now as i64)))
+        })
+        .collect();
+    Ok(crate::json(&times))
 }
 
 /// 选时区时列的（[`zone::Choice`]，JSON）。

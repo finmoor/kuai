@@ -1,25 +1,20 @@
-// 标题栏占用左边的钟：我的时间，正看着的主机的不一样时跟在后面（同电脑版 host_clock.rs）；设置里选时区（同 zone_pick.rs）。
+// 现在几点（标题栏的时间，见 HostStatus.tsx），设置里选时区（同电脑版 zone_pick.rs）。
 import { signal } from "@preact/signals";
 import { useEffect, useRef, useState } from "preact/hooks";
-import { system_zone, two_clocks, zone_choices, zone_label } from "./core/fr_web";
+import { my_clock, system_zone, zone_choices, zone_label } from "./core/fr_web";
 import { lang, t, tf } from "./i18n";
 import { Icon } from "./icons";
-import { go } from "./state";
 import { Popup } from "./ui";
 import { applyZone, picked, pickZone, turned } from "./zone";
 import "./clock.css";
 
 interface ClockRow {
-  who: string;
+  /** 「22:34」 */
   time: string;
+  /** 「12-30 周三」 */
   day: string;
+  /** 「上海 UTC+8」 */
   zone: string;
-}
-interface ClockView {
-  mine: ClockRow;
-  /** 时区一样的没有 */
-  host: ClockRow | null;
-  host_time: string;
 }
 interface Choice {
   name: string;
@@ -30,8 +25,8 @@ interface Choice {
 }
 
 /** 到了第几分钟：写着现在几点的每到整分重画 */
-const minute = signal(0);
-const seconds = () => Math.floor(Date.now() / 1000);
+export const minute = signal(0);
+export const seconds = () => Math.floor(Date.now() / 1000);
 
 /** 每到整分走一下，顺带重新读系统的时区；页面藏着时浏览器会拖慢，回来时补一下。 */
 export function startClock(): void {
@@ -46,75 +41,10 @@ export function startClock(): void {
   beat();
 }
 
-function clocks(): ClockView {
+/** 我的时间；读了它的每到整分重画。 */
+export function myClock(): ClockRow {
   void [minute.value, turned.value, lang.value];
-  return JSON.parse(two_clocks(seconds())) as ClockView;
-}
-
-const Row = (props: { icon: string; one: ClockRow }) => (
-  <div class="ckr">
-    <span>
-      <Icon name={props.icon} />
-      {props.one.who}
-    </span>
-    <b>{props.one.time}</b>
-    <em>{props.one.day}</em>
-    <small title={props.one.zone}>{props.one.zone}</small>
-  </div>
-);
-
-/** 我的一行，主机的不一样时再一行。窄屏上写在占用弹层里。 */
-export function ClockRows() {
-  const now = clocks();
-  return (
-    <div class="ckrs">
-      <Row icon="monitor" one={now.mine} />
-      {now.host && <Row icon="server" one={now.host} />}
-    </div>
-  );
-}
-
-export function HostClock() {
-  const now = clocks();
-  const line = (title: string, one: ClockRow) => `${title}　${one.time} ${one.zone}`;
-  const said = [line(t("我的时间"), now.mine), ...(now.host ? [line(t("主机时间"), now.host)] : [])].join("\n");
-  return (
-    <span class={`ckbox ${now.host ? "two" : ""}`}>
-      <Popup
-        class="p-clock"
-        button={(open, toggle) => (
-          <button class={`load clk ${open ? "on" : ""}`} aria-label={said} title={open ? undefined : said} onClick={toggle}>
-            <span>
-              <Icon name="monitor" />
-              {now.mine.time}
-            </span>
-            {now.host && (
-              <span class="ckh">
-                <Icon name="server" />
-                {now.host_time}
-              </span>
-            )}
-          </button>
-        )}
-      >
-        {(close) => (
-          <>
-            <ClockRows />
-            <button
-              class="mi"
-              onClick={() => {
-                close();
-                go("/settings/general");
-              }}
-            >
-              <span>{t("更改时区")}</span>
-              <Icon name="right" />
-            </button>
-          </>
-        )}
-      </Popup>
-    </span>
-  );
+  return JSON.parse(my_clock(seconds())) as ClockRow;
 }
 
 /** 设置里的「时区」：点开是能搜的列表。 */

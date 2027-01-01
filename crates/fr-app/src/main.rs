@@ -5,9 +5,8 @@ mod by_host;
 mod command_palette;
 mod forges_page;
 mod heir_dialog;
-mod host_clock;
 mod host_code;
-mod host_load;
+mod host_status;
 mod hosts_page;
 
 mod join_dialog;

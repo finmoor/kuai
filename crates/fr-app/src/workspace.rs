@@ -26,6 +26,7 @@ mod open_path;
 mod plugin_tabs;
 mod repo_tabs;
 pub(crate) mod scope;
+mod squeeze;
 
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
@@ -67,8 +68,7 @@ use self::links::LinkTab;
 pub(crate) use self::plugin_tabs::{
     has_items, plugin_insert, plugin_items, plugin_open, plugin_place,
 };
-use crate::host_clock::{ChangeZone, HostClock};
-use crate::host_load::{HostLoad, ShowOverview};
+use crate::host_status::{HostStatus, StatusEvent};
 use crate::manager::{ManagerEvent, ManagerView};
 use crate::prompt::{self, Prompts};
 use crate::settings_page::{Page as SettingsAt, SettingsPage};
@@ -84,7 +84,6 @@ const BAR_LEFT: f32 = 10.;
 /// 标题栏左段（收侧栏、主机名、后退前进）至少多宽：两三个字的主机名放得下
 const LEFT_LEAST: f32 = 184.;
 /// 窗口比这窄时，标题栏上的主机按钮和三个页面只留图标
-const NARROW_WIDTH: f32 = 980.;
 /// 看过的仓库页最多留这么多个，再多就放掉最久没看的
 const KEEP_REPOS: usize = 8;
 
@@ -386,8 +385,7 @@ pub struct Workspace {
     /// 会话页（标题栏上的「会话」，Ctrl+Shift+A）
     overview: Entity<TermOverview>,
     /// 各台主机的占用（标题栏、主机菜单）
-    load: Entity<HostLoad>,
-    host_clock: Entity<HostClock>,
+    status: Entity<HostStatus>,
     /// 上一次告诉 `board` 的「正显示着哪个终端」
     told_shown: Option<Shown>,
     /// Kuai 不在前台时发的系统通知（终端停下了）
@@ -443,8 +441,7 @@ impl Workspace {
         fr_ui::plugin_work::now_on(window, &host, cx);
         let overview =
             cx.new(|cx| TermOverview::new(app.clone(), board.clone(), host.clone(), window, cx));
-        let load = cx.new(|cx| HostLoad::new(app.clone(), host.clone(), cx));
-        let host_clock = cx.new(|cx| HostClock::new(app.clone(), host.clone(), cx));
+        let status = cx.new(|cx| HostStatus::new(app.clone(), host.clone(), cx));
         let tasks_page =
             cx.new(|cx| TaskPage::new(app.clone(), board.clone(), host.clone(), window, cx));
         let ssh_page = cx.new(|cx| {
@@ -474,11 +471,9 @@ impl Workspace {
                     this.link_to(&to, Some(LinkLook::Desk), window, cx);
                 }
             }),
-            cx.subscribe_in(&load, window, |this, _, _: &ShowOverview, window, cx| {
-                this.open_host_section(crate::manager::Section::Overview, window, cx)
-            }),
-            cx.subscribe_in(&host_clock, window, |this, _, _: &ChangeZone, window, cx| {
-                this.open_settings_at(SettingsAt::General, window, cx)
+            cx.subscribe_in(&status, window, |this, _, event, window, cx| match event {
+                StatusEvent::Overview(host) => this.overview_of(host, window, cx),
+                StatusEvent::Zone => this.open_settings_at(SettingsAt::General, window, cx),
             }),
             cx.subscribe_in(&manager, window, |this, _, event, window, cx| match event {
                 ManagerEvent::Open(entry) => this.open(entry.clone(), window, cx),
@@ -955,8 +950,7 @@ impl Workspace {
             showing_settings: false,
             board,
             overview,
-            load,
-            host_clock,
+            status,
             told_shown: None,
             toasts,
             toast_jobs,
@@ -2100,6 +2094,11 @@ impl Workspace {
             {
                 return Some(target);
             }
+            if self.page == Page::Tasks
+                && let Some(target) = self.tasks_page.read(cx).back_label(cx)
+            {
+                return Some(target);
+            }
         }
         let app = self.app.read(cx);
         self.history
@@ -2110,7 +2109,8 @@ impl Workspace {
     }
 
     /// 后退（标题栏的 ←、Alt+←、鼠标侧键）：设置页开着就关掉它；在子仓库、工作树里先回到上一层；
-    /// 会话页里看着归档、搜索对话时先回到归档页、搜索页，再回到会话；不然回到上一页。
+    /// 会话页里看着归档、搜索对话时先回到归档页、搜索页，再回到会话；看着定时任务的一次运行时先回到任务；
+    /// 不然回到上一页。
     pub fn go_back(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.showing_settings {
             self.toggle_settings(window, cx);
@@ -2126,6 +2126,13 @@ impl Workspace {
         if self.page == Page::Terms {
             let overview = self.overview.clone();
             if overview.update(cx, |overview, cx| overview.back_step(window, cx)) {
+                cx.notify();
+                return;
+            }
+        }
+        if self.page == Page::Tasks {
+            let tasks = self.tasks_page.clone();
+            if tasks.update(cx, |page, cx| page.back_step(window, cx)) {
                 cx.notify();
                 return;
             }

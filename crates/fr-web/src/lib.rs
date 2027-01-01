@@ -996,6 +996,13 @@ pub fn system_hosts(all: &str, current: &str) -> Result<String, JsError> {
     Ok(json(&fr_front::system::hosts(&all, current)))
 }
 
+/// 网速走势的点（`[横, 纵]` 的数组，JSON），见 [`fr_front::system::trend`]。
+#[wasm_bindgen]
+pub fn net_trend(rates: &[f64], kept: usize) -> String {
+    let rates: Vec<u64> = rates.iter().map(|one| *one as u64).collect();
+    json(&fr_front::system::trend(&rates, kept))
+}
+
 /// 代理地址填的：存的写法；写法不对报错（说明）。
 #[wasm_bindgen]
 pub fn proxy_typed(text: &str) -> Result<String, JsError> {

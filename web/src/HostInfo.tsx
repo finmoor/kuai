@@ -1,4 +1,4 @@
-// 主机信息：标题栏右边的占用和点开的弹层、主机菜单每行的占用、「管理此主机 › 概览」、SSH 主机的「负载」。数由 kuaid 量，只在看得见
+// 主机信息：各台主机的占用（标题栏右边的在 HostStatus.tsx）、主机菜单每行的占用、「管理此主机 › 概览」、SSH 主机的「负载」。数由 kuaid 量，只在看得见
 // 时才要；写成什么字、哪里换颜色由核心定（`fr_front::system`）。
 import type { ComponentChildren, RefObject } from "preact";
 import { useEffect, useRef, useState } from "preact/hooks";
@@ -7,11 +7,10 @@ import { system_hosts, system_view } from "./core/fr_web";
 import type { Conn, Stream } from "./conn";
 import { Icon } from "./icons";
 import { lang, t, tf } from "./i18n";
-import { ClockRows } from "./HostClock";
-import { can, connection, generation, go, hostName, link, narrow, quietOn, via } from "./state";
+import { can, connection, generation, hostName, link, quietOn, via } from "./state";
+import { reason } from "./ui";
 import { Bar as LoadBar, type Part } from "./marks";
 import { Lead, PrefPage } from "./prefs";
-import { Popup } from "./ui";
 import "./host.css";
 
 interface Meter {
@@ -29,7 +28,7 @@ interface ProcessRow {
   mem: string;
 }
 
-interface InfoView {
+export interface InfoView {
   system: string[];
   brief: string;
   cpu: number | null;
@@ -48,7 +47,7 @@ interface InfoView {
   heavy: string[];
 }
 
-interface HostView {
+export interface HostView {
   host: string;
   name: string;
   on: boolean;
@@ -90,49 +89,77 @@ function useSeen(el: RefObject<HTMLElement | null>): boolean {
   return seen;
 }
 
-/** 一直不结束的请求：每来一份叫一次 `got`；断了、出错隔一会儿再问。`home`：问登录的那台（主机名单在它上面）。 */
+/** 一直不结束的请求：每来一份叫一次 `got`；断了、出错隔一会儿再问。`on`：问哪台，不写是正看着的（登录的那台是空串）；
+ *  不是正看着的另开一条连接。`again` 变了马上重问。 */
 interface Watch {
   method: string;
   params: object;
-  home?: boolean;
+  on?: string;
+  again?: number;
 }
 
-/** `ask` 是 null 时不问。`none`：这台量不了（不是 Linux 的 SSH 主机），不再问。 */
-function useWatch(ask: Watch | null, got: (sample: string) => void, none?: () => void): void {
-  const told = useRef({ got, none });
-  told.current = { got, none };
+interface Also {
+  /** 这台量不了（不是 Linux 的 SSH 主机），不再问 */
+  none?: () => void;
+  /** 断了、连不上：为什么 */
+  lost?: (why: string) => void;
+  /** 每 2 秒量一次的延迟（毫秒）；断了是 null */
+  lag?: (ms: number | null) => void;
+}
+
+/** `ask` 是 null 时不问。 */
+export function useWatch(ask: Watch | null, got: (sample: string) => void, also: Also = {}): void {
+  const told = useRef({ got, ...also });
+  told.current = { got, ...also };
   useEffect(() => {
     if (!ask) return;
     let gone = false;
     let stream: Stream | undefined;
     let own: Conn | undefined;
     let timer = 0;
+    let beat = 0;
     const stop = () => {
       stream?.cancel();
       own?.close();
+      window.clearInterval(beat);
+    };
+    const ping = async (conn: Conn) => {
+      const from = performance.now();
+      await conn.call("ping", {});
+      if (!gone) told.current.lag?.(performance.now() - from);
     };
     const round = async () => {
       let supported = true;
       try {
-        // 这个窗口看的不是登录的那台时另开一条
-        if (ask.home && via) {
-          const { conn, hello } = await quietOn("");
+        if (ask.on !== undefined && ask.on !== via) {
+          const { conn, hello } = await quietOn(ask.on);
           own = conn;
-          if (!hello.capabilities.includes("system")) return own.close();
+          if (!hello.capabilities.includes("system")) {
+            told.current.lost?.(t("需要更新 Kuai"));
+            return own.close();
+          }
         }
         const conn = own ?? connection();
         if (gone) return stop();
         if (conn) {
+          if (told.current.lag) {
+            const tell = () => void ping(conn).catch(() => {});
+            tell();
+            beat = window.setInterval(tell, 2000);
+          }
           stream = conn.stream(ask.method, ask.params, (head) => !gone && told.current.got(JSON.stringify(head.result)));
           const { head } = await stream.done;
           supported = (head.result as { supported?: boolean } | undefined)?.supported !== false;
         }
-      } catch {
+      } catch (err) {
         // 断了、出错：隔一会儿再问
+        if (!gone) told.current.lost?.(reason(err));
       }
       own?.close();
       own = undefined;
+      window.clearInterval(beat);
       if (gone) return;
+      told.current.lag?.(null);
       if (supported) timer = window.setTimeout(() => void round(), RETRY);
       else told.current.none?.();
     };
@@ -147,7 +174,7 @@ function useWatch(ask: Watch | null, got: (sample: string) => void, none?: () =>
 
 // ---------- 小件 ----------
 
-const per = (part: number | null | undefined) => (part == null ? "—" : `${part}%`);
+export const per = (part: number | null | undefined) => (part == null ? "—" : `${part}%`);
 
 /** 一条：名称、横条、（百分比）、用了多少。`wide` 时单列一栏百分比，不然写在提示里。 */
 function Bar(props: { part: Part; label: string; meter?: Meter | null; percent?: number | null; value?: string; wide?: boolean; mono?: boolean; tip?: string }) {
@@ -252,9 +279,9 @@ function Flow(props: { info: InfoView | null }) {
   );
 }
 
-type By = "cpu" | "mem";
+export type By = "cpu" | "mem";
 
-function BySeg(props: { by: By; onChange: (by: By) => void }) {
+export function BySeg(props: { by: By; onChange: (by: By) => void }) {
   const one = (by: By, text: string) => (
     <button class={props.by === by ? "on" : ""} onClick={() => props.onChange(by)}>
       {text}
@@ -269,7 +296,7 @@ function BySeg(props: { by: By; onChange: (by: By) => void }) {
 }
 
 /** 占用最多的几个进程；还没读到时占着位置。`pid`：放得下时才有这一列。 */
-function Processes(props: { info: InfoView | null; by: By; pid?: boolean }) {
+export function Processes(props: { info: InfoView | null; by: By; pid?: boolean }) {
   const rows: (ProcessRow | null)[] = props.info ? (props.by === "cpu" ? props.info.by_cpu : props.info.by_mem) : Array(5).fill(null);
   return (
     <div class={`hi-procs ${props.pid ? "pid" : ""}`}>
@@ -317,9 +344,9 @@ export function OverviewSection() {
   const [by, setBy] = useState<By>("cpu");
   useWatch(seen && live ? { method: "system.watch", params: {} } : null, (text) => {
     setSample(text);
-    setPast((old) => keep(old, (JSON.parse(system_view(text, "")) as InfoView).cpu));
+    setPast((old) => keep(old, infoOf(text, "").cpu));
   });
-  const info = sample ? (JSON.parse(system_view(sample, hostName())) as InfoView) : null;
+  const info = sample ? infoOf(sample, hostName()) : null;
   // 分区名长短不一：各条从同一处开始
   const label = Math.min(120, Math.max(40, Math.max(0, ...(info?.disks ?? []).map((one) => one.name.length)) * 8));
   return (
@@ -416,12 +443,12 @@ export function HostLoad(props: { host: string }) {
     seen && !none ? { method: "ssh.load", params: { host: props.host, top: open } } : null,
     (text) => {
       setSample(text);
-      setPast((old) => keep(old, (JSON.parse(system_view(text, "")) as InfoView).cpu));
+      setPast((old) => keep(old, infoOf(text, "").cpu));
     },
-    () => setNone(true),
+    { none: () => setNone(true) },
   );
   if (none) return null;
-  const info = sample ? (JSON.parse(system_view(sample, "")) as InfoView) : null;
+  const info = sample ? infoOf(sample, "") : null;
   return (
     <div class="hi-ssh" ref={box}>
       <h5>
@@ -453,20 +480,27 @@ export function HostLoad(props: { host: string }) {
   );
 }
 
-// ---------- 标题栏的占用、主机菜单里的 ----------
+// ---------- 各台主机的占用 ----------
 
-/** 登录的那台名单里各台的一份（带正看着的这台）。标题栏显示着时才有。 */
-const seen = signal<HostsView | null>(null);
-/** 主机菜单开着几处：没连着的也去连 */
-const looking = signal(0);
+/** 登录的那台名单里各台的一份（带正看着的这台）：原样的，和照名单先后的编号。标题栏显示着时才有。 */
+export const hostsRaw = signal<{ text: string; hosts: string[] } | null>(null);
+const seen = computed(() => {
+  void lang.value;
+  return hostsRaw.value && (JSON.parse(system_hosts(hostsRaw.value.text, via)) as HostsView);
+});
+/** 主机菜单、标题栏的弹层开着几处：没连着的也去连 */
+export const looking = signal(0);
 
 /** 其他主机上快满了的，一句一条。 */
 export const farHeavy = computed<string[]>(() => seen.value?.far ?? []);
 
-const known = (chain: string) => seen.value?.hosts.find((one) => one.host === chain);
+export const knownHost = (chain: string) => seen.value?.hosts.find((one) => one.host === chain);
+
+/** 一台细的。 */
+export const infoOf = (sample: string, name: string) => JSON.parse(system_view(sample, name)) as InfoView;
 
 /** 三根竖条的内容：CPU 忽高忽低，不换颜色。 */
-function cells(info: InfoView): { part: Part; name: string; percent: number | null; high: boolean }[] {
+export function cells(info: InfoView): { part: Part; name: string; percent: number | null; high: boolean }[] {
   return [
     { part: "cpu", name: "CPU", percent: info.cpu, high: false },
     { part: "mem", name: t("内存"), percent: info.mem.percent, high: info.mem.high },
@@ -474,7 +508,7 @@ function cells(info: InfoView): { part: Part; name: string; percent: number | nu
   ];
 }
 
-const loadText = (info: InfoView) => cells(info).map((one) => `${one.name} ${per(one.percent)}`).join("　");
+export const loadText = (info: InfoView) => cells(info).map((one) => `${one.name} ${per(one.percent)}`).join("　");
 
 /** 主机菜单一行的右边：占用；正在连的是筷子，连不上的是断开的图标。`link` 是这个窗口自己知道的连接状态。 */
 export function HostGauge(props: { chain: string; state: "ok" | "bad" | "busy" | "off" }) {
@@ -482,7 +516,7 @@ export function HostGauge(props: { chain: string; state: "ok" | "bad" | "busy" |
     looking.value++;
     return () => void looking.value--;
   }, []);
-  const one = known(props.chain);
+  const one = knownHost(props.chain);
   if (one?.info && one.on) {
     return (
       <span class="gau" title={loadText(one.info)}>
@@ -499,14 +533,13 @@ export function HostGauge(props: { chain: string; state: "ok" | "bad" | "busy" |
 
 /** 主机菜单一行名称下面的一句：连着的写系统，别的写状态、连不上的原因。`way` 是接入方式的名字（SSH 的不写）。 */
 export function HostSay(props: { chain: string; state: string; live: boolean; way: string }) {
-  const one = known(props.chain);
+  const one = knownHost(props.chain);
   const text = one?.on ? one.info?.system[0] : one?.dot === "busy" ? one.state : one?.why || (props.live ? "" : props.state);
   return <>{[props.way, text].filter(Boolean).join(" · ") || props.state}</>;
 }
 
-/** 标题栏右边：正看着的主机的 CPU、内存和用得最满的磁盘。窄了只留竖条。点开是 [`HostNow`]。 */
-export function HostLoadButton() {
-  void lang.value;
+/** 盯着各台的占用，网页在前面时才问。回能不能问到。 */
+export function useHosts(): boolean {
   const live = link.value.phase === "live";
   // 登录的那台能不能问：看的就是它时握手说过，不是它时连上才知道
   const usable = live && (Boolean(via) || can("system"));
@@ -517,85 +550,9 @@ export function HostLoadButton() {
     return () => document.removeEventListener("visibilitychange", tell);
   }, []);
   const params = { hosts: looking.value > 0 ? "all" : "linked" };
-  useWatch(usable && front ? { method: "system.watch", params, home: true } : null, (text) => (seen.value = JSON.parse(system_hosts(text, via)) as HostsView));
-  const info = usable ? known(via)?.info : undefined;
-  if (!info) return null;
-  return (
-    <Popup
-      class="p-now"
-      button={(open, toggle) => (
-        <button class={`load ${open ? "on" : ""}`} aria-label={`${hostName()}　${loadText(info)}`} title={open ? undefined : loadText(info)} onClick={toggle}>
-          {cells(info).map((one) => (
-            <span key={one.name} class={one.high ? "high" : ""}>
-              <LoadBar part={one.part} percent={one.percent} high={one.high} />
-              <b>{per(one.percent)}</b>
-            </span>
-          ))}
-        </button>
-      )}
-    >
-      {(close) => <HostNow first={info} close={close} />}
-    </Popup>
-  );
-}
-
-/** 点开：只看当前主机，约 2 秒一份。 */
-function HostNow(props: { first: InfoView; close: () => void }) {
-  const [sample, setSample] = useState<string | null>(null);
-  const [by, setBy] = useState<By>("cpu");
-  useWatch(can("system") ? { method: "system.watch", params: {} } : null, setSample);
-  const info = sample ? (JSON.parse(system_view(sample, hostName())) as InfoView) : props.first;
-  const disks = info.disks.map((disk) => `${disk.name}　${disk.pair}　${per(disk.percent)}`).join("\n");
-  const line = (part: Part, name: string, percent: number | null, more: string, high = false, tip?: string) => (
-    <div class={`kvb p-${part}`} title={tip}>
-      <span>{name}</span>
-      <i class="kbar">
-        <i class={high ? "near" : ""} style={{ width: `${percent ?? 0}%` }} />
-      </i>
-      <em class={high ? "wait" : ""}>{per(percent)}</em>
-      <small>{more}</small>
-    </div>
-  );
-  return (
-    <>
-      <h4>
-        <span>{hostName()}</span>
-        <small title={info.brief}>{info.brief}</small>
-      </h4>
-      {narrow.value && <ClockRows />}
-      <div class="kvs">
-        {line("cpu", "CPU", info.cpu, info.cores, false, info.cpu_model)}
-        {line("mem", t("内存"), info.mem.percent, info.mem.pair, info.mem.high)}
-        {info.disk && line("disk", t("磁盘"), info.disk.percent, info.disk.pair, info.disk.high, disks)}
-        {info.gpus.map((gpu) => line("gpu", t("显卡"), gpu.percent, gpu.mem.pair, false, [gpu.name, gpu.temp].filter(Boolean).join("　")))}
-      </div>
-      <div class="kv2">
-        <span>{t("网络")}</span>
-        <em>
-          {t("下行")} {info.down || "—"}　{t("上行")} {info.up || "—"}
-        </em>
-      </div>
-      {info.load.length > 0 && (
-        <div class="kv2" title={t("最近 1、5、15 分钟")}>
-          <span>{t("平均负载")}</span>
-          <em>{info.load.join("　")}</em>
-        </div>
-      )}
-      <h5>
-        {t("占用最多的进程")}
-        <BySeg by={by} onChange={setBy} />
-      </h5>
-      <Processes info={info.by_cpu.length > 0 ? info : null} by={by} />
-      <button
-        class="mi"
-        onClick={() => {
-          props.close();
-          go("/manage/overview");
-        }}
-      >
-        <span class="mt">{t("概览")}</span>
-        <Icon name="right" class="more" />
-      </button>
-    </>
-  );
+  useWatch(usable && front ? { method: "system.watch", params, on: "" } : null, (text) => {
+    const { hosts } = JSON.parse(text) as { hosts: { host?: string }[] };
+    hostsRaw.value = { text, hosts: hosts.map((one) => one.host ?? "") };
+  });
+  return usable;
 }

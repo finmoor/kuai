@@ -1,31 +1,3 @@
-/* 标题栏的两只钟（HostClock.tsx） */
-.ckbox { display: contents; }
-.load.clk svg { width: 14px; height: 14px; margin-right: 6px; color: var(--act); }
-.pop.p-clock { width: 286px; max-width: calc(100vw - 16px); padding: 6px 8px; }
-.ckr { display: flex; align-items: baseline; gap: 10px; min-height: 28px; margin: 0 10px; font-size: calc(13px * var(--k)); line-height: 28px; font-variant-numeric: tabular-nums; }
-.ckr span { flex: none; color: var(--mute); }
-.ckr svg { width: 14px; height: 14px; margin-right: 8px; vertical-align: -2.5px; color: var(--act); }
-.ckr b { font-weight: 500; }
-.ckr em { flex: none; font-style: normal; }
-.ckr small { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; text-align: right; font-size: var(--s); color: var(--mute); }
-.p-clock > .mi { margin-top: 4px; }
-.p-clock > .mi span { flex: 1; text-align: left; }
-.p-now .ckrs .ckr { margin: 0; }
-/* 占用给钟让地方，早些收成竖条；再窄收掉主机的钟（同电脑版 host_clock.rs 的 ALONE_BELOW、WIDTH）。手机宽写在占用弹层里 */
-@media (max-width: 1230px) {
-  .ckbox.two + .popbox > .load { width: 32px; padding: 0; gap: 3px; }
-  .ckbox.two + .popbox > .load b { display: none; }
-}
-@media (max-width: 1136px) {
-  .ckbox + .popbox > .load { width: 32px; padding: 0; gap: 3px; }
-  .ckbox + .popbox > .load b { display: none; }
-}
-@media (max-width: 1060px) {
-  .load.clk { width: auto; padding: 0 9px; }
-  .load.clk .ckh { display: none; }
-}
-@media (max-width: 760px) { .ckbox { display: none; } }
-
 /* 选时区 */
 .pop.zpop { width: 340px; max-width: calc(100vw - 16px); padding: 8px; }
 .pf-card:has(.zpop) { overflow: visible; }

@@ -39,7 +39,10 @@ pub fn watch(brief: bool, stopped: &dyn Fn() -> bool, each: &mut dyn FnMut(Syste
     machine.sample();
     let mut wait = FIRST;
     while !rest(wait, stopped) {
-        each(machine.sample());
+        each(SystemInfo {
+            clock: Some(crate::clock::now().clock),
+            ..machine.sample()
+        });
         wait = if brief { EVERY_BRIEF } else { EVERY };
     }
     true

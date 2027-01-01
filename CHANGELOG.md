@@ -81,7 +81,9 @@
 - Android: Unsent text, images and files in a chat are kept when the system closes Kuai in the background.
 - Android: Fixed a new confirmation being shown as minutes old in notifications.
 - Android: Fixed keyboards capitalizing or correcting addresses, commands and names as you type them.
-- The title bar now always shows the time in your time zone, and adds the host's time when the two differ.
+- Usage and time in the title bar are now one button: usage bars and the time in your time zone. Click it to see the time and usage of every host, and the selected host's usage, network latency and speed, and top processes. Click your time zone to change it.
+- Tabs and buttons in the title bar no longer overlap in narrow windows. Labels shrink to icons one step at a time.
+- A scheduled task run now has a back button next to its title, and Back in the title bar returns to the task first.
 - Session lists show when each AI session last finished working, next to its icon, with a blue dot for a reply you haven't seen. The bar and marks for new output from while you were away are gone.
 - Each turn in a chat ends with the time it finished, stopped or failed. Hover over your own message to see when you sent it.
 - Redesigned New Session page: Kuai's chopsticks hold the chosen repository, with recently used ones beside it. Click, drag, scroll or press the left and right arrow keys to switch, or click its name to search them all.

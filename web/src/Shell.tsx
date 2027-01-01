@@ -8,8 +8,8 @@ import type { Conn } from "./conn";
 import { FilesPage, FilesSide } from "./FilesPage";
 import { gitBare, GitPage, GitSide } from "./GitPage";
 import { SessionHead } from "./Head";
-import { HostClock } from "./HostClock";
-import { farHeavy, HostGauge, HostLoadButton, HostSay } from "./HostInfo";
+import { farHeavy, HostGauge, HostSay } from "./HostInfo";
+import { HostStatus } from "./HostStatus";
 import { Icon } from "./icons";
 import { t, tf } from "./i18n";
 import { leaving } from "./leave";
@@ -22,6 +22,7 @@ import { firstOf, goneTo, openRepo, pickSession, rememberSession, renaming } fro
 import { inSplit, SessionSplit, splitKey, syncSplit } from "./sessionSplit";
 import { SessionDetails } from "./SessionDetails";
 import { SideDialogs } from "./SideDialogs";
+import { useSqueeze } from "./squeeze";
 import { SessionList, sideOrder } from "./SideList";
 import { ForgeDialogs } from "./ManageForges";
 import { PluginDialogs } from "./PluginDialogs";
@@ -509,9 +510,10 @@ function TitleBar(props: { me: Me; login: string }) {
     ], { min: 260 });
   };
   const inPage = (page: string) => (at.page === page ? "on" : "");
+  const bar = useSqueeze();
   const session = !["git", "files", "ssh", "manage", "settings", "plugin"].includes(at.page);
   return (
-    <div class="tb">
+    <div class="tb" ref={bar}>
       <span class="hz">
         <button class="ib sidet" title={sideHidden.value ? t("展开侧栏（Ctrl+Shift+B）") : t("收起侧栏（Ctrl+Shift+B）")} onClick={toggleSide}>
           <Icon name={sideHidden.value ? "panelLOpen" : "panelLClose"} />
@@ -552,7 +554,7 @@ function TitleBar(props: { me: Me; login: string }) {
       <PluginTabs at={at} />
       {(at.page === "manage" || at.page === "settings") && (
         <div class="ptabs admin">
-          <span class="ptab on">
+          <span class="ptab on" title={inSettings(at) ? t("设置") : hostName()}>
             <Icon name={inSettings(at) ? "gear" : "monitor"} />
             <span class="pl">{inSettings(at) ? t("设置") : hostName()}</span>
           </span>
@@ -562,8 +564,7 @@ function TitleBar(props: { me: Me; login: string }) {
         </div>
       )}
       <span class="sp" />
-      <HostClock />
-      <HostLoadButton />
+      <HostStatus />
       <UpdatePill />
       <button class="ib" title={withKey(t("快速打开"), "quick")} onClick={() => (paletteOpen.value = true)}>
         <Icon name="search" />

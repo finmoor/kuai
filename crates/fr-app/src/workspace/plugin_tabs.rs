@@ -7,16 +7,17 @@ use std::rc::Rc;
 use fr_front::view::{Fit, ViewTab, fit};
 use gpui_kit::component::menu::{ContextMenuExt as _, DropdownMenu as _, PopupMenu, PopupMenuItem};
 
-use super::bar::segment;
+use super::bar::{segment, text_width};
+use super::squeeze::Wide;
 use super::*;
 use crate::plugin_host::HostPlugins;
 use crate::plugin_page::{PageEvent, PluginPage, host_tabs, menu_icon};
 use crate::plugin_view::parts;
 
 /// 「更多页面」按钮占多宽（连同空隙）
-const MORE: f32 = 34.;
+pub(super) const MORE: f32 = 34.;
 /// 右边至少空这么多，留着拖窗口
-const SPARE: f32 = 40.;
+pub(super) const SPARE: f32 = 40.;
 
 /// 标题栏上量到的：各在哪、多宽。
 #[derive(Default)]
@@ -25,16 +26,13 @@ pub(super) struct BarFit {
     pub(super) bar: Gauge,
     /// 各页的标签，连同插件的、能关的
     pub(super) pages: Gauge,
-    /// 插件的这一组
-    pub(super) group: Gauge,
-    /// 主机的连接
-    pub(super) links: Gauge,
-    /// 能关的标签（设置、管理主机）
-    pub(super) admin: Gauge,
-    /// 右边的（更新小牌、设置）
+    /// 右边的（时间和占用、更新小牌、设置）
     pub(super) tail: Gauge,
-    /// 右边里头更新小牌占的，连同它的空隙；没有是 0
-    pub(super) pill: Cell<f32>,
+    /// 右边里头会收的几样（快满的字、更新小牌）上次画了多宽
+    pub(super) extra: Cell<f32>,
+    /// 左边一段没让位置的时候多宽，现在让着没有
+    pub(super) left: Cell<f32>,
+    pub(super) tight: Cell<bool>,
 }
 
 /// 量到的左边和宽。
@@ -118,14 +116,8 @@ impl Workspace {
         }
     }
 
-    /// 标题栏上的那一组；没有页面的是 None。`narrow`：窗口窄，都只留图标。
-    pub(super) fn render_plugin_tabs(
-        &mut self,
-        narrow: bool,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) -> Option<Div> {
-        // 断线重连时标签留着；停用的主机没有
+    /// 这台主机上有哪几个页面。断线重连时标签留着；停用的主机没有。
+    pub(super) fn follow_plugin_tabs(&mut self, cx: &App) {
         let app = self.app.read(cx);
         if app.live_conn(&self.host).is_some() {
             let mut tabs = host_tabs(app, &self.host, "page");
@@ -136,6 +128,25 @@ impl Workspace {
         {
             self.plugin_tabs = Default::default();
         }
+    }
+
+    /// 各个标签带名字、只留图标时多宽，连同格子之间的 2。
+    pub(super) fn plugin_wides(&self, window: &Window) -> Vec<Wide> {
+        // 图标 16、空隙 7、两边各 11；只有图标的两边各 9
+        let one = |tab: &ViewTab| Wide {
+            full: text_width(&tab.name, window) + 16. + 7. + 22. + 2.,
+            bare: 16. + 18. + 2.,
+        };
+        self.plugin_tabs.1.iter().map(one).collect()
+    }
+
+    /// 标题栏上的那一组，能占 `room` 那么宽；没有页面的是 None。
+    pub(super) fn render_plugin_tabs(
+        &mut self,
+        room: f32,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Option<Div> {
         let tabs = self.plugin_tabs.1.clone();
         if tabs.is_empty() {
             return None;
@@ -146,38 +157,17 @@ impl Workspace {
         let on = tabs
             .iter()
             .position(|tab| shown && tab.key == self.plugin_key);
-        let name = |tab: &ViewTab| {
-            let style = window.text_style();
-            let run = TextRun {
-                len: tab.name.len(),
-                ..style.to_run(tab.name.len())
-            };
-            let size = ui::text_px(13.5).to_pixels(window.rem_size());
-            let text = SharedString::from(tab.name.clone());
-            f32::from((window.text_system().shape_line(text, size, &[run], None)).width)
-        };
-        // 图标 16、空隙 7、两边各 11；只有图标的两边各 9。另有格子之间的 2
-        let bare = 16. + 18. + 2.;
-        let widths: Vec<(f32, f32)> = (tabs.iter())
-            .map(|tab| match narrow {
-                true => (bare, bare),
-                false => (name(tab).ceil() + 16. + 7. + 22. + 2., bare),
-            })
-            .collect();
-        let room = self.plugin_room();
+        let widths = self.plugin_wides(window);
+        let widths: Vec<(f32, f32)> = widths.iter().map(|one| (one.full, one.bare)).collect();
         let fits = fit(&widths, on, room, MORE);
-        let mut group = h_flex()
-            .relative()
-            .flex_none()
-            .gap(px(2.))
-            .child(gauge(&self.bar_fit.group, cx.entity().downgrade()));
+        let mut group = h_flex().flex_none().gap(px(2.));
         let mut hidden: Vec<(usize, ViewTab, bool)> = Vec::new();
         for (index, (tab, fit)) in tabs.into_iter().zip(fits).enumerate() {
             let selected = on == Some(index);
             match fit {
                 Fit::Hidden => hidden.push((index, tab, selected)),
                 fit => {
-                    let bare = narrow || fit == Fit::Icon;
+                    let bare = fit == Fit::Icon;
                     let tab = self.render_plugin_tab(index, tab, selected, bare, cx);
                     group = group.child(tab);
                 }
@@ -187,40 +177,6 @@ impl Workspace {
             group = group.child(self.render_more_pages(hidden, cx));
         }
         Some(group)
-    }
-
-    /// 这一组能占多宽。还没量过的当作放得下。
-    fn plugin_room(&self) -> f32 {
-        let fit = &self.bar_fit;
-        let ((bar, whole), (left, _), (_, tail)) = (fit.bar.get(), fit.group.get(), fit.tail.get());
-        if whole == 0. || left == 0. {
-            return f32::MAX;
-        }
-        let admin = match self.showing_settings || self.page == Page::Servers {
-            true => fit.admin.get().1 + 2.,
-            false => 0.,
-        };
-        let links = match self.links.is_empty() {
-            true => 0.,
-            false => fit.links.get().1 + 2.,
-        };
-        bar + whole - left - links - admin - tail - SPARE
-    }
-
-    /// 更新小牌（带字的宽 `full`）放不放得下字：插件的页面都收进「…」还放不下的只留图标。
-    pub(super) fn pill_fits(&self, full: f32) -> bool {
-        let fit = &self.bar_fit;
-        let ((bar, whole), (left, pages), (_, tail)) =
-            (fit.bar.get(), fit.pages.get(), fit.tail.get());
-        if whole == 0. || left == 0. {
-            return true;
-        }
-        let spare = match self.plugin_tabs.1.is_empty() {
-            true => 0.,
-            false => (fit.group.get().1 - MORE).max(0.),
-        };
-        let used = left - bar + pages - spare + tail - fit.pill.get();
-        used + full + SPARE <= whole
     }
 
     fn render_plugin_tab(

@@ -13,6 +13,7 @@ import { PluginMark } from "./pluginMark";
 import { fitTabs, useView, viewTabs, type Drawn, type ViewTab } from "./pluginOpen";
 import { loadPlugins, plugins, pluginsRaw, type PluginRow } from "./plugins";
 import { base, can, connection, go, link, narrow, pluginUrl, quietOn, tick, via, type Route } from "./state";
+import { MORE, plugRoom, plugWides } from "./squeeze";
 import { TermView } from "./Term";
 import { fail, menu, reason, type MenuEntry } from "./ui";
 import "./pluginView.css";
@@ -71,56 +72,36 @@ export function PluginTabs(props: { at: Route }) {
   const tabs = usePages();
   const at = props.at.page === "plugin" ? `${props.at.plugin}/${props.at.id}` : "";
   const box = useRef<HTMLDivElement>(null);
-  const [fits, setFits] = useState<number[]>([]);
   const names = tabs.map((tab) => `${tab.key}\t${tab.name}`).join("\n");
   const on = tabs.findIndex((tab) => tab.key === at);
+  // 量各个标签两种样子各多宽，再看标题栏怎么收
   useLayoutEffect(() => {
-    const group = box.current;
-    const bar = group?.parentElement;
-    if (!group || !bar) return;
-    const measure = () => {
-      // 量各个标签带名字时多宽：先都摊开
-      const made = [...group.querySelectorAll<HTMLElement>(".ptab[data-key]")];
-      const scale = getComputedStyle(document.documentElement).getPropertyValue("--k");
-      const full: number[] = [];
-      const icon: number[] = [];
-      for (const [index, tab] of tabs.entries()) {
-        const key = `${scale}\t${tab.name}`;
-        let known = widths.get(key);
-        const el = made[index];
-        if (!known && el) {
-          const old = el.className;
-          el.className = "ptab whole";
-          const whole = el.getBoundingClientRect().width;
-          el.className = "ptab bare";
-          known = [whole, el.getBoundingClientRect().width];
-          el.className = old;
-          widths.set(key, known);
-        }
-        full.push((known?.[0] ?? 0) + 2);
-        icon.push((known?.[1] ?? 0) + 2);
-      }
-      // 除了这一组和空白，别的各占多少
-      let used = 0;
-      for (const one of bar.children) {
-        if (one === group || one.classList.contains("sp")) continue;
-        const css = getComputedStyle(one);
-        used += one.getBoundingClientRect().width + parseFloat(css.marginLeft) + parseFloat(css.marginRight) + 4;
-      }
-      const room = bar.clientWidth - used - 44;
-      setFits((old) => {
-        const next = fitTabs(full, icon, on, room, 34);
-        return old.join() === next.join() ? old : next;
-      });
-    };
-    measure();
-    // 下一帧再量：量完这一组变宽变窄，空白跟着变，当场量会没完
-    const watch = new ResizeObserver(() => requestAnimationFrame(measure));
-    watch.observe(bar);
-    // 主机名、占用、「管理」标签变了宽，空白跟着变，这一组要跟着让
-    for (const one of bar.children) if (one !== group) watch.observe(one);
-    return () => watch.disconnect();
-  }, [names, on, props.at.page === "manage", props.at.page === "settings"]);
+    const made = [...(box.current?.querySelectorAll<HTMLElement>(".ptab[data-key]") ?? [])];
+    const scale = getComputedStyle(document.documentElement).getPropertyValue("--k");
+    const wides = tabs.map((tab, index): [number, number] => {
+      const key = `${scale}\t${tab.name}`;
+      const known = widths.get(key);
+      const el = made[index];
+      if (known || !el) return known ?? [0, 0];
+      const old = el.className;
+      el.className = "ptab whole";
+      const whole = el.getBoundingClientRect().width;
+      el.className = "ptab bare";
+      const pair: [number, number] = [whole, el.getBoundingClientRect().width];
+      el.className = old;
+      widths.set(key, pair);
+      return pair;
+    });
+    plugWides.value = wides.map(([full, icon]) => [full + 2, icon + 2]);
+  }, [names]);
+  const wides = plugWides.value;
+  const fits = fitTabs(
+    wides.map(([full]) => full),
+    wides.map(([, icon]) => icon),
+    on,
+    plugRoom.value,
+    MORE,
+  );
   if (tabs.length === 0) return null;
   const hidden = tabs.filter((_, index) => fits[index] === 2);
   // 窄到只剩一个按钮：看着的那一页也收着，按钮替它亮着

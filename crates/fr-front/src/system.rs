@@ -242,13 +242,36 @@ pub fn hosts(all: &HostsInfo, current: &str) -> HostsView {
     HostsView { hosts, far }
 }
 
+/// 「已连接」「正在连接…」「未连接」「需要更新 Kuai」「已停用」。
+pub fn state(state: HostState) -> &'static str {
+    match state {
+        HostState::On => tr("已连接"),
+        HostState::Connecting => tr("正在连接…"),
+        HostState::Off => tr("未连接"),
+        HostState::Old => tr("需要更新 Kuai"),
+        HostState::Disabled => tr("已停用"),
+    }
+}
+
+/// 走势里比这还慢的不撑满：几百字节的起伏不画成山
+const QUIET: u64 = 16 * 1024;
+
+/// 网速走势的点（横、纵都是 0～1，纵向 0 在上面）：一共留 `kept` 份，右边是最近一份，最快的顶到头。
+pub fn trend(rates: &[u64], kept: usize) -> Vec<(f32, f32)> {
+    let most = rates.iter().copied().max().unwrap_or(0).max(QUIET) as f32;
+    let step = 1. / kept.saturating_sub(1).max(1) as f32;
+    let from = 1. - step * rates.len().saturating_sub(1) as f32;
+    (rates.iter().enumerate())
+        .map(|(at, rate)| (from + step * at as f32, 1. - *rate as f32 / most))
+        .collect()
+}
+
 fn host(one: &HostInfo) -> HostView {
-    let (state, dot) = match one.state {
-        HostState::On => (tr("已连接"), "ok"),
-        HostState::Connecting => (tr("正在连接…"), "busy"),
-        HostState::Off => (tr("未连接"), "off"),
-        HostState::Old => (tr("需要更新 Kuai"), "off"),
-        HostState::Disabled => (tr("已停用"), "off"),
+    let state = state(one.state);
+    let dot = match one.state {
+        HostState::On => "ok",
+        HostState::Connecting => "busy",
+        HostState::Off | HostState::Old | HostState::Disabled => "off",
     };
     HostView {
         host: one.host.clone(),
@@ -284,6 +307,7 @@ mod tests {
 
     fn linux() -> SystemInfo {
         SystemInfo {
+            clock: None,
             os: "Ubuntu 24.04.1 LTS".into(),
             kernel: "6.8.0".into(),
             arch: "x86_64".into(),

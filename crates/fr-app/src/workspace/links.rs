@@ -7,7 +7,6 @@
 use fr_ssh::link::{LinkEvent, LinkPage, Parcel};
 
 use super::bar::segment;
-use super::plugin_tabs::gauge;
 use super::*;
 use crate::link_window::{self, LinkWindow};
 
@@ -241,14 +240,7 @@ impl Workspace {
         let tabs: Vec<AnyElement> = (self.links.iter().enumerate())
             .map(|(index, tab)| self.render_link(index, tab, narrow, cx))
             .collect();
-        Some(
-            h_flex()
-                .relative()
-                .flex_none()
-                .gap(px(2.))
-                .child(gauge(&self.bar_fit.links, cx.entity().downgrade()))
-                .children(tabs),
-        )
+        Some(h_flex().flex_none().gap(px(2.)).children(tabs))
     }
 
     fn render_link(
@@ -296,11 +288,12 @@ impl Workspace {
                     None => {}
                 }
             }));
+        let bare = narrow && !selected;
         segment(("page-link", index), selected, cx)
             .test_support()
-            .px(px(if narrow { 9. } else { 11. }))
+            .px(px(if bare { 9. } else { 11. }))
             .child(Icon::new(icon).size(px(16.)).flex_none())
-            .when(!narrow, |seg| {
+            .when(!bare, |seg| {
                 seg.child(div().max_w(px(140.)).truncate().child(name))
                     .child(close)
             })

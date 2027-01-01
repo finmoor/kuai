@@ -1,0 +1,80 @@
+/* 标题栏右边的时间和占用，和点开的弹层（HostStatus.tsx） */
+.load { flex: none; height: 28px; padding: 0 9px; display: inline-flex; align-items: center; justify-content: center; gap: 9px; border-radius: 8px; color: var(--mute); font-size: var(--s); white-space: nowrap; font-variant-numeric: tabular-nums; }
+.load:hover { background: var(--hov); color: var(--fg); }
+.load.on { background: var(--sel); color: var(--act); }
+.load .high { font-weight: 400; color: var(--wait); }
+.hsb { display: inline-flex; align-items: center; gap: 3px; }
+.hst { font-size: calc(13px * var(--k)); }
+
+/* 弹层：两栏，只有一台时一栏 */
+.pop.p-status { display: grid; grid-template-columns: 258px minmax(0, 1fr); width: 680px; max-width: calc(100vw - 16px); max-height: calc(100dvh - 60px); padding: 8px; overflow-y: auto; border-radius: 13px; }
+.pop.p-status.solo { grid-template-columns: minmax(0, 1fr); width: 400px; }
+.hs-left { min-width: 0; padding-right: 8px; border-right: 1px solid var(--line); }
+.solo > .hs-left { padding: 0; border: 0; border-bottom: 1px solid var(--line); }
+.hs-mine { display: flex; align-items: center; gap: 12px; padding: 8px 10px 12px; }
+.hs-mine > b { font-size: calc(30px * var(--k)); line-height: calc(36px * var(--k)); font-weight: 500; letter-spacing: -.01em; font-variant-numeric: tabular-nums; }
+.hs-mine > span { min-width: 0; display: flex; flex-direction: column; align-items: flex-start; font-size: calc(12.5px * var(--k)); line-height: calc(18px * var(--k)); }
+.hs-mine em { font-style: normal; }
+.hs-mine button, .hs-one header button { flex: none; display: inline-flex; align-items: center; gap: 3px; height: calc(18px * var(--k)); font-size: var(--s); white-space: nowrap; }
+.hs-mine button { color: var(--mute); }
+.hs-one header button { color: var(--act); }
+.hs-mine button:hover, .hs-one header button:hover { color: var(--fg); }
+.hs-mine button svg, .hs-one header button svg { width: 11px; height: 11px; }
+.hs-list { display: flex; flex-direction: column; gap: 2px; max-height: 370px; overflow-y: auto; scrollbar-width: thin; }
+.hs-row { flex: none; display: flex; align-items: center; gap: 11px; width: 100%; min-height: 48px; padding: 5px 8px 5px 10px; border-radius: 9px; text-align: left; }
+.hs-row:hover { background: var(--hov); }
+.hs-row.on { background: var(--sel); }
+.hs-row.faint > * { opacity: .55; }
+.hs-row b, .hs-row small { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.hs-row b { font-size: calc(13px * var(--k)); line-height: calc(18px * var(--k)); font-weight: 400; }
+.hs-row small { font-size: var(--s); line-height: calc(17px * var(--k)); color: var(--mute); }
+.hs-row .nm { flex: 1; min-width: 0; }
+.hs-row.on .nm b { font-weight: 500; }
+.hs-row .tm { flex: none; text-align: right; font-variant-numeric: tabular-nums; }
+.hs-row .tm b { font-weight: 500; }
+.hs-row .tm.same b { font-weight: 400; color: var(--mute); }
+.hs-row > svg.gau { width: 26px; height: 15px; color: var(--mute); }
+.hs-row > .spin.gau { width: 17px; margin: 0 4.5px; }
+
+/* 右边：一台主机 */
+.hs-one { min-width: 0; padding: 8px 10px 6px 18px; }
+.solo > .hs-one { padding: 12px 10px 6px; }
+.hs-one > header { display: flex; align-items: baseline; gap: 10px; margin-bottom: 8px; }
+.hs-one > header b { flex: none; max-width: 50%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: calc(14px * var(--k)); line-height: calc(20px * var(--k)); font-weight: 600; }
+.hs-one > header small { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: var(--s); color: var(--mute); }
+.hs-one h5 { display: flex; align-items: center; justify-content: space-between; height: 26px; margin: 12px 0 4px; font-size: var(--s); font-weight: 400; color: var(--mute); }
+.hs-one h5 small { font-size: var(--s); font-variant-numeric: tabular-nums; }
+.kvb { min-height: 25px; display: flex; align-items: center; gap: 10px; font-size: calc(12.5px * var(--k)); }
+.kvb > span { flex: none; min-width: calc(30px * var(--k)); color: var(--mute); white-space: nowrap; }
+.kvb em { flex: none; min-width: calc(34px * var(--k)); font-style: normal; text-align: right; font-variant-numeric: tabular-nums; }
+.kvb em.wait { color: var(--wait); }
+.kvb small { flex: 0 0 calc(124px * var(--k)); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; text-align: right; font-size: var(--s); font-variant-numeric: tabular-nums; color: var(--mute); }
+.kbar { position: relative; flex: 1; height: 4px; border-radius: 2px; background: var(--rail); overflow: hidden; }
+.kbar i { position: absolute; inset: 0 auto 0 0; border-radius: 2px; background: var(--part); transition: width .4s; }
+.kbar i.near { background: var(--wdot); }
+.kv2 { min-height: 25px; display: flex; align-items: center; justify-content: space-between; gap: 12px; font-size: calc(12.5px * var(--k)); color: var(--mute); }
+.kv2 em { font-style: normal; font-variant-numeric: tabular-nums; color: var(--fg); }
+.hs-flows { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
+.hs-flow { position: relative; display: flex; align-items: flex-start; gap: 8px; height: 58px; padding: 7px 11px 0; border-radius: 9px; background: color-mix(in srgb, var(--fg) 5%, transparent); overflow: hidden; }
+.hs-flow > span { display: flex; align-items: center; gap: 5px; font-size: var(--s); line-height: 18px; color: var(--mute); }
+.hs-flow > span svg { width: 13px; height: 13px; color: var(--part); }
+.hs-flow > b { margin-left: auto; font-size: calc(13px * var(--k)); line-height: 18px; font-weight: 500; font-variant-numeric: tabular-nums; }
+.hs-flow > svg { position: absolute; left: 0; bottom: 0; width: 100%; height: 28px; }
+.hs-flow polygon { fill: color-mix(in srgb, var(--part) 16%, transparent); stroke: none; }
+.hs-flow polyline { fill: none; stroke: var(--part); stroke-width: 1.3; vector-effect: non-scaling-stroke; }
+.hs-one .hi-procs { margin-top: 0; }
+.hs-one .hi-proc { height: 24px; font-size: calc(12.5px * var(--k)); }
+.hs-one .hi-proc > .nm { font-family: var(--mono); }
+.hs-off { display: flex; flex-direction: column; align-items: center; gap: 12px; padding: 92px 20px; font-size: calc(12.5px * var(--k)); text-align: center; color: var(--mute); }
+.hs-off > svg { width: 26px; height: 26px; }
+
+/* 手机宽：一栏；标题栏地方不够，时间在弹层里看 */
+@media (max-width: 760px) {
+  .load { width: 32px; height: 40px; padding: 0; border-radius: 10px; }
+  .load .hst, .load.bare, .load .high { display: none; }
+  .pop.p-status, .pop.p-status.solo { position: fixed; top: 54px; right: 8px; grid-template-columns: minmax(0, 1fr); width: 400px; }
+  .hs-left { padding: 0 0 8px; border: 0; border-bottom: 1px solid var(--line); }
+  .hs-one { padding: 12px 10px 6px; }
+  .hs-list { max-height: 210px; }
+  .hs-off { padding-block: 40px; }
+}

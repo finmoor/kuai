@@ -1,6 +1,6 @@
 //! 标题栏，分两行（原型 `docs/design/visual-refresh/`）：第一行是窗口的，从左到右是左栏的开关、主机按钮（这个
 //! 窗口看的是哪台主机，点开换主机、管理主机）、后退前进、「会话、Git、文件、远程」和插件的页面，右边是主机
-//! 占用（`host_load.rs`）、更新小牌、搜索、设置；设置、管理主机开着时页面后面多一个能关的标签。第二行是仓库的
+//! 占用（`host_status.rs`）、更新小牌、搜索、设置；设置、管理主机开着时页面后面多一个能关的标签。第二行是仓库的
 //! （`repo_tabs.rs`），只在 Git、文件页有。两行左边那一段都和左栏一样宽，换页时不移位。
 
 use fr_front::roll::RollView;
@@ -12,13 +12,16 @@ use fr_ui::ui::Faces as _;
 use gpui_kit::base::ObservedElement;
 use gpui_kit::component::menu::PopupMenu;
 
-use super::plugin_tabs::gauge;
+use super::plugin_tabs::{MORE, SPARE, gauge};
+use super::squeeze::{Parts, Shape, Wide};
 use super::*;
-use crate::host_load::{HostLoad, said};
+use crate::host_status::{HostStatus, said};
 use crate::update_view::PILL_BARE;
 
 /// 标题栏右边几样之间的空隙
 const TAIL_GAP: f32 = 4.;
+/// 左边一段最窄到多少：侧栏按钮、主机名的头几个字、后退前进
+const LEFT_TIGHT: f32 = 150.;
 
 /// 标题栏上三个并排的页面。
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -78,6 +81,23 @@ impl Workspace {
                 }
             }
         }
+    }
+
+    /// 主机 `host` 的「概览」：别的窗口看着它的到那个窗口，没有的这个窗口换成它。
+    pub(super) fn overview_of(&mut self, host: &str, window: &mut Window, cx: &mut Context<Self>) {
+        let section = crate::manager::Section::Overview;
+        if host != self.host {
+            if let Some(open) = self.window_of(host, cx) {
+                return cx.defer(move |cx| {
+                    crate::windows::on(&open, cx, |ws, window, cx| {
+                        window.activate_window();
+                        ws.open_host_section(section, window, cx);
+                    });
+                });
+            }
+            self.adopt_host(host.to_string(), window, cx);
+        }
+        self.open_host_section(section, window, cx);
     }
 
     /// 别的窗口里看着主机 `host` 的那个。
@@ -190,10 +210,8 @@ impl Workspace {
         });
         self.tasks_page
             .update(cx, |page, cx| page.set_host(host.clone(), cx));
-        self.load
-            .update(cx, |load, cx| load.set_host(host.clone(), cx));
-        self.host_clock
-            .update(cx, |clock, cx| clock.set_host(host.clone(), cx));
+        self.status
+            .update(cx, |status, cx| status.set_host(host.clone(), cx));
         self.ssh_page.update(cx, |page, cx| page.set_host(host, cx));
         self.sync_title(window, cx);
         cx.notify();
@@ -482,8 +500,14 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
         let welcome = self.welcome(cx);
-        let narrow = window.viewport_size().width.as_f32() < NARROW_WIDTH;
         let side = self.side(cx);
+        let edge = self.side_edge(window, cx);
+        let tied = edge.map(|edge| (edge - BAR_LEFT + 8.).max(LEFT_LEAST));
+        self.follow_plugin_tabs(cx);
+        let shape = self.shape(tied, side, window, cx);
+        self.status
+            .update(cx, |status, _| status.set_tight(!shape.hot));
+        let narrow = !shape.names;
         let toggle = {
             let shut = self.side_shut(cx);
             let (icon, tip) = match shut {
@@ -508,12 +532,13 @@ impl Workspace {
             .gap(px(4.))
             .child(toggle)
             .child(host)
-            .map(|left| match self.side_edge(window, cx) {
-                Some(edge) => left
-                    .w(px((edge - BAR_LEFT + 8.).max(LEFT_LEAST)))
-                    .pr(px(8.))
-                    .child(travel.ml_auto()),
+            .map(|left| match tied {
+                Some(wide) => left.w(px(wide)).pr(px(8.)).child(travel.ml_auto()),
                 None => left.child(travel),
+            })
+            // 都收了还放不下：主机名让一让
+            .when(!shape.admin, |left| {
+                left.max_w(px((shape.room + self.bar_fit.left.get()).max(LEFT_TIGHT)))
             });
         let sessions = self.render_sessions_entry(side == Some(Side::Sessions), narrow, cx);
         let git = self.render_side_entry(false, side == Some(Side::Git), narrow, cx);
@@ -532,28 +557,20 @@ impl Workspace {
             let text = fr_ui::keymap::with_key(tr("远程（Ctrl+Shift+H）"), "page.ssh", cx);
             ui::tip(text, window, cx)
         });
-        let plugins = self.render_plugin_tabs(narrow, window, cx);
+        let plugins = self.render_plugin_tabs(shape.room, window, cx);
         let links = self.render_links(narrow, cx);
-        let (bar_gauge, tail_gauge, admin_gauge, pages_gauge) = {
+        let (bar_gauge, tail_gauge, pages_gauge) = {
             let this = cx.entity().downgrade();
             let fit = &self.bar_fit;
             (
                 gauge(&fit.bar, this.clone()),
                 gauge(&fit.tail, this.clone()),
-                gauge(&fit.admin, this.clone()),
                 gauge(&fit.pages, this),
             )
         };
         // 有新版本、正在下、下好了：点开看说明、升级。放不下字的只留图标
-        let pill = crate::update_view::pill_width(&self.updater, window, cx).map(|full| {
-            let bare = !self.pill_fits(full + TAIL_GAP);
-            let wide = if bare { PILL_BARE } else { full };
-            (bare, wide + TAIL_GAP)
-        });
-        self.bar_fit.pill.set(pill.map_or(0., |(_, wide)| wide));
-        let pill =
-            pill.and_then(|(bare, _)| crate::update_view::title_pill(&self.updater, bare, cx));
-        let admin = (self.render_admin_tab(cx)).map(|tab| tab.relative().child(admin_gauge));
+        let pill = crate::update_view::title_pill(&self.updater, !shape.pill, cx);
+        let admin = self.render_admin_tab(!shape.admin, cx);
         let find = tool("open-quick", IconName::Search, false, cx)
             .tooltip(|window, cx| {
                 let text = fr_ui::keymap::with_key(tr("快速打开（Ctrl+P）"), "quick", cx);
@@ -633,9 +650,7 @@ impl Workspace {
                             .flex_none()
                             .gap(px(TAIL_GAP))
                             .child(tail_gauge)
-                            .when(!welcome, |tail| {
-                                tail.child(self.host_clock.clone()).child(self.load.clone())
-                            })
+                            .when(!welcome, |tail| tail.child(self.status.clone()))
                             .children(pill)
                             .when(!welcome, |tail| tail.child(find))
                             .child(settings.mr(px(4.))),
@@ -684,7 +699,7 @@ impl Workspace {
             || asked.is_some();
         let current = self.host.clone();
         let linked = self.linked_hosts(cx);
-        let (app, load) = (self.app.clone(), self.load.clone());
+        let (app, load) = (self.app.clone(), self.status.clone());
         let menu_name = name.clone();
         let this = cx.entity().downgrade();
         let tip: SharedString = match (asked, elsewhere) {
@@ -926,7 +941,7 @@ impl Workspace {
         page_segment(id, icon, label, selected, narrow, cx)
             .on_click(cx.listener(move |this, _, window, cx| this.show_side(files, window, cx)))
             // 「Git」没有快捷键：写着字时不用提示
-            .when(files || narrow, |seg| {
+            .when(files || narrow && !selected, |seg| {
                 seg.tooltip(move |window, cx| {
                     let text = match files {
                         true => {
@@ -939,9 +954,9 @@ impl Workspace {
             })
     }
 
-    /// 设置、管理主机开着时，几页后面多一个能关的标签。
-    fn render_admin_tab(&self, cx: &mut Context<Self>) -> Option<Stateful<Div>> {
-        let (icon, label) = match (self.showing_settings, self.page) {
+    /// 设置、管理主机开着时多出来的那个标签：图标、写什么。
+    fn admin_face(&self, cx: &App) -> Option<(IconName, SharedString)> {
+        Some(match (self.showing_settings, self.page) {
             (true, _) => (IconName::Settings, SharedString::from(tr("设置"))),
             (false, Page::Servers) if self.manager.read(cx).adding() => {
                 (IconName::Plus, SharedString::from(tr("添加主机")))
@@ -955,7 +970,87 @@ impl Workspace {
                 (icon, self.app.read(cx).machine_name(&self.host))
             }
             _ => return None,
+        })
+    }
+
+    /// 标题栏收成什么样，见 [`squeeze`](super::squeeze)。`tied`：左边一段跟着左栏定的宽。还没量过的当作都放得下。
+    fn shape(&self, tied: Option<f32>, side: Option<Side>, window: &Window, cx: &App) -> Shape {
+        let fit = &self.bar_fit;
+        let ((bar, whole), (pages, _), (_, tail)) =
+            (fit.bar.get(), fit.pages.get(), fit.tail.get());
+        if whole == 0. || tail == 0. {
+            return Shape::open();
+        }
+        // 左边让过位置的不照现在的量：照没让的时候记
+        if !fit.tight.get() {
+            fit.left.set(pages - bar);
+        }
+        let wide = |text: &str, most: f32, around: f32, bare: f32| Wide {
+            full: text_width(text, window).min(most) + around + 2.,
+            bare: bare + 2.,
         };
+        // 图标 16、空隙 7、两边各 11；只有图标的两边各 9
+        let page = |text: &str| wide(text, f32::MAX, 45., 34.);
+        // 能关的多空隙 7 和关闭按钮 16
+        let shuts = |text: &str, most: f32, bare: f32| wide(text, most, 68., bare);
+        let app = self.app.read(cx);
+        let link = |to: &LinkTo| {
+            let on = self.page == Page::Link && self.link_at.as_ref() == Some(to);
+            on && !self.showing_settings
+        };
+        let pill = crate::update_view::pill_width(&self.updater, window, cx);
+        let pill = pill.map_or(Wide::default(), |full| Wide {
+            full: full + TAIL_GAP,
+            bare: PILL_BARE + TAIL_GAP,
+        });
+        let hot = (self.status.read(cx).hot().iter())
+            .map(|one| status_width(one, window) + 9.)
+            .sum();
+        let plugins: f32 = self.plugin_wides(window).iter().map(|one| one.full).sum();
+        let parts = Parts {
+            whole,
+            fixed: tied.map_or(fit.left.get(), |tied| tied + TAIL_GAP) + tail - fit.extra.get()
+                + SPARE,
+            hot,
+            pill,
+            pages: vec![
+                page(trc("页面", "会话")),
+                page("Git"),
+                page(trc("页面", "文件")),
+                page(trc("标签", "远程")),
+            ],
+            on: side.map(|side| match side {
+                Side::Sessions => 0,
+                Side::Git => 1,
+                Side::Files => 2,
+                Side::Ssh => 3,
+            }),
+            links: (self.links.iter())
+                .map(|tab| shuts(&tab.to.name(app), 140., 34.))
+                .collect(),
+            link: self.links.iter().position(|tab| link(&tab.to)),
+            plugins: Wide {
+                full: plugins,
+                bare: if plugins > 0. { MORE } else { 0. },
+            },
+            admin: (self.admin_face(cx))
+                .map_or(Wide::default(), |(_, label)| shuts(&label, 180., 61.)),
+        };
+        let shape = parts.fit();
+        // 右边现在画着的会收的几样：下次量到的里头有它们
+        let drawn = if shape.pill { pill.full } else { pill.bare };
+        fit.extra.set(drawn + if shape.hot { hot } else { 0. });
+        fit.tight.set(!shape.admin);
+        shape
+    }
+
+    /// 设置、管理主机开着时，几页后面多一个能关的标签。`bare`：只留图标。
+    fn render_admin_tab(
+        &self,
+        bare: bool,
+        cx: &mut Context<Self>,
+    ) -> Option<impl IntoElement + use<>> {
+        let (icon, label) = self.admin_face(cx)?;
         let theme = cx.theme();
         let (muted, hover) = (theme.muted_foreground, theme.list_hover);
         let close = div()
@@ -980,9 +1075,15 @@ impl Workspace {
             }));
         Some(
             segment("tab-admin", true, cx)
+                .test_support()
                 .px(px(11.))
                 .child(Icon::new(icon).size(px(16.)).flex_none())
-                .child(div().max_w(px(180.)).truncate().child(label))
+                .when(!bare, |tab| {
+                    tab.child(div().max_w(px(180.)).truncate().child(label.clone()))
+                })
+                .when(bare, |tab| {
+                    tab.tooltip(move |window, cx| ui::tip(label.clone(), window, cx))
+                })
                 .child(close),
         )
     }
@@ -1329,7 +1430,7 @@ fn host_groups(app: &AppState, board: &TermBoard) -> Vec<HostGroup> {
 /// 主机菜单里的一台：名字，下面小字写系统、怎么连、没连上的原因；右边是占用，正在连的是筷子，没连上的是
 /// 「重新连接」，没去连的是断开的云。有等着处理的、有新回复的会话时名字旁带一个点，个数在提示里。
 ///
-/// 菜单开着时 kuaid 会去量没连着的各台（[`HostLoad::ask_all`]），量着的不写「正在连接…」：没人叫它连，
+/// 菜单开着时 kuaid 会去量没连着的各台（[`HostStatus::ask_all`]），量着的不写「正在连接…」：没人叫它连，
 /// 关着机的那台会每次打开都写一遍。
 /// 主机菜单里那台后面的「连接」：Windows 的开桌面，别的开终端，在标题栏多一个标签（见 `links.rs`）。
 #[derive(Clone)]
@@ -1371,7 +1472,7 @@ fn host_item(
     row: &HostRow,
     on: bool,
     app: &Entity<AppState>,
-    load: &Entity<HostLoad>,
+    load: &Entity<HostStatus>,
     go: Option<Go>,
 ) -> PopupMenuItem {
     let (row, app, load) = (row.clone(), app.downgrade(), load.downgrade());
@@ -1560,10 +1661,34 @@ fn page_segment(
     narrow: bool,
     cx: &App,
 ) -> Stateful<Div> {
+    // 正看着的一直写着字
+    let bare = narrow && !selected;
     segment(id, selected, cx)
-        .px(px(if narrow { 9. } else { 11. }))
+        .px(px(if bare { 9. } else { 11. }))
         .child(Icon::new(icon).size(px(16.)).flex_none())
-        .when(!narrow, |seg| seg.child(label))
+        .when(!bare, |seg| seg.child(label))
+}
+
+/// 标签上的字多宽；选中的粗一点，也照它算。
+pub(super) fn text_width(text: &str, window: &Window) -> f32 {
+    measure(text, 13.5, FontWeight::MEDIUM, window)
+}
+
+/// 占用按钮里快满的字多宽。
+fn status_width(text: &str, window: &Window) -> f32 {
+    measure(text, 12., FontWeight::NORMAL, window)
+}
+
+fn measure(text: &str, size: f32, weight: FontWeight, window: &Window) -> f32 {
+    let mut style = window.text_style();
+    style.font_weight = weight;
+    let run = TextRun {
+        len: text.len(),
+        ..style.to_run(text.len())
+    };
+    let size = ui::text_px(size).to_pixels(window.rem_size());
+    let line = (window.text_system()).shape_line(text.to_string().into(), size, &[run], None);
+    f32::from(line.width).ceil()
 }
 
 /// 标题栏上一页的外形，里面放什么、两边留多少由用它的定。选中的是主色的淡底和字。
