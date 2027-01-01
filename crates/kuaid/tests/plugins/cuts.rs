@@ -255,20 +255,21 @@ fn finish(home: &Home, name: &str) {
     writeln!(file, "{over}").unwrap();
 }
 
-/// 自己停下了，派出去的活还没完：一直挡着睡眠，都完了才放开。
+/// 自己停下了，派出去的活还没完：一直算在干活（不让主机睡眠），都完了才不算。看算不算，不看挡没挡住：CI 的 Linux 上
+/// 没有人在本机登录，系统不让挡。
 #[test]
-fn 后台的活没完_不让主机睡眠_都完了才放开() {
+fn 后台的活没完_一直算在干活_不让主机睡眠() {
     let Some(mut home) = Home::new() else { return };
     home.env.push(("FR_KUAID_AWAKE_FAST".into(), "1".into()));
     let starts = starts::Starts::at(home);
     let home = &starts.home;
     let term = starts.open(&starts.command, "spawn helper");
     home.talking(&term, "idle");
-    let held = || home.api("daemon.status", json!({}))["awake"]["held"] == true;
-    home.wait("挡住睡眠", || held().then_some(()));
-    // 没有活的，停下几秒就放开了
-    std::thread::sleep(Duration::from_secs(9));
-    assert!(held(), "活还没完就放开了");
+    let working = || home.api("daemon.status", json!({}))["awake"]["working"] == 1;
+    home.wait("算在干活", || working().then_some(()));
+    // 没有活的，停下 3 秒就不算了
+    std::thread::sleep(Duration::from_secs(6));
+    assert!(working(), "活还没完就不算了");
     finish(home, "helper");
-    home.wait("都完了以后放开", || (!held()).then_some(()));
+    home.wait("都完了以后不算", || (!working()).then_some(()));
 }
