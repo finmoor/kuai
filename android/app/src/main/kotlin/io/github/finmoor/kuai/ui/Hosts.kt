@@ -206,7 +206,7 @@ internal fun SharedRows(core: Core, hub: HostView, open: String?, onOpen: (Strin
         has = can
         if ("mcp" in can) call { mcpSide(core.mcpList(hub.id)) }.onSuccess { mcp = it }
         if ("skills" in can) call { skillSide(core.skillsList(hub.id)) }.onSuccess { skills = it }
-        if ("memory" in can) call { memSide(core.memoryList(hub.id)) }.onSuccess { memory = it }
+        if ("memory" in can) call { memSide(core.memoryList(hub.id, "")) }.onSuccess { memory = it }
         if ("plugins" in can) call { core.plugins(hub.id).waiting }.onSuccess { waiting = it }
     }
     val number = { n: UInt -> if (n > 0u) n.toString() else "" }

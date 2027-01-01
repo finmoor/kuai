@@ -120,7 +120,7 @@ impl Hub {
                         wanted.insert(name, launch::pinned(&one.server.id));
                     }
                 }
-                if (self.around.memory)(None) {
+                if (self.around.memory)(None, program.id) {
                     use fr_core::memory::{SERVICE, WIRE};
                     wanted.insert(WIRE.to_string(), launch::pinned(SERVICE));
                 }

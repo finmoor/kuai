@@ -781,7 +781,7 @@ impl McpPage {
             return Vec::new();
         };
         let app = self.app.clone();
-        let hosts = by.hosts(cx, |key, cx| Self::on(app.clone(), key, cx));
+        let hosts = by.hosts(cx, |host, cx| Self::on(app.clone(), &host.key, cx));
         let mut parts: Vec<AnyElement> = Vec::new();
         for host in &hosts {
             let Some(peer) = by.peer(host) else { continue };

@@ -6,8 +6,8 @@ use std::time::Duration;
 use anyhow::Result;
 use fr_core::i18n::tr;
 use fr_core::memory::{
-    Act, Ask, Book, Change, Item, Kind, Note, Peers, Pick, Range, Save, Scope, Share, Shelf,
-    StepKind, StepState, Switch, Take, Tidied, Tidy, Undo, method as m,
+    Act, Ask, Book, Change, EVERY, HERE, Item, Kind, Note, On, Peers, Pick, Range, Save, Scope,
+    Seat, Share, Shelf, StepKind, StepState, Switch, Take, Tidied, Tidy, Undo, method as m,
 };
 use fr_core::protocol::CAP_MEMORY;
 use fr_core::tf;
@@ -27,7 +27,10 @@ pub fn memory(ctx: &Ctx, args: MemoryArgs) -> Result<()> {
         ..Ask::default()
     };
     match args.cmd {
-        MemoryCmd::Projects => projects(ctx, &client.call_as(m::LIST, json!({}))?),
+        MemoryCmd::Projects => {
+            let every = On { on: EVERY.into() };
+            projects(ctx, &client.call_as(m::LIST, json!(every))?)
+        }
         MemoryCmd::List => list(ctx, &client.call_as(m::BOOK, json!(ask))?),
         MemoryCmd::Search { words } => {
             let query = words.join(" ");
@@ -50,8 +53,9 @@ pub fn memory(ctx: &Ctx, args: MemoryArgs) -> Result<()> {
             kind,
             text,
             rev,
-            only_here,
+            only,
         } => {
+            let only = only.map(|host| machine(&mut client, &host)).transpose()?;
             let ask = Save {
                 dir,
                 name: name.unwrap_or_default(),
@@ -62,7 +66,7 @@ pub fn memory(ctx: &Ctx, args: MemoryArgs) -> Result<()> {
                     Some(text) => text,
                     None => out::stdin_text()?,
                 },
-                only_here: only_here.then_some(true),
+                only,
                 ..Save::default()
             };
             let note: Note = client.call_as(m::SAVE, json!(ask))?;
@@ -75,15 +79,19 @@ pub fn memory(ctx: &Ctx, args: MemoryArgs) -> Result<()> {
                 }
             }
         }
-        MemoryCmd::Archive { names } => change(ctx, &mut client, &ask, names, Act::Archive),
-        MemoryCmd::Restore { names } => change(ctx, &mut client, &ask, names, Act::Restore),
+        MemoryCmd::Archive { names } => change(ctx, &mut client, &ask, names, (Act::Archive, "")),
+        MemoryCmd::Restore { names } => change(ctx, &mut client, &ask, names, (Act::Restore, "")),
+        MemoryCmd::Only { host, names } => {
+            let host = machine(&mut client, &host)?;
+            change(ctx, &mut client, &ask, names, (Act::Only, &host))
+        }
         MemoryCmd::Remove { names } => {
             let impact = [tf!(
                 "将从所有同步的主机中删除 {name}，此操作无法撤销。",
                 name = names.join(" ")
             )];
             out::confirm(ctx, &impact, tr("确认删除？"))?;
-            change(ctx, &mut client, &ask, names, Act::Remove)
+            change(ctx, &mut client, &ask, names, (Act::Remove, ""))
         }
         MemoryCmd::On { import } => {
             let ask = Switch {
@@ -95,7 +103,7 @@ pub fn memory(ctx: &Ctx, args: MemoryArgs) -> Result<()> {
                 ..Switch::default()
             };
             let shelf: Shelf = client.call_as(m::SWITCH, json!(ask))?;
-            for seat in &shelf.pending {
+            for seat in shelf.pending() {
                 errln!(
                     "{}",
                     tf!(
@@ -126,10 +134,29 @@ pub fn memory(ctx: &Ctx, args: MemoryArgs) -> Result<()> {
             let shelf: Shelf = client.call_as(m::SWITCH, json!(ask))?;
             done(ctx, &shelf, tr("已保存，新会话生效"))
         }
-        MemoryCmd::Use | MemoryCmd::Skip => {
-            let used = matches!(args.cmd, MemoryCmd::Use);
+        cmd @ (MemoryCmd::Use { .. } | MemoryCmd::Skip { .. }) => {
+            let used = matches!(cmd, MemoryCmd::Use { .. });
+            let (MemoryCmd::Use { program } | MemoryCmd::Skip { program }) = cmd else {
+                return Ok(());
+            };
+            let program = match program {
+                Some(program) => {
+                    let shelf: Shelf = client.call_as(m::LIST, json!({}))?;
+                    let all: Vec<&str> = shelf.seats.iter().map(|seat| &*seat.id).collect();
+                    if !all.contains(&program.as_str()) {
+                        return Err(out::usage(tf!(
+                            "没有程序 {program}，可用的有：{all}",
+                            program,
+                            all = all.join(tr("、"))
+                        )));
+                    }
+                    program
+                }
+                None => String::new(),
+            };
             let ask = Switch {
                 dir,
+                program,
                 used: Some(used),
                 ..Switch::default()
             };
@@ -229,11 +256,33 @@ fn done(ctx: &Ctx, shelf: &Shelf, said: &str) -> Result<()> {
     }
 }
 
-fn change(ctx: &Ctx, client: &mut Client, ask: &Ask, names: Vec<String>, act: Act) -> Result<()> {
+/// 写的主机换成 [`Note::only`] 要的。
+fn machine(client: &mut Client, host: &str) -> Result<String> {
+    match host {
+        "-" => Ok(HERE.into()),
+        "all" => Ok(String::new()),
+        name => super::pick::machine(client, name),
+    }
+}
+
+fn change(
+    ctx: &Ctx,
+    client: &mut Client,
+    ask: &Ask,
+    names: Vec<String>,
+    (act, host): (Act, &str),
+) -> Result<()> {
     let key = key(client, ask)?;
     let said = names.join(" ");
-    let shelf: Shelf = client.call_as(m::CHANGE, json!(Change { key, names, act }))?;
+    let ask = Change {
+        key,
+        names,
+        act,
+        host: host.to_string(),
+    };
+    let shelf: Shelf = client.call_as(m::CHANGE, json!(ask))?;
     let said = match act {
+        Act::Only => tf!("已保存 {name}", name = said),
         Act::Archive => tf!("已归档 {name}", name = said),
         Act::Remove => tf!("已删除 {name}", name = said),
         _ => tf!("已取消归档 {name}", name = said),
@@ -248,7 +297,8 @@ fn projects(ctx: &Ctx, shelf: &Shelf) -> Result<()> {
     if ctx.quiet {
         return out::ids(shelf.projects.iter().map(|one| one.key.as_str()));
     }
-    let mut table = Table::new(&[tr("名称"), tr("状态"), tr("记忆"), tr("目录")]).cap(3, 60);
+    let head = [tr("主机"), tr("名称"), tr("状态"), tr("记忆"), tr("目录")];
+    let mut table = Table::new(&head).cap(4, 60);
     for one in &shelf.projects {
         let state = match (one.on, one.used, one.left) {
             (false, true, _) => tr("未开启"),
@@ -256,12 +306,24 @@ fn projects(ctx: &Ctx, shelf: &Shelf) -> Result<()> {
             (true, _, 0) => tr("使用中"),
             (true, ..) => tr("索引已满"),
         };
-        table.row(vec![
-            one.name.clone(),
-            state.into(),
-            one.count.to_string(),
-            one.dir.clone(),
-        ]);
+        // 哪台上都没有目录了的也列出来
+        let none = [Seat {
+            name: one.name.clone(),
+            ..Seat::default()
+        }];
+        let seats = match one.seats.is_empty() {
+            true => &none[..],
+            false => &one.seats[..],
+        };
+        for seat in seats {
+            table.row(vec![
+                seat.host.clone(),
+                seat.name.clone(),
+                state.into(),
+                one.count.to_string(),
+                seat.dir.clone(),
+            ]);
+        }
     }
     table.print()
 }
@@ -293,14 +355,14 @@ fn peers(ctx: &Ctx, all: &Peers) -> Result<()> {
 }
 
 /// 一条现在怎样。
-fn state(item: &Item) -> &'static str {
+fn state(item: &Item) -> String {
     match () {
-        _ if item.archived => tr("已归档"),
-        _ if item.clash => tr("内容冲突"),
-        _ if item.pinned => tr("已置顶"),
-        _ if item.out => tr("未放入索引"),
-        _ if item.only_here => tr("仅此主机"),
-        _ => "",
+        _ if item.archived => tr("已归档").into(),
+        _ if item.clash => tr("内容冲突").into(),
+        _ if !item.only.is_empty() => tf!("仅 {name}", name = item.only_name),
+        _ if item.pinned => tr("已置顶").into(),
+        _ if item.out => tr("未放入索引").into(),
+        _ => String::new(),
     }
 }
 
@@ -326,7 +388,7 @@ fn list(ctx: &Ctx, book: &Book) -> Result<()> {
         table.row(vec![
             item.name.clone(),
             item.kind.code().into(),
-            state(item).into(),
+            state(item),
             item.about.clone(),
         ]);
     }
@@ -349,6 +411,7 @@ fn tidied(ctx: &Ctx, made: &Tidied) -> Result<()> {
             StepKind::Add => tr("新增"),
             StepKind::Edit => tr("修改"),
             StepKind::Archive => tr("归档"),
+            StepKind::Only => tr("限定"),
         };
         let state = match step.state {
             StepState::Done => "",

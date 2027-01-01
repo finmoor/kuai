@@ -795,6 +795,8 @@
     <string name="mem_floor">남은 사용량이 이 값보다 낮으면 건너뛰기</string>
     <string name="mem_auto">자동 정리</string>
     <string name="mem_auto_note">새 세션이 없으면 실행하지 않음</string>
+    <string name="mem_auto_each">각 호스트가 자체 세션을 정리하며, 새 세션이 없으면 실행하지 않음</string>
+    <string name="mem_fors">적용 호스트</string>
     <string name="mem_model">사용할 모델</string>
     <string name="mem_model_note">수동 정리에도 이 모델을 사용</string>
     <string name="mem_new">새로 만들기…</string>
@@ -809,7 +811,6 @@
     <string name="mem_share">다른 프로젝트와 공유…</string>
     <string name="mem_no_peers">다른 프로젝트가 없습니다</string>
     <string name="mem_leave">이 프로젝트에서 사용하지 않기</string>
-    <string name="mem_here">이 호스트만</string>
     <string name="mem_turn_on">켜기…</string>
     <string name="mem_see_result">결과 보기</string>
     <string name="mem_see">보기</string>
@@ -845,5 +846,5 @@
     <string name="plugins_auto_note">공식 플러그인은 새 버전이 나오면 자동으로 업데이트됩니다. 다른 출처의 플러그인은 직접 업데이트하세요.</string>
     <string name="skill_own_none">이 호스트에 프로그램 자체 스킬이 없음</string>
     <string name="mcp_own_none">이 호스트에 직접 구성한 서버가 없음</string>
-    <string name="mem_elsewhere">연결된 호스트에 없음</string>
+    <string name="mem_elsewhere">어느 호스트에도 저장소가 없음</string>
 </resources>

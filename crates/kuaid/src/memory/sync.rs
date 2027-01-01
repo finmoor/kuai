@@ -1,6 +1,6 @@
 //! 记忆和别的主机同步（[`fr_core::ledger`]，一条一个）：正文、归档没有、置顶，按项目的编号（[`crate::projects`]）；开关、
-//! 使用范围、自动整理各台一份（[`Memory::read_set`]）。整理到哪了各台自己的；只在这台主机上的项目（没有远端仓库，也没和别的主机上的共用）、标了仅此主机的、像有密钥的
-//! 不同步。
+//! 使用范围、自动整理各台一份（[`Memory::read_set`]）。全部主机的都同步，只在一台上的项目、只用于一台的也是：别的主机只存着、
+//! 列得出来（见 [`super`]）。整理到哪了各台自己的；像有密钥的不同步。
 //!
 //! 没在用的项目，同步来的照样存、照样报，不然账上会当成删了。
 
@@ -36,6 +36,7 @@ fn fields_of(note: &Note, archived: bool, pinned: bool) -> Fields {
         ("quote", &note.quote),
         ("title", &note.title),
         ("host", &note.host),
+        ("only", &note.only),
     ] {
         if !value.is_empty() {
             fields.insert(name.into(), json!(value));
@@ -52,6 +53,8 @@ fn fields_of(note: &Note, archived: bool, pinned: bool) -> Fields {
 /// 名单在账上每个项目一格：几台同时排除、选了不同的，都留着
 const SKIP: &str = "skip.";
 const PICK: &str = "pick.";
+/// 关掉的程序也一家一格
+const OFF: &str = "off.";
 
 /// 各台共用的几样，和默认一样的不写。
 fn set_of(kept: &Kept) -> Fields {
@@ -79,7 +82,8 @@ fn set_of(kept: &Kept) -> Fields {
     }
     let skip = kept.skip.iter().map(|id| format!("{SKIP}{id}"));
     let pick = (kept.picked.iter().flatten()).map(|id| format!("{PICK}{id}"));
-    fields.extend(skip.chain(pick).map(|name| (name, json!(true))));
+    let off = kept.off.iter().map(|id| format!("{OFF}{id}"));
+    fields.extend((skip.chain(pick).chain(off)).map(|name| (name, json!(true))));
     fields
 }
 
@@ -99,7 +103,7 @@ fn take_set(kept: &mut Kept, fields: &Fields) {
         true => Range::Picked,
         false => Range::All,
     };
-    kept.skip = list(SKIP);
+    (kept.skip, kept.off) = (list(SKIP), list(OFF));
     let picked = list(PICK);
     kept.picked = (kept.range == Range::Picked || !picked.is_empty()).then_some(picked);
     kept.setup = Setup {
@@ -143,14 +147,10 @@ impl Memory {
         self.version.load(Ordering::Relaxed).to_string()
     }
 
-    /// 要同步的几个编号。
-    fn shared(&self) -> Vec<String> {
+    /// 有内容的几个编号。
+    fn filed(&self) -> Vec<String> {
         let kept = self.kept.locked().get().clone();
-        let view = self.around.projects.view();
-        (kept.projects.into_iter())
-            .map(|one| one.id)
-            .filter(|id| !view.is_own(id))
-            .collect()
+        kept.projects.into_iter().map(|one| one.id).collect()
     }
 
     pub fn read_sync(&self) -> Result<Home, String> {
@@ -159,9 +159,9 @@ impl Memory {
             .ready()
             .map_err(|err| format!("{err:#}"))?;
         let mut all = Vec::new();
-        for id in self.shared() {
+        for id in self.filed() {
             let whole = self.raw(&id);
-            for note in whole.notes.iter().filter(|note| !note.only_here) {
+            for note in &whole.notes {
                 let key = ledger::key(ledger::MEMORY, &format!("{id}-{}", note.name));
                 let archived = whole.state.archived.contains(&note.name);
                 let pinned = whole.state.pinned.contains(&note.name);
@@ -188,29 +188,6 @@ impl Memory {
         Ok(home)
     }
 
-    /// 只在这台的 `note` 换个名称，标上重名。
-    fn give_way(&self, one: &One, whole: &mut super::Whole, note: Note) -> anyhow::Result<()> {
-        let old = note.name.clone();
-        let name = whole.free(&old);
-        let note = Note {
-            name: name.clone(),
-            ..note
-        };
-        self.write_note(one, &note)?;
-        self.drop_note(one, &old)?;
-        let state = &mut whole.state;
-        for set in [&mut state.archived, &mut state.pinned] {
-            if set.remove(&old) {
-                set.insert(name.clone());
-            }
-        }
-        state.clash.insert(name);
-        self.keep_state(one, &whole.state)?;
-        whole.notes.retain(|one| one.name != old);
-        whole.notes.push(note);
-        Ok(())
-    }
-
     pub fn put_sync(&self, swap: &Swap) -> Result<Option<Fields>, Held> {
         let step = swap.step;
         let bad = || Held::Failed(tr("内容无法识别").to_string());
@@ -222,7 +199,7 @@ impl Memory {
             return Err(bad());
         }
         self.kept.locked().ready()?;
-        if !self.shared().iter().any(|one| one == id) {
+        if !self.filed().iter().any(|one| one == id) {
             // 这台还没有这个项目的
             if step.to.is_none() {
                 return Ok(None);
@@ -244,14 +221,6 @@ impl Memory {
         let after = {
             let _work = self.work.locked();
             let mut whole = self.raw(id);
-            // 只在这台的不在账上：别处删的不是它，别处同名的来了它让开
-            if let Some(here) = whole.get(name).filter(|note| note.only_here).cloned() {
-                match (&step.from, &step.to) {
-                    (Some(_), _) => return Err(Held::Moved),
-                    (None, None) => return Ok(None),
-                    (None, Some(_)) => self.give_way(&one, &mut whole, here)?,
-                }
-            }
             let mine = |whole: &super::Whole| {
                 let note = whole.get(name)?;
                 let archived = whole.state.archived.contains(name);
@@ -289,7 +258,7 @@ impl Memory {
                         title: text(to, "title"),
                         text: text(to, "text"),
                         host: text(to, "host"),
-                        only_here: false,
+                        only: text(to, "only"),
                     };
                     if note.wrong().is_some_and(|wrong| wrong != Wrong::Quote) {
                         return Err(bad());

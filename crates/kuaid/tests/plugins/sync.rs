@@ -237,6 +237,102 @@ fn 某台用不了的不列_写明缺什么_补上就有() {
     });
 }
 
+/// 在 `home` 的 `name` 目录建一个仓库，登记上；`remote` 是它的远端。回目录。
+fn repo(home: &Home, name: &str, remote: Option<&str>) -> String {
+    let dir = home.dir.join(name);
+    git(&home.dir, &["init", "-q", name]);
+    if let Some(url) = remote {
+        git(&dir, &["remote", "add", "origin", url]);
+    }
+    let dir = dir.to_string_lossy().into_owned();
+    home.kuai(&["repo", "add", &dir]);
+    dir
+}
+
+fn remember(home: &Home, dir: &str, name: &str, more: Value) {
+    let mut ask =
+        json!({ "dir": dir, "name": name, "about": name, "text": format!("Text of {name}") });
+    for (field, value) in more.as_object().into_iter().flatten() {
+        ask[field] = value.clone();
+    }
+    home.api("memory.save", ask);
+}
+
+/// `home` 看主机 `on`（机器标识）上的项目 `name`。
+fn place(home: &Home, on: &str, name: &str) -> Option<Value> {
+    let shelf = home.api("memory.list", json!({ "on": on }));
+    let mut all = shelf["projects"].as_array()?.iter();
+    all.find(|one| one["name"] == name).cloned()
+}
+
+/// 名单里别的那台的机器标识。
+fn other(home: &Home) -> Option<String> {
+    let status = home.json(&["sync", "status"]);
+    let mut hosts = status["hosts"].as_array()?.iter();
+    let machine = hosts.find(|one| one["me"] == false)?["machine"].as_str()?;
+    (!machine.is_empty()).then(|| machine.to_string())
+}
+
+/// 各台的记忆都看得到：同一个仓库合成一份、各写各的目录，没有远端的也有。那台停着时照样改得了，起来以后跟着；
+/// 改成只用于一台的，另一台的会话里没有它。
+#[test]
+fn 记忆各台都有一份_停着的也看得到改得了() {
+    let (Some(mut pc), Some(server)) = (Home::new(), Home::new()) else {
+        return;
+    };
+    server.kuai(&["daemon", "start"]);
+    reaches(&mut pc, &[("server", &server)]);
+    let url = Some("https://x.test/me/mochi");
+    let (mine, theirs) = (repo(&pc, "mochi", url), repo(&server, "mochi-b", url));
+    let notes = repo(&server, "notes", None);
+    pc.kuai(&["memory", "on", "--import", "none", "--yes"]);
+    server.sees("开关跟着", || {
+        (server.api("memory.list", json!({}))["on"] == true).then_some(())
+    });
+    remember(&pc, &mine, "release", json!({}));
+    remember(&server, &theirs, "logs", json!({}));
+    remember(&server, &notes, "ideas", json!({}));
+    let far = pc.sees("那台的标识", || other(&pc));
+    pc.sees("那台的项目，写它自己的名称和目录", || {
+        let (web, notes) = (place(&pc, &far, "mochi-b")?, place(&pc, &far, "notes")?);
+        let seats = web["seats"].as_array()?.len();
+        (web["count"] == 2 && seats == 2 && notes["count"] == 1).then_some(())
+    });
+    assert!(place(&pc, "", "notes").is_none(), "这台没有的不混进来");
+
+    // 停着时改
+    server.kuai(&["daemon", "stop", "--yes"]);
+    let key = place(&pc, &far, "notes").unwrap()["key"].clone();
+    let note = pc.api("memory.read", json!({ "key": key, "name": "ideas" }));
+    let book = pc.api("memory.book", json!({ "key": key, "on": far }));
+    assert_eq!(note["text"], "Text of ideas");
+    pc.api(
+        "memory.save",
+        json!({ "key": key, "name": "ideas", "about": "ideas", "text": "Edited here", "rev": book["items"][0]["rev"] }),
+    );
+    let key = place(&pc, "", "mochi").unwrap()["key"].clone();
+    pc.api(
+        "memory.change",
+        json!({ "key": key, "names": ["logs"], "act": "only", "host": far }),
+    );
+    server.kuai(&["daemon", "start"]);
+    server.sees("起来以后跟着", || {
+        let read = server.run(&["memory", "read", "ideas", "--dir", &notes]).1;
+        let book = server.api("memory.book", json!({ "dir": theirs }));
+        let logs = (book["items"].as_array()?.iter()).find(|one| one["name"] == "logs")?;
+        (read.contains("Edited here") && logs["only"] == far).then_some(())
+    });
+    let counts = [&pc, &server].map(|home| {
+        let name = if std::ptr::eq(home, &pc) {
+            "mochi"
+        } else {
+            "mochi-b"
+        };
+        place(home, "", name).unwrap()["count"].clone()
+    });
+    assert_eq!(counts, [json!(1), json!(2)], "只算这台用得上的");
+}
+
 /// 换成旧版的常驻进程。
 fn older(home: &mut Home, old: &std::path::Path) {
     let bin = home.dir.join(".kuai").join("0.9.0-older");
@@ -405,7 +501,7 @@ fn 从上一版升级_晚升级的那台不盖掉已经改了的() {
 }
 
 /// 已经共用一份的两台（3.6.0-preview.9 起）换成这一版，终端开着换：终端还在，原来的内容都在，两台还是一样，复制进
-/// Kuai 的技能连内容一起到另一台。
+/// Kuai 的技能连内容一起到另一台，原来只留在一台上的记忆各台都看得到、标着是哪台的。
 #[test]
 #[ignore = "KUAID_OLD 指着已经共用一份的那版 kuaid 时跑"]
 fn 从已经共用的升级_终端和内容都在() {
@@ -440,6 +536,12 @@ fn 从已经共用的升级_终端和内容都在() {
     let hook = "url=https://hook.example.com/a";
     pc.kuai(&["notify", "add", "webhook", hook, "--name", "钩子"]);
     pc.kuai(&["sleep", "enable", "--after", "45"]);
+    let notes = repo(&server, "notes", Some("https://x.test/me/notes"));
+    let own = repo(&server, "own", None);
+    server.kuai(&["memory", "on", "--import", "none", "--yes"]);
+    remember(&server, &notes, "shared", json!({}));
+    remember(&server, &notes, "paths", json!({ "only_here": true }));
+    remember(&server, &own, "alone", json!({}));
     server.sees("预设", || preset(&server, "一台"));
     let seen = |home: &Home| {
         let mut servers = home.json(&["mcp", "list"])["servers"].clone();
@@ -462,19 +564,24 @@ fn 从已经共用的升级_终端和内容都在() {
     let terms = [&pc, &server].map(term);
 
     replace(&mut server, &new[1]);
-    // 一新一旧时两边照样收到对方改的
+    // 一新一旧时两边各改各的，都换好以后合在一起
     pc.kuai(&["preset", "add", "--name", "旧的加", "--command", "echo 3"]);
-    server.sees("旧的那台加的", || preset(&server, "旧的加"));
     server.kuai(&["preset", "add", "--name", "新的加", "--command", "echo 4"]);
-    pc.sees("新的那台加的", || {
-        pc.kuai(&["sync", "now"]);
-        preset(&pc, "新的加")
-    });
     assert_eq!(seen(&pc)[1], before[0][1]);
+    replace(&mut pc, &new[0]);
+    pc.sees("新的那台加的", || preset(&pc, "新的加"));
+    server.sees("旧的那台加的", || preset(&server, "旧的加"));
     for name in ["旧的加", "新的加"] {
         pc.kuai(&["preset", "delete", name, "--yes"]);
     }
-    replace(&mut pc, &new[0]);
+    let far = pc.sees("那台的标识", || other(&pc));
+    pc.sees("那台的记忆", || {
+        let (notes, own) = (place(&pc, &far, "notes")?, place(&pc, &far, "own")?);
+        let book = pc.api("memory.book", json!({ "key": notes["key"], "on": far }));
+        let items = book["items"].as_array()?;
+        let paths = items.iter().find(|one| one["name"] == "paths")?;
+        (items.len() == 2 && own["count"] == 1 && paths["only"] == far).then_some(())
+    });
     for (home, term) in [&pc, &server].into_iter().zip(&terms) {
         assert_eq!(home.json(&["session", "show", term])["alive"], true);
         home.kuai(&[

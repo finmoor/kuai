@@ -125,14 +125,6 @@ impl View {
         self.sure.same(a, b)
     }
 
-    /// 用户选了和 `id` 共用的：机器标识（这台的是 None）、名称。
-    pub fn mates(&self, id: &str) -> Vec<(Option<&str>, &str)> {
-        (self.spots.iter())
-            .filter(|(_, spot)| self.same(&spot.id, id) && !self.sure(&spot.id, id))
-            .map(|(machine, spot)| ((*machine != self.me).then_some(&**machine), spot.name()))
-            .collect()
-    }
-
     /// 只在这台主机上：没有远端，也没有和别的主机上的共用。
     pub fn is_own(&self, id: &str) -> bool {
         let all = self.groups.all(id);

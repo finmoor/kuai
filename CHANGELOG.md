@@ -51,7 +51,9 @@
 - Tidy up memory from recent sessions, by hand or automatically: duplicates are merged, outdated entries are archived and the index stays short. Every change is listed with its reason and can be undone.
 - The details of a session show how much is remembered about its project, and open it from there.
 - The Memory page tells you when Antigravity cannot use memory yet, and asks before writing to its settings file.
-- Project memory syncs between your hosts. The same repository on different hosts shares memory by itself, and you can share or separate any projects, whatever their names and folders. Entries that only apply to one host stay there.
+- Every host keeps the memory of all your projects, so you can read and edit it from any of them, even while the host a project is on is offline. The same repository on different hosts shares memory by itself, and you can share or separate any projects, whatever their names and folders.
+- Set a memory entry to apply to one host only, such as a local path or address. Other hosts list it without giving it to their AI programs.
+- Choose which AI programs use memory.
 - New command: `kuai memory`.
 - Plugins can read and write project memory once you allow it. The new Remember plugin saves a message from a chat.
 - Android: View and edit project memory from the host page or a session's details, tidy it up and undo changes.

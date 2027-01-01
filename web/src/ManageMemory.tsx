@@ -39,7 +39,7 @@ import { type AiNow, type AiSeat, OneshotPanel, PickDrop, PickRow } from "./pick
 import { DiffFile } from "./PluginBlocks";
 import { Aside, Btn, Card, Drop, Free, Line, List, ListRow, Nothing, PrefPage, Section } from "./prefs";
 import { ItemDialog, ItemNames, ItemPick, type PickItem, type PickOffer } from "./repoPick";
-import { call, can, core, generation, go, link, narrow, route, switchHost, tick } from "./state";
+import { call, can, core, generation, go, link, narrow, route, tick } from "./state";
 import { useSync, withAlso } from "./sync";
 import { autofocus, Cancel, Check, confirm, Dialog, fail, type MenuEntry, reason, say, Switch } from "./ui";
 import { offsetAt } from "./zone";
@@ -52,6 +52,7 @@ interface Project {
   dir: string;
   on: boolean;
   line: string;
+  mates: string;
   full: string;
   talks: string;
   asked: string;
@@ -65,7 +66,7 @@ interface Home {
   on: boolean;
   note: string;
   all: boolean;
-  names: { key: string; name: string }[];
+  names: { key: string; name: string; host: string }[];
   names_none: string;
   names_add: string;
   rows: Project[];
@@ -73,6 +74,7 @@ interface Home {
   filter: boolean;
   busy: boolean;
   pending: Pending[];
+  programs: { id: string; name: string; logo: string; on: boolean; note: string }[];
 }
 /** 还用不上记忆的程序；`ask` 同 MCP 页的那个确认框 */
 interface Pending {
@@ -111,7 +113,7 @@ interface Item {
   warn: boolean;
   pinned: boolean;
   archived: boolean;
-  only_here: boolean;
+  only: string;
   host: string;
   sync: string;
 }
@@ -135,6 +137,8 @@ interface BookView {
   tidied: boolean;
   busy: boolean;
   files: string;
+  seats: { host: string; dir: string; live: boolean }[];
+  fors: { machine: string; label: string }[];
 }
 interface Note {
   name: string;
@@ -147,6 +151,9 @@ interface Note {
   quote: string;
   text: string;
   rev: string;
+  tied: string;
+  tie: string;
+  tie_to: string;
 }
 interface Draft {
   name: string;
@@ -200,6 +207,8 @@ interface RawBook {
 interface RawShelf {
   projects: Place[];
   setup: object;
+  /** 共用设置的各台；没有别的主机时可能没有 */
+  hosts?: { machine: string; live: boolean }[];
 }
 
 const read = <T,>(text: string) => JSON.parse(text) as T;
@@ -219,8 +228,8 @@ const oneshot = signal("");
 /** 筛选框里写的 */
 const filter = signal("");
 
-/** 哪个项目：键，或者主机上的目录（会话开在的） */
-export type At = { key: string } | { dir: string };
+/** 哪个项目：键，或者主机上的目录（会话开在的）；`on` 是看哪台上的（机器标识），没有的是看着的这台 */
+export type At = { key: string; on?: string } | { dir: string };
 /** 从哪个会话点开的 */
 export interface From {
   id: string;
@@ -258,6 +267,29 @@ const here: Desk = {
   load: loadMemory,
 };
 
+/** 别的主机上的（按机器标识），也由看着的这台答：那台没连着也看得到 */
+const others = new Map<string, { raw: ReturnType<typeof signal<string>>; round: number }>();
+
+function there(machine: string): { desk: Desk; live: boolean } {
+  let one = others.get(machine);
+  if (!one || one.round !== generation.value) others.set(machine, (one = { raw: signal(""), round: generation.value }));
+  const { raw: got } = one;
+  const take = (shelf: unknown) => void (got.value = JSON.stringify(shelf));
+  const load = () => call("memory.list", { on: machine }).then(take, (err) => console.warn("memory.list", err));
+  const live = raw.value !== "" && !!read<RawShelf>(raw.value).hosts?.find((host) => host.machine === machine)?.live;
+  return {
+    live,
+    desk: {
+      get raw() {
+        return got.value ?? "";
+      },
+      call,
+      take,
+      load,
+    },
+  };
+}
+
 /** 左栏写的：开着几个项目、几个的索引满了（写在点上）。 */
 export function memorySide(): { count: number; need: string } | null {
   void lang.value;
@@ -277,13 +309,14 @@ async function send(method: string, params: object, shelf = true): Promise<boole
   }
 }
 
-const placeOf = (key: string) => (raw.value ? read<RawShelf>(raw.value).projects.find((one) => one.key === key) : undefined);
+const placeIn = (shelf: string, key: string) => (shelf ? read<RawShelf>(shelf).projects.find((one) => one.key === key) : undefined);
 const setupOf = () => (raw.value ? JSON.stringify(read<RawShelf>(raw.value).setup) : "");
 
 // ---------- 点了做什么 ----------
 
 const HOME = "/manage/memory";
-export const memoryUrl = (key: string) => `${HOME}/s/${encodeURIComponent(key)}`;
+/** `on`：看哪台上的（机器标识）。 */
+export const memoryUrl = (key: string, on = "") => `${HOME}/s/${encodeURIComponent(on ? `${key}@${on}` : key)}`;
 
 /** 开总开关：先选使用范围，问导不导入 Claude Code 已有的。 */
 async function turnOn(): Promise<void> {
@@ -402,29 +435,28 @@ const waiting = () => error.value || (link.value.phase === "live" ? t("正在读
 
 // ---------- 清单 ----------
 
-/** `host`：别的主机上的，点开到那台上做别的。 */
+/** `host`：别的主机上的。 */
 function ProjectRow(props: { row: Project; busy: boolean; off: boolean; host?: Host }) {
   const { row, off, host } = props;
-  const url = memoryUrl(row.key);
-  const place = placeOf(row.key);
+  const place = placeIn(host?.desk?.raw ?? raw.value, row.key);
   /** 行里的按钮：不打开这一行 */
   const alone = (run: () => void) => (event: MouseEvent) => {
     event.stopPropagation();
     run();
   };
   return (
-    <ListRow class="mem-row" onClick={row.open ? () => (host ? void switchHost(host.chain, host.name, url) : go(url)) : undefined}>
+    <ListRow class="mem-row" onClick={row.open ? () => go(memoryUrl(row.key, host?.id)) : undefined}>
       <Icon name="folderGit" />
       <span class="ly-words">
         <b>
           {row.name}
           {row.dir && (
             <small class="mono" title={row.dir}>
-              {row.dir}
+              <bdi>{row.dir}</bdi>
             </small>
           )}
         </b>
-        <small title={row.line}>{row.line}</small>
+        <small title={row.mates || row.line}>{row.line}</small>
         {row.trouble && (
           <small class="warn" title={row.trouble}>
             {row.trouble}
@@ -440,22 +472,22 @@ function ProjectRow(props: { row: Project; busy: boolean; off: boolean; host?: H
           {row.run}
         </Cell>
       )}
-      {row.run && !host && (
+      {row.run && (
         <Btn disabled={off} onClick={alone(cancel)}>
           {t("取消")}
         </Btn>
       )}
-      {row.news && !host && (
+      {row.news && (
         <Btn disabled={off} onClick={alone(() => (dialog.value = { kind: "result", key: row.key }))}>
           {t("查看结果")}
         </Btn>
       )}
-      {row.tidy && !host && place && (
+      {row.tidy && place && (
         <Btn disabled={off || props.busy} onClick={alone(() => (dialog.value = { kind: "tidy", place }))}>
           {mem_tidy_label()}
         </Btn>
       )}
-      {host ? null : row.on ? (
+      {row.on ? (
         <span onClick={(event) => event.stopPropagation()}>
           <MoreButton disabled={off} items={() => projectItems(row.key)} />
         </span>
@@ -471,7 +503,7 @@ function ProjectRow(props: { row: Project; busy: boolean; off: boolean; host?: H
 /** 总开关、使用范围，范围的名单是一个个小牌。 */
 function MainCard(props: { page: Home; off: boolean }) {
   const { page, off } = props;
-  const names = page.names.map((one): PickItem => ({ id: one.key, name: one.name, note: "", groups: [] }));
+  const names = page.names.map((one): PickItem => ({ id: one.key, name: one.host ? `${one.name} · ${one.host}` : one.name, note: "", groups: [] }));
   const chosen = names.map((one) => one.id);
   return (
     <Card>
@@ -503,7 +535,8 @@ function MainCard(props: { page: Home; off: boolean }) {
             empty={page.names_none}
             warn={!page.all}
             disabled={off}
-            onDrop={(key) => void send("memory.switch", { list: chosen.filter((one) => one !== key) })}
+            // 排除的去掉就是用，选着的去掉就是不用
+            onDrop={(key) => void use(key, page.all)}
           >
             <Btn disabled={off} onClick={() => (dialog.value = { kind: "names" })}>
               {page.names_add}
@@ -518,13 +551,12 @@ function MainCard(props: { page: Home; off: boolean }) {
 function ListPage(props: { off: boolean }) {
   const { off } = props;
   // 开关、整理的设置各台共用，项目按主机列
-  const hosts = useHosts("memory.list", "memory", here);
+  const hosts = useHosts("memory.list", "memory", here, there);
   const page = raw.value ? read<Home>(mem_home(raw.value, filter.value)) : null;
   const many = hosts.length > 1;
   const homes = many ? hosts.map((host) => (host.desk?.raw ? read<Home>(mem_home(host.desk.raw, filter.value)) : null)) : [];
-  // 连着的哪台上都没有的：只在没连着的主机上的，仓库删了的
-  const known = new Set(homes.flatMap((home) => home?.rows.filter((row) => row.dir).map((row) => row.key) ?? []));
-  const orphans = many && homes.every((home, at) => home || !hosts[at].live) ? (page?.rows.filter((row) => !row.dir && !known.has(row.key)) ?? []) : [];
+  // 哪台上都没有了的：仓库删了，主机移除了
+  const orphans = many ? (page?.rows.filter((row) => !row.dir) ?? []) : [];
   const filters = page?.filter || homes.some((home) => home?.filter);
   return (
     <PrefPage title={t("记忆")} note={t("同一项目中，各程序共用一份")} back="/settings" wide class="mem">
@@ -561,7 +593,7 @@ function ListPage(props: { off: boolean }) {
           top={filters && <FilterField class="mem-find" value={filter.value} placeholder={t("筛选项目")} onInput={(text) => (filter.value = text)} />}
           rest={
             orphans.length > 0 && {
-              title: t("不在已连接的主机上"),
+              title: t("仓库已不在各主机上"),
               part: { count: orphans.length, rows: orphans.map((row) => <ProjectRow key={row.key} row={row} busy={page.busy} off={off} />) },
             }
           }
@@ -575,6 +607,26 @@ function ListPage(props: { off: boolean }) {
         />
       )}
       {page?.on && <SetupSection off={off} />}
+      {page?.on && page.programs.length > 0 && (
+        <Section title={t("AI 程序")}>
+          <Card>
+            {page.programs.map((one) => (
+              <Line
+                key={one.id}
+                title={
+                  <span class="mem-program">
+                    <ProgramIcon icon={one.logo} />
+                    {one.name}
+                    {one.note && <small title={one.note}>{one.note}</small>}
+                  </span>
+                }
+              >
+                <Switch small label={one.name} on={one.on} disabled={off} onChange={(used) => void send("memory.switch", { program: one.id, used })} />
+              </Line>
+            ))}
+          </Card>
+        </Section>
+      )}
       {page?.on && <p class="pf-lead">{t("会话开始时只加载索引，正文在用到时读取。")}</p>}
     </PrefPage>
   );
@@ -583,11 +635,12 @@ function ListPage(props: { off: boolean }) {
 function SetupSection(props: { off: boolean }) {
   const { off } = props;
   const view = read<Setup>(mem_setup(setupOf(), ""));
+  const many = (read<RawShelf>(raw.value).hosts?.length ?? 0) > 1;
   const picks = (list: Pick[], run: (value: number) => object) => () => list.map((one): MenuEntry => ({ text: one.label, on: one.on, run: () => void setUp(run(one.value)) }));
   return (
     <Section title={t("自动整理")}>
       <Card>
-        <Line title={t("自动整理")} note={t("没有新会话时不运行")}>
+        <Line title={t("自动整理")} note={many ? t("各主机整理自己的会话，没有新会话时不运行") : t("没有新会话时不运行")}>
           <Switch small label={t("自动整理")} on={view.auto} disabled={off} onChange={(auto) => void setUp({ auto })} />
         </Line>
         {view.auto && (
@@ -744,6 +797,23 @@ export function Pane(props: { at: At; book: Book; from?: From; adding?: { curren
           </Btn>
         </Strip>
       )}
+      {view.seats.length > 0 && (
+        <div class="mem-seats">
+          {view.seats.map((seat) => (
+            <span key={`${seat.host} ${seat.dir}`} class={seat.live ? "" : "off"} title={seat.live ? seat.dir : `${seat.dir}\n${t("未连接")}`}>
+              <b>{seat.host}</b>
+              <code>
+                <bdi>{seat.dir}</bdi>
+              </code>
+            </span>
+          ))}
+          {view.edit && (
+            <Btn disabled={off} onClick={() => (dialog.value = { kind: "share", key: project.key })}>
+              {t("与其他项目共用…")}
+            </Btn>
+          )}
+        </div>
+      )}
       {project.run && (
         <div class="ly-strip">
           <i class="spin sm" />
@@ -798,6 +868,7 @@ export function Pane(props: { at: At; book: Book; from?: From; adding?: { curren
                       <b title={one.about}>{one.about}</b>
                       <small>
                         <Who by={one.by} />
+                        {one.host && <em>· {one.host}</em>}
                         <span>· {one.when}</span>
                         {one.mark && <i class={one.warn ? "warn" : ""}>{one.mark}</i>}
                       </small>
@@ -809,14 +880,14 @@ export function Pane(props: { at: At; book: Book; from?: From; adding?: { curren
             </div>
           </div>
         )}
-        {item && <NoteView key={item.name} place={whole.place} item={item} rev={rev} edit={view.edit} off={off} onShow={show} names={whole.items.map((one) => one.name)} onBack={small ? () => setOn("") : undefined} />}
+        {item && <NoteView key={item.name} book={book.raw} place={whole.place} fors={view.fors} item={item} rev={rev} edit={view.edit} off={off} onShow={show} names={whole.items.map((one) => one.name)} onBack={small ? () => setOn("") : undefined} />}
       </div>
     </div>
   );
 }
 
 /** 看着的那一条：说明、谁记的、能做什么、原话、正文。 */
-function NoteView(props: { place: Place; item: Item; rev: string; edit: boolean; off: boolean; names: string[]; onShow: (name: string) => void; onBack?: () => void }) {
+function NoteView(props: { book: string; place: Place; fors: BookView["fors"]; item: Item; rev: string; edit: boolean; off: boolean; names: string[]; onShow: (name: string) => void; onBack?: () => void }) {
   const { place, item, off } = props;
   const [got, setGot] = useState<{ note?: string; error?: string } | null>(null);
   const live = link.value.phase === "live";
@@ -829,8 +900,9 @@ function NoteView(props: { place: Place; item: Item; rev: string; edit: boolean;
     );
     return () => void (mine = false);
   }, [place.key, item.name, props.rev, live]);
-  const note = got?.note ? read<Note>(mem_note(got.note, ...now())) : null;
-  const act = (name: string) => () => void send("memory.change", { key: place.key, names: [item.name], act: name });
+  const note = got?.note ? read<Note>(mem_note(got.note, props.book, ...now())) : null;
+  const act = (name: string, host = "") => () => void send("memory.change", { key: place.key, names: [item.name], act: name, host });
+  const fit = props.fors.find((one) => one.machine === item.only);
   const remove = async () => {
     const ask = read<Ask>(mem_removal(item.about, item.sync ? withAlso() : ""));
     if (await confirm({ ...ask, danger: true })) act("remove")();
@@ -860,6 +932,12 @@ function NoteView(props: { place: Place; item: Item; rev: string; edit: boolean;
           {item.host && <span title={t("写入此记忆的主机")}>{item.host}</span>}
           <span>{note.when}</span>
           <code>{note.file}</code>
+          {fit && (
+            <span class="mem-fit">
+              {t("适用主机")}
+              <Drop label={t("适用主机")} text={fit.label} disabled={off || !props.edit} items={() => props.fors.map((one): MenuEntry => ({ text: one.label, on: one === fit, run: act("only", one.machine) }))} />
+            </span>
+          )}
         </p>
       )}
       <div class="mem-acts">
@@ -876,16 +954,18 @@ function NoteView(props: { place: Place; item: Item; rev: string; edit: boolean;
         <Btn disabled={off} onClick={() => void remove()}>
           {t("删除")}
         </Btn>
-        {props.edit && (
-          <MoreButton
-            disabled={off}
-            items={() => [
-              ...(item.archived ? [] : [{ text: item.pinned ? t("取消置顶") : t("置顶"), run: act(item.pinned ? "unpin" : "pin") }]),
-              { text: t("仅此主机"), on: item.only_here, run: act(item.only_here ? "everywhere" : "here") },
-            ]}
-          />
-        )}
+        {props.edit && !item.archived && <MoreButton disabled={off} items={() => [{ text: item.pinned ? t("取消置顶") : t("置顶"), run: act(item.pinned ? "unpin" : "pin") }]} />}
       </div>
+      {note?.tied && (
+        <Strip icon="info">
+          <span>{note.tied}</span>
+          {props.edit && (
+            <Btn disabled={off} onClick={act("only", note.tie_to)}>
+              {note.tie}
+            </Btn>
+          )}
+        </Strip>
+      )}
       {got?.error && <p class="mem-said bad">{got.error}</p>}
       {!got && <p class="mem-said">{live ? t("正在读取…") : t("主机未连接")}</p>}
       {note?.quote && (
@@ -905,11 +985,12 @@ function NoteView(props: { place: Place; item: Item; rev: string; edit: boolean;
 
 function OnePage(props: { project: string; off: boolean }) {
   const { off } = props;
-  const at = { key: props.project };
+  const [key, on = ""] = props.project.split("@");
+  const at = { key, on };
   const book = useBook(at);
   const adding = useRef<() => void>(() => undefined);
   const view = book.raw ? bookView(book.raw) : null;
-  const name = view?.project.name ?? placeOf(props.project)?.name ?? t("记忆");
+  const name = view?.project.name ?? placeIn(on ? there(on).desk.raw : raw.value, key)?.name ?? t("记忆");
   return (
     <div class="pf-page mem">
       <PageHead title={name} note={view?.note} onBack={() => go(HOME)}>
@@ -979,7 +1060,12 @@ function OnDialog(props: { onClose: () => void }) {
 /** 使用范围的名单：勾了就存。 */
 function NamesDialog(props: { onClose: () => void }) {
   const host = core();
-  const shelf = raw.value;
+  // 各台上的一起列
+  const [shelf, setShelf] = useState("");
+  const turn = host?.sync_turn() ?? 0;
+  useEffect(() => {
+    call("memory.list", { on: "*" }).then((got) => setShelf(JSON.stringify(got)), (err) => fail(reason(err)));
+  }, [turn]);
   // 点了、主机还没回的：接着点的照它算
   const [now, setNow] = useState<string[] | null>(null);
   const latest = useRef(now);
@@ -988,7 +1074,7 @@ function NamesDialog(props: { onClose: () => void }) {
   const { all } = read<Home>(mem_home(shelf, ""));
   const put = async (list: string[]) => {
     setNow(list);
-    await send("memory.switch", { list });
+    if (await send("memory.switch", { list })) setShelf(JSON.stringify(await call("memory.list", { on: "*" })));
     if (latest.current === list) setNow(null);
   };
   return (
@@ -1174,7 +1260,7 @@ function EditDialog(props: { project: string; note?: Note; onDone: (name: string
   /** 主机上现在的那一条 */
   const latest = async (use: (note: Note) => void) => {
     try {
-      use(read<Note>(mem_note(JSON.stringify(await call("memory.read", { key: project, name: first.name })), ...now())));
+      use(read<Note>(mem_note(JSON.stringify(await call("memory.read", { key: project, name: first.name })), "", ...now())));
     } catch (err) {
       setBad(reason(err));
     }

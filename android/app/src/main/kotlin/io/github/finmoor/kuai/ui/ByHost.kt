@@ -3,6 +3,7 @@ package io.github.finmoor.kuai.ui
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.rememberScrollState
@@ -110,7 +111,7 @@ internal fun <D> ByHost(
     top()
     shown.forEach { (host, part) ->
         key(host.id) {
-            if (one == null) HostHead(host.name, part?.trail)
+            if (one == null) HostHead(host.name, part?.trail, if (host.live) "" else stringResource(R.string.not_connected))
             when {
                 part == null -> if (host.live) Waiting(stringResource(R.string.reading)) else Lead(stringResource(R.string.not_connected))
                 part.count == 0 -> Lead(none)
@@ -119,15 +120,15 @@ internal fun <D> ByHost(
         }
     }
     extra?.let { (title, part) ->
-        HostHead(title, null)
+        HostHead(title, null, "")
         part.rows()
     }
     if (shown.isEmpty() && extra == null) Lead(none)
 }
 
-/** 「全部」时一台的标题。 */
+/** 「全部」时一台的标题，[note] 是「未连接」。 */
 @Composable
-private fun HostHead(text: String, trail: (@Composable () -> Unit)?) {
+private fun HostHead(text: String, trail: (@Composable () -> Unit)?, note: String) {
     Row(Modifier.fillMaxWidth().padding(start = EDGE, end = EDGE, top = 12.dp, bottom = 2.dp), verticalAlignment = Alignment.CenterVertically) {
         Text(
             text,
@@ -137,8 +138,10 @@ private fun HostHead(text: String, trail: (@Composable () -> Unit)?) {
             fontWeight = FontWeight.Medium,
             maxLines = 1,
             overflow = TextOverflow.Ellipsis,
-            modifier = Modifier.weight(1f).semantics { heading() },
+            modifier = Modifier.weight(1f, fill = false).semantics { heading() },
         )
+        if (note.isNotEmpty()) Text(note, color = kuai.mute, fontSize = 13.5.sp, maxLines = 1, modifier = Modifier.padding(start = 8.dp))
+        Spacer(Modifier.weight(1f))
         trail?.invoke()
     }
 }

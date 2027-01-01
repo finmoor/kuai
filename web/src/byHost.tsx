@@ -1,5 +1,6 @@
 // 设置里按主机列的几处（同电脑版 fr-app/src/by_host.rs）：记忆的项目、各程序自有的技能、自行配置的 MCP。上面一排主机，
-// 「全部」一台一组，选一台只看它；只有一台时没有这一排。各台的内容另开一条连接直接问那台，读好了留着，换一台看不用重读。
+// 「全部」一台一组，选一台只看它；只有一台时没有这一排。各台的内容另开一条连接直接问那台，读好了留着，换一台看不用重读；记忆
+// 各台都有一份，别的主机的也问看着的这台，那台没连着照样看得到。
 import { signal, type Signal } from "@preact/signals";
 import type { ComponentChildren } from "preact";
 import { useEffect } from "preact/hooks";
@@ -126,8 +127,9 @@ function shut(): void {
   peers.clear();
 }
 
-/** 共用设置的各台，看着的这台在前；还没读到、只有一台时是空的。`mine` 是这台的那一份，别的主机的用 `method` 读，要有能力 `cap`。 */
-export function useHosts(method: string, cap: string, mine: Desk): Host[] {
+/** 共用设置的各台，看着的这台在前；还没读到、只有一台时是空的。`mine` 是这台的那一份，别的主机的用 `method` 读，要有能力 `cap`。
+ *  `told` 是看着的这台答得了别的主机的：给机器标识，回那台的那一份、现在连不连得上。 */
+export function useHosts(method: string, cap: string, mine: Desk, told?: (machine: string) => { desk: Desk; live: boolean }): Host[] {
   useSync();
   const now = generation.value;
   if (round !== now) {
@@ -143,6 +145,10 @@ export function useHosts(method: string, cap: string, mine: Desk): Host[] {
     // 名单里登录的那台，直接回到它，不绕一圈
     const home = loginMachine() ? line.machine === loginMachine() : line.name === login;
     const chain = via && home ? "" : via ? `${via}>${line.server}` : line.server;
+    if (told) {
+      const { desk, live } = line.machine ? told(line.machine) : { desk: null, live: false };
+      return { ...one, chain, live, note: live ? "" : t("未连接"), down: false, desk };
+    }
     let peer = peers.get(chain);
     if (!peer) peers.set(chain, (peer = new Peer(chain)));
     const state = peer.state.value;
@@ -150,12 +156,12 @@ export function useHosts(method: string, cap: string, mine: Desk): Host[] {
     const note = { opening: t("正在连接…"), live: old ? t("需要更新 Kuai") : "", down: t("未连接") }[state];
     return { ...one, chain, live: note === "", note, down: state === "down", desk: note ? null : peer.desk(method) };
   });
-  const live = hosts.filter((host) => !host.me && host.live).map((host) => host.id);
+  const read = hosts.filter((host) => !host.me && host.desk).map((host) => host.id);
   const turn = core()?.sync_turn() ?? 0;
   // 连上了、换了一份设置：再读
   useEffect(() => {
     for (const host of hosts) if (!host.me) void host.desk?.load();
-  }, [method, live.join(), turn]);
+  }, [method, read.join(), turn]);
   useEffect(() => {
     users++;
     return () => {

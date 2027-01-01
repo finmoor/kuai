@@ -795,6 +795,8 @@
     <string name="mem_floor">額度低於此值時略過</string>
     <string name="mem_auto">自動整理</string>
     <string name="mem_auto_note">沒有新工作階段時不執行</string>
+    <string name="mem_auto_each">各主機整理自己的工作階段，沒有新工作階段時不執行</string>
+    <string name="mem_fors">適用主機</string>
     <string name="mem_model">使用的模型</string>
     <string name="mem_model_note">手動整理也使用此模型</string>
     <string name="mem_new">新增…</string>
@@ -809,7 +811,6 @@
     <string name="mem_share">與其他專案共用…</string>
     <string name="mem_no_peers">沒有其他專案</string>
     <string name="mem_leave">不在此專案中使用</string>
-    <string name="mem_here">僅此主機</string>
     <string name="mem_turn_on">開啟…</string>
     <string name="mem_see_result">檢視結果</string>
     <string name="mem_see">檢視</string>
@@ -845,5 +846,5 @@
     <string name="plugins_auto_note">官方外掛有新版本時自動更新。來自其他來源的需手動更新。</string>
     <string name="skill_own_none">此主機上沒有程式自有的技能</string>
     <string name="mcp_own_none">此主機上沒有自行設定的服務</string>
-    <string name="mem_elsewhere">不在已連線的主機上</string>
+    <string name="mem_elsewhere">儲存庫已不在各主機上</string>
 </resources>

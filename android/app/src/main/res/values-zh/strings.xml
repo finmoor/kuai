@@ -775,6 +775,8 @@
     <string name="mem_floor">额度低于此值时跳过</string>
     <string name="mem_auto">自动整理</string>
     <string name="mem_auto_note">没有新会话时不运行</string>
+    <string name="mem_auto_each">各主机整理自己的会话，没有新会话时不运行</string>
+    <string name="mem_fors">适用主机</string>
     <string name="mem_model">使用的模型</string>
     <string name="mem_model_note">手动整理也使用此模型</string>
     <string name="mem_new">新建…</string>
@@ -789,7 +791,6 @@
     <string name="mem_share">与其他项目共用…</string>
     <string name="mem_no_peers">没有其他项目</string>
     <string name="mem_leave">不在此项目中使用</string>
-    <string name="mem_here">仅此主机</string>
     <string name="mem_turn_on">开启…</string>
     <string name="mem_see_result">查看结果</string>
     <string name="mem_see">查看</string>
@@ -825,5 +826,5 @@
     <string name="plugins_auto_note">官方插件有新版本时自动更新。来自其他来源的需手动更新。</string>
     <string name="skill_own_none">此主机上没有程序自有的技能</string>
     <string name="mcp_own_none">此主机上没有自行配置的服务</string>
-    <string name="mem_elsewhere">不在已连接的主机上</string>
+    <string name="mem_elsewhere">仓库已不在各主机上</string>
 </resources>

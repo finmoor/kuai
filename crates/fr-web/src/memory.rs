@@ -66,10 +66,15 @@ pub fn mem_seat(book: &str) -> Result<String, JsError> {
     Ok(front::seat(&read(book)?))
 }
 
-/// 一条（[`front::MemNote`]）：`note` 是 `memory.read` 回的。
+/// 一条（[`front::MemNote`]）：`note` 是 `memory.read` 回的；`book` 空着的不提路径、地址的事。
 #[wasm_bindgen]
-pub fn mem_note(note: &str, now: f64, offset: i32) -> Result<String, JsError> {
-    Ok(json(&front::note(&read(note)?, clock(now, offset))))
+pub fn mem_note(note: &str, book: &str, now: f64, offset: i32) -> Result<String, JsError> {
+    let book = match book.is_empty() {
+        true => None,
+        false => Some(read(book)?),
+    };
+    let clock = clock(now, offset);
+    Ok(json(&front::note(&read(note)?, book.as_ref(), clock)))
 }
 
 /// 能选的分类（[`front::MemKind`] 的数组）。

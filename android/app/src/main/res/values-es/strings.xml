@@ -810,6 +810,8 @@
     <string name="mem_floor">Omitir si la cuota restante es inferior a</string>
     <string name="mem_auto">Orden automático</string>
     <string name="mem_auto_note">No se ejecuta sin sesiones nuevas</string>
+    <string name="mem_auto_each">Cada host ordena sus propias sesiones; no se ejecuta sin sesiones nuevas</string>
+    <string name="mem_fors">Se aplica a</string>
     <string name="mem_model">Modelo</string>
     <string name="mem_model_note">También se usa al ordenar manualmente</string>
     <string name="mem_new">Crear…</string>
@@ -824,7 +826,6 @@
     <string name="mem_share">Compartir con otros proyectos…</string>
     <string name="mem_no_peers">No hay otros proyectos</string>
     <string name="mem_leave">No usar en este proyecto</string>
-    <string name="mem_here">Solo este host</string>
     <string name="mem_turn_on">Activar…</string>
     <string name="mem_see_result">Ver resultados</string>
     <string name="mem_see">Ver</string>
@@ -860,5 +861,5 @@
     <string name="plugins_auto_note">Los complementos oficiales se actualizan cuando hay una versión nueva. Los de otras fuentes se actualizan manualmente.</string>
     <string name="skill_own_none">No hay otras skills en este host</string>
     <string name="mcp_own_none">No hay servidores MCP configurados en este host</string>
-    <string name="mem_elsewhere">No está en ningún host conectado</string>
+    <string name="mem_elsewhere">El repositorio ya no está en ningún host</string>
 </resources>

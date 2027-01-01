@@ -34,6 +34,11 @@ object Host {
 
     fun kuai(vararg args: String): String = kuai(false, args)
 
+    /** 另一台主机关机、开机。 */
+    fun study(up: Boolean) {
+        call("study", JSONObject().put("up", up))
+    }
+
     /** 在另一台主机（`ops@server`，叫 study）上跑一条。 */
     fun other(vararg args: String): String = kuai(true, args)
 

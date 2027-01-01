@@ -7,6 +7,8 @@
 //! - Claude Code 用它自己的文件工具写，拦不住：给它单独一份，对齐见 [`claude`]。别家经 `kuai mcp run`
 //!   （[`serve`]）用五个工具，凭条决定是哪个项目、谁写的。
 //! - 会话里的 AI 能新增、修改、归档；开关、删除只能人来。
+//! - 每台主机都存着全部主机的（[`sync`]），所以在哪台上都看得到、改得了别的主机上的（[`Memory::shelf`] 的 `on`），那台没
+//!   连着也行。给这台上的 AI 看的只有这台的项目、这台用得上的几条（[`Note::suits`]）。
 //! - 整理见 [`tidy`]，几台主机间同步见 [`sync`]。
 
 mod claude;
@@ -56,6 +58,9 @@ struct Kept {
     picked: Option<BTreeSet<String>>,
     /// 用上一个项目时导入 Claude Code 已有的
     takes: bool,
+    /// 不用记忆的程序（编号）
+    #[serde(skip_serializing_if = "BTreeSet::is_empty")]
+    off: BTreeSet<String>,
     projects: Vec<One>,
     setup: Setup,
 }
@@ -86,9 +91,9 @@ struct One {
     /// 总开关开着，又在使用范围里
     #[serde(skip)]
     on: bool,
-    /// 只在这台主机上
+    /// 看的是哪台主机上的（机器标识）；这台的空着
     #[serde(skip)]
-    own: bool,
+    far: String,
     /// 用上过：导入过，或者选了不导
     opened: bool,
     /// Claude Code 自己目录里的文件，导入过的、选了不导的
@@ -129,18 +134,24 @@ struct State {
     clash: BTreeSet<String>,
 }
 
+/// 问一台主机：机器标识、方法、参数。
+type Far = Box<dyn Fn(&str, &str, Value) -> Result<Value> + Send + Sync>;
+
 /// 要问别处的。
 pub struct Around {
     pub projects: Arc<Projects>,
-    /// 别的主机叫什么（机器标识 → 名称）
+    /// 主机叫什么（机器标识 → 名称）
     pub called: Box<dyn Fn(&str) -> Option<String> + Send + Sync>,
+    /// 共用设置的各台，这台在前，和各自报的
+    pub hosts: Box<dyn Fn() -> Vec<(api::Host, Report)> + Send + Sync>,
+    pub far: Far,
     /// Claude Code 的各套配置目录
     pub claude: Box<dyn Fn() -> Vec<PathBuf> + Send + Sync>,
     /// 变了：同步给别的主机、各家的配置文件跟着改
     pub changed: Box<dyn Fn() + Send + Sync>,
     pub talks: Box<dyn tidy::Talks>,
-    /// 要先同意写入配置文件才用得上记忆的程序
-    pub pending: Box<dyn Fn() -> Vec<fr_core::mcp::Seat> + Send + Sync>,
+    /// 能用记忆的程序，没装的、还没同意写配置文件的也在里面
+    pub seats: Box<dyn Fn() -> Vec<fr_core::mcp::Seat> + Send + Sync>,
 }
 
 pub struct Memory {
@@ -170,6 +181,7 @@ pub fn start(memory: Arc<Memory>) {
     tidy::start(&memory);
     let _ = HERE.set(memory);
     std::thread::spawn(move || {
+        let mut live = None;
         loop {
             std::thread::sleep(TICK);
             let Some(memory) = watch.upgrade() else {
@@ -181,8 +193,14 @@ pub fn start(memory: Arc<Memory>) {
                 (memory.around.changed)();
             }
             memory.watch();
+            // 哪台连上了、断开了：页面上写着
+            let now_live = memory.any().then(|| memory.online());
+            if std::mem::replace(&mut live, now_live.clone()) != now_live {
+                memory.changed();
+            }
             if now() >= memory.admitted.load(Ordering::Relaxed) + ADMIT {
                 memory.admit_all();
+                memory.count_own();
             }
         }
     });
@@ -193,7 +211,7 @@ pub fn answer(method: &str, params: Value, by: Option<&str>) -> Result<Value> {
     let memory = here().ok_or_else(|| refuse(ErrorCode::Unsupported, tr("不支持的方法")))?;
     if method == api::method::TIDY {
         memory.launch(read(params)?, false, false)?;
-        return Ok(serde_json::to_value(memory.shelf())?);
+        return Ok(serde_json::to_value(memory.shelf(""))?);
     }
     memory.request(method, params, by)
 }
@@ -314,14 +332,24 @@ struct Seat {
 struct Whole {
     notes: Vec<Note>,
     state: State,
+    /// 在哪台主机上看
+    at: String,
 }
 
 impl Whole {
+    /// 那台主机上正用着的。
     fn live(&self) -> Vec<Note> {
         (self.notes.iter())
-            .filter(|note| !self.state.archived.contains(&note.name))
+            .filter(|note| !self.state.archived.contains(&note.name) && note.suits(&self.at))
             .cloned()
             .collect()
+    }
+
+    /// 只用于别的主机的去掉：给会话里的 AI 看的。
+    fn here(mut self) -> Whole {
+        let at = std::mem::take(&mut self.at);
+        self.notes.retain(|note| note.suits(&at));
+        Whole { at, ..self }
     }
 
     fn get(&self, name: &str) -> Option<&Note> {
@@ -372,6 +400,17 @@ impl Memory {
         }
     }
 
+    fn machine(&self) -> &str {
+        self.around.projects.machine()
+    }
+
+    /// [`api::HERE`] 换成这台的机器标识。
+    fn placed(&self, only: &mut String) {
+        if only == api::HERE {
+            *only = self.machine().to_string();
+        }
+    }
+
     fn dir(&self, one: &One) -> PathBuf {
         self.root.join(&one.id)
     }
@@ -384,11 +423,13 @@ impl Memory {
                 if note.at == 0 {
                     note.at = at;
                 }
+                self.placed(&mut note.only);
                 note
             })
             .filter(|note| is_name(&note.name))
             .collect();
         Whole {
+            at: self.machine().to_string(),
             notes,
             state: private::load(&self.root.join(id).join("state.json")),
         }
@@ -399,6 +440,10 @@ impl Memory {
         let mut all = Whole {
             notes: Vec::new(),
             state: State::default(),
+            at: match one.far.is_empty() {
+                true => self.machine().to_string(),
+                false => one.far.clone(),
+            },
         };
         let mut seats = Vec::new();
         for id in one
@@ -504,7 +549,6 @@ impl Memory {
             id: project.id,
             name: project.name,
             dir: project.dir,
-            own: project.own,
             ..found.cloned().unwrap_or_default()
         }
     }
@@ -532,14 +576,16 @@ impl Memory {
             .ok_or_else(|| refuse(ErrorCode::NotFound, tr("没有这个项目")))
     }
 
-    /// 仓库清单里的，加上有内容的；一起共用的只出现一次。
+    /// 这台主机上的：仓库清单里的，加上有内容、在这台上还有目录的，和哪台上都没有目录了的；一起共用的只出现一次。
     fn ones(&self) -> Vec<One> {
         let known = self.around.projects.known();
         let kept = self.kept.locked().get().clone();
         let view = self.around.projects.view();
         let mut made = known;
         for old in &kept.projects {
-            if made.iter().any(|one| one.is(&old.id)) {
+            let far = || (view.spots.iter()).any(|(_, spot)| view.same(&spot.id, &old.id));
+            let here = || view.find(&old.id).is_some_and(|one| !one.dir.is_empty());
+            if made.iter().any(|one| one.is(&old.id)) || (!here() && far()) {
                 continue;
             }
             made.push(view.find(&old.id).unwrap_or_else(|| Project {
@@ -552,6 +598,21 @@ impl Memory {
         (made.into_iter())
             .map(|project| Memory::one_of(&kept, project))
             .collect()
+    }
+
+    /// 主机 `machine` 上的，照它报的。
+    fn ones_on(&self, machine: &str, view: &View) -> Vec<(One, Spot)> {
+        let mut made: Vec<(One, Spot)> = Vec::new();
+        for (_, spot) in view.spots.iter().filter(|(at, _)| at == machine) {
+            if made.iter().any(|(one, _)| one.all.contains(&spot.id)) {
+                continue;
+            }
+            if let Ok(one) = self.find(&spot.id, "") {
+                let far = machine.to_string();
+                made.push((One { far, ..one }, spot.clone()));
+            }
+        }
+        made
     }
 
     /// 正在用着、用上过的。
@@ -603,14 +664,20 @@ impl Memory {
         Some(one)
     }
 
-    /// 在 `cwd` 里开的会话带不带记忆。
-    pub fn carries(&self, cwd: &str) -> bool {
-        self.find("", cwd).is_ok_and(|one| one.on)
+    /// 在 `cwd` 里开的程序 `program` 的会话带不带记忆。
+    pub fn carries(&self, cwd: &str, program: &str) -> bool {
+        self.serves(program) && self.find("", cwd).is_ok_and(|one| one.on)
     }
 
     /// 开没开。
     pub fn any(&self) -> bool {
         self.kept.locked().get().on
+    }
+
+    /// 开着，程序 `program` 也没关掉。
+    pub fn serves(&self, program: &str) -> bool {
+        let mut kept = self.kept.locked();
+        kept.get().on && !kept.get().off.contains(program)
     }
 
     /// 头一次用上：照开总开关时选的，导入 Claude Code 已有的，或者记下不导。
@@ -696,23 +763,98 @@ impl Memory {
 
     // ---------- 读 ----------
 
-    pub fn shelf(&self) -> Shelf {
+    pub fn shelf(&self, on: &str) -> Shelf {
         let configs = (self.around.claude)();
-        let ones = self.ones();
         let kept = self.kept.locked().get().clone();
         let view = self.around.projects.view();
+        let hosts = (self.around.hosts)();
+        let far = |machine: &str| -> Vec<Place> {
+            let report = (hosts.iter()).find(|(host, _)| host.machine == machine);
+            (self.ones_on(machine, &view).iter())
+                .map(|(one, spot)| {
+                    self.place_on(one, spot, report.map(|(_, report)| report), &view)
+                })
+                .collect()
+        };
+        let mine = || -> Vec<Place> {
+            (self.ones().iter())
+                .map(|one| self.place(one, &configs, &view))
+                .collect()
+        };
+        let projects = match on {
+            api::EVERY => {
+                let mut made = mine();
+                for (host, _) in hosts
+                    .iter()
+                    .filter(|(host, _)| host.machine != self.machine())
+                {
+                    let new = far(&host.machine);
+                    let known = |one: &Place| made.iter().any(|old| view.same(&old.key, &one.key));
+                    let new: Vec<Place> = new.into_iter().filter(|one| !known(one)).collect();
+                    made.extend(new);
+                }
+                made
+            }
+            on if on.is_empty() || on == self.machine() => mine(),
+            on => far(on),
+        };
+        let list = match kept.range {
+            Range::All => kept.skip.clone(),
+            Range::Picked => kept.picked.clone().unwrap_or_default(),
+        };
+        let mut named: Vec<Named> = Vec::new();
+        for id in &list {
+            let found = view
+                .find(id)
+                .filter(|_| !named.iter().any(|old| view.same(&old.key, id)));
+            named.extend(found.map(|project| Named {
+                key: id.clone(),
+                name: project.name,
+                hosts: self.hosts_of(id, &view),
+            }));
+        }
         Shelf {
             on: kept.on,
             range: kept.range,
             skip: kept.skip.into_iter().collect(),
             picked: kept.picked.unwrap_or_default().into_iter().collect(),
             takes: kept.takes,
-            projects: (ones.iter())
-                .map(|one| self.place(one, &configs, &view))
-                .collect(),
+            projects,
+            named,
             setup: kept.setup,
             run: self.tidying.run(),
-            pending: (self.around.pending)(),
+            seats: (self.around.seats)(),
+            off: kept.off.into_iter().collect(),
+            hosts: hosts.into_iter().map(|(host, _)| host).collect(),
+        }
+    }
+
+    /// 哪几台主机上有它，写名称；共用设置的各台都有的是空的。
+    fn hosts_of(&self, id: &str, view: &View) -> Vec<String> {
+        let hosts = (self.around.hosts)();
+        let has = |host: &api::Host| {
+            let mut spots = view.spots.iter();
+            spots.any(|(machine, spot)| *machine == host.machine && view.same(&spot.id, id))
+        };
+        let on: Vec<String> = (hosts.iter().map(|(host, _)| host))
+            .filter(|host| has(host))
+            .map(|host| host.name.clone())
+            .collect();
+        match on.len() == hosts.len() {
+            true => Vec::new(),
+            false => on,
+        }
+    }
+
+    /// 别的主机上的一个，照同步来的写。
+    fn place_on(&self, one: &One, spot: &Spot, report: Option<&Report>, view: &View) -> Place {
+        Place {
+            key: spot.id.clone(),
+            name: spot.name().to_string(),
+            dir: spot.dir.clone(),
+            talks: (report.and_then(|report| report.talks.get(&spot.id))).map_or(0, |n| *n),
+            trouble: String::new(),
+            ..self.place(one, &[], view)
         }
     }
 
@@ -736,14 +878,6 @@ impl Memory {
                 .filter(|id| **id != one.id)
                 .cloned()
                 .collect(),
-            with: (view.mates(&one.id).into_iter())
-                .map(|(machine, name)| {
-                    match machine.and_then(|machine| (self.around.called)(machine)) {
-                        Some(host) => tf!("{host} 上的 {name}", host, name),
-                        None => name.to_string(),
-                    }
-                })
-                .collect(),
             name: one.name.clone(),
             dir: one.dir.clone(),
             on: one.on,
@@ -765,16 +899,63 @@ impl Memory {
                 .filter(|step| step.state == StepState::Asked)
                 .count(),
             trouble: one.trouble.clone(),
-            alone: one.own,
+            seats: self.seats_of(one, view),
+        }
+    }
+
+    /// 哪几台主机的哪个目录在用它，看的那台在前。
+    fn seats_of(&self, one: &One, view: &View) -> Vec<api::Seat> {
+        let at = match one.far.is_empty() {
+            true => self.machine(),
+            false => &one.far,
+        };
+        let hosts = (self.around.hosts)();
+        let talks = |machine: &str, id: &str| match machine == self.machine() {
+            true => self.tidying.waiting(id),
+            false => (hosts.iter().find(|(host, _)| host.machine == machine))
+                .and_then(|(_, report)| report.talks.get(id).copied())
+                .unwrap_or(0),
+        };
+        let live =
+            |machine: &str| (hosts.iter()).any(|(host, _)| host.machine == machine && host.live);
+        let mut seats: Vec<api::Seat> = (view.spots.iter())
+            .filter(|(_, spot)| view.same(&spot.id, &one.id))
+            .map(|(machine, spot)| api::Seat {
+                talks: talks(machine, &spot.id),
+                live: live(machine),
+                machine: machine.clone(),
+                host: self.named(machine),
+                name: spot.name().to_string(),
+                dir: spot.dir.clone(),
+            })
+            .collect();
+        seats.sort_by_key(|seat| (seat.machine != at, seat.host.clone()));
+        seats
+    }
+
+    /// 主机 `machine` 叫什么；空着的是空的。
+    fn named(&self, machine: &str) -> String {
+        match machine {
+            "" => String::new(),
+            machine => (self.around.called)(machine).unwrap_or_else(|| tr("其他主机").into()),
         }
     }
 
     /// 别的主机上写的：它叫什么。这台的、不知道的是空的。
     fn far(&self, note: &Note) -> String {
-        match note.host.is_empty() || note.host == self.around.projects.machine() {
+        match note.host == self.machine() {
             true => String::new(),
-            false => (self.around.called)(&note.host).unwrap_or_else(|| tr("其他主机").into()),
+            false => self.named(&note.host),
         }
+    }
+
+    /// 整理结果里写上限定到哪台。
+    fn hosted(&self, mut made: api::Tidied) -> api::Tidied {
+        for step in &mut made.steps {
+            let only = step.new.as_ref().map_or("", |note| &note.only);
+            step.host = self.named(only);
+        }
+        made
     }
 
     /// 给 AI 看的：别的主机上写的、里面有路径的，说一声。
@@ -787,14 +968,13 @@ impl Memory {
 
     fn book(&self, one: &One, query: &str) -> Book {
         let (whole, seats) = self.seats(one);
-        let sync = |note: &Note| match note.only_here || one.own {
-            true => String::new(),
-            false => (seats.iter().find(|seat| seat.name == note.name))
+        let sync = |note: &Note| {
+            (seats.iter().find(|seat| seat.name == note.name))
                 .map(|seat| {
                     let id = format!("{}-{}", seat.id, seat.file);
                     fr_core::ledger::key(fr_core::ledger::MEMORY, &id)
                 })
-                .unwrap_or_default(),
+                .unwrap_or_default()
         };
         let (_, picked, _) = whole.index();
         let mut notes: Vec<Note> = match query.trim().is_empty() {
@@ -820,7 +1000,15 @@ impl Memory {
         Book {
             main: self.any(),
             range,
-            place: self.place(one, &(self.around.claude)(), &self.around.projects.view()),
+            place: {
+                let view = self.around.projects.view();
+                let spot = (view.spots.iter())
+                    .find(|(machine, spot)| *machine == one.far && view.same(&spot.id, &one.id));
+                match spot {
+                    Some((_, spot)) => self.place_on(one, spot, None, &view),
+                    None => self.place(one, &(self.around.claude)(), &view),
+                }
+            },
             files: crate::dirs::shown(&self.dir(one).join("notes").to_string_lossy()),
             items: (notes.into_iter())
                 .map(|note| {
@@ -829,11 +1017,12 @@ impl Memory {
                         rev: note.rev(),
                         pinned: whole.state.pinned.contains(&note.name),
                         archived,
-                        out: !archived && !picked.contains(&note.name),
+                        out: !archived && !picked.contains(&note.name) && note.suits(&whole.at),
                         clash: whole.state.clash.contains(&note.name),
-                        host: self.far(&note),
-                        only_here: note.only_here,
+                        host: self.named(&note.host),
+                        only_name: self.named(&note.only),
                         sync: sync(&note),
+                        only: note.only,
                         name: note.name,
                         about: note.about,
                         kind: note.kind,
@@ -885,8 +1074,8 @@ impl Memory {
         Ok(())
     }
 
-    /// 归档、放回、置顶、仅此主机、删除。没有的跳过。
-    fn change(&self, one: &One, names: &[String], act: Act) -> Result<usize> {
+    /// 归档、放回、置顶、换只用于哪台（`host`）、删除。没有的跳过。
+    fn change(&self, one: &One, names: &[String], act: Act, host: &str) -> Result<usize> {
         let _work = self.work.locked();
         let whole = self.whole(one);
         let mut state = whole.state.clone();
@@ -901,13 +1090,10 @@ impl Memory {
                 Act::Restore => drop(state.archived.remove(name)),
                 Act::Pin => drop(state.pinned.insert(name.clone())),
                 Act::Unpin => drop(state.pinned.remove(name)),
-                Act::Here | Act::Everywhere => {
-                    let old = whole.get(name).cloned().unwrap_or_default();
-                    let note = Note {
-                        only_here: act == Act::Here,
-                        host: self.around.projects.machine().to_string(),
-                        ..old
-                    };
+                Act::Only => {
+                    let mut note = whole.get(name).cloned().unwrap_or_default();
+                    note.only = host.to_string();
+                    self.placed(&mut note.only);
                     self.write_note(one, &note)?;
                 }
                 Act::Remove => {
@@ -922,6 +1108,15 @@ impl Memory {
             self.keep_state(one, &state)?;
         }
         Ok(done)
+    }
+
+    /// 现在连得上的主机。
+    fn online(&self) -> Vec<String> {
+        ((self.around.hosts)()
+            .into_iter()
+            .filter(|(host, _)| host.live))
+        .map(|(host, _)| host.machine)
+        .collect()
     }
 
     fn changed(&self) {
@@ -941,6 +1136,14 @@ impl Memory {
 
     /// 总开关、使用范围。
     fn switch(&self, ask: &Switch) -> Result<()> {
+        if let (Some(used), false) = (ask.used, ask.program.is_empty()) {
+            self.kept.locked().change(|kept| match used {
+                true => drop(kept.off.remove(&ask.program)),
+                false => drop(kept.off.insert(ask.program.clone())),
+            })?;
+            self.changed();
+            return Ok(());
+        }
         let one = match ask.used {
             Some(_) => Some(self.find(&ask.key, &ask.dir)?),
             None => None,
@@ -1143,10 +1346,16 @@ impl Memory {
             None => Ok(()),
         };
         match method {
-            m::LIST => {}
+            m::LIST => {
+                let ask: On = read(params)?;
+                return Ok(serde_json::to_value(self.shelf(&ask.on))?);
+            }
             m::BOOK => {
                 let ask: Ask = read(params)?;
-                let one = self.find(&ask.key, &ask.dir)?;
+                let mut one = self.find(&ask.key, &ask.dir)?;
+                if ask.on != self.machine() {
+                    one.far = ask.on;
+                }
                 return Ok(serde_json::to_value(self.book(&one, &ask.query))?);
             }
             m::READ => {
@@ -1182,7 +1391,7 @@ impl Memory {
                     person()?;
                 }
                 let one = self.find(&ask.key, "")?;
-                if self.change(&one, &ask.names, ask.act)? == 0 {
+                if self.change(&one, &ask.names, ask.act, &ask.host)? == 0 {
                     return Err(gone());
                 }
                 self.touched(&one);
@@ -1203,6 +1412,15 @@ impl Memory {
                 self.kept.locked().change(|kept| kept.setup = setup)?;
                 self.changed();
             }
+            m::EXCERPTS => {
+                person()?;
+                return Ok(serde_json::to_value(self.excerpts(&read(params)?)?)?);
+            }
+            m::REACHED => {
+                person()?;
+                self.told_reached(&read(params)?)?;
+                return Ok(Value::Null);
+            }
             m::CANCEL => self.tidying.cancel(),
             m::TIDIED => {
                 let ask: Ask = read(params)?;
@@ -1212,17 +1430,17 @@ impl Memory {
                     self.keep(&one)?;
                     self.changed();
                 }
-                return Ok(serde_json::to_value(self.tidied(&one))?);
+                return Ok(serde_json::to_value(self.hosted(self.tidied(&one)))?);
             }
             m::UNDO => {
                 person()?;
                 let ask: Undo = read(params)?;
                 let one = self.find(&ask.key, "")?;
-                return Ok(serde_json::to_value(self.undo(&one, &ask)?)?);
+                return Ok(serde_json::to_value(self.hosted(self.undo(&one, &ask)?))?);
             }
             _ => return Err(refuse(ErrorCode::Unsupported, tr("不支持的方法"))),
         }
-        Ok(serde_json::to_value(self.shelf())?)
+        Ok(serde_json::to_value(self.shelf(""))?)
     }
 
     /// 人写的，或者会话里的 AI 用命令行写的。
@@ -1246,8 +1464,11 @@ impl Memory {
             title: old.map(|old| old.title.clone()).unwrap_or_default(),
             text: ask.text,
             host: self.around.projects.machine().to_string(),
-            only_here: (ask.only_here).unwrap_or(old.is_some_and(|old| old.only_here)),
+            only: (ask.only)
+                .or_else(|| Some(old?.only.clone()))
+                .unwrap_or_default(),
         };
+        self.placed(&mut note.only);
         if note.name.is_empty() {
             let made = name_of(&note.about);
             let sum = fr_core::mcp::digest_of(&note.about);

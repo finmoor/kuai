@@ -1,7 +1,8 @@
 //! 设置里按主机列的那几处（记忆的项目、各程序自有的技能、自行配置的 MCP）：上面一排主机，「全部」一台一组，选一台只看它。列哪几台、
 //! 叫什么照「设置 › 主机」（[`sync_view::rows`]）；只有一台时没有这一排。
 //!
-//! 各台的内容直接问那台：每台各有一份页面（[`ByHost::peer`]），读好了留着，换一台看不用重读；接管、删除也是在那台上做。
+//! 各台的内容直接问那台：每台各有一份页面（[`ByHost::peer`]），读好了留着，换一台看不用重读；接管、删除也是在那台上做。记忆的内容
+//! 各台都有一份，别的主机的也问窗口的这台（[`ByHost::told_here`]）：那台没连着照样看得到。
 
 use fr_core::i18n::tr;
 use fr_core::sync_view::{self, SyncRow};
@@ -29,6 +30,8 @@ pub struct Host {
     pub live: bool,
     /// 看不了时写什么：「未连接」「需要更新 Kuai」
     pub note: SharedString,
+    /// 连上过，知道它的机器标识
+    known: bool,
 }
 
 /// 一台上的几行。
@@ -63,6 +66,8 @@ pub struct ByHost<P> {
     pick: Entity<HostPick>,
     /// 别的主机，按 [`Host::key`]
     peers: Vec<(String, Entity<P>, Subscription)>,
+    /// 别的主机的也由窗口的这台答
+    told_here: bool,
     _watch: [Subscription; 2],
 }
 
@@ -86,15 +91,22 @@ impl<P: 'static> ByHost<P> {
             sync,
             pick,
             peers: Vec::new(),
+            told_here: false,
             _watch: watch,
         }
+    }
+
+    /// 别的主机的也由窗口的这台答：没连着的也有一份页面。
+    pub fn told_here(mut self) -> Self {
+        self.told_here = true;
+        self
     }
 
     /// 共用设置的各台，窗口的这台在前；还没读到的是空的。连着的每台都有一份页面，断开以后留着上次的。
     pub fn hosts(
         &mut self,
         cx: &mut Context<P>,
-        make: impl Fn(&str, &mut Context<P>) -> P,
+        make: impl Fn(&Host, &mut Context<P>) -> P,
     ) -> Vec<Host> {
         let app = self.app.read(cx);
         let read = self.sync.read(cx).read(cx);
@@ -108,6 +120,7 @@ impl<P: 'static> ByHost<P> {
                     true => row.server.clone(),
                     false => row.machine.clone(),
                 },
+                known: !row.machine.is_empty(),
                 name: row.name.into(),
                 me: row.me,
                 live,
@@ -140,9 +153,11 @@ impl<P: 'static> ByHost<P> {
             });
         }
         (self.peers).retain(|(key, ..)| hosts.iter().any(|host| !host.me && host.key == *key));
-        for host in hosts.iter().filter(|host| !host.me && host.live) {
+        let told = |host: &&Host| host.live || self.told_here && host.known;
+        let others: Vec<&Host> = (hosts.iter().filter(|host| !host.me).filter(told)).collect();
+        for host in others {
             if self.peer(host).is_none() {
-                let page = cx.new(|cx| make(&host.key, cx));
+                let page = cx.new(|cx| make(host, cx));
                 let heard = cx.observe(&page, |_, _, cx| cx.notify());
                 self.peers.push((host.key.clone(), page, heard));
             }

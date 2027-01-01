@@ -68,6 +68,8 @@ fn today() -> (i32, u32, u32) {
 #[derive(Debug, Clone, PartialEq, uniffi::Record)]
 pub struct HostView {
     pub id: String,
+    /// 它的机器标识；电脑没连上过它的是空的
+    pub machine: String,
     pub name: String,
     pub address: String,
     pub status: HostStatus,
@@ -1233,12 +1235,13 @@ impl Inner {
         else {
             return Default::default();
         };
-        let view = |id: &str, name: String, address: String| {
+        let view = |id: &str, machine: String, name: String, address: String| {
             let run = state.runs.get(id)?;
             let online = matches!(run.status, HostStatus::Connected { .. });
             let (waiting, unread) = run.board.counts(online);
             Some(HostView {
                 id: id.to_string(),
+                machine,
                 name,
                 address,
                 // 电脑没连上时点它也连不了
@@ -1262,10 +1265,16 @@ impl Inner {
             Some(HostView {
                 way: item.way,
                 off: item.off,
-                ..view(&item.id, item.name, server.shown_target())?
+                ..view(
+                    &item.id,
+                    server.machine.clone().unwrap_or_default(),
+                    item.name,
+                    server.shown_target(),
+                )?
             })
         });
-        let hosts = (view(HUB, hub.name.clone(), hub.hop.shown()).into_iter())
+        let me = board.machine().to_string();
+        let hosts = (view(HUB, me, hub.name.clone(), hub.hop.shown()).into_iter())
             .chain(others)
             .collect();
         (hosts, sources)

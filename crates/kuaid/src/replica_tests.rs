@@ -732,3 +732,25 @@ fn 主机名单_给各端的样子_自己另放_没起名的写它报的() {
     assert_eq!(b.workspaces.get().called, "备用");
     assert_eq!(b.workspaces.get().own.unwrap().name, "备用");
 }
+
+#[test]
+fn 正在连的时候点立即同步_没连上马上再连一次() {
+    let replica = Replicator::default();
+    let dialing = |on: bool| {
+        let peer = Peer {
+            dialing: on,
+            retry: Some(Instant::now()),
+            ..Peer::default()
+        };
+        (replica.state.locked().peers).insert("dev".into(), peer);
+    };
+    dialing(true);
+    assert!(!replica.state.locked().dialed("dev"), "没点过");
+    dialing(true);
+    replica.poke();
+    assert!(replica.state.locked().dialed("dev"));
+    assert!(!replica.state.locked().dialed("dev"), "只再连一次");
+    dialing(false);
+    replica.poke();
+    assert!(!replica.state.locked().dialed("dev"), "没在连的照常排");
+}

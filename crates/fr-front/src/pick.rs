@@ -806,7 +806,14 @@ fn spaces(board: &Board) -> impl Fn(&str) -> Vec<String> {
 
 /// 记忆的使用范围选的项目（[`crate::memory::choices`]），按工作区分。
 pub fn memories(board: &Board, shelf: &memory::Shelf) -> PickOffer {
-    PickOffer::new(board, crate::memory::choices(shelf, spaces(board)))
+    let items = crate::memory::choices(shelf, spaces(board));
+    match crate::memory::hosts(shelf) {
+        hosts if hosts.is_empty() => PickOffer::new(board, items),
+        hosts => PickOffer {
+            tabs: groups(&hosts, &items),
+            items,
+        },
+    }
 }
 
 /// 使用范围选的项目（[`crate::mcp::range`] 列的那些），按工作区分；编号是项目的键。

@@ -50,7 +50,7 @@ impl Memory {
             )));
         }
         if method == "host.memory.projects" {
-            let shelf = self.shelf();
+            let shelf = self.shelf("");
             let projects = (shelf.projects.into_iter())
                 .filter(|place| place.on)
                 .map(|place| HostProject {
@@ -66,7 +66,7 @@ impl Memory {
             RpcError::new(RpcError::MISSING, tr("此项目未使用记忆"))
                 .en("Project memory is not used in this project")
         })?;
-        let whole = self.whole(&one);
+        let whole = self.whole(&one).here();
         // 写的名称不合规的，照合规的找
         if let Some(name) = Some(named(&ask.name)).filter(|name| !name.is_empty()) {
             ask.name = name;
@@ -99,7 +99,7 @@ impl Memory {
                 if note.rev() != ask.rev {
                     return Err(stale());
                 }
-                self.change(&one, std::slice::from_ref(&ask.name), Act::Archive)
+                self.change(&one, std::slice::from_ref(&ask.name), Act::Archive, "")
                     .map_err(|err| RpcError::other(format!("{err:#}")))?;
                 self.touched(&one);
                 Ok(serde_json::json!({}))
@@ -116,8 +116,13 @@ impl Memory {
         ask: &HostMemory,
     ) -> Result<Note, RpcError> {
         let old = whole.get(&ask.name);
+        let name = match old.is_none() && self.whole(one).get(&named(&ask.name)).is_some() {
+            // 只用于别的主机的那条占着这个名称：它看不到，换一个
+            true => self.whole(one).free(&named(&ask.name)),
+            false => named(&ask.name),
+        };
         let note = Note {
-            name: named(&ask.name),
+            name,
             about: ask.about.trim().to_string(),
             kind: Kind::read(&ask.kind),
             by: plugin.to_string(),
@@ -129,7 +134,7 @@ impl Memory {
             title: old.map(|old| old.title.clone()).unwrap_or_default(),
             text: ask.text.trim().to_string(),
             host: self.around.projects.machine().to_string(),
-            only_here: old.is_some_and(|old| old.only_here),
+            only: old.map(|old| old.only.clone()).unwrap_or_default(),
         };
         if let Some(why) = note.wrong() {
             return Err(wrong(why.tell()));

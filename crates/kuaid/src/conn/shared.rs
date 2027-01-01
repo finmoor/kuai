@@ -317,12 +317,22 @@ impl Shared {
     fn memory(self: &Arc<Self>, projects: Arc<crate::projects::Projects>) -> crate::memory::Memory {
         let weak = || Arc::downgrade(self);
         let (presets, changed, called) = (weak(), weak(), weak());
+        let (hosts, far) = (weak(), weak());
         let around = crate::memory::Around {
             projects,
             called: Box::new(move |machine| {
                 let store = called.upgrade()?.workspaces.get();
                 let member = store.replica.members.get(machine)?;
                 Some(member.name.clone())
+            }),
+            hosts: Box::new(move || {
+                let shared = hosts.upgrade();
+                shared.map_or_else(Vec::new, |shared| crate::replica::hosts(&shared))
+            }),
+            far: Box::new(move |machine, method, params| {
+                let gone = || anyhow::anyhow!("shutting down");
+                let shared = far.upgrade().ok_or_else(gone)?;
+                crate::replica::ask(&shared, machine, method, params)
             }),
             claude: Box::new(move || {
                 let shared = presets.upgrade();
@@ -340,7 +350,7 @@ impl Shared {
                 }
             }),
             talks: Box::new(crate::memory::talks::Real(weak())),
-            pending: Box::new(|| crate::mcp::hub().map_or_else(Vec::new, |hub| hub.pending())),
+            seats: Box::new(|| crate::mcp::hub().map_or_else(Vec::new, |hub| hub.seats())),
         };
         crate::memory::Memory::load(&crate::dirs::kuai_root(), around)
     }
@@ -359,10 +369,10 @@ impl Shared {
                 (alive.upgrade()).is_none_or(|shared| shared.terms.find(term).is_some())
             }),
             changed: Box::new(move || with(&changed, |shared| shared.replica.changed())),
-            memory: Box::new(|dir| {
+            memory: Box::new(|dir, program| {
                 crate::memory::here().is_some_and(|memory| match dir {
-                    Some(dir) => memory.carries(dir),
-                    None => memory.any(),
+                    Some(dir) => memory.carries(dir, program),
+                    None => memory.serves(program),
                 })
             }),
         };

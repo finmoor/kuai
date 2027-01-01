@@ -339,6 +339,7 @@ async fn 整理_查看结果_撤销_搜索连归档的(cx: &mut TestAppContext) 
         key,
         names: vec!["old".into()],
         act: Act::Archive,
+        ..Change::default()
     };
     let _: Shelf = api(&ui, method::CHANGE, json!(change));
     click(cx, handle, ("mem-row", 0usize));

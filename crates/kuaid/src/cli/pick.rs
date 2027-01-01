@@ -66,6 +66,16 @@ pub fn fields(fields: &[Field]) -> String {
     shown.collect::<Vec<_>>().join(" ")
 }
 
+/// 共用设置的主机 `name` 的机器标识。
+pub fn machine(client: &mut Client, name: &str) -> Result<String> {
+    let me = client.hello.machine.clone();
+    let tags = tags(&client.store()?, &me, "", &Span::default());
+    let tag = out::resolve(&tags, name, trc("对象", "主机"), |tag| {
+        (&tag.machine, &tag.name)
+    })?;
+    Ok(tag.machine.clone())
+}
+
 /// `--hosts` 写的：`all`、`none`，或用逗号分隔的主机名（`-` 是命令所在的这台）。
 pub fn span(client: &mut Client, text: &str) -> Result<Span> {
     match text.trim() {

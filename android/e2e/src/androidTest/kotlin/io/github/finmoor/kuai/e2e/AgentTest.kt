@@ -67,6 +67,64 @@ class AgentTest : Flow() {
         gone("使用范围")
     }
 
+    /** `dir` 里记一条；[other]：在另一台主机上。 */
+    private fun remember(dir: String, about: String, text: String, other: Boolean = false) {
+        val note = JSONObject().put("dir", Host.place(dir)).put("about", about).put("text", text).toString()
+        if (other) Host.other("api", "memory.save", note) else Host.kuai("api", "memory.save", note)
+    }
+
+    /** `wiki` 那一份里说明是 `about` 的，用于哪台（空着是所有主机）；`other`：在另一台主机上看。 */
+    private fun only(about: String, other: Boolean = false): String? {
+        fun ask(method: String, what: JSONObject) =
+            JSONObject(if (other) Host.other("api", method, what.toString()) else Host.kuai("api", method, what.toString()))
+        val one = ask("memory.list", JSONObject()).getJSONArray("projects").objects().firstOrNull { it.getString("name") == "wiki" } ?: return null
+        return ask("memory.book", JSONObject().put("key", one.getString("key"))).getJSONArray("items").objects()
+            .firstOrNull { it.getString("about") == about }?.optString("only")
+    }
+
+    @Test
+    fun 两台共用的记忆_改成仅用于一台_那台离线也改得了() {
+        Host.kuai("repo", "add", "shop")
+        Host.kuai("repo", "add", "wiki")
+        Host.other("repo", "add", "wiki")
+        val server = Host.kuai("host", "add", "study", "ops@server", "-q").substringAfterLast('\n').trim()
+        try {
+            Host.kuai("api", "memory.switch", JSONObject().put("on", true).toString())
+            holds("那台也开了", 30) { JSONObject(Host.other("api", "memory.list", "{}")).getBoolean("on") }
+            remember("code/shop", "提交说明用英文", "提交说明一律用英文。")
+            remember("code/wiki", "测试前先建索引", "测试前先建索引，否则要跑十分钟。", other = true)
+            holds("那台写的到了", 30) { only("测试前先建索引") == "" }
+            settings("记忆")
+            see("study", 30)
+            downTo("shop")
+            // 只看那台的
+            upTo("study")
+            tap("study")
+            gone("shop")
+            downTo("wiki")
+            tap("wiki")
+            tap("测试前先建索引")
+            tap("适用主机", 30)
+            tap("仅 study")
+            holds("只用于那台了") { only("测试前先建索引").orEmpty().isNotEmpty() }
+            holds("那台也知道了", 30) { only("测试前先建索引", other = true).orEmpty().isNotEmpty() }
+            shot("仅用于一台")
+            Host.study(up = false)
+            tap("适用主机")
+            tap("所有主机")
+            holds("离线也改了") { only("测试前先建索引") == "" }
+            back()
+            reads("未连接", 40)
+            shot("那台离线")
+            Host.study(up = true)
+            holds("那台上线后跟着改了", 60) { only("测试前先建索引", other = true) == "" }
+        } finally {
+            Host.study(up = true)
+            Host.kuai("host", "delete", server, "--yes")
+            Host.other("repo", "remove", "wiki", "--yes")
+        }
+    }
+
     @Test
     fun 添加来源_从里面添加技能_移除() {
         settings("技能")

@@ -76,10 +76,16 @@ pub struct Note {
     /// 哪台主机上写的（机器标识）；不知道的是空的
     #[serde(skip_serializing_if = "String::is_empty")]
     pub host: String,
-    /// 只在那台主机上成立（路径、本机的工具）：不同步
-    #[serde(skip_serializing_if = "std::ops::Not::not")]
-    pub only_here: bool,
+    /// 只用于哪台主机（机器标识，[`HERE`] 是问的那台）：路径、本机的工具。别的主机存着、列得出来，不给 AI 看；
+    /// 空着是各台都用
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub only: String,
 }
+
+/// 指着答话的那台主机，不知道、不必写它的机器标识时用。
+pub const HERE: &str = "here";
+/// [`On::on`]：各台一起列，答话的那台在前，共用一份的只列一次。选使用范围时用。
+pub const EVERY: &str = "*";
 
 /// 能当名字的：`[a-z0-9]` 开头，后面 `[a-z0-9-]`。
 pub fn is_name(name: &str) -> bool {
@@ -181,13 +187,11 @@ impl Note {
             ("quote", &self.quote),
             ("title", &self.title),
             ("host", &self.host),
+            ("only", &self.only),
         ] {
             if !value.is_empty() {
                 made.push_str(&format!("  {key}: {}\n", yaml(value)));
             }
-        }
-        if self.only_here {
-            made.push_str("  only_here: true\n");
         }
         if self.at > 0 {
             made.push_str(&format!("  at: {}\n", self.at));
@@ -235,12 +239,19 @@ impl Note {
                 (true, "quote") => note.quote = value,
                 (true, "title") => note.title = value,
                 (true, "host") => note.host = value,
-                (true, "only_here") => note.only_here = value == "true",
+                (true, "only") => note.only = value,
+                // 3.6.0-preview.10 以前
+                (true, "only_here") if value == "true" => note.only = HERE.into(),
                 (true, "at") => note.at = value.parse().unwrap_or(0),
                 _ => {}
             }
         }
         note
+    }
+
+    /// 主机 `me` 上用得上。
+    pub fn suits(&self, me: &str) -> bool {
+        self.only.is_empty() || self.only == me
     }
 
     /// 这一版：改以前对一对有没有别人先改了。
@@ -554,7 +565,7 @@ pub fn search<'a>(notes: &'a [Note], query: &str) -> Vec<&'a Note> {
 // ---------- 接口 ----------
 
 pub mod method {
-    /// 各个项目、整理的设置（[`super::Shelf`]），能力 `memory`
+    /// 各个项目、整理的设置（[`super::On`] → [`super::Shelf`]），能力 `memory`
     pub const LIST: &str = "memory.list";
     /// 一个项目的各条（[`super::Ask`] → [`super::Book`]）
     pub const BOOK: &str = "memory.book";
@@ -564,7 +575,7 @@ pub mod method {
     pub const SWITCH: &str = "memory.switch";
     /// 新增、修改一条（[`super::Save`]），回写成的 [`super::Note`]
     pub const SAVE: &str = "memory.save";
-    /// 归档、放回，置顶、取消，仅此主机、取消，删除（[`super::Change`]）
+    /// 归档、放回，置顶、取消，换只用于哪台，删除（[`super::Change`]）
     pub const CHANGE: &str = "memory.change";
     /// 各台主机上的项目，哪些和它共用着（[`super::Ask`] → [`super::Peers`]）
     pub const PEERS: &str = "memory.peers";
@@ -579,6 +590,10 @@ pub mod method {
     pub const CANCEL: &str = "memory.cancel";
     /// 上次整理的结果（[`super::Ask`] → [`super::Tidied`]）
     pub const TIDIED: &str = "memory.tidied";
+    /// 一台主机整理时向别的主机要它上面的会话（[`super::Excerpts`] → [`super::Heard`] 一串）
+    pub const EXCERPTS: &str = "memory.excerpts";
+    /// 整理完了，告诉出了会话的那台整理到哪了（[`super::Reached`]）
+    pub const REACHED: &str = "memory.reached";
     /// 撤销、采用上次整理的几条（[`super::Undo`] → [`super::Tidied`]）
     pub const UNDO: &str = "memory.undo";
     /// `kuai mcp run` 替会话里的 AI 问的（[`super::Tool`] → [`super::Told`]），要凭条
@@ -602,15 +617,103 @@ pub struct Shelf {
     pub picked: Vec<String>,
     /// 开的时候选了导入 Claude Code 已有的：以后用上的项目也导
     pub takes: bool,
-    /// 这台主机上的仓库，加上别处同步来的
+    /// 问的那台主机上的仓库；有内容、哪台上都没有仓库了的列在答话的这台
     pub projects: Vec<Place>,
+    /// 现在这种使用范围的名单里的，连别的主机上的
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub named: Vec<Named>,
     pub setup: Setup,
     /// 正在整理的
     #[serde(skip_serializing_if = "Option::is_none")]
     pub run: Option<Run>,
-    /// 还用不上记忆的程序：只认自己的配置文件，要先同意写入（`mcp.agree`）
+    /// 能用记忆的程序。[`Self::pending`] 的几家要先同意写入它的配置文件（`mcp.agree`）
     #[serde(skip_serializing_if = "Vec::is_empty")]
-    pub pending: Vec<crate::mcp::Seat>,
+    pub seats: Vec<crate::mcp::Seat>,
+    /// 关掉了记忆的程序（编号）
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub off: Vec<String>,
+    /// 共用设置的各台，答话的这台在前
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub hosts: Vec<Host>,
+}
+
+impl Shelf {
+    /// 装着、还用不上记忆的程序：只认自己的配置文件，还没同意写入。关掉了的不算。
+    pub fn pending(&self) -> impl Iterator<Item = &crate::mcp::Seat> {
+        (self.seats.iter())
+            .filter(|seat| seat.state == crate::mcp::SeatState::Ready)
+            .filter(|seat| !seat.writes.is_empty() && !seat.agreed)
+            .filter(|seat| !self.off.contains(&seat.id))
+    }
+}
+
+/// 名单里的一个项目。
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Named {
+    pub key: String,
+    pub name: String,
+    /// 只在哪几台主机上，写名称；各台都有的是空的
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub hosts: Vec<String>,
+}
+
+/// 共用设置的一台主机。
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Host {
+    pub machine: String,
+    pub name: String,
+    /// Claude Code 自己的目录里有几条，还没导入的
+    pub own: usize,
+    /// 现在连得上
+    pub live: bool,
+}
+
+/// 看哪台主机上的：机器标识，空着是答话的这台。别的主机的照同步来的答，它没连着也看得到。
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct On {
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub on: String,
+}
+
+/// 一个项目在一台主机上的目录。
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Seat {
+    pub machine: String,
+    /// 那台叫什么
+    pub host: String,
+    /// 项目在那台上叫什么
+    pub name: String,
+    pub dir: String,
+    /// 那台上有几个会话没整理
+    pub talks: usize,
+    /// 现在连得上
+    pub live: bool,
+}
+
+/// 各台自己报的，跟着主机名单传（[`crate::replica::Member::memory`]）。
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Report {
+    /// Claude Code 自己的目录里有几条，还没导入的
+    #[serde(skip_serializing_if = "is_zero")]
+    pub own: usize,
+    /// 项目的编号 → 有几个会话没整理
+    #[serde(skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub talks: std::collections::BTreeMap<String, usize>,
+}
+
+fn is_zero(n: &usize) -> bool {
+    *n == 0
+}
+
+impl Report {
+    pub fn is_empty(&self) -> bool {
+        *self == Report::default()
+    }
 }
 
 /// 在哪些项目里用。
@@ -633,9 +736,6 @@ pub struct Place {
     /// 和它共用着的别的编号
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub also: Vec<String>,
-    /// 用户选了共用的几个叫什么；自动认出是同一个的不算
-    #[serde(skip_serializing_if = "Vec::is_empty")]
-    pub with: Vec<String>,
     pub name: String,
     /// 在这台主机上的哪个目录；没有的空着
     pub dir: String,
@@ -665,9 +765,9 @@ pub struct Place {
     /// 上次整理没做完的原因
     #[serde(skip_serializing_if = "String::is_empty")]
     pub trouble: String,
-    /// 不同步的（只在这台主机上的项目）
-    #[serde(skip_serializing_if = "std::ops::Not::not")]
-    pub alone: bool,
+    /// 哪几台主机的哪个目录在用这一份，问的那台在前
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub seats: Vec<Seat>,
 }
 
 /// 整理的设置，各台共用；自动的由各台整理自己的会话。
@@ -715,6 +815,9 @@ pub struct Ask {
     /// 只要名称、说明、正文里有这几个词的
     #[serde(skip_serializing_if = "String::is_empty")]
     pub query: String,
+    /// 同 [`On::on`]
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub on: String,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
@@ -752,12 +855,14 @@ pub struct Item {
     pub out: bool,
     /// 两边都改了、另存的一份
     pub clash: bool,
-    /// 别的主机上写的：它叫什么
+    /// 哪台主机上写的，它叫什么；不知道的是空的
     #[serde(skip_serializing_if = "String::is_empty")]
     pub host: String,
-    /// 仅此主机：不同步
-    #[serde(skip_serializing_if = "std::ops::Not::not")]
-    pub only_here: bool,
+    /// 只用于哪台：机器标识、它叫什么；各台都用的是空的
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub only: String,
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub only_name: String,
     /// 同步的账上它叫什么；不同步的是空的
     #[serde(skip_serializing_if = "String::is_empty")]
     pub sync: String,
@@ -795,9 +900,11 @@ pub struct Switch {
     /// 现在这种范围的整份名单（[`Shelf::skip`]、[`Shelf::picked`]）
     #[serde(skip_serializing_if = "Option::is_none")]
     pub list: Option<Vec<String>>,
-    /// 这一个项目用不用：写编号或者目录
+    /// 这一个项目用不用：写编号或者目录；写了 [`Self::program`] 的是这家程序用不用，不管项目
     #[serde(skip_serializing_if = "Option::is_none")]
     pub used: Option<bool>,
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub program: String,
     #[serde(skip_serializing_if = "String::is_empty")]
     pub key: String,
     #[serde(skip_serializing_if = "String::is_empty")]
@@ -857,9 +964,9 @@ pub struct Save {
     pub about: String,
     pub kind: Kind,
     pub text: String,
-    /// 仅此主机；没说的照原来的
+    /// 同 [`Note::only`]；没说的照原来的
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub only_here: Option<bool>,
+    pub only: Option<String>,
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -870,10 +977,8 @@ pub enum Act {
     Restore,
     Pin,
     Unpin,
-    /// 仅此主机：别的主机上的删掉
-    Here,
-    /// 取消仅此主机
-    Everywhere,
+    /// 换成只用于 [`Change::host`]
+    Only,
     /// 几台主机上的一起删掉
     Remove,
 }
@@ -884,6 +989,9 @@ pub struct Change {
     pub key: String,
     pub names: Vec<String>,
     pub act: Act,
+    /// [`Act::Only`] 的：同 [`Note::only`]
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub host: String,
 }
 
 /// 整理哪些。
@@ -908,6 +1016,33 @@ pub struct Tidy {
     pub scope: Scope,
 }
 
+/// 要这个项目里没整理的会话。
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Excerpts {
+    /// 共用着的全部编号，认得哪个用哪个
+    pub keys: Vec<String>,
+}
+
+/// 一个会话里要看的。
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Heard {
+    /// 会话的编号，[`Reached`] 里照它说
+    pub id: String,
+    /// 最近一次写（Unix 毫秒）
+    pub updated: u64,
+    pub digest: crate::tidy::Digest,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Reached {
+    pub keys: Vec<String>,
+    /// 会话 → 第几轮、那时最近一次写
+    pub marks: Vec<(String, (usize, u64))>,
+}
+
 /// 整理改了什么。
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
@@ -930,6 +1065,8 @@ pub enum StepKind {
     Add,
     Edit,
     Archive,
+    /// 内容没变，改成只用于一台
+    Only,
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -957,6 +1094,9 @@ pub struct Step {
     pub old: Option<Note>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub new: Option<Note>,
+    /// 改成只用于哪台：它叫什么，答的时候写上；没有限定的是空的
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub host: String,
 }
 
 /// 撤销做了的、采用等着的：第几条，空着是全部。
@@ -1110,7 +1250,7 @@ mod tests {
             about: "A".into(),
             text: "B".into(),
             host: "m1".into(),
-            only_here: true,
+            only: "m1".into(),
             ..Note::default()
         };
         assert_eq!(Note::read("a", &note.write()), note);
@@ -1121,7 +1261,7 @@ mod tests {
         assert_eq!(other.rev(), note.rev());
         assert_ne!(
             Note {
-                only_here: false,
+                only: String::new(),
                 ..note.clone()
             }
             .rev(),

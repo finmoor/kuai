@@ -5,7 +5,7 @@
 
 use anyhow::anyhow;
 use fr_core::agent::{CapsAsk, CapsReply};
-use fr_core::memory::{Ask, Book, Note, Peers, Place, Shelf, Tidied, method};
+use fr_core::memory::{Act, Ask, Book, Change, Note, On, Peers, Place, Shelf, Tidied, method};
 use fr_core::oneshot::Setting;
 use fr_core::program::Program;
 use fr_core::protocol::{ApiError, CAP_MEMORY, ErrorCode};
@@ -31,6 +31,15 @@ pub struct MemSaved {
     pub clash: String,
 }
 
+/// 共用设置的一台主机。
+#[derive(Debug, Clone, Default, PartialEq, uniffi::Record)]
+pub struct MemHost {
+    /// 机器标识
+    pub machine: String,
+    pub name: String,
+    pub live: bool,
+}
+
 fn read<T: DeserializeOwned + Default>(text: &str) -> T {
     serde_json::from_str(text).unwrap_or_default()
 }
@@ -44,6 +53,19 @@ fn clock(offset: i32) -> Clock {
         now: now_ms(),
         offset,
     }
+}
+
+/// 共用设置的别的主机，现在连不连得上；只有一台时是空的。
+#[uniffi::export]
+pub fn mem_hosts(shelf: String) -> Vec<MemHost> {
+    // 头一个是答话的那台
+    (read::<Shelf>(&shelf).hosts.into_iter().skip(1))
+        .map(|host| MemHost {
+            machine: host.machine,
+            name: host.name,
+            live: host.live,
+        })
+        .collect()
 }
 
 /// 各个项目；`query` 是筛选框里写的。
@@ -172,19 +194,26 @@ impl Core {
         (self.inner.conn_of(&host)).is_some_and(|conn| conn.can(CAP_MEMORY))
     }
 
-    pub fn memory_list(&self, host: String) -> Result<String, CoreError> {
-        self.memory(&host, method::LIST, json!({}))
+    /// `on` 是看哪台上的：机器标识（[`mem_hosts`]），空着是电脑 `host` 自己的，`*` 是各台的一起（选使用范围用）。
+    pub fn memory_list(&self, host: String, on: String) -> Result<String, CoreError> {
+        self.memory(&host, method::LIST, json!(On { on }))
     }
 
-    /// 一个项目：给键 `key`，或者主机上的目录 `dir`（不在哪个项目里的是 None）。`query` 不空的是搜。
+    /// 一个项目：给键 `key`，或者主机上的目录 `dir`（不在哪个项目里的是 None）。`query` 不空的是搜。`on` 同上。
     pub fn memory_book(
         &self,
         host: String,
         key: String,
         dir: String,
         query: String,
+        on: String,
     ) -> Result<Option<String>, CoreError> {
-        let ask = Ask { key, dir, query };
+        let ask = Ask {
+            key,
+            dir,
+            query,
+            on,
+        };
         match self.memory_ask::<Book>(&host, method::BOOK, json!(ask)) {
             Ok(book) => Ok(Some(text(&book))),
             Err(err) if ApiError::code_of(&err) == Some(ErrorCode::NotFound) => Ok(None),
@@ -192,16 +221,19 @@ impl Core {
         }
     }
 
+    /// `book` 是它所在的项目（[`Core::memory_book`]），空着的不提路径、地址的事。
     pub fn memory_read(
         &self,
         host: String,
         key: String,
         name: String,
+        book: String,
         offset: i32,
     ) -> Result<MemNote, CoreError> {
         let ask = json!({ "key": key, "name": name });
         let note: Note = self.memory_ask(&host, method::READ, ask)?;
-        Ok(front::note(&note, clock(offset)))
+        let book: Option<Book> = serde_json::from_str(&book).ok();
+        Ok(front::note(&note, book.as_ref(), clock(offset)))
     }
 
     /// 总开关。开的时候：`range` 是 [`fr_front::memory::MemOn::ranges`] 里的编号，`import` 是导不导 Claude Code 已有的。
@@ -226,7 +258,7 @@ impl Core {
         self.memory(&host, method::SWITCH, json!({ "range": range }))
     }
 
-    /// 名单能选的，按工作区分。
+    /// 名单能选的，按主机分；只有一台的按工作区。`shelf` 是 `on` 给 `*` 读的。
     pub fn memory_choices(&self, host: String, shelf: String) -> PickOffer {
         let shelf = read(&shelf);
         (self.inner)
@@ -242,6 +274,17 @@ impl Core {
     /// 一个项目用不用记忆。
     pub fn memory_use(&self, host: String, key: String, on: bool) -> Result<String, CoreError> {
         self.memory(&host, method::SWITCH, json!({ "key": key, "used": on }))
+    }
+
+    /// 一家程序用不用记忆。
+    pub fn memory_program(
+        &self,
+        host: String,
+        program: String,
+        on: bool,
+    ) -> Result<String, CoreError> {
+        let ask = json!({ "program": program, "used": on });
+        self.memory(&host, method::SWITCH, ask)
     }
 
     /// 各台主机上的项目，给 [`mem_peers`]。
@@ -260,7 +303,7 @@ impl Core {
         let ask = front::share(&read(&peers), &on);
         // 回的是各台的项目，清单另外读
         let _: Peers = self.memory_ask(&host, method::SHARE, json!(ask))?;
-        self.memory_list(host)
+        self.memory_list(host, String::new())
     }
 
     /// 自动整理的一项，换程序、模型。
@@ -295,7 +338,7 @@ impl Core {
         }
     }
 
-    /// `act`：`pin`、`unpin`、`archive`、`restore`、`here`、`everywhere`、`remove`。
+    /// `act`：`pin`、`unpin`、`archive`、`restore`、`remove`。
     pub fn memory_change(
         &self,
         host: String,
@@ -305,6 +348,23 @@ impl Core {
     ) -> Result<String, CoreError> {
         let ask = json!({ "key": key, "names": [name], "act": act });
         self.memory(&host, method::CHANGE, ask)
+    }
+
+    /// 换成只用于主机 `only`（[`fr_front::memory::MemFor::machine`]）。
+    pub fn memory_only(
+        &self,
+        host: String,
+        key: String,
+        name: String,
+        only: String,
+    ) -> Result<String, CoreError> {
+        let ask = Change {
+            key,
+            names: vec![name],
+            act: Act::Only,
+            host: only,
+        };
+        self.memory(&host, method::CHANGE, json!(ask))
     }
 
     /// 删除的确认，别的主机跟着删的也写上。`sync` 是 [`MemItem::sync`]。

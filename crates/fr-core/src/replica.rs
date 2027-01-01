@@ -204,6 +204,9 @@ pub struct Member {
     /// 它上面的项目：别的主机据此认出哪些是同一个
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub projects: Vec<crate::project::Spot>,
+    /// 它上面的记忆：还没导入的、没整理的
+    #[serde(skip_serializing_if = "crate::memory::Report::is_empty")]
+    pub memory: crate::memory::Report,
     /// 它上面用不了的几条，缺什么
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     pub lacks: crate::lack::Lacks,

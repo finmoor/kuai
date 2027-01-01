@@ -91,18 +91,22 @@ internal fun MemOnSheet(desk: MemDesk, live: Boolean, onDismiss: () -> Unit) {
 internal fun MemRangeSheet(desk: MemDesk, live: Boolean, onDismiss: () -> Unit) {
     val shelf = desk.shelf ?: return
     val home = remember(shelf) { memHome(shelf, "") }
+    // 各台上的一起列
+    var every by remember { mutableStateOf<String?>(null) }
+    LaunchedEffect(shelf, live) { if (live) call { desk.core.memoryList(desk.host, "*") }.fold({ every = it }, { desk.error = it.reason() }) }
     // 点了、主机还没回的：接着点的照它算
-    var put by remember(shelf) { mutableStateOf<List<String>?>(null) }
+    var put by remember(every) { mutableStateOf<List<String>?>(null) }
     LaunchedEffect(desk.error) { if (desk.error != null) put = null }
-    val chosen = put ?: remember(shelf) { memChosen(shelf) }
-    val offer = remember(shelf) { desk.core.memoryChoices(desk.host, shelf) }
+    val all = every
+    val chosen = put ?: remember(all) { all?.let { memChosen(it) }.orEmpty() }
+    val offer = remember(all) { all?.let { desk.core.memoryChoices(desk.host, it) } }
     val pick = { all: Boolean -> if (all != home.all) desk.change { desk.core.memoryRange(desk.host, if (all) "all" else "picked") } }
     Sheet(onDismiss, stringResource(R.string.mcp_range), scroll = true, steady = true) {
         PickLine(stringResource(R.string.mcp_range_all), home.all, sub = stringResource(R.string.mem_all_note), enabled = live) { pick(true) }
         PickLine(stringResource(R.string.mcp_range_some), !home.all, enabled = live) { pick(false) }
         ErrorLine(desk.error)
         Lead(stringResource(if (home.all) R.string.mem_skip_note else R.string.mem_picked_note), Modifier.padding(top = 8.dp))
-        key(home.all) {
+        if (offer == null) Waiting(stringResource(R.string.reading)) else key(home.all) {
             ItemPick(offer, chosen, hint = stringResource(R.string.mcp_range_filter), enabled = live) { next ->
                 put = next
                 desk.change { desk.core.memoryNames(desk.host, next) }
@@ -333,7 +337,7 @@ internal fun MemWritePage(desk: MemDesk, writing: MemWriting, live: Boolean, onD
     }
     /** 主机上现在的那一条 */
     fun latest(then: (MemNote) -> Unit) {
-        scope.launch { call { desk.core.memoryRead(desk.host, key, first.name, zoneMinutes()) }.fold(then) { error = it.reason() } }
+        scope.launch { call { desk.core.memoryRead(desk.host, key, first.name, "", zoneMinutes()) }.fold(then) { error = it.reason() } }
     }
     val kinds = remember { memKinds() }
     Page(

@@ -33,7 +33,7 @@ fn hash(text: &str) -> String {
 impl Memory {
     /// 在 `cwd` 里起 Claude Code 时用哪个目录；没开的是 None，它照旧用自己的。
     pub fn for_claude(&self, cwd: &str) -> Option<PathBuf> {
-        let one = self.on(cwd)?;
+        let one = self.serves("claude").then(|| self.on(cwd)).flatten()?;
         if let Err(err) = self.align(&one, true) {
             crate::daemon::log(&format!("Memory for {}: {err:#}", one.name));
             return None;
@@ -106,8 +106,8 @@ impl Memory {
             // 没动过的：照正本
             if let Some((_, rev)) = known.filter(|(old, _)| *old == sum) {
                 seen.insert(stem.clone());
-                let mine = whole.get(&stem);
-                let mine = mine.filter(|_| !whole.state.archived.contains(&stem));
+                let mine = (whole.get(&stem))
+                    .filter(|note| !whole.state.archived.contains(&stem) && note.suits(&whole.at));
                 match mine {
                     Some(note) if note.rev() == *rev => {
                         next.notes.insert(stem, (sum, rev.clone()));
@@ -139,6 +139,13 @@ impl Memory {
             }
             if note.wrong().is_some_and(|wrong| wrong != Wrong::Quote) {
                 continue;
+            }
+            // 只用于别的主机的那条占着这个名称：它没看过，换一个
+            if whole
+                .get(&note.name)
+                .is_some_and(|old| !old.suits(&whole.at))
+            {
+                note.name = whole.free(&note.name);
             }
             seen.insert(note.name.clone());
             let mine = whole.get(&note.name).cloned();

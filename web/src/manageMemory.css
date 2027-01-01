@@ -1,7 +1,7 @@
 /* 项目记忆（ManageMemory.tsx）：管理此主机 → 记忆，会话右侧栏点开的弹窗，几个对话框 */
 .mem .ly-words b { display: flex; align-items: baseline; gap: 8px; }
 .mem .ly-words b > small { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 400; }
-.mem .ly-words .mono { font-size: calc(12px * var(--k)); }
+.mem .ly-words .mono { direction: rtl; text-align: left; font-size: calc(12px * var(--k)); }
 .mem-row > svg { flex: none; width: 16px; height: 16px; color: var(--mute); }
 .gfilter.mem-find { margin: 8px 12px; }
 .mem-hosts { margin-bottom: 8px; }
@@ -12,6 +12,16 @@
 .mem-wrap { flex: 1; min-height: 0; display: flex; padding: 6px 24px 20px; }
 .mem-pane { flex: 1; min-width: 0; min-height: 0; display: flex; flex-direction: column; gap: 10px; }
 .mem-holds { margin: 0; padding: 8px 14px; border-radius: 10px; background: var(--code); font: calc(12px * var(--k))/calc(19px * var(--k)) var(--mono); white-space: pre-wrap; overflow-wrap: anywhere; user-select: text; }
+.mem-program { min-width: 0; display: flex; align-items: center; gap: 10px; }
+.mem-program > .agi { flex: none; width: 16px; height: 16px; }
+.mem-program > small { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: var(--s); color: var(--mute); }
+/* 哪几台主机的哪个目录在用这一份 */
+.mem-seats { flex: none; display: flex; flex-wrap: wrap; align-items: center; gap: 6px 8px; }
+.mem-seats > span { min-width: 0; max-width: 360px; height: calc(28px * var(--k)); display: inline-flex; align-items: center; gap: 7px; padding: 0 10px; border-radius: 8px; background: var(--field); box-shadow: var(--face); font-size: calc(12.5px * var(--k)); white-space: nowrap; }
+.mem-seats > .off { opacity: .6; }
+.mem-seats b { flex: none; font-weight: 400; }
+.mem-seats code { min-width: 0; overflow: hidden; text-overflow: ellipsis; direction: rtl; text-align: left; font: calc(12px * var(--k)) var(--mono); color: var(--mute); }
+.mem-fit { display: inline-flex; align-items: center; gap: 6px; }
 .mem-two { flex: 1; min-height: 0; display: flex; gap: 14px; }
 .mem-list { flex: 0 0 300px; min-width: 0; display: flex; flex-direction: column; gap: 8px; }
 .mem-list > .seg { align-self: flex-start; }
@@ -22,6 +32,7 @@
 .mem-items button.on { background: var(--sel); }
 .mem-items b { display: block; font-size: calc(13px * var(--k)); line-height: calc(19px * var(--k)); font-weight: 400; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .mem-items small { display: flex; align-items: center; gap: 5px; font-size: var(--s); line-height: calc(18px * var(--k)); color: var(--mute); white-space: nowrap; }
+.mem-items small > em { min-width: 0; overflow: hidden; text-overflow: ellipsis; font-style: normal; }
 .mem-items small > i { margin-left: auto; font-style: normal; } .mem-items small > i.warn { color: var(--wait); }
 .mem-items .mem-said { padding: 10px; }
 .mem-by { min-width: 0; display: inline-flex; align-items: center; gap: 5px; }

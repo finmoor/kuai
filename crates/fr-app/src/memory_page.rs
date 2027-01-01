@@ -4,18 +4,19 @@
 //!
 //! 写什么字由 [`fr_front::memory`] 定，这里只画、只调接口。记忆变了、整理有进展，主机都推一次，照着重读。
 
-use std::collections::BTreeSet;
 use std::rc::Rc;
 use std::sync::Weak;
 
 use fr_channel::Connection;
 use fr_core::i18n::{tr, trc};
 use fr_core::mcp::Agree;
-use fr_core::memory::{Range, Shelf, method};
+use fr_core::memory::{EVERY, On, Range, Shelf, method};
 use fr_core::oneshot::Setting;
 use fr_core::protocol::{ApiError, CAP_MEMORY, ErrorCode};
 use fr_front::mcp::McpAsk;
-use fr_front::memory::{self, MemHome, MemPending, MemPick, MemProject, MemSet, MemSide};
+use fr_front::memory::{
+    self, MemHome, MemPending, MemPick, MemProgram, MemProject, MemSet, MemSide,
+};
 use fr_front::sync::Clock;
 use fr_ui::app_state::AppState;
 use fr_ui::lay::{self, Look};
@@ -51,6 +52,8 @@ use writer::Writer;
 pub(crate) struct Host {
     app: Entity<AppState>,
     key: String,
+    /// 记忆看哪台上的（机器标识）：各台的都由它答，那台没连着也行。空着是它自己的
+    on: String,
 }
 
 /// 照哪条连接、那时记忆变过几次读的：变了就再读。
@@ -67,6 +70,7 @@ impl Host {
         Host {
             app,
             key: key.to_string(),
+            on: String::new(),
         }
     }
 
@@ -143,6 +147,11 @@ pub(crate) fn clock() -> Clock {
     }
 }
 
+/// 各台上的项目一起（[`EVERY`]），或者主机 `on` 上的。
+fn on(on: &str) -> Value {
+    json!(On { on: on.into() })
+}
+
 /// 换掉现在这种使用范围的名单。
 fn relist(shelf: &mut Shelf, list: Vec<String>) {
     match shelf.range {
@@ -186,17 +195,17 @@ impl MemoryPage {
         pick: Entity<HostPick>,
         cx: &mut Context<Self>,
     ) -> Self {
-        let by = ByHost::new(&app, key, CAP_MEMORY, pick, cx);
-        let mut page = Self::on(app, key, cx);
+        let by = ByHost::new(&app, key, CAP_MEMORY, pick, cx).told_here();
+        let mut page = Self::on(Host::new(app, key), cx);
         page.by = Some(by);
         page
     }
 
-    /// 只有主机 `key` 上的。
-    fn on(app: Entity<AppState>, key: &str, cx: &mut Context<Self>) -> Self {
-        let watch = cx.observe(&app, |this: &mut Self, _, cx| this.follow(cx));
+    /// 只有一台上的。
+    fn on(host: Host, cx: &mut Context<Self>) -> Self {
+        let watch = cx.observe(&host.app, |this: &mut Self, _, cx| this.follow(cx));
         let mut page = Self {
-            host: Host::new(app, key),
+            host,
             by: None,
             shelf: None,
             error: None,
@@ -246,11 +255,14 @@ impl MemoryPage {
     }
 
     fn hosts(&mut self, cx: &mut Context<Self>) -> Vec<by_host::Host> {
-        let app = self.host.app.clone();
+        let own = self.host.clone();
         let Some(by) = self.by.as_mut() else {
             return Vec::new();
         };
-        let hosts = by.hosts(cx, |key, cx| Self::on(app.clone(), key, cx));
+        let hosts = by.hosts(cx, |host, cx| {
+            let on = host.id.clone();
+            Self::on(Host { on, ..own.clone() }, cx)
+        });
         // 刚打开这一页时还不知道有哪几台：知道了再去
         let at = |host: &str| hosts.iter().find(|one| one.key == host);
         let peer = (self.going_on.as_ref()).and_then(|(host, _)| by.peer(at(host)?).cloned());
@@ -292,7 +304,7 @@ impl MemoryPage {
             // 开始读了：这以后又变了的，另排一次
             let ask = this.update(cx, |this, cx| {
                 this.queued = false;
-                this.host.call::<Shelf>(method::LIST, json!({}), cx)
+                (this.host).call::<Shelf>(method::LIST, on(&this.host.on), cx)
             });
             let Ok(ask) = ask else { return };
             let got = ask.await;
@@ -334,7 +346,9 @@ impl MemoryPage {
             drop(one);
             this.update_in(cx, |this, window, cx| {
                 match got {
-                    Ok(shelf) => this.put(shelf, cx),
+                    Ok(shelf) if this.host.on.is_empty() => this.put(shelf, cx),
+                    // 回的是答话的那台上的
+                    Ok(_) => this.load(cx),
                     Err(err) => {
                         window.push_notification(fr_ui::failure::from_text(&err.message), cx);
                         this.load(cx);
@@ -391,12 +405,29 @@ impl MemoryPage {
                     .child(
                         ui::clipped(("mem-dir", at), row.dir.clone())
                             .flex_shrink(4.)
+                            .text_ellipsis_start()
                             .font_family(fr_ui::fonts::mono())
                             .text_size(ui::text_px(12.))
                             .text_color(look.muted),
                     ),
             )
-            .children(small("mem-line", &row.line, look.muted))
+            .children(match row.mates.is_empty() {
+                true => small("mem-line", &row.line, look.muted).map(IntoElement::into_any_element),
+                // 悬停列出各在哪
+                false => {
+                    let mates = SharedString::from(row.mates.clone());
+                    let line = div()
+                        .id(("mem-line", at))
+                        .test_support()
+                        .aria_label(row.line.clone())
+                        .truncate()
+                        .text_size(ui::text_px(12.))
+                        .text_color(look.muted)
+                        .tooltip(move |window, cx| ui::tip(mates.clone(), window, cx))
+                        .child(row.line.clone());
+                    Some(line.into_any_element())
+                }
+            })
             .children(small("mem-trouble", &row.trouble, look.warning));
         let cell = |id: &'static str, text: &str, color: Hsla| {
             (!text.is_empty()).then(|| {
@@ -512,11 +543,15 @@ impl MemoryPage {
         cx: &mut Context<Self>,
     ) {
         let Some(shelf) = &mut self.shelf else { return };
-        let mut list = memory::chosen(shelf);
-        list.retain(|one| one != key);
-        // 先照改了的算：接着点的不把它带回来
-        relist(shelf, list.clone());
-        self.change(method::SWITCH, json!({ "list": list }), window, cx);
+        shelf.named.retain(|one| one.key != *key);
+        // 排除的去掉就是用，选着的去掉就是不用
+        let used = shelf.range == Range::All;
+        self.change(
+            method::SWITCH,
+            json!({ "key": key, "used": used }),
+            window,
+            cx,
+        );
     }
 
     /// 总开关、使用范围，下面是名单：排除的，或者选着的。
@@ -575,7 +610,13 @@ impl MemoryPage {
         .clone();
         names.update(cx, |names, _| {
             let list = page.names.iter();
-            let list = list.map(|one| (one.key.clone(), one.name.clone()));
+            let list = list.map(|one| {
+                let name = match one.host.is_empty() {
+                    true => one.name.clone(),
+                    false => format!("{} · {}", one.name, one.host),
+                };
+                (one.key.clone(), name)
+            });
             names.say(page.names_none.clone(), !page.all);
             names.give(list.collect(), off);
         });
@@ -583,9 +624,7 @@ impl MemoryPage {
             .flex_none()
             .disabled(off)
             .on_click(cx.listener(|this, _, window, cx| {
-                if let Some(shelf) = this.shelf.clone() {
-                    dialogs::names(this.host.clone(), shelf, window, cx);
-                }
+                dialogs::names(this.host.clone(), window, cx);
             }));
         let line = h_flex()
             .w_full()
@@ -625,24 +664,15 @@ impl MemoryPage {
         })
     }
 
-    /// 连着的哪台主机上都没有的项目：只在没连着的主机上的，仓库删了的。
+    /// 哪台主机上都没有了的项目：仓库删了，主机移除了。
     fn elsewhere(&self, query: &str, cx: &mut Context<Self>) -> Option<Part> {
-        let here = |shelf: &Shelf| -> BTreeSet<String> {
-            let places = shelf.projects.iter().filter(|one| !one.dir.is_empty());
-            places.map(|one| one.key.clone()).collect()
-        };
-        let mut known = here(self.shelf.as_ref()?);
-        for peer in self.by.iter().flat_map(ByHost::peers) {
-            // 有一台还没读到：先不说哪台都没有
-            known.extend(here(peer.read(cx).shelf.as_ref()?));
-        }
         let (page, off) = (
             memory::home(self.shelf.as_ref()?, query),
             !self.host.live(cx),
         );
         // 和这台上的行用不同的编号
         let first = page.rows.len();
-        let rows = (page.rows.iter()).filter(|row| row.dir.is_empty() && !known.contains(&row.key));
+        let rows = page.rows.iter().filter(|row| row.dir.is_empty());
         let rows: Vec<AnyElement> = (rows.zip(first..))
             .map(|(row, at)| self.project_row(at, row, page.busy, off, cx))
             .collect();
@@ -680,7 +710,7 @@ impl MemoryPage {
             },
             stays: true,
         };
-        let rest = rest.map(|part| (tr("不在已连接的主机上"), part));
+        let rest = rest.map(|part| (tr("仓库已不在各主机上"), part));
         let made = by.section(
             &hosts,
             words,
@@ -738,6 +768,11 @@ impl MemoryPage {
             parts.extend(self.render_projects(&query, many, cx));
             let setup = self.render_setup(off, window, cx);
             parts.push(prefs::section(Some(tr("自动整理").into()), setup, cx).into_any_element());
+            if !page.programs.is_empty() {
+                let programs = self.render_programs(&page.programs, off, cx);
+                let title = Some(tr("AI 程序").into());
+                parts.push(prefs::section(title, programs, cx).into_any_element());
+            }
             let note = tr("会话开始时只加载索引，正文在用到时读取。");
             parts.push(prefs::lead(note, cx).into_any_element());
         }
@@ -772,6 +807,36 @@ impl MemoryPage {
                 .aria_label(format!("{}：{}", one.title, one.note))
                 .child(prefs::line(one.title.clone(), note, allow, cx))
                 .into_any_element()
+        });
+        prefs::card(rows.collect::<Vec<_>>(), cx)
+    }
+
+    /// 各家程序用不用记忆。
+    fn render_programs(&self, list: &[MemProgram], off: bool, cx: &mut Context<Self>) -> Div {
+        let muted = cx.theme().muted_foreground;
+        let rows = list.iter().enumerate().map(|(at, one)| {
+            let (on, id) = (one.on, one.id.clone());
+            let switch = Switch::new(("mem-program", at))
+                .small()
+                .accessibility_label(one.name.clone())
+                .checked(on)
+                .disabled(off)
+                .on_click(cx.listener(move |this, _: &bool, window, cx| {
+                    let ask = json!({ "program": id, "used": !on });
+                    this.change(method::SWITCH, ask, window, cx)
+                }));
+            let note = (!one.note.is_empty()).then(|| {
+                ui::clipped(("mem-program-note", at), one.note.clone())
+                    .text_size(ui::text_px(12.))
+                    .text_color(muted)
+            });
+            let name = h_flex()
+                .min_w_0()
+                .gap(px(10.))
+                .child(fr_ui::logo::logo(one.logo.clone(), None, 16.))
+                .child(div().flex_none().child(one.name.clone()))
+                .children(note);
+            prefs::line_of(name, switch).into_any_element()
         });
         prefs::card(rows.collect::<Vec<_>>(), cx)
     }
@@ -833,7 +898,7 @@ impl MemoryPage {
         let Some(shelf) = &self.shelf else {
             return div();
         };
-        let now = shelf.setup.clone();
+        let (now, shelf_hosts) = (shelf.setup.clone(), shelf.hosts.len());
         let writer = (self.writer.get_or_insert_with(|| {
             let (host, now) = (self.host.clone(), now.clone());
             cx.new(|cx| Writer::new(("mem-writer", "mem-model"), host, Some(now), window, cx))
@@ -853,7 +918,11 @@ impl MemoryPage {
                 };
                 this.set(change, window, cx)
             }));
-        let note = tr("没有新会话时不运行").into();
+        let note = match shelf_hosts > 1 {
+            true => tr("各主机整理自己的会话，没有新会话时不运行"),
+            false => tr("没有新会话时不运行"),
+        }
+        .into();
         let mut rows = vec![prefs::line(tr("自动整理"), Some(note), switch, cx).into_any_element()];
         if auto {
             let every = self.picks(

@@ -349,6 +349,8 @@ def start_host():
     (FAKE / 'settings.json').write_text(json.dumps({'env': {'CLAUDE_CONFIG_DIR': str(FAKE / 'config')}}), encoding='utf-8')
     make_docs(make_repo('shop'))
     make_repo('tools')
+    # 有远端的，在两台主机上算同一个项目
+    git(make_repo('wiki'), 'remote', 'add', 'origin', 'https://git.example.com/team/wiki.git')
     make_store()
     make_kit()
     LINE = Line()
@@ -417,6 +419,20 @@ def line(up, **_):
     return {}
 
 
+def study(up, **_):
+    """另一台主机关机、开机。"""
+    deny = WORK / 'ssh.deny'
+    if up:
+        deny.unlink(missing_ok=True)
+        kuai('daemon', 'start', home=OTHER)
+        # 刚失败过的隔一阵才再去连，不等它
+        kuai('sync', 'now')
+    else:
+        deny.touch()
+        kuai('daemon', 'stop', '--yes', home=OTHER)
+    return {}
+
+
 def do_kuai(args, other=False, **_):
     return kuai(*args, home=OTHER if other else None)
 
@@ -455,8 +471,8 @@ def bare(**_):
     names = [name for name in names if name != 'kuai']
     if names:
         api('skills.remove', {'names': names})
-    for name in ('shop', 'tools'):
-        kuai('repo', 'remove', name)
+    for name in ('shop', 'tools', 'wiki'):
+        kuai('repo', 'remove', name, '--yes')
     for skills in OWN:
         if skills.exists():
             shutil.rmtree(skills)
@@ -537,7 +553,7 @@ def stop_app(**_):
     return {}
 
 
-ACTIONS = {'fresh': fresh, 'line': line, 'kuai': do_kuai, 'read': read, 'write': write, 'pixels': pixels, 'said': said, 'side': side,
+ACTIONS = {'fresh': fresh, 'line': line, 'study': study, 'kuai': do_kuai, 'read': read, 'write': write, 'pixels': pixels, 'said': said, 'side': side,
            'place': place, 'own_skill': own_skill, 'bare': bare, 'photo': photo, 'push': push, 'unpush': unpush, 'stop_app': stop_app, 'name': name}
 
 

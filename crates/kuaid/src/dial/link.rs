@@ -685,6 +685,11 @@ impl Link {
 
     /// 在链路自己的连接上发一个请求，等结果。
     pub(crate) fn call(&self, method: &str, params: Value) -> Result<Value> {
+        self.call_in(method, params, CALL_TIMEOUT)
+    }
+
+    /// 同 [`Self::call`]，最多等 `most`：那台要读很多东西才答得出的。
+    pub(crate) fn call_in(&self, method: &str, params: Value, most: Duration) -> Result<Value> {
         let (id, line) = self.request(method, params);
         let (tx, rx) = mpsc::channel();
         {
@@ -697,7 +702,7 @@ impl Link {
         // 写不进去的不在这里返回：那时 ssh 已经被结束（见 [`Self::write`]），等读的线程收尾、把链路
         // 标成断了再走。不然调用的一方看到的还是一条「没断」的链路，不会去重新拨
         let _ = self.write(protocol::ROOT, &line, &[]);
-        match rx.recv_timeout(CALL_TIMEOUT) {
+        match rx.recv_timeout(most) {
             Ok(Ok(value)) => Ok(value),
             Ok(Err(err)) => Err(err.into()),
             Err(mpsc::RecvTimeoutError::Timeout) => {

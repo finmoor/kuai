@@ -23,7 +23,8 @@ pub(super) enum At {
 }
 
 impl At {
-    pub(super) fn ask(&self, query: &str) -> Value {
+    /// `on` 是看哪台上的（[`Host::on`]），`query` 是搜什么。
+    pub(super) fn ask(&self, on: &str, query: &str) -> Value {
         let ask = match self {
             At::Key(key) => Ask {
                 key: key.clone(),
@@ -35,6 +36,7 @@ impl At {
             },
         };
         json!(Ask {
+            on: on.to_string(),
             query: query.to_string(),
             ..ask
         })
@@ -147,7 +149,8 @@ impl Pane {
             let one = order.lock().await;
             let ask = this.update(cx, |this, cx| {
                 this.queued = false;
-                this.host.call::<Book>(method::BOOK, this.at.ask(""), cx)
+                let ask = this.at.ask(&this.host.on, "");
+                this.host.call::<Book>(method::BOOK, ask, cx)
             });
             let Ok(ask) = ask else { return };
             let got = ask.await;
@@ -188,8 +191,8 @@ impl Pane {
         self.searching = Some(cx.spawn(async move |this, cx| {
             cx.background_executor().timer(pause).await;
             let ask = this.update(cx, |this, cx| {
-                this.host
-                    .call::<Book>(method::BOOK, this.at.ask(&query), cx)
+                let ask = this.at.ask(&this.host.on, &query);
+                this.host.call::<Book>(method::BOOK, ask, cx)
             });
             let Ok(ask) = ask else { return };
             let got = ask.await;
@@ -329,7 +332,7 @@ impl Pane {
 
     fn edit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if let Some((_, Ok(note))) = &self.note {
-            let note = memory::note(note, clock());
+            let note = memory::note(note, None, clock());
             let host = self.host.clone();
             dialogs::edit(host, self.key(), Some(note), cx.entity(), window, cx);
         }
@@ -341,10 +344,22 @@ impl Pane {
             key: self.key(),
             names: vec![name.to_string()],
             act,
+            ..Change::default()
         };
         self.host
             .clone()
             .send(method::CHANGE, json!(change), window, cx);
+    }
+
+    /// `name` 换成只用于主机 `host`（机器标识），空着是各台都用。
+    fn keep_to(&mut self, name: &str, host: &str, window: &mut Window, cx: &mut Context<Self>) {
+        let change = Change {
+            key: self.key(),
+            names: vec![name.to_string()],
+            act: Act::Only,
+            host: host.to_string(),
+        };
+        (self.host.clone()).send(method::CHANGE, json!(change), window, cx);
     }
 
     fn remove(&mut self, about: &str, window: &mut Window, cx: &mut Context<Self>) {
@@ -531,6 +546,10 @@ impl Pane {
                     .text_size(ui::text_px(12.))
                     .text_color(muted)
                     .child(by(&item.by))
+                    .children((!item.host.is_empty()).then(|| {
+                        let host = format!("· {}", item.host);
+                        div().min_w_0().truncate().child(host)
+                    }))
                     .child(div().flex_none().child(format!("· {}", item.when)))
                     .child(div().flex_1())
                     .children(mark),
@@ -634,11 +653,13 @@ impl Pane {
                 .into_any_element()
         };
         let note = match note {
-            Ok(note) => memory::note(note, clock()),
+            Ok(note) => memory::note(note, self.book.as_ref(), clock()),
             Err(why) => return Some(said(why.clone(), look.danger)),
         };
         let item = self.item()?;
-        let host = (!item.host.is_empty()).then(|| {
+        let shown = self.shown(view);
+        let host = (shown.as_ref()).filter(|item| !item.host.is_empty());
+        let host = host.map(|item| {
             let tip =
                 |window: &mut Window, cx: &mut App| ui::tip(tr("写入此记忆的主机"), window, cx);
             div()
@@ -658,7 +679,19 @@ impl Pane {
                 div()
                     .font_family(fr_ui::fonts::mono())
                     .child(note.file.clone()),
-            );
+            )
+            .children(self.fors(view, item, off, cx));
+        let tied = (!note.tied.is_empty()).then(|| {
+            let (name, to) = (note.name.clone(), note.tie_to.clone());
+            let keep = prefs::button("mem-tie", note.tie.clone())
+                .disabled(off)
+                .on_click(
+                    cx.listener(move |this, _, window, cx| this.keep_to(&name, &to, window, cx)),
+                );
+            let icon = ui::icon(IconName::Info).text_color(look.muted);
+            let keep = view.edit.then_some(keep);
+            (self.strip("mem-tied", icon, &note.tied, keep, cx)).mt(px(12.))
+        });
         let acts = self.acts(&note, item, view.edit, off, cx);
         let quote = (!note.quote.is_empty()).then(|| {
             v_flex()
@@ -702,9 +735,106 @@ impl Pane {
                 .child(title)
                 .child(meta)
                 .child(acts)
+                .children(tied)
                 .children(quote)
                 .child(div().flex_none().mt(px(16.)).child(body))
                 .into_any_element(),
+        )
+    }
+
+    /// 看着的那一条，写给人看的。
+    fn shown(&self, view: &MemBook) -> Option<MemItem> {
+        let mut all = view.lives.iter().chain(&view.keeps);
+        all.find_map(|group| group.items.iter().find(|one| one.name == self.on).cloned())
+    }
+
+    /// 「适用主机」：项目在几台主机上才有。
+    fn fors(&self, view: &MemBook, item: &Item, off: bool, cx: &mut Context<Self>) -> Option<Div> {
+        let now = view.fors.iter().find(|one| one.machine == item.only)?;
+        let (pane, name, fors) = (
+            cx.entity().downgrade(),
+            item.name.clone(),
+            view.fors.clone(),
+        );
+        let only = item.only.clone();
+        let pick = ui::field_button(Button::new("mem-fors"), cx)
+            .xsmall()
+            .label(now.label.clone())
+            .dropdown_caret(true)
+            .disabled(off || !view.edit)
+            .dropdown_menu_with_anchor(Anchor::TopRight, move |menu, _, _| {
+                fors.iter().enumerate().fold(menu, |menu, (at, one)| {
+                    let (pane, name, to) = (pane.clone(), name.clone(), one.machine.clone());
+                    let label = SharedString::from(one.label.clone());
+                    let item = PopupMenuItem::element(move |_, _| {
+                        div()
+                            .id(("mem-for", at))
+                            .test_support()
+                            .child(label.clone())
+                    });
+                    menu.item(
+                        item.checked(one.machine == only)
+                            .on_click(move |_, window, cx| {
+                                pane.update(cx, |pane, cx| pane.keep_to(&name, &to, window, cx))
+                                    .ok();
+                            }),
+                    )
+                })
+            });
+        Some(h_flex().gap(px(6.)).child(tr("适用主机")).child(pick))
+    }
+
+    /// 哪几台主机的哪个目录在用这一份。
+    fn seats(&self, view: &MemBook, off: bool, cx: &mut Context<Self>) -> Option<Div> {
+        let look = Look::of(cx);
+        if view.seats.is_empty() {
+            return None;
+        }
+        let seats = view.seats.iter().enumerate().map(|(at, seat)| {
+            let (tip, live) = (SharedString::from(seat.dir.clone()), seat.live);
+            h_flex()
+                .id(("mem-seat", at))
+                .test_support()
+                .aria_label(format!("{} {}", seat.host, seat.dir))
+                .flex_none()
+                .max_w(px(360.))
+                .h(px(28.))
+                .px(px(10.))
+                .gap(px(7.))
+                .rounded(px(8.))
+                .bg(look.chip)
+                .text_size(ui::text_px(12.5))
+                .when(!live, |seat| seat.opacity(0.6))
+                .tooltip(move |window, cx| match live {
+                    true => ui::tip(tip.clone(), window, cx),
+                    false => ui::tip(format!("{tip}\n{}", tr("未连接")), window, cx),
+                })
+                .child(div().flex_none().child(seat.host.clone()))
+                .child(
+                    div()
+                        .min_w_0()
+                        .truncate()
+                        .text_ellipsis_start()
+                        .font_family(fr_ui::fonts::mono())
+                        .text_size(ui::text_px(12.))
+                        .text_color(look.muted)
+                        .child(seat.dir.clone()),
+                )
+        });
+        let share = prefs::button("mem-seats-share", tr("与其他项目共用…"))
+            .flex_none()
+            .disabled(off)
+            .on_click(cx.listener(|this, _, window, cx| {
+                dialogs::share(this.host.clone(), &this.key(), window, cx)
+            }));
+        Some(
+            h_flex()
+                .flex_none()
+                .w_full()
+                .flex_wrap()
+                .gap(px(8.))
+                .children(seats)
+                .when(view.edit, |line| line.child(share)),
         )
     }
 
@@ -750,10 +880,13 @@ impl Pane {
         lay::acts()
             .when(edit, |acts| acts.child(change).child(archive))
             .child(remove)
-            .when(edit, |acts| acts.child(self.note_menu(item, off, cx)))
+            // 归档的不进索引，置顶没有用
+            .when(edit && !item.archived, |acts| {
+                acts.child(self.note_menu(item, off, cx))
+            })
     }
 
-    /// 一条的「⋯」：置顶、仅此主机。
+    /// 一条的「⋯」。
     fn note_menu(
         &self,
         item: &Item,
@@ -761,8 +894,7 @@ impl Pane {
         cx: &mut Context<Self>,
     ) -> impl IntoElement + use<> {
         let pane = cx.entity().downgrade();
-        let (pinned, archived, here) = (item.pinned, item.archived, item.only_here);
-        let name = item.name.clone();
+        let (pinned, name) = (item.pinned, item.name.clone());
         let menu = lay::more("mem-note-more").disabled(off);
         menu.dropdown_menu_with_anchor(Anchor::TopRight, move |menu, _, _| {
             let entry = |id: &'static str, label: &'static str, act: Act| {
@@ -777,14 +909,7 @@ impl Pane {
                 true => entry("mem-pin", tr("取消置顶"), Act::Unpin),
                 false => entry("mem-pin", tr("置顶"), Act::Pin),
             };
-            let only = match here {
-                true => entry("mem-here", tr("仅此主机"), Act::Everywhere),
-                false => entry("mem-here", tr("仅此主机"), Act::Here),
-            };
-            // 归档的不进索引，置顶没有用
-            menu.min_w(px(160.))
-                .when(!archived, |menu| menu.item(pin))
-                .item(only.checked(here))
+            menu.min_w(px(160.)).item(pin)
         })
     }
 }
@@ -825,7 +950,7 @@ pub(super) fn more(pane: &Entity<Pane>, view: &MemBook, off: bool) -> impl IntoE
                 |pane, window, cx| dialogs::result(pane.host.clone(), &pane.key(), window, cx),
             );
             let import = item("mem-import", view.fresh.clone(), |pane, window, cx| {
-                let ask = At::Key(pane.key()).ask("");
+                let ask = At::Key(pane.key()).ask("", "");
                 pane.host.clone().send(method::IMPORT, ask, window, cx)
             });
             let files = item(
@@ -869,26 +994,30 @@ impl Render for Pane {
             return body.child(lay::nt(text, look));
         };
         let failed = (self.error.clone()).map(|why| lay::nt(why, look).text_color(look.danger));
+        let seats = self.seats(&view, off, cx);
         let strips = self.strips(&view, off, cx);
         let list = self.render_items(&view, cx);
         let note = self.render_note(&view, off, cx);
-        body.children(failed).children(strips).child(
-            h_flex()
-                .flex_1()
-                .min_h_0()
-                .items_stretch()
-                .gap(px(14.))
-                .child(list)
-                .child(
-                    div()
-                        .flex_1()
-                        .min_w_0()
-                        .h_full()
-                        .rounded(px(14.))
-                        .sheet_face(cx)
-                        .overflow_hidden()
-                        .children(note),
-                ),
-        )
+        body.children(failed)
+            .children(seats)
+            .children(strips)
+            .child(
+                h_flex()
+                    .flex_1()
+                    .min_h_0()
+                    .items_stretch()
+                    .gap(px(14.))
+                    .child(list)
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .h_full()
+                            .rounded(px(14.))
+                            .sheet_face(cx)
+                            .overflow_hidden()
+                            .children(note),
+                    ),
+            )
     }
 }

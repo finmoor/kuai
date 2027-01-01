@@ -148,7 +148,7 @@ impl TurnOn {
                     window.close_dialog(cx);
                     // 接着选项目
                     if shelf.range == Range::Picked {
-                        names(form.host.clone(), shelf, window, cx);
+                        names(form.host.clone(), window, cx);
                     }
                 }
                 Err(why) => form.bad = Some(why.into()),
@@ -250,8 +250,15 @@ struct Listing {
     _heard: Subscription,
 }
 
-/// 排除哪些项目，或者选哪些。
-pub(super) fn names(host: Host, shelf: Shelf, window: &mut Window, cx: &mut App) {
+/// 排除哪些项目，或者选哪些：各台上的一起列。
+pub(super) fn names(host: Host, window: &mut Window, cx: &mut App) {
+    let ask = host.call::<Shelf>(method::LIST, on(EVERY), cx);
+    then(ask, window, cx, move |shelf, window, cx| {
+        pick_names(host, shelf, window, cx)
+    });
+}
+
+fn pick_names(host: Host, shelf: Shelf, window: &mut Window, cx: &mut App) {
     let title = match shelf.range {
         Range::All => tr("排除项目"),
         Range::Picked => tr("选择项目"),
@@ -281,7 +288,10 @@ impl Listing {
         };
         RepoGive {
             items: memory::choices(&self.shelf, spaces),
-            named: repo_pick::spaces(app, key),
+            named: match memory::hosts(&self.shelf) {
+                hosts if hosts.is_empty() => repo_pick::spaces(app, key),
+                hosts => hosts,
+            },
             chosen: memory::chosen(&self.shelf),
             ..RepoGive::default()
         }
@@ -554,7 +564,7 @@ struct TidiedView {
 }
 
 pub(super) fn result(host: Host, key: &str, window: &mut Window, cx: &mut App) {
-    let ask = pane::At::Key(key.to_string()).ask("");
+    let ask = pane::At::Key(key.to_string()).ask("", "");
     let ask = host.call::<Tidied>(method::TIDIED, ask, cx);
     let form = cx.new(|cx| {
         cx.spawn(async move |this: WeakEntity<TidiedView>, cx| {
@@ -954,7 +964,7 @@ impl Form {
             if over {
                 return form.save(Some(note.rev()), window, cx);
             }
-            let first = draft_of(memory::note(&note, clock()));
+            let first = draft_of(memory::note(&note, None, clock()));
             form.about.update(cx, |about, cx| {
                 about.set_value(first.about.clone(), window, cx)
             });

@@ -66,6 +66,8 @@ const STUCK: Duration = Duration::from_secs(6 * 60 * 60);
 const ADMIT: Duration = Duration::from_secs(15);
 /// 没人说改了什么，隔这么久也记一次账：有的（插件的开发目录、换了的登录）变了没人来说
 const LOOK: Duration = Duration::from_secs(60);
+/// 别的主机要读存着的会话才答得出的（[`ask`]），最多等多久
+const ANSWER: Duration = Duration::from_secs(180);
 /// 隔多久重看一遍这台上缺什么（[`lacking`]）
 const LACKS: Duration = Duration::from_secs(30);
 
@@ -118,6 +120,8 @@ struct Peer {
     held: bool,
     /// 正在另外连（[`reach`]）
     dialing: bool,
+    /// 正在连的时候用户点了「立即同步」：这次没连上，马上再连一次，不照间隔等
+    again: bool,
     /// 另外连上了，轮到它交换
     reached: bool,
 }
@@ -178,6 +182,15 @@ impl State {
         let mut asked: Vec<&Server> = peers.iter().filter(well).collect();
         asked.sort_by_key(|server| !up.contains(&server.id));
         asked.into_iter().take(2).cloned().collect()
+    }
+
+    /// 去连主机 `id` 的那次有结果了；没连上要不要马上再连。
+    fn dialed(&mut self, id: &str) -> bool {
+        let peer = self.peers.get_mut(id);
+        peer.is_some_and(|peer| {
+            peer.dialing = false;
+            std::mem::take(&mut peer.again)
+        })
     }
 
     /// 和 `server` 交换过一次。`awaited`：它还没放行这台，被拒绝了也接着试。
@@ -247,6 +260,7 @@ impl Replicator {
         state.dirty = Some(Instant::now() - SETTLE);
         for peer in state.peers.values_mut() {
             (peer.retry, peer.stuck) = (None, None);
+            peer.again = peer.dialing;
         }
         self.wake.notify_all();
     }
@@ -533,9 +547,7 @@ fn reach(shared: &Arc<Shared>, server: Server) {
         let linked = linked.map_err(|err| let_in::why(&shared, &server.id, err));
         let now = Instant::now();
         let mut state = shared.replica.state.locked();
-        if let Some(peer) = state.peers.get_mut(&server.id) {
-            peer.dialing = false;
-        }
+        let again = state.dialed(&server.id);
         match linked {
             Ok((_, hold)) => {
                 if let Some(peer) = state.peers.get_mut(&server.id) {
@@ -546,6 +558,9 @@ fn reach(shared: &Arc<Shared>, server: Server) {
             }
             Err(err) => {
                 state.tried(&server, Err(err), awaited, now);
+                if again && let Some(peer) = state.peers.get_mut(&server.id) {
+                    (peer.retry, peer.stuck) = (Some(now), None);
+                }
                 drop(state);
                 shared.replica.tell(&shared);
             }
@@ -614,6 +629,7 @@ fn touch_me(shared: &Shared) -> Result<()> {
         lets: let_in::lets(shared),
         projects: told_projects(),
         lacks: lacking(shared, &me),
+        memory: crate::memory::here().map_or_else(Default::default, |memory| memory.report()),
         ..Member::default()
     };
     let text = now.text(&me);
@@ -637,6 +653,50 @@ pub(crate) fn own_member(shared: &Shared) -> Result<Member> {
     Ok(members
         .remove(shared.workspaces.machine())
         .unwrap_or_default())
+}
+
+/// 共用设置的各台，这台在前，和各自报的记忆。`live`：连着，或者刚交换过。
+pub(crate) fn hosts(shared: &Shared) -> Vec<(fr_core::memory::Host, fr_core::memory::Report)> {
+    let store = shared.workspaces.get();
+    let me = shared.workspaces.machine();
+    let live = shared.hosts.live();
+    let state = shared.replica.state.locked();
+    let near = |server: &Server| {
+        let peer = state.peers.get(&server.id);
+        live.contains(&server.id) || peer.is_some_and(|peer| peer.reached && peer.error.is_none())
+    };
+    (fr_core::sync_view::tags(&store, me, "", &Default::default()).into_iter())
+        .map(|tag| {
+            let member = store.replica.members.get(&tag.machine);
+            let report = member
+                .map(|member| member.memory.clone())
+                .unwrap_or_default();
+            let is = |server: &&Server| server.machine.as_deref() == Some(&tag.machine);
+            let host = fr_core::memory::Host {
+                live: tag.machine == me || store.servers.iter().find(is).is_some_and(near),
+                name: tag.name,
+                machine: tag.machine,
+                own: report.own,
+            };
+            (host, report)
+        })
+        .collect()
+}
+
+/// 问名单里的主机 `machine`。
+pub(crate) fn ask(
+    shared: &Arc<Shared>,
+    machine: &str,
+    method: &str,
+    params: serde_json::Value,
+) -> Result<serde_json::Value> {
+    let store = shared.workspaces.get();
+    let is = |server: &&Server| server.machine.as_deref() == Some(machine);
+    let server = store.servers.iter().find(is);
+    let server = server.ok_or_else(|| anyhow::anyhow!(tr("主机未连接")))?;
+    let (link, _hold) = link_to(shared, server)?;
+    anyhow::ensure!(link.machine == machine, tr("该地址现在是另一台主机"));
+    link.call_in(method, params, ANSWER)
 }
 
 /// 和名单里的 `server` 交换一次。

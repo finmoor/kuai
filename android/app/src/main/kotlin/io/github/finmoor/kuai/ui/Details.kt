@@ -188,7 +188,7 @@ private fun ColumnScope.DetailsBody(core: Core, host: String, id: String, info: 
     val dir = details.place?.dir
     LaunchedEffect(live, dir, syncTurn(host), desk.turn) {
         if (!live || dir == null || !core.canMemory(host)) return@LaunchedEffect
-        call { core.memoryBook(host, "", dir, "") }.onSuccess { details.mind = it }
+        call { core.memoryBook(host, "", dir, "", "") }.onSuccess { details.mind = it }
     }
     var folder by remember { mutableStateOf(false) }
     var server by remember { mutableStateOf<String?>(null) }

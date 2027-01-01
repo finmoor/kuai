@@ -7,10 +7,14 @@ use super::*;
 /// 别的主机报的项目。
 type Others = Arc<Mutex<Vec<(String, Spot)>>>;
 
+/// 连得上的别的主机，和各自报的。
+type Links = Arc<Mutex<BTreeMap<String, std::sync::Weak<Memory>>>>;
+
 struct Bench {
     memory: Arc<Memory>,
     home: PathBuf,
     others: Others,
+    links: Links,
 }
 
 impl Drop for Bench {
@@ -36,7 +40,7 @@ impl Bench {
         let _ = std::fs::remove_dir_all(&home);
         std::fs::create_dir_all(home.join("app/.git")).unwrap();
         let (repo, config) = (home.join("app"), home.join("claude"));
-        let others = Others::default();
+        let (others, links) = (Others::default(), Links::default());
         let cell: Arc<OnceLock<std::sync::Weak<Memory>>> = Arc::default();
         let memory = |cell: &Arc<OnceLock<std::sync::Weak<Memory>>>| cell.get()?.upgrade();
         let around = crate::projects::Around {
@@ -72,10 +76,38 @@ impl Bench {
         let around = Around {
             projects: Arc::new(Projects::load(&home.join(".kuai"), around)),
             called: Box::new(|machine| Some(format!("host-{machine}"))),
+            hosts: Box::new({
+                let (others, links, me) = (others.clone(), links.clone(), machine.to_string());
+                move || {
+                    let links = links.locked();
+                    let known: BTreeSet<String> = (others.locked().iter())
+                        .map(|(machine, _)| machine.clone())
+                        .collect();
+                    (std::iter::once(me.clone()).chain(known))
+                        .map(|machine| {
+                            let far = links.get(&machine).and_then(|one| one.upgrade());
+                            let host = api::Host {
+                                name: format!("host-{machine}"),
+                                live: machine == me || far.is_some(),
+                                own: 0,
+                                machine,
+                            };
+                            (host, far.map(|far| far.report()).unwrap_or_default())
+                        })
+                        .collect()
+                }
+            }),
+            far: Box::new({
+                let links = links.clone();
+                move |machine, method, params| {
+                    let far = links.locked().get(machine).and_then(|one| one.upgrade());
+                    far.unwrap().request(method, params, None)
+                }
+            }),
             claude: Box::new(move || vec![config.clone(), config.join("..").join("claude")]),
             changed: Box::new(|| {}),
             talks: Box::new(talks),
-            pending: Box::new(Vec::new),
+            seats: Box::new(Vec::new),
         };
         let memory = Arc::new(Memory::load(&home.join(".kuai"), around));
         let _ = cell.set(Arc::downgrade(&memory));
@@ -83,7 +115,21 @@ impl Bench {
             memory,
             home,
             others,
+            links,
         }
+    }
+
+    /// 连得上 `to`，也听说了它上面有什么。
+    fn reaches(&self, to: &Bench) {
+        self.hears(to);
+        let machine = to.memory.machine().to_string();
+        let weak = Arc::downgrade(&to.memory);
+        self.links.locked().insert(machine, weak);
+    }
+
+    /// 在主机 `on` 上看。
+    fn shelf_on(&self, on: &str) -> Shelf {
+        serde_json::from_value(self.ask(method::LIST, json!({ "on": on })).unwrap()).unwrap()
     }
 
     /// `app` 的远端。
@@ -211,9 +257,11 @@ fn file(about: &str, kind: &str, text: &str) -> String {
 #[test]
 fn 开着才有_别家用工具读写_带着版本改() {
     let bench = Bench::new();
-    assert!(!bench.memory.carries(&bench.app()) && bench.tool("memory_index", json!({})).error);
+    assert!(
+        !bench.memory.carries(&bench.app(), "codex") && bench.tool("memory_index", json!({})).error
+    );
     let place = bench.open("none");
-    assert!(place.on && place.alone && bench.memory.any());
+    assert!(place.on && place.seats.len() == 1 && bench.memory.any());
 
     let save = |rev: &str, text: &str| {
         let args = json!({
@@ -582,17 +630,18 @@ fn 整理的撤销和采用_又改过的不动() {
 }
 
 #[test]
-fn 同步_没在用的也收也报_只在本机的不报() {
+fn 同步_没在用的也收也报() {
     use crate::replica::homes::{Held, Swap};
     use fr_core::ledger::{Fields, Step};
     let (here, there) = (Bench::new(), Bench::on("m2", Default::default()));
     let id = here.open("none").key;
     here.save("one", "First");
-    assert!(
-        here.memory.read_sync().unwrap().items.is_empty(),
-        "没有远端的不同步"
+    assert_eq!(
+        here.memory.read_sync().unwrap().items.len(),
+        1,
+        "没有远端的也同步"
     );
-    // 后来加了远端：编号不变，开始同步
+    // 后来加了远端：编号不变
     here.remote("https://x.com/a/b.git");
     assert_eq!(
         (here.book().items.len(), here.book().place.key),
@@ -731,26 +780,26 @@ fn 使用范围_排除的和选着的各存各的() {
     let api = bench.home.join("more/api").to_string_lossy().into_owned();
     bench.open("none");
     bench.save("one", "First");
-    assert!(bench.memory.carries(&api) && bench.memory.carries(&bench.app()));
+    assert!(bench.memory.carries(&api, "codex") && bench.memory.carries(&bench.app(), "codex"));
     let set = |ask: Value| -> Shelf {
         serde_json::from_value(bench.ask(method::SWITCH, ask).unwrap()).unwrap()
     };
     let shelf = set(json!({ "dir": api, "used": false }));
     assert_eq!((shelf.skip.len(), shelf.picked.len()), (1, 0));
-    assert!(!bench.memory.carries(&api) && bench.memory.carries(&bench.app()));
+    assert!(!bench.memory.carries(&api, "codex") && bench.memory.carries(&bench.app(), "codex"));
     // 头一次选「仅所选项目」：带上有内容的
     let shelf = set(json!({ "range": "picked" }));
     assert_eq!(shelf.picked, [bench.book().place.key]);
-    assert!(!bench.memory.carries(&api) && bench.memory.carries(&bench.app()));
+    assert!(!bench.memory.carries(&api, "codex") && bench.memory.carries(&bench.app(), "codex"));
     let shelf = set(json!({ "dir": api, "used": true }));
     assert_eq!(shelf.picked.len(), 2);
     set(json!({ "list": [] }));
-    assert!(!bench.memory.carries(&bench.app()) && bench.memory.any());
+    assert!(!bench.memory.carries(&bench.app(), "codex") && bench.memory.any());
     assert_eq!(bench.book().items.len(), 1, "内容还在");
     // 换回来，排除的还是原来那个
     let shelf = set(json!({ "range": "all" }));
     assert_eq!(shelf.skip.len(), 1);
-    assert!(!bench.memory.carries(&api) && bench.memory.carries(&bench.app()));
+    assert!(!bench.memory.carries(&api, "codex") && bench.memory.carries(&bench.app(), "codex"));
     // 开关里的 AI 动不了
     let ask = json!({ "range": "all" });
     assert!(
@@ -802,8 +851,8 @@ fn 和别的项目共用_合起来看_分开以后各归各的() {
     };
     share(json!([["m2", one.dir]]));
     assert!(peers(&here).list[0].on && !peers(&here).list[0].sure);
-    let with = || here.book().place.with;
-    assert_eq!(with(), ["host-m2 上的 app"]);
+    let with = || here.book().place.seats.split_off(1);
+    assert_eq!((with().len(), &*with()[0].host), (1, "host-m2"));
     // 那台的内容要同步过来才有；没有远端的，共用了才同步
     let sent = |bench: &Bench| bench.memory.read_sync().unwrap().items.len();
     assert_eq!(sent(&here), 2);
@@ -882,7 +931,7 @@ fn 自动共用的分开_各台写的跟着各台() {
     here.takes(&there);
     here.hears(&there);
     assert_eq!(here.book().items.len(), 2);
-    assert!(here.book().place.with.is_empty(), "同一个仓库的不用说");
+    assert_eq!(here.book().place.seats.len(), 2);
     here.ask(method::SHARE, json!({ "dir": here.app(), "with": [] }))
         .unwrap();
     let names = |bench: &Bench| -> Vec<String> {
@@ -909,11 +958,11 @@ fn 自动共用的分开_各台写的跟着各台() {
     };
     assert!(there.memory.around.projects.put_sync(&swap).is_ok());
     assert_eq!(names(&there), ["theirs"]);
-    assert!(there.memory.carries(&there.app()));
+    assert!(there.memory.carries(&there.app(), "codex"));
 }
 
 #[test]
-fn 仅此主机的不同步_别的主机写的说一声() {
+fn 别的主机写的说一声() {
     let (here, there) = (Bench::new(), Bench::on("m2", Default::default()));
     for bench in [&here, &there] {
         bench.remote("https://x.test/me/web");
@@ -937,48 +986,192 @@ fn 仅此主机的不同步_别的主机写的说一声() {
         ("Logs are in /var/log/web", "m2")
     );
 
-    let change = |act: &str| {
-        let ask = json!({ "key": here.book().place.key, "names": ["tool"], "act": act });
-        here.ask(method::CHANGE, ask).unwrap();
-    };
-    change("here");
-    let item = here.item("tool").unwrap();
-    assert!(item.only_here && item.sync.is_empty());
-    assert_eq!(here.memory.read_sync().unwrap().items.len(), 1);
-    change("everywhere");
-    assert_eq!(here.memory.read_sync().unwrap().items.len(), 2);
-    // AI 存的时候就能说
+    // AI 存的时候就能说只用于这台
     let args = json!({
         "name": "port", "description": "Port", "type": "project", "text": "3000", "only_here": true
     });
     here.tool("memory_save", args);
-    assert!(here.item("port").unwrap().only_here);
+    assert_eq!(here.item("port").unwrap().only, "m1");
 }
 
-/// 别的主机上有同名的：两条都在；那边删了它的，不带走只在这台的。
+/// 只用于一台的也同步：别的主机列得出来、改得了，给 AI 看的里面没有；它要用那个名称时换一个。
 #[test]
-fn 仅此主机的和别处同名_让开名称() {
+fn 只用于一台的_别的主机列得出来_不给_ai_看() {
     let (here, there) = (Bench::new(), Bench::on("m2", Default::default()));
     for bench in [&here, &there] {
         bench.remote("https://x.test/me/web");
         bench.open("none");
     }
-    let args = json!({
-        "name": "port", "description": "Port", "type": "project", "text": "3000", "only_here": true
-    });
-    here.tool("memory_save", args);
+    here.save("port", "3000");
+    there.theirs();
+    there.takes(&here);
+    assert!(there.theirs().join("port.md").exists());
+    let change = |bench: &Bench, host: &str| {
+        let key = bench.book().place.key;
+        let ask = json!({ "key": key, "names": ["port"], "act": "only", "host": host });
+        bench.ask(method::CHANGE, ask).unwrap();
+    };
+    change(&here, api::HERE);
+    there.takes(&here);
+    let item = there.item("port").unwrap();
+    assert_eq!((&*item.only, &*item.only_name), ("m1", "host-m1"));
+    assert!(there.tool("memory_read", json!({ "name": "port" })).error);
+    assert!(!there.tool("memory_index", json!({})).text.contains("port"));
+    assert!(!there.theirs().join("port.md").exists());
+    assert_eq!((there.book().place.count, here.book().place.count), (0, 1));
+    // 在那台上看的样子，这台也答得出
+    here.hears(&there);
+    assert_eq!(here.shelf_on("m2").projects[0].count, 0);
+    // 它自己要记同名的：另起一条，不盖掉
     there.save("port", "8080");
+    assert_eq!(there.book().items.len(), 2);
+    let theirs = there.item("port-2").unwrap();
+    assert!(theirs.only.is_empty());
+    std::fs::write(
+        there.theirs().join("port.md"),
+        file("Port", "project", "9090"),
+    )
+    .unwrap();
+    there.align();
+    assert!(there.item("port-3").is_some() && !there.theirs().join("port.md").exists());
+    // 别的主机上改成各台都用，写的那台跟着
+    change(&there, "");
     here.takes(&there);
-    let text = |name: &str| here.tool("memory_read", json!({ "name": name })).text;
-    assert!(text("port").contains("8080"), "{}", text("port"));
-    assert!(text("port-2").contains("3000"));
-    assert!(here.item("port-2").unwrap().only_here);
-    assert_eq!(here.memory.read_sync().unwrap().items.len(), 1);
-    // 那边删了
-    let ask = json!({ "key": there.book().place.key, "names": ["port"], "act": "remove" });
-    there.ask(method::CHANGE, ask).unwrap();
+    assert!(here.item("port").unwrap().only.is_empty());
+    assert_eq!(here.book().items.len(), 3);
+}
+
+/// 没有远端的也同步，编号带着主机，不会混；别的主机上照那台的目录列，那台没连着也看得到、改得了。
+#[test]
+fn 别的主机上的项目_照它的目录列_离线也能改() {
+    let (here, there) = (Bench::new(), Bench::on("m2", Default::default()));
+    for bench in [&here, &there] {
+        bench.open("none");
+    }
+    there.save("note", "Written on m2");
+    here.hears(&there);
     here.takes(&there);
-    assert!(here.item("port").is_none() && here.item("port-2").is_some());
+    assert_eq!(here.shelf().projects.len(), 1, "那台的不混进这台的");
+    let far = here.shelf_on("m2");
+    let place = &far.projects[0];
+    assert_eq!((place.count, &*place.seats[0].host), (1, "host-m2"));
+    assert_eq!(place.dir, there.book().place.dir);
+    assert_eq!(here.shelf_on(EVERY).projects.len(), 2);
+    // 离线时改了，那台上线后跟着
+    let rev = {
+        let ask = json!({ "key": place.key, "on": "m2" });
+        let book: Book = serde_json::from_value(here.ask(method::BOOK, ask).unwrap()).unwrap();
+        book.items[0].rev.clone()
+    };
+    let save = json!({
+        "key": place.key, "name": "note", "about": "About", "text": "Edited on m1", "rev": rev
+    });
+    here.ask(method::SAVE, save).unwrap();
+    there.takes(&here);
+    let text = there.tool("memory_read", json!({ "name": "note" })).text;
+    assert!(text.contains("Edited on m1"), "{text}");
+    // 排除别的主机上的：名单里写得出它叫什么、在哪台
+    let skip = json!({ "used": false, "key": place.key });
+    here.ask(method::SWITCH, skip).unwrap();
+    let named = here.shelf().named;
+    assert_eq!(
+        (named.len(), &*named[0].hosts),
+        (1, &["host-m2".to_string()][..])
+    );
+}
+
+/// 关掉一家程序：它的新会话不带，别家照常；别的主机跟着。
+#[test]
+fn 程序的开关_各台一份() {
+    let (here, there) = (Bench::new(), Bench::on("m2", Default::default()));
+    here.open("none");
+    here.save("one", "First");
+    let switch = |program: &str, used: bool| {
+        let ask = json!({ "program": program, "used": used });
+        let shelf: Shelf = serde_json::from_value(here.ask(method::SWITCH, ask).unwrap()).unwrap();
+        shelf.off
+    };
+    assert_eq!(switch("codex", false), ["codex"]);
+    assert!(!here.memory.carries(&here.app(), "codex"));
+    assert!(here.memory.carries(&here.app(), "opencode"));
+    assert!(
+        here.tool("memory_index", json!({})).error,
+        "开着的会话也不再用"
+    );
+    assert!(here.memory.for_claude(&here.app()).is_some());
+    switch("claude", false);
+    assert!(here.memory.for_claude(&here.app()).is_none());
+    let item = here.memory.read_set().unwrap();
+    let step = fr_core::ledger::Step {
+        key: item.key,
+        from: None,
+        to: Some(item.fields),
+        into: None,
+    };
+    let swap = crate::replica::homes::Swap {
+        step: &step,
+        secrets: &BTreeMap::new(),
+        folded: &|_| None,
+    };
+    there.memory.put_set(&swap).ok().unwrap();
+    assert_eq!(there.shelf().off, ["claude", "codex"]);
+    assert_eq!(switch("codex", true), ["claude"]);
+    assert!(!here.tool("memory_index", json!({})).error);
+}
+
+/// 手动整理：连得上的主机上的会话一起，写完告诉它整理到哪；只在一台上成立的改成仅那台。
+#[test]
+fn 整理时连别的主机上的会话一起() {
+    use super::tidy::tests::{Fake, talk};
+    let at = fr_core::store::now_ms();
+    let ops = json!([
+        { "op": "add", "name": "logs", "type": "project", "description": "Where logs are",
+          "text": "Logs are in /srv/logs", "only_on": "host-m2", "why": "Asked" },
+        { "op": "add", "name": "tests", "type": "project", "description": "Run tests",
+          "text": "Run the tests first", "only_on": "somewhere", "why": "Asked" },
+    ]);
+    let fake = |id: &str, said: &str| Fake {
+        talks: vec![talk(id, at, said)],
+        answers: Mutex::new(vec![ops.to_string()]),
+        ..Fake::default()
+    };
+    let (mine, theirs) = (
+        fake("codex/1", "run tests"),
+        fake("claude/2", "logs are in /srv/logs"),
+    );
+    let (asked, not) = (mine.asked.clone(), theirs.asked.clone());
+    let (here, there) = (Bench::with(mine), Bench::on("m2", theirs));
+    for bench in [&here, &there] {
+        bench.remote("https://x.test/me/web");
+        bench.open("none");
+    }
+    here.reaches(&there);
+    // 用上过的才数
+    there.tool("memory_index", json!({}));
+    there.memory.count_talks();
+    let seats = here.book().place.seats;
+    assert_eq!((seats.len(), seats[1].talks, seats[1].live), (2, 1, true));
+    let tidy = fr_core::memory::Tidy {
+        dir: here.app(),
+        scope: Scope::New,
+        ..Default::default()
+    };
+    here.memory.launch(tidy, false, false).unwrap();
+    while here.memory.tidying.run().is_some() {
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    let prompt = asked.locked().join("\n");
+    assert!(
+        prompt.contains("/srv/logs") && prompt.contains("host-m2"),
+        "{prompt}"
+    );
+    assert!(not.locked().is_empty(), "只由这台问模型");
+    let only = |name: &str| here.item(name).unwrap().only;
+    assert_eq!((&*only("logs"), &*only("tests")), ("m2", ""));
+    // 那台的也算整理过了
+    let one = there.memory.find("", &there.app()).unwrap();
+    assert_eq!((one.marks.len(), one.tidied > 0), (1, true));
+    assert_eq!(there.memory.tidying.waiting(&one.id), 0);
 }
 
 /// 写 `名称.md`、大写的：认得是已有的那条，原来有的几样不丢。
@@ -998,7 +1191,7 @@ fn 名称写得不合规的认得是哪条() {
     let told = bench.tool("memory_save", args);
     assert!(!told.error, "{}", told.text);
     let item = bench.item("port").unwrap();
-    assert!(item.only_here && item.quote == "use 3000");
+    assert!(item.only == "m1" && item.quote == "use 3000");
     let args = json!({ "name": "port.md", "rev": item.rev });
     assert!(!bench.tool("memory_archive", args).error);
 }

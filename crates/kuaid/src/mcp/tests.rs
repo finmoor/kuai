@@ -44,7 +44,7 @@ impl Bench {
             presets: Box::new(Vec::new),
             alive: Box::new(|term| term != "t9"),
             changed: Box::new(|| {}),
-            memory: Box::new(|_| false),
+            memory: Box::new(|_, _| false),
         };
         let hub = Hub::new(home.join(".kuai"), Native::default(), around, projects);
         Bench { hub, home }

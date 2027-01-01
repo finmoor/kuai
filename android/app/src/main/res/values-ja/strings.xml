@@ -795,6 +795,8 @@
     <string name="mem_floor">残りの使用枠がこの値を下回るとスキップ</string>
     <string name="mem_auto">自動整理</string>
     <string name="mem_auto_note">新しいセッションがないときは実行しません</string>
+    <string name="mem_auto_each">各ホストが自分のセッションを整理します。新しいセッションがないときは実行しません</string>
+    <string name="mem_fors">適用ホスト</string>
     <string name="mem_model">使用するモデル</string>
     <string name="mem_model_note">手動の整理でもこのモデルを使います</string>
     <string name="mem_new">新規作成…</string>
@@ -809,7 +811,6 @@
     <string name="mem_share">ほかのプロジェクトと共有…</string>
     <string name="mem_no_peers">ほかのプロジェクトはありません</string>
     <string name="mem_leave">このプロジェクトでは使用しない</string>
-    <string name="mem_here">このホストのみ</string>
     <string name="mem_turn_on">オンにする…</string>
     <string name="mem_see_result">結果を表示</string>
     <string name="mem_see">表示</string>
@@ -845,5 +846,5 @@
     <string name="plugins_auto_note">公式プラグインは新しいバージョンが出ると自動で更新されます。他の提供元のものは手動で更新してください。</string>
     <string name="skill_own_none">このホストにプログラム独自のスキルはありません</string>
     <string name="mcp_own_none">このホストに独自設定のサーバーはありません</string>
-    <string name="mem_elsewhere">接続中のホストにはないもの</string>
+    <string name="mem_elsewhere">どのホストにもリポジトリがないもの</string>
 </resources>

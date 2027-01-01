@@ -2443,8 +2443,8 @@ pub enum MemoryCmd {
         text: Option<String>,
         #[arg(long, value_name = trc("参数名", "版本"), help = tr("修改时填写 read 输出的版本"))]
         rev: Option<String>,
-        #[arg(long, help = tr("仅此主机，不同步到其他主机"))]
-        only_here: bool,
+        #[arg(long, value_name = tr("主机"), help = tr("用于哪台主机：主机名，- 为此主机，all 为所有主机"))]
+        only: Option<String>,
     },
     #[command(about = tr("归档记忆"))]
     Archive {
@@ -2456,24 +2456,37 @@ pub enum MemoryCmd {
         #[arg(required = true, value_name = trc("参数名", "名称"))]
         names: Vec<String>,
     },
+    #[command(about = tr("设置记忆用于哪台主机"))]
+    Only {
+        #[arg(value_name = tr("主机"), help = tr("主机名，- 为此主机，all 为所有主机"))]
+        host: String,
+        #[arg(required = true, value_name = trc("参数名", "名称"))]
+        names: Vec<String>,
+    },
     #[command(about = tr("删除记忆"))]
     Remove {
         #[arg(required = true, value_name = trc("参数名", "名称"))]
         names: Vec<String>,
     },
-    #[command(about = tr("在此主机上开启记忆"))]
+    #[command(about = tr("在各主机上开启记忆"))]
     On {
         #[arg(long, value_enum, default_value_t = TakeArg::Copy, help = tr("如何处理 Claude Code 已有的记忆"))]
         import: TakeArg,
     },
-    #[command(about = tr("在此主机上关闭记忆，内容保留"))]
+    #[command(about = tr("在各主机上关闭记忆，内容保留"))]
     Off,
     #[command(about = tr("设置在哪些项目中使用记忆"))]
     Range { range: RangeArg },
     #[command(about = tr("在此项目中使用记忆"))]
-    Use,
+    Use {
+        #[arg(long, value_name = tr("程序"), help = tr("改为设置此程序，适用于所有项目"))]
+        program: Option<String>,
+    },
     #[command(about = tr("不在此项目中使用记忆，内容保留"))]
-    Skip,
+    Skip {
+        #[arg(long, value_name = tr("程序"), help = tr("改为设置此程序，适用于所有项目"))]
+        program: Option<String>,
+    },
     #[command(about = tr("列出各主机上的项目，以及哪些与此项目共用记忆"))]
     Peers,
     #[command(about = tr("与 peers 列出的几个项目共用记忆，其余的取消共用"))]

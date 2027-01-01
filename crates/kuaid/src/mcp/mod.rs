@@ -110,7 +110,7 @@ pub struct Around {
     /// 清单变了：同步给别的主机
     pub changed: Box<dyn Fn() + Send + Sync>,
     /// 这个目录的项目开没开记忆（[`crate::memory`]）；不给目录是有没有哪个项目开着
-    pub memory: Box<dyn Fn(Option<&str>) -> bool + Send + Sync>,
+    pub memory: Box<dyn Fn(Option<&str>, &str) -> bool + Send + Sync>,
 }
 
 pub struct Hub {
@@ -448,17 +448,14 @@ impl Hub {
         all
     }
 
-    /// 装着、只认自己的配置文件、还没同意写入的。
-    pub fn pending(&self) -> Vec<api::Seat> {
+    /// 清单、记忆能带给的各家程序。
+    pub fn seats(&self) -> Vec<api::Seat> {
         let presets = (self.around.presets)();
         let agreed = self.kept.locked().get().agreed.clone();
         (Program::all())
             .filter_map(|program| {
                 let there = self.native.has_program(program, &presets);
                 launch::seat(program, &self.native.carrier(program.id), there, &agreed)
-            })
-            .filter(|seat| {
-                seat.state == api::SeatState::Ready && !seat.writes.is_empty() && !seat.agreed
             })
             .collect()
     }
@@ -481,19 +478,11 @@ impl Hub {
     }
 
     pub fn board(&self) -> Board {
-        let presets = (self.around.presets)();
         let kept = self.kept.locked().get().clone();
-        let mut programs = Vec::new();
-        let mut own = Vec::new();
-        for program in Program::all() {
-            let there = self.native.has_program(program, &presets);
-            let carrier = self.native.carrier(program.id);
-            let Some(seat) = launch::seat(program, &carrier, there, &kept.agreed) else {
-                continue;
-            };
-            programs.push(seat);
-            own.extend(own::listed(self, program.id));
-        }
+        let programs = self.seats();
+        let mut own: Vec<_> = (programs.iter())
+            .flat_map(|seat| own::listed(self, &seat.id))
+            .collect();
         for one in &mut own {
             one.kept = kept.stays.iter().any(|stay| {
                 (&stay.at.program, &stay.at.name, &stay.at.path)

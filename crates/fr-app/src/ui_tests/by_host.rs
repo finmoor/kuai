@@ -121,3 +121,59 @@ async fn 记忆的项目按主机列_那台上没有的不列(cx: &mut TestAppCo
     .await;
     ui.finish(cx);
 }
+
+#[gpui_kit::test]
+async fn 同一个仓库在两台上_写明共用_换适用主机(cx: &mut TestAppContext) {
+    let mut ui = Ui::new(cx);
+    ui.own_home();
+    let server = ui.server();
+    let repo = changed_repo(&ui, "mochi");
+    let far = changed_repo(&ui, "mochi-b");
+    for dir in [&repo, &far] {
+        git(dir, &["remote", "add", "origin", "https://x.test/me/mochi"]);
+    }
+    let (handle, ws) = open_changes(&ui, Ui::settings(), &repo, cx).await;
+    super::memory::filled(&ui, &repo, &[("load", "压测用 64 个协程")]);
+    server.kuai(&["repo", "add", &far.to_string_lossy()]);
+    ui.kuai(&["host", "add", "server", "ops@server", "-q"]);
+    open(Section::Memory, &ws, handle, cx);
+    // 内容同步过去，那台上写的是它自己的名称
+    let row = ("mem-row", 0usize);
+    until(cx, handle, "两台", |window, _| {
+        ready(window, ("by-host", 2usize))
+    })
+    .await;
+    click(cx, handle, ("by-host", 1usize));
+    until(cx, handle, "这台的写着和谁共用", |window, _| {
+        label(window, ("mem-line", 0usize)).ends_with("与 server 上的 mochi-b 共用")
+    })
+    .await;
+    click(cx, handle, ("by-host", 2usize));
+    until(cx, handle, "那台上的", |window, _| {
+        label(window, row) == "mochi-b"
+    })
+    .await;
+    click(cx, handle, row);
+    until(
+        cx,
+        handle,
+        "两台的目录都写着，能换适用主机",
+        |window, _| {
+            label(window, ("mem-seat", 0usize)).starts_with("server ")
+                && label(window, ("mem-seat", 1usize)).ends_with("mochi")
+                && ready(window, "mem-fors")
+        },
+    )
+    .await;
+    click(cx, handle, "mem-fors");
+    until(cx, handle, "菜单", |window, _| {
+        ready(window, ("mem-for", 1usize))
+    })
+    .await;
+    click(cx, handle, ("mem-for", 1usize));
+    until(cx, handle, "标着只用于那台", |window, _| {
+        label(window, ("mem-item-mark", 0usize)) == "仅 server"
+    })
+    .await;
+    ui.finish(cx);
+}

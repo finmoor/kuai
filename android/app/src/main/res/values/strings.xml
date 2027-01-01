@@ -780,6 +780,8 @@
     <string name="mem_floor">Skip when remaining usage is below</string>
     <string name="mem_auto">Automatic tidying</string>
     <string name="mem_auto_note">Doesn\'t run without new sessions</string>
+    <string name="mem_auto_each">Each host tidies its own sessions; doesn\'t run without new ones</string>
+    <string name="mem_fors">Applies to</string>
     <string name="mem_model">Model</string>
     <string name="mem_model_note">Also used when you tidy manually</string>
     <string name="mem_new">New…</string>
@@ -794,7 +796,6 @@
     <string name="mem_share">Share with other projects…</string>
     <string name="mem_no_peers">No other projects</string>
     <string name="mem_leave">Don’t use in this project</string>
-    <string name="mem_here">This host only</string>
     <string name="mem_turn_on">Turn on…</string>
     <string name="mem_see_result">View results</string>
     <string name="mem_see">View</string>
@@ -830,5 +831,5 @@
     <string name="plugins_auto_note">Official plugins update when a new version is available. Update plugins from other sources yourself.</string>
     <string name="skill_own_none">No other skills on this host</string>
     <string name="mcp_own_none">No MCP servers set up on this host</string>
-    <string name="mem_elsewhere">Not on a connected host</string>
+    <string name="mem_elsewhere">Repository no longer on any host</string>
 </resources>

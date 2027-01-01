@@ -515,7 +515,7 @@ impl Hub {
             .filter(|one| one.server.applies(program, keys.as_deref()))
             .collect();
         // Claude Code 自己会读写记忆的目录（[`crate::memory`]），别家用工具
-        if program != "claude" && (self.around.memory)(Some(cwd)) {
+        if program != "claude" && (self.around.memory)(Some(cwd), program) {
             all.push(Ready {
                 server: api::Server {
                     id: memory::SERVICE.into(),

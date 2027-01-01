@@ -810,6 +810,8 @@
     <string name="mem_floor">Überspringen, wenn das Restkontingent darunter liegt</string>
     <string name="mem_auto">Automatisches Aufräumen</string>
     <string name="mem_auto_note">Läuft nicht ohne neue Sitzungen</string>
+    <string name="mem_auto_each">Jeder Host räumt seine eigenen Sitzungen auf; läuft nicht ohne neue Sitzungen</string>
+    <string name="mem_fors">Gilt für</string>
     <string name="mem_model">Modell</string>
     <string name="mem_model_note">Gilt auch beim manuellen Aufräumen</string>
     <string name="mem_new">Neu…</string>
@@ -824,7 +826,6 @@
     <string name="mem_share">Mit anderen Projekten teilen…</string>
     <string name="mem_no_peers">Keine anderen Projekte</string>
     <string name="mem_leave">In diesem Projekt nicht verwenden</string>
-    <string name="mem_here">Nur dieser Host</string>
     <string name="mem_turn_on">Einschalten…</string>
     <string name="mem_see_result">Ergebnis ansehen</string>
     <string name="mem_see">Anzeigen</string>
@@ -860,5 +861,5 @@
     <string name="plugins_auto_note">Offizielle Plugins werden aktualisiert, sobald eine neue Version verfügbar ist. Plugins aus anderen Quellen aktualisieren Sie selbst.</string>
     <string name="skill_own_none">Keine weiteren Skills auf diesem Host</string>
     <string name="mcp_own_none">Auf diesem Host sind keine MCP-Server eingerichtet</string>
-    <string name="mem_elsewhere">Nicht auf einem verbundenen Host</string>
+    <string name="mem_elsewhere">Repository auf keinem Host mehr vorhanden</string>
 </resources>

@@ -810,6 +810,8 @@
     <string name="mem_floor">Ignorer si le quota restant est inférieur à</string>
     <string name="mem_auto">Rangement automatique</string>
     <string name="mem_auto_note">Ne s\'exécute pas sans nouvelles sessions</string>
+    <string name="mem_auto_each">Chaque hôte range ses propres sessions ; ne s\'exécute pas sans nouvelles sessions</string>
+    <string name="mem_fors">S\'applique à</string>
     <string name="mem_model">Modèle</string>
     <string name="mem_model_note">Utilisé aussi pour le rangement manuel</string>
     <string name="mem_new">Créer…</string>
@@ -824,7 +826,6 @@
     <string name="mem_share">Partager avec d’autres projets…</string>
     <string name="mem_no_peers">Aucun autre projet</string>
     <string name="mem_leave">Ne pas utiliser dans ce projet</string>
-    <string name="mem_here">Cet hôte uniquement</string>
     <string name="mem_turn_on">Activer…</string>
     <string name="mem_see_result">Voir le résultat</string>
     <string name="mem_see">Afficher</string>
@@ -860,5 +861,5 @@
     <string name="plugins_auto_note">Les extensions officielles sont mises à jour dès qu’une nouvelle version est disponible. Celles d’autres sources se mettent à jour manuellement.</string>
     <string name="skill_own_none">Aucune autre compétence sur cet hôte</string>
     <string name="mcp_own_none">Aucun serveur MCP configuré sur cet hôte</string>
-    <string name="mem_elsewhere">Absent des hôtes connectés</string>
+    <string name="mem_elsewhere">Dépôt absent de tous les hôtes</string>
 </resources>

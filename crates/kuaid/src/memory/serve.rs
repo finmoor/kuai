@@ -101,12 +101,12 @@ impl Memory {
 
     /// 会话里的 `by`（程序的编号）在 `cwd` 里用工具 `name`。
     pub fn tool(&self, by: &str, cwd: &str, name: &str, args: &Value) -> Told {
-        let Some(one) = self.on(cwd) else {
+        let Some(one) = self.serves(by).then(|| self.on(cwd)).flatten() else {
             return wrong("Project memory is turned off for this project.");
         };
         let word = |key: &str| args[key].as_str().unwrap_or_default().trim().to_string();
         let missing = |name: &str| wrong(format!("There is no note named {name}."));
-        let whole = self.whole(&one);
+        let whole = self.whole(&one).here();
         match name {
             "memory_index" => told(briefing(&whole.index().0, fr_core::i18n::lang())),
             "memory_search" => {
@@ -138,13 +138,15 @@ impl Memory {
                         "The note has changed. It now reads:\n\n{}",
                         self.shown(note)
                     )),
-                    Some(_) => match self.change(&one, std::slice::from_ref(&name), Act::Archive) {
-                        Ok(_) => {
-                            self.touched(&one);
-                            told(format!("Archived {name}."))
+                    Some(_) => {
+                        match self.change(&one, std::slice::from_ref(&name), Act::Archive, "") {
+                            Ok(_) => {
+                                self.touched(&one);
+                                told(format!("Archived {name}."))
+                            }
+                            Err(err) => wrong(format!("{err:#}")),
                         }
-                        Err(err) => wrong(format!("{err:#}")),
-                    },
+                    }
                 }
             }
             "memory_save" => {
@@ -160,9 +162,19 @@ impl Memory {
                     quote,
                     text: without_far(&word("text")).to_string(),
                     host: self.around.projects.machine().to_string(),
-                    only_here: (args["only_here"].as_bool())
-                        .unwrap_or(old.is_some_and(|old| old.only_here)),
+                    only: match (args["only_here"].as_bool(), old) {
+                        (Some(true), _) => self.machine().to_string(),
+                        (None, Some(old)) => old.only.clone(),
+                        _ => String::new(),
+                    },
                 };
+                // 只用于别的主机的那条占着这个名称：它看不到，换一个
+                if old.is_none()
+                    && let whole = self.whole(&one)
+                    && whole.get(&name).is_some()
+                {
+                    note.name = whole.free(&name);
+                }
                 // 改一条带着原话的：没再写原话的照旧
                 if let Some(old) = old
                     && note.quote.is_empty()
