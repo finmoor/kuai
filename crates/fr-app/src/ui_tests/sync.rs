@@ -189,26 +189,21 @@ async fn 头一次对界面设置_都改过的照各台共用的_别的并起来
     ui.finish(cx);
 }
 
-/// 更新以后头一次打开：先连上的是还没换掉的旧常驻进程，它不认得新的几部分，不能报「保存失败」。要上一版的 kuaid：
-/// `KUAID_OLD=<路径> cargo test -p fr-app 更新以后头一次打开 -- --ignored`。
+/// 更新以后头一次打开，先连上的可能是还没换掉的旧常驻进程：它不认得设置里新的几部分，不交给它，也不报「保存失败」。
+/// 要 3.6.0-preview.6 以前的 kuaid：`KUAID_OLD=<路径> cargo test -p fr-app 连着旧的常驻进程 -- --ignored`。
 #[gpui_kit::test]
-#[ignore = "KUAID_OLD 指着上一版的 kuaid 时跑"]
-async fn 更新以后头一次打开_设置交给换上的那个_不报错(
-    cx: &mut TestAppContext,
-) {
+#[ignore = "KUAID_OLD 指着 3.6.0-preview.6 以前的 kuaid 时跑"]
+async fn 连着旧的常驻进程_不交设置_不报错(cx: &mut TestAppContext) {
     let old = std::env::var_os("KUAID_OLD").expect("KUAID_OLD");
     let ui = Ui::new(cx);
-    let home = ui.dir.join("kuaid-home");
-    std::fs::create_dir_all(&home).unwrap();
-    let out = std::process::Command::new(&old)
-        .args(["api", "state.get", "{}"])
-        .env("FR_KUAID_HOME", &home)
-        .output()
-        .unwrap();
-    assert!(out.status.success(), "旧的常驻进程没起来");
-
+    // 随带的换成旧的那份，连上的就是它
+    for dir in std::fs::read_dir(ui.dir.join("bin")).unwrap().flatten() {
+        let exe = (dir.path().join("kuaid")).with_extension(std::env::consts::EXE_EXTENSION);
+        std::fs::remove_file(&exe).unwrap();
+        std::fs::copy(&old, &exe).unwrap();
+    }
     let mut settings = Ui::settings();
-    (settings.confirm_quit, settings.chat_font_size) = (false, Some(16));
+    settings.confirm_quit = false;
     let (_, _, app) = ui.workspace(settings, cx);
     let told = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
     let heard = told.clone();
@@ -219,12 +214,8 @@ async fn 更新以后头一次打开_设置交给换上的那个_不报错(
             }
         })
     });
-    wait(cx, "换上的那个存着这边的设置", |_| {
-        let said = ui.try_kuai(&["api", "state.get", "{}"]);
-        let said: Value = said.map_or(Value::Null, |said| serde_json::from_str(&said).unwrap());
-        said["look"]["general"]["confirm_quit"] == json!(false)
-            && said["look"]["chat"]["chat_font_size"] == json!(16)
-    })
-    .await;
+    ui.local_ready(&app, cx).await;
+    let since = std::time::Instant::now();
+    wait(cx, "过两秒", |_| since.elapsed().as_secs() >= 2).await;
     assert_eq!(*told.borrow(), Vec::<String>::new());
 }
