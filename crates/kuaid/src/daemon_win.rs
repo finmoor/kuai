@@ -290,7 +290,11 @@ impl Control for Daemon {
             return anyhow!(tf!("{path} 不是 kuaid 程序", path = exe.display()));
         }
         if self.upgrading.swap(true, Ordering::AcqRel) {
-            return anyhow!(tr("正在更新…"));
+            // 几条连接一起到、都来请它换的，后来的等着：换成了连接跟着断开，重连接到新的；现在就回，它们会接回这个
+            while self.upgrading.load(Ordering::Acquire) {
+                std::thread::sleep(Duration::from_millis(20));
+            }
+            return anyhow!(tr("更新失败"));
         }
         log(&format!("Upgrading to {}", exe.display()));
         if let Err(err) = shared.drain_writes() {

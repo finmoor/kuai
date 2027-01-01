@@ -699,6 +699,26 @@ fn 关闭了的不自己拉起来_明确启动才起() {
     home.connect(&exe).hello();
 }
 
+/// 界面启动时几条连接一起到：头一条请旧的换成新的，后面的也要接到新的上，不能接回还没换掉的旧的。
+#[test]
+fn 新版本几条连接一起来_都接到新的() {
+    let home = Home::new();
+    let old = home.install("1.0.0-aaaaaaaaaaaa");
+    let new = home.install("1.0.1-bbbbbbbbbbbb");
+    let mut first = home.connect(&old);
+    first.hello();
+    for name in ["one", "two", "three"] {
+        first.open(name, &home.dir);
+    }
+    let mut all: Vec<_> = (0..4).map(|_| home.connect(&new)).collect();
+    for one in &mut all {
+        assert_eq!(one.hello().build, "1.0.1-bbbbbbbbbbbb", "{}", home.log());
+    }
+    for one in &mut all {
+        assert_eq!(one.terms().len(), 3, "{}", home.log());
+    }
+}
+
 #[test]
 fn 新版本连上来_常驻进程原地换掉_终端留着() {
     let home = Home::new();
