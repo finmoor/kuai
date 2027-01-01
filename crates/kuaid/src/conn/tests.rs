@@ -309,6 +309,7 @@ fn 握手和未知方法() {
         protocol::CAP_FORGES,
         protocol::CAP_SEARCH,
         protocol::CAP_LOOK,
+        protocol::CAP_SHARED,
         protocol::CAP_HOST_SYSTEM,
         protocol::CAP_SIDE,
         protocol::CAP_FS_ROTATE,

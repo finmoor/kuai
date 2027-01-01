@@ -13,7 +13,7 @@ use std::time::Duration;
 use fr_core::i18n::Language;
 use fr_core::ledger::Fields;
 use fr_core::look::{Part, SHELL};
-use fr_core::protocol::CAP_LOOK;
+use fr_core::protocol::CAP_SHARED;
 use fr_core::store::Op;
 use fr_core::tf;
 use gpui_kit::Context;
@@ -241,7 +241,7 @@ impl AppState {
         let Some(local) = self.machines.get(LOCAL).filter(|one| one.live && one.heard) else {
             return;
         };
-        let known = (self.live_conn(LOCAL)).is_some_and(|conn| conn.can(CAP_LOOK));
+        let known = (self.live_conn(LOCAL)).is_some_and(|conn| conn.can(CAP_SHARED));
         if self.look.wait || !known {
             return;
         }
@@ -297,10 +297,12 @@ impl AppState {
         }
     }
 
-    /// 交给本机 kuaid，存成了记下，再对一遍（交的时候各台又改了的）。没存成的提示一次，隔一会儿再交。
+    /// 交给本机 kuaid，存成了记下，再对一遍（交的时候各台又改了的）。没存成的提示一次，隔一会儿再交；交到一半
+    /// 断开的（常驻进程正在更新）不提示。
     fn send_look(&mut self, sending: Sending, cx: &mut Context<Self>) {
         self.look.wait = true;
         let Sending { ops, seen } = sending;
+        let conn = self.live_conn(LOCAL);
         cx.spawn(async move |this, cx| {
             let heard = this.update(cx, |this, cx| this.apply_heard(LOCAL, ops, cx));
             let Ok(heard) = heard else { return };
@@ -317,7 +319,8 @@ impl AppState {
                 return;
             };
             let told = this.update(cx, |this, cx| {
-                if !std::mem::replace(&mut this.look.failed, true) {
+                let alive = conn.is_some_and(|conn| conn.is_alive());
+                if alive && !std::mem::replace(&mut this.look.failed, true) {
                     cx.emit(Notice::Error(tf!("保存失败：{err}", err).into()));
                 }
             });

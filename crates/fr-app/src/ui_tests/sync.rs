@@ -3,6 +3,7 @@
 
 use fr_core::store::Store;
 use fr_ui::app_state::AppState;
+use fr_ui::mapping::Notice;
 use fr_ui::settings::ThemeChoice;
 use gpui_kit::App;
 use serde_json::{Value, json};
@@ -186,4 +187,44 @@ async fn 头一次对界面设置_都改过的照各台共用的_别的并起来
         .await;
     }
     ui.finish(cx);
+}
+
+/// 更新以后头一次打开：先连上的是还没换掉的旧常驻进程，它不认得新的几部分，不能报「保存失败」。要上一版的 kuaid：
+/// `KUAID_OLD=<路径> cargo test -p fr-app 更新以后头一次打开 -- --ignored`。
+#[gpui_kit::test]
+#[ignore = "KUAID_OLD 指着上一版的 kuaid 时跑"]
+async fn 更新以后头一次打开_设置交给换上的那个_不报错(
+    cx: &mut TestAppContext,
+) {
+    let old = std::env::var_os("KUAID_OLD").expect("KUAID_OLD");
+    let ui = Ui::new(cx);
+    let home = ui.dir.join("kuaid-home");
+    std::fs::create_dir_all(&home).unwrap();
+    let out = std::process::Command::new(&old)
+        .args(["api", "state.get", "{}"])
+        .env("FR_KUAID_HOME", &home)
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "旧的常驻进程没起来");
+
+    let mut settings = Ui::settings();
+    (settings.confirm_quit, settings.chat_font_size) = (false, Some(16));
+    let (_, _, app) = ui.workspace(settings, cx);
+    let told = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+    let heard = told.clone();
+    let _told = cx.update(|cx| {
+        cx.subscribe(&app, move |_, notice: &Notice, _| {
+            if let Notice::Warning(text) | Notice::Error(text) = notice {
+                heard.borrow_mut().push(text.to_string());
+            }
+        })
+    });
+    wait(cx, "换上的那个存着这边的设置", |_| {
+        let said = ui.try_kuai(&["api", "state.get", "{}"]);
+        let said: Value = said.map_or(Value::Null, |said| serde_json::from_str(&said).unwrap());
+        said["look"]["general"]["confirm_quit"] == json!(false)
+            && said["look"]["chat"]["chat_font_size"] == json!(16)
+    })
+    .await;
+    assert_eq!(*told.borrow(), Vec::<String>::new());
 }

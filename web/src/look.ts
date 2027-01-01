@@ -112,7 +112,7 @@ function check(): void {
   const [host, shared, live] = [machine(), sharedLook.value, link.value.phase === "live"];
   // 先都读一遍：哪一项改了都要再来
   const mine = BOUNDS.map((one) => one.get());
-  if (!live || !host || !can("look")) return;
+  if (!live || !host || !can("shared")) return;
   if (sent?.host === host) {
     const { parts, now } = sent;
     if (!Object.entries(parts).every(([part, fields]) => same(shared[part] ?? {}, fields))) return;

@@ -68,7 +68,8 @@ pub const API: u32 = 1;
 /// - `forges`：托管平台、合并请求和检查（`plugin.forge.*`，见 [`crate::forge`]）
 /// - `search`：搜对话（`session.search`、`chat.find`、`chat.read`，见 [`crate::talk_search`]）
 /// - `quota_set`：查订阅额度的开关和间隔（[`crate::store::Op::SetQuota`]）
-/// - `look`：存着界面设置各台一致的部分（[`crate::store::Op::SetLook`]、`sync.leave`）
+/// - `look`：存着界面设置各台一致的部分（[`crate::store::Op::SetLook`]）
+/// - `shared`：设置各台主机共用一份，[`crate::look::Part`] 的每一部分都认得
 /// - `fs_rotate`：图片转方向存回文件（`fs.rotate`，见 [`crate::rotate`]）
 /// - `task_zone`：任务按自己的时区运行（[`crate::tasks::Task::zone`]）
 /// - `mail`：主机编号（[`crate::store::Op::SetCode`]、[`Hello::codes`]）、会话之间互发消息（`mail.*`，见
@@ -117,6 +118,7 @@ pub const CAPABILITIES: &[&str] = &[
     CAP_FORGES,
     CAP_SEARCH,
     CAP_LOOK,
+    CAP_SHARED,
     CAP_HOST_SYSTEM,
     CAP_SIDE,
     CAP_FS_ROTATE,
@@ -274,8 +276,12 @@ pub const CAP_GLANCE: &str = "glance";
 /// [`crate::ledger`] 里记什么、怎么分组，换一个名字。
 pub const CAP_SYNC: &str = "sync";
 
-/// 见 [`CAPABILITIES`]。更新以后头一次打开，先连上的是还没换掉的旧常驻进程，它不认得。
+/// 见 [`CAPABILITIES`]。3.6.0 以前的界面看它交设置。
 pub const CAP_LOOK: &str = "look";
+
+/// 见 [`CAPABILITIES`]。更新以后头一次打开，先连上的是还没换掉的旧常驻进程：没有它的不交设置，里面有它
+/// 不认得的部分。[`crate::look::Part`] 再加一部分，换一个名字。
+pub const CAP_SHARED: &str = "shared";
 
 /// 网页访问：内置的网关（`web.*`，见 [`crate::web`]）。
 pub const CAP_WEB: &str = "web";

@@ -157,6 +157,10 @@ impl TermOverview {
         info.busy = true;
         info.at = Some(now);
         let entry = entry.clone();
+        let conn = match &channel {
+            Channel::Local => Connection::shared_local_ready(),
+            Channel::Remote(conn) => Some(conn.clone()),
+        };
         cx.spawn(async move |this, cx| {
             let path = entry.path.clone();
             let summary = fr_git::repo::summarize(channel.clone(), path.clone()).await;
@@ -168,9 +172,14 @@ impl TermOverview {
             let files = channel.repo_diff_files(&ask).await.ok();
             this.update(cx, |this, cx| {
                 let info = this.diffstat.repos.entry(entry).or_default();
+                info.busy = false;
+                // 读到一半断开的不算读不了：留着原来的，连上以后再读
+                if summary.error.is_some() && conn.is_none_or(|conn| !conn.is_alive()) {
+                    info.at = None;
+                    return;
+                }
                 info.summary = Some(summary);
                 info.files = files;
-                info.busy = false;
                 cx.notify();
             })
             .ok();

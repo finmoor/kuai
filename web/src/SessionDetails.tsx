@@ -107,6 +107,8 @@ async function want(repo: string): Promise<void> {
       .then((got) => got.items)
       .catch(() => null);
   } catch {
+    // 读到一半断开的不算读不了：留着原来的，连上以后再读
+    if (connection() !== live) return;
     summary = summary ?? { changes: 0, ahead: 0, error: "" };
   } finally {
     asking.delete(repo);
@@ -124,7 +126,7 @@ export function useWork(id: string) {
   const git = group?.kind === "repo";
   useEffect(() => {
     if (git && dir) void want(dir);
-  }, [git, dir, tick.value]);
+  }, [git, dir, tick.value, generation.value]);
   const stat = stats.value[dir] as Stat | undefined;
   const summary = stat?.summary;
   const branch = !summary || summary.error !== undefined ? "" : (summary.branch ?? summary.head?.slice(0, 8) ?? "");
