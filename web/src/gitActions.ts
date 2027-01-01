@@ -25,27 +25,11 @@ import { choose, confirm, confirmAlt, fail, form, reason, say, type ImpactRow } 
 import { branch_name_from, first_remote_branch, merge_predict_text, push_summary } from "./core/fr_web";
 import { aloneRow, countText, findRow, listAlone, listCommits, row, type Listed } from "./gitImpact";
 import { activityOpen } from "./gitActivity";
+import { pullAutostash, setStashFirst, stashFirst } from "./gitFlags";
 import { rememberDeleted } from "./gitRecover";
 import { connection, handshake } from "./state";
 
 // ---------- 小件 ----------
-
-function setting(name: string): boolean {
-  return localStorage.getItem(`kuai.git.${name}`) === "1";
-}
-
-function setSetting(name: string, on: boolean): void {
-  localStorage.setItem(`kuai.git.${name}`, on ? "1" : "0");
-}
-
-/** 拉取菜单里的「拉取前自动贮藏本地修改」。 */
-export function pullAutostash(): boolean {
-  return setting("pull_autostash");
-}
-
-export function togglePullAutostash(): void {
-  setSetting("pull_autostash", !pullAutostash());
-}
 
 function remoteNames(): string[] {
   return (refs.value?.remotes ?? []).map((remote) => remote.name);
@@ -156,11 +140,11 @@ async function withLocalChanges(what: string, keep: string, pull = false): Promi
           : t("贮藏改动（含未跟踪文件），完成后自动恢复；恢复有冲突时贮藏保留在侧栏中。"),
       },
     ],
-    selected: setting("stash_before_switch") ? 1 : 0,
+    selected: stashFirst.value ? 1 : 0,
     action: t("继续"),
   });
   if (!picked) return null;
-  setSetting("stash_before_switch", picked.index === 1);
+  setStashFirst(picked.index === 1);
   return picked.index === 1;
 }
 
@@ -228,7 +212,7 @@ export async function pull(mode: PullMode = "default"): Promise<void> {
     if (!ok) return;
     upstream = candidate;
   }
-  let autostash = pullAutostash() && hasTrackedChanges();
+  let autostash = pullAutostash.value && hasTrackedChanges();
   if (!autostash) {
     const stash = await withLocalChanges(t("拉取"), t("不贮藏，直接拉取"), true);
     if (stash === null) return;

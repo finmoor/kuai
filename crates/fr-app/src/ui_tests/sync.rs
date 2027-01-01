@@ -112,10 +112,7 @@ async fn 两台共用一份设置_预设选主机_删除能撤销_外观跟着�
         review(&server).is_none()
     })
     .await;
-    until(cx, handle, "撤销", |window, _| {
-        ready(window, "preset-undo")
-    })
-    .await;
+    until(cx, handle, "撤销", settled("preset-undo")).await;
     in_window(cx, handle, |window, cx| window.click("preset-undo", cx));
     wait(cx, "服务器上又有了", |_| {
         review(&server) == Some(true)
@@ -178,5 +175,15 @@ async fn 头一次对界面设置_都改过的照各台共用的_别的并起来
         state.read(cx).settings.merge_tool_cmd == "other"
     })
     .await;
+
+    // 登录时自动启动：这台的启动项跟着改
+    assert!(!fr_ui::autostart::enabled());
+    for on in [true, false] {
+        set(json!({ "merge_tool_cmd": "other", "confirm_quit": false, "start_at_login": on }));
+        wait(cx, "启动项跟着改", move |_| {
+            fr_ui::autostart::enabled() == on
+        })
+        .await;
+    }
     ui.finish(cx);
 }

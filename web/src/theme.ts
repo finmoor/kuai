@@ -1,4 +1,4 @@
-// 主题：跟随系统、深色、浅色，没选过是深色（同电脑版）。存在这个浏览器里。
+// 主题：跟随系统、深色、浅色，没选过是深色（同电脑版）。各台共用（look.ts），浏览器里存一份。
 import { signal } from "@preact/signals";
 
 export type Theme = "system" | "dark" | "light";
@@ -31,7 +31,7 @@ export function setTheme(next: Theme): void {
 
 system.addEventListener("change", applyTheme);
 
-// 界面、对话视图的字体和字号（同电脑版外观页「界面」「对话视图」，fonts.rs）：存在这个浏览器里，改了立即生效。
+// 界面、对话视图的字体和字号（同电脑版外观页「界面」「对话视图」，fonts.rs）：同样各台共用，改了立即生效。
 // 字号写成 styles.css 里的 --k、--ck（各处写的是默认字号下的像素）；字体换掉 --ui、--chat-ui 的第一个。
 
 /** 界面字号能选的、默认的（同电脑版 UI_SIZES、UI_SIZE） */

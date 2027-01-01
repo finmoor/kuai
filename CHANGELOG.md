@@ -85,6 +85,8 @@
 - New sessions start in the current directory or in a new worktree. Existing worktrees and worktree settings are no longer on this page.
 - New worktrees copy ignored `.env` files by default.
 - Notifications are now off by default, including on devices where they were on only because that was the default. Turn on "Notify when a session needs attention" in Settings to get them.
+- The web app now uses the shared appearance, terminal, chat, shortcut, language and time zone settings instead of keeping its own in the browser.
+- Starting Kuai at sign-in is now shared too: turning it on or off applies to all your computers.
 - Fixed the file editor overwriting another program's change when that change kept the file's length and modification time.
 - Fixed the Linux app leaving behind an ended process each time it failed to connect to a host, which could use up the system's process limit after days of retrying.
 

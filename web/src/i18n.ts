@@ -12,6 +12,8 @@ export function langChoice(): Lang | "system" {
 }
 
 const choice = langChoice();
+/** 选的语言；跟随系统的是 `system` */
+export const langPick = signal(choice);
 export const lang = signal<Lang>(choice === "system" ? browserLanguage(navigator.language) : choice);
 document.documentElement.lang = lang.value;
 
@@ -22,12 +24,14 @@ function apply(next: Lang): void {
 
 export function setLang(next: Lang): void {
   localStorage.setItem(KEY, next);
+  langPick.value = next;
   apply(next);
 }
 
 export function setLangChoice(choice: Lang | "system"): void {
   if (choice !== "system") return setLang(choice);
   localStorage.removeItem(KEY);
+  langPick.value = "system";
   apply(browserLanguage(navigator.language));
 }
 

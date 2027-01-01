@@ -956,7 +956,7 @@ export function otherHosts(): { chain: string; name: string }[] {
 }
 
 /** 看着的这台主机存的（名单、名称）。 */
-const stored = computed<{ servers?: Server[]; called?: string; label?: string; quota_off?: boolean; codes?: string[] }>(() => {
+const stored = computed<{ servers?: Server[]; called?: string; label?: string; quota_off?: boolean; codes?: string[]; look?: Record<string, Record<string, unknown>> }>(() => {
   void tick.value;
   return host ? JSON.parse(host.store()) : {};
 });
@@ -966,6 +966,9 @@ export const allServers = computed<Server[]>(() => stored.value.servers ?? []);
 
 /** 这台主机的编号，头一个是现在用的；旧版没有。 */
 export const ownCodes = computed<string[]>(() => stored.value.codes ?? []);
+
+/** 各台共用的界面设置，见 look.ts。 */
+export const sharedLook = computed(() => stored.value.look ?? {});
 
 /** 这台主机上关了查询额度。 */
 export const quotaOff = computed(() => stored.value.quota_off === true);

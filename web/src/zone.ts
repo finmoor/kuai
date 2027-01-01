@@ -1,4 +1,4 @@
-// 界面上写的时间按我的时区（设置里选的，存在这个浏览器里，默认跟随系统），主机的不一样时附上主机的。换算在核心里
+// 界面上写的时间按我的时区（设置里选的，各台共用（look.ts），默认跟随系统），主机的不一样时附上主机的。换算在核心里
 // （fr-core 的 zone.rs）；同电脑版 fr_ui::clock。
 import { type ReadonlySignal, signal } from "@preact/signals";
 import { host_said, set_host_clock, set_zone, zone_offset } from "./core/fr_web";

@@ -90,6 +90,7 @@ import { worktree_same_path as same_dir } from "./core/fr_web";
 import { showsTalk, useShown, useVeil } from "./termPrefs";
 import { ExportChat } from "./sessionExport";
 import { closeMenu, ContextMenu, fail, inlineSubmenus, menu, Modal, Notice, reason, Sash, useSize, type MenuEntry } from "./ui";
+import { startLook } from "./look";
 import { Tips } from "./tips";
 import { WorktreeAsk } from "./worktreeAsk";
 
@@ -98,6 +99,7 @@ export function Shell(props: { me: Me }) {
   // 登录的是 `props.me.host`；看的可以是它名单里的另一台
   const login = props.me.host;
   props = via ? { me: { ...props.me, host: viaName() } } : props;
+  useEffect(startLook, []);
   // 标签页标题：在看什么 · 主机；有要处理的在前面带数字
   useEffect(() => {
     const needs = counts.value.needs;

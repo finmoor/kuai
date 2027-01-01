@@ -5,7 +5,7 @@
 //!
 //! 每一项改了马上生效、马上存盘，没有「确定」「应用」。这里只改 [`AppState`] 里的设置；
 //! 换主题、换语言这些要动窗口的事，由主窗口（`workspace.rs`）看到设置变了再去做。
-//! 开机自启不存在设置文件里，直接读写注册表（见 `autostart.rs`）。
+//! 登录时自动启动以这台电脑的启动项为准（见 `autostart.rs`），改了交给各台跟着改（见 `look_sync.rs`）。
 
 use fr_core::i18n::{Language, tr};
 use fr_core::tf;
@@ -223,19 +223,25 @@ impl SettingsPage {
             )
             .description(tr("界面中的时间按此时区显示，主机时区不同时附主机时间。"))
         };
-        let autostart = SettingItem::new(
-            tr("登录时自动启动"),
-            SettingField::switch(
-                |_| fr_ui::autostart::enabled(),
-                |on, cx| {
-                    if let Err(err) = fr_ui::autostart::set(on) {
-                        report(format!("{err:#}"), cx);
-                    }
-                    cx.refresh_windows();
-                },
-            ),
-        )
-        .description(tr("启动时最小化窗口。"));
+        let autostart = {
+            let set = app.clone();
+            SettingItem::new(
+                tr("登录时自动启动"),
+                SettingField::switch(
+                    |_| fr_ui::autostart::enabled(),
+                    move |on, cx| {
+                        match fr_ui::autostart::set(on) {
+                            Ok(()) => set.update(cx, |app, cx| {
+                                app.update_settings(cx, |s| s.starts_at_login(on))
+                            }),
+                            Err(err) => report(format!("{err:#}"), cx),
+                        }
+                        cx.refresh_windows();
+                    },
+                ),
+            )
+            .description(tr("启动时最小化窗口。"))
+        };
         let confirm_quit = {
             let (get, set) = (app.clone(), app.clone());
             SettingItem::new(

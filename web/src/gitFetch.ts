@@ -40,7 +40,7 @@ function hasRemotes(): boolean {
   return (JSON.parse(repo.refs("")) as { remotes: unknown[] }).remotes.length > 0;
 }
 
-// ---------- 自动获取的间隔（这个浏览器记着，同电脑版设置「自动获取」） ----------
+// ---------- 自动获取的间隔（各台共用，见 look.ts；浏览器里存一份） ----------
 
 const KEY = "kuai.git.autoFetch";
 

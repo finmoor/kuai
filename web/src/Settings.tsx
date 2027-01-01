@@ -1,5 +1,5 @@
 // 设置（同电脑版 fr-app/src/settings_page.rs）：左栏顶上是几台主机共用、搜索，下面各页分几组，右边是一页一页的分
-// 组。外观、终端这几页存在这个浏览器里；预设、插件这些由各台主机共用（见 sections.ts），由它们各自的文件画。
+// 组。外观、终端、快捷键这几页和主机存的那份对着改（look.ts）；预设、插件这些见 sections.ts，由它们各自的文件画。
 import { signal } from "@preact/signals";
 import { Fragment, type ComponentChildren } from "preact";
 import { useEffect } from "preact/hooks";

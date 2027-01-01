@@ -94,7 +94,6 @@ import {
   newBranch,
   newTag,
   pull,
-  pullAutostash,
   push,
   pushBranch,
   pushSetUpstream,
@@ -109,8 +108,8 @@ import {
   stashPop,
   stashPush,
   stashRename,
-  togglePullAutostash,
 } from "./gitActions";
+import { pullAutostash, setPullAutostash } from "./gitFlags";
 import { generation, go, hostName, keyed, link, narrow, sideHidden, toggleSide, type Route } from "./state";
 import { copyText, menu, type MenuEntry } from "./ui";
 
@@ -1291,7 +1290,7 @@ function GitHead(props: { path: string; back: string; changes: boolean }) {
     { text: t("拉取并变基（--rebase）"), run: () => void pull("rebase") },
     { text: t("仅快进（--ff-only）"), run: () => void pull("ff_only") },
     { sep: true },
-    { text: t("拉取前自动贮藏本地修改"), on: pullAutostash(), run: togglePullAutostash },
+    { text: t("拉取前自动贮藏本地修改"), on: pullAutostash.value, run: () => setPullAutostash(!pullAutostash.value) },
   ];
   const pushMenu = (): MenuEntry[] => [
     { text: t("推送"), run: () => void push() },

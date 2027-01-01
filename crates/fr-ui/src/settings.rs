@@ -498,6 +498,12 @@ pub struct Settings {
     /// 退出前问一下（关主窗口就是退出）。会丢东西时不看它，总是问
     #[serde(default = "default_true")]
     pub confirm_quit: bool,
+    /// 登录时自动启动，各台电脑一致。没设过是空的，各台照自己的启动项
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) start_at_login: Option<bool>,
+    /// 这台电脑的启动项照上面那项改到了哪（见 `look_sync.rs`）
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) start_applied: Option<bool>,
     /// 每隔几分钟自动获取一次（只对正在看的那个仓库）；0 是不自动获取
     #[serde(default = "default_auto_fetch")]
     pub auto_fetch_minutes: u32,
@@ -1180,6 +1186,8 @@ impl Default for Settings {
             browse_hidden: false,
             welcome_skipped: false,
             confirm_quit: true,
+            start_at_login: None,
+            start_applied: None,
             auto_fetch_minutes: default_auto_fetch(),
             diff_split: false,
             file_tree: false,

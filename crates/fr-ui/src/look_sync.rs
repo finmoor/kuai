@@ -48,6 +48,7 @@ part!(
     /// 常规：语言、退出、Git 和代码的选项、外部工具、更新。
     General {
         language: Language,
+        start_at_login: Option<bool>,
         confirm_quit: bool,
         tab_close_button: bool,
         auto_fetch_minutes: u32,
@@ -121,6 +122,19 @@ fn filled<T: Serialize + DeserializeOwned>(mut base: T, fields: &Fields) -> T {
 }
 
 impl Settings {
+    /// 在这台电脑上开、关了登录时自动启动（启动项已经改好）。
+    pub fn starts_at_login(&mut self, on: bool) {
+        (self.start_at_login, self.start_applied) = (Some(on), Some(on));
+    }
+
+    /// 别的电脑改了登录时自动启动：这台的启动项要改成什么。只在它变的时候给一次：在系统的启动项里
+    /// 另外关掉这台的，不再去打开。
+    fn start_due(&mut self) -> Option<bool> {
+        let due = (self.start_at_login).filter(|_| self.start_at_login != self.start_applied);
+        self.start_applied = self.start_at_login;
+        due
+    }
+
     /// `part` 里和默认不一样的。
     pub fn look(&self, part: Part) -> Fields {
         let base = Settings::default();
@@ -262,6 +276,14 @@ impl AppState {
             sending.ops.push(Op::SetLook { part, fields });
             sending.seen.push((part, now));
         }
+        if let Some(on) = self.settings.start_due() {
+            noted = true;
+            if crate::autostart::enabled() != on
+                && let Err(err) = crate::autostart::set(on)
+            {
+                log::warn!("Could not change start at sign-in: {err:#}");
+            }
+        }
         if looks {
             crate::hooks::settings_changed(&self.settings, cx);
             crate::keymap::sync(&self.settings, cx);
@@ -321,6 +343,26 @@ mod tests {
 
     fn fields(value: serde_json::Value) -> Fields {
         serde_json::from_value(value).unwrap()
+    }
+
+    #[test]
+    fn 登录时启动_别的电脑改了跟着改一次() {
+        let mut settings = Settings::default();
+        assert_eq!(settings.start_due(), None);
+        assert_eq!(settings.look(Part::General), Fields::new());
+        // 别处打开：这台打开一次；之后在系统里关掉的不再打开
+        settings.set_look(Part::General, &fields(json!({ "start_at_login": true })));
+        assert_eq!(settings.start_due(), Some(true));
+        assert_eq!(settings.start_due(), None);
+        // 这台自己关的，启动项已经改好；交给别处
+        settings.starts_at_login(false);
+        assert_eq!(settings.start_due(), None);
+        assert_eq!(
+            settings.look(Part::General),
+            fields(json!({ "start_at_login": false }))
+        );
+        settings.set_look(Part::General, &fields(json!({ "start_at_login": true })));
+        assert_eq!(settings.start_due(), Some(true));
     }
 
     #[test]

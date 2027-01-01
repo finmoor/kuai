@@ -1,5 +1,5 @@
 // 终端设置（同电脑版 `TerminalSettings`、`TermAlerts`）：字号、行高、光标、回滚行数、选中即复制、右键、Ctrl+V，
-// 会话行多一行最后一行字。存在这个浏览器里，改了开着的终端立即跟着变。
+// 会话行多一行最后一行字。各台共用（look.ts），浏览器里存一份，改了开着的终端立即跟着变。
 import { signal } from "@preact/signals";
 import { useEffect, useState } from "preact/hooks";
 
