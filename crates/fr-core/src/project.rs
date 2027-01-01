@@ -164,7 +164,9 @@ pub fn instead(url: &str, rules: &[(String, String)]) -> String {
 pub fn host_name(config: &str, host: &str) -> Option<String> {
     let mut fits = false;
     for line in config.lines().map(str::trim) {
-        let (key, value) = line.split_once(|c: char| c.is_whitespace() || c == '=')?;
+        let Some((key, value)) = line.split_once(|c: char| c.is_whitespace() || c == '=') else {
+            continue;
+        };
         let value = value.trim_matches(|c: char| c.is_whitespace() || c == '=');
         match key.to_ascii_lowercase().as_str() {
             "host" => fits = value.split_whitespace().any(|one| one == host),
@@ -313,7 +315,7 @@ mod tests {
     #[test]
     fn 别名和换地址的规则() {
         let config =
-            "Host work gh\n  HostName github.com\n  User git\nHost other\n  HostName=x.test\n";
+            "#---\n\nHost work gh\n  HostName github.com\n  User git\n\nHost other\n  HostName=x.test\n";
         let alias = |host: &str| host_name(config, host);
         for url in ["gh:me/web.git", "git@work:me/web", "ssh://git@gh/me/web"] {
             assert_eq!(address(url, alias).as_deref(), Some("github.com/me/web"));

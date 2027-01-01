@@ -104,6 +104,13 @@ impl OpenCode {
             }
         }
         for place in &ask.places {
+            // 这个进程头一次说到的目录：以前登记的、现在不要的也去掉
+            if served.known().met.insert(place.cwd.clone()) {
+                let wanted = |name: &&String| place.mcp.iter().any(|one| one.name == **name);
+                for name in ask.ours.iter().filter(|name| !wanted(name)) {
+                    let _ = remove(&served, &place.cwd, name);
+                }
+            }
             for one in &place.mcp {
                 let body = json!({ "config": config(one) });
                 let key = (place.cwd.clone(), one.name.clone());

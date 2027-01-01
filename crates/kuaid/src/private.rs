@@ -70,6 +70,8 @@ pub struct Stored<T> {
     value: T,
     /// 还没读成
     unread: bool,
+    /// 上次改的没写成
+    unsaved: bool,
 }
 
 impl<T: Serialize + DeserializeOwned + Default + Clone> Stored<T> {
@@ -78,6 +80,7 @@ impl<T: Serialize + DeserializeOwned + Default + Clone> Stored<T> {
             path: Some(path),
             value: T::default(),
             unread: true,
+            unsaved: false,
         };
         if let Err(err) = stored.ready() {
             crate::daemon::log(&format!("{err:#}"));
@@ -123,19 +126,24 @@ impl<T: Serialize + DeserializeOwned + Default + Clone> Stored<T> {
         if let Some(path) = &self.path {
             save(path, Some(&value))?;
         }
-        self.value = value;
+        (self.value, self.unsaved) = (value, false);
         Ok(done)
     }
 
-    /// 改了写回去，写不成的也算数（下次改的时候一起写）。还没读成的不改。
+    /// 改了写回去，写不成的也算数（下次改的时候一起写）；没变的不写。还没读成的不改。
     pub fn apply(&mut self, change: impl FnOnce(&mut T)) {
         if self.ready().is_err() {
             return;
         }
+        let before = serde_json::to_vec(&self.value).unwrap_or_default();
         change(&mut self.value);
-        if let Some(path) = &self.path
-            && let Err(err) = save(path, Some(&self.value))
-        {
+        let same = serde_json::to_vec(&self.value).is_ok_and(|now| now == before);
+        if (same && !self.unsaved) || self.path.is_none() {
+            return;
+        }
+        let saved = (self.path.as_ref()).map_or(Ok(()), |path| save(path, Some(&self.value)));
+        self.unsaved = saved.is_err();
+        if let Err(err) = saved {
             crate::daemon::log(&format!("{err:#}"));
         }
     }
@@ -154,6 +162,17 @@ mod tests {
         let mut one = Stored::<Vec<u32>>::open(path.clone());
         one.change(|all| all.push(1)).unwrap();
         one.apply(|all| all.push(2));
+        assert_eq!(Stored::<Vec<u32>>::open(path.clone()).get(), &[1, 2]);
+
+        // 没变的不写；上次没写成的，没变也要写
+        std::fs::remove_file(&path).unwrap();
+        one.apply(|_| {});
+        assert!(!path.exists());
+        std::fs::create_dir(&path).unwrap();
+        one.apply(|all| all.extend([7]));
+        std::fs::remove_dir(&path).unwrap();
+        one.apply(|_| {});
+        one.apply(|all| all.truncate(2));
         assert_eq!(Stored::<Vec<u32>>::open(path.clone()).get(), &[1, 2]);
 
         // 读不了：不当成空的写回去，读得了以后照原来的接着用

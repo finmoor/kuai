@@ -138,7 +138,9 @@ impl Lib {
     pub fn join_new(&self) {
         let sources = (self.around.sources).auto();
         let mut added = self.regroup();
-        for (url, list) in &sources {
+        // 没读成的不算：当成里面没有，读成了以后全是新增的
+        let read = (sources.iter()).filter_map(|(url, list)| Some((url, list.as_ref()?)));
+        for (url, list) in read {
             let names: BTreeSet<String> = list.iter().map(|one| one.name.clone()).collect();
             let known = self.kept.locked().get().known.get(url).cloned();
             if known.as_ref().is_some_and(|known| names.is_subset(known)) {
@@ -205,6 +207,15 @@ impl Lib {
             for name in &names {
                 self.remove(name, false)?;
             }
+        } else if !names.is_empty() {
+            self.kept.locked().change(|kept| {
+                for skill in &mut kept.skills {
+                    if names.contains(&skill.name) {
+                        skill.newer.clear();
+                        kept.left.insert(skill.source.clone());
+                    }
+                }
+            })?;
         }
         if !names.is_empty() {
             (self.around.changed)();
@@ -252,7 +263,15 @@ impl Lib {
     pub(super) fn check(&self, names: &[String]) -> Result<()> {
         let mut heads: BTreeMap<(String, String), Result<String, String>> = BTreeMap::new();
         let mut sites: BTreeMap<String, Option<Vec<Listed>>> = BTreeMap::new();
-        let skills = self.kept.locked().get().skills.clone();
+        let skills = {
+            let sources = &self.around.sources;
+            let mut kept = self.kept.locked();
+            // 又加回来了的照常
+            kept.apply(|kept| kept.left.retain(|url| sources.login(url).is_none()));
+            let kept = kept.get();
+            let left = |one: &&Skill| !kept.left.contains(&one.source);
+            kept.skills.iter().filter(left).cloned().collect::<Vec<_>>()
+        };
         let mut newer = BTreeMap::new();
         for skill in &skills {
             if !names.is_empty() && !names.contains(&skill.name) {
@@ -267,7 +286,10 @@ impl Lib {
                 } => {
                     let head = heads
                         .entry((url.clone(), branch.clone()))
-                        .or_insert_with(|| source::branch_head(url, branch, "", &self.root));
+                        .or_insert_with(|| {
+                            let login = self.login(url).0;
+                            source::branch_head(url, branch, &login, &self.root)
+                        });
                     (commit, head.as_ref().ok().cloned())
                 }
                 From::Site { url, digest } => {
@@ -303,6 +325,11 @@ impl Lib {
         }
     }
 
+    /// 名单上的来源 `url` 怎么登录；不在名单上的都空着。
+    pub(super) fn login(&self, url: &str) -> (String, library::Header) {
+        (self.around.sources).login(url).unwrap_or_default()
+    }
+
     /// 取 `skill` 现在的一份：放在哪、里面的哪个目录、来历怎么写。
     pub(super) fn latest(&self, skill: &Skill) -> Result<(source::Staged, PathBuf, From)> {
         let failed = |why: String| refuse(ErrorCode::Failed, why);
@@ -312,7 +339,8 @@ impl Lib {
             From::Git {
                 url, path, branch, ..
             } => {
-                let staged = source::fetch_at(url, branch, "", &beside).map_err(failed)?;
+                let login = self.login(url).0;
+                let staged = source::fetch_at(url, branch, &login, &beside).map_err(failed)?;
                 let dir = staged.dir().join(path);
                 if !dir.join(FILE).is_file() {
                     return Err(failed(tr("来源中已没有此技能").into()));
@@ -445,12 +473,14 @@ impl Lib {
         }
     }
 
-    /// 整个目录备份一份。
+    /// 整个目录备份一份，程序运行时留下的不算。
     pub(super) fn back_up_all(&self, name: &str, dir: &Path) -> bool {
         let Ok(items) = tree::walk(dir, false) else {
             return false;
         };
-        let files: Vec<String> = items.into_iter().map(|item| item.relative).collect();
+        let files: Vec<String> = (items.into_iter().map(|item| item.relative))
+            .filter(|file| !pack::litter(file))
+            .collect();
         self.back_up(name, dir, &files)
     }
 

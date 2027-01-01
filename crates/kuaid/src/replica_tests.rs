@@ -646,6 +646,33 @@ fn 对方给的密钥编号指到别处_不碰外面的文件() {
 }
 
 /// 三端看到的名单里没有自己：另放一格。没起名字的写它自己报的名称，改别的设置不把它当成起的名字。
+/// 两台各自加过编号一样的主机：后加的改编号，存着的密码跟着它走。
+#[test]
+fn 主机名单_编号撞了的改编号_密码跟着() {
+    let dir = TempDir::new();
+    let (a, b) = (machine(&dir, "a"), machine(&dir, "b"));
+    let server = |to: &str| Server {
+        id: "s1".into(),
+        name: to.into(),
+        destination: format!("root@{to}"),
+        ..Default::default()
+    };
+    for (shared, to) in [(&a, "one.test"), (&b, "two.test")] {
+        let server = server(to);
+        (shared.workspaces).apply(&[Op::AddServer { server: server.clone() }]).unwrap();
+        shared.secrets.set(&server, to).unwrap();
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+    sync(&a, &b);
+    sync(&a, &b);
+    for (shared, to) in [(&a, "one.test"), (&b, "two.test")] {
+        let store = shared.workspaces.get();
+        let servers = &store.servers;
+        let one = servers.iter().find(|one| one.name == to).unwrap();
+        assert_eq!(shared.secrets.get(one).as_deref(), Some(to), "{}", one.id);
+    }
+}
+
 #[test]
 fn 主机名单_给各端的样子_自己另放_没起名的写它报的() {
     let dir = TempDir::new();

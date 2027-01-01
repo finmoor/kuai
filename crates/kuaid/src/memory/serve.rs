@@ -2,7 +2,7 @@
 //! 常驻进程（[`Memory::tool`]），这里只转话。哪个项目、谁写的由凭条决定，不听程序自己说的。
 
 use fr_core::memory::{
-    INSTRUCTIONS, Kind, Note, Told, Tool, WIRE, Wrong, briefing, method, name_of, without_far,
+    INSTRUCTIONS, Kind, Note, Told, Tool, WIRE, Wrong, briefing, method, named, without_far,
 };
 use fr_core::memory::{index_line, search, tools};
 use serde_json::{Value, json};
@@ -125,15 +125,15 @@ impl Memory {
             }
             "memory_read" => {
                 let name = word("name");
-                match whole.get(name.trim_end_matches(".md")) {
+                match whole.get(&named(&name)) {
                     Some(note) => told(self.shown(note)),
                     None => missing(&name),
                 }
             }
             "memory_archive" => {
-                let name = word("name");
+                let name = named(&word("name"));
                 match whole.get(&name) {
-                    None => missing(&name),
+                    None => missing(&word("name")),
                     Some(note) if note.rev() != word("rev") => wrong(format!(
                         "The note has changed. It now reads:\n\n{}",
                         self.shown(note)
@@ -148,13 +148,10 @@ impl Memory {
                 }
             }
             "memory_save" => {
-                let (name, quote) = (word("name"), word("quote"));
+                let (name, quote) = (named(&word("name")), word("quote"));
                 let old = whole.get(&name);
                 let mut note = Note {
-                    name: match fr_core::memory::is_name(&name) {
-                        true => name.clone(),
-                        false => name_of(&name),
-                    },
+                    name: name.clone(),
                     about: word("description"),
                     kind: Kind::read(&word("type")),
                     by: by.to_string(),

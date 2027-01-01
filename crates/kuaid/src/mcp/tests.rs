@@ -309,6 +309,33 @@ fn 右侧栏_清单后来改过的标出来() {
     assert!(show("t1", &[]).iter().all(|(_, _, late, _)| !late));
 }
 
+/// 旧的 SSE 传输 Kuai 不代发：不用密钥的照原样给认它的程序，要 Kuai 代发的说一声。
+#[test]
+fn 旧的_sse_只能照原样给() {
+    let bench = Bench::new();
+    let sse = |name: &str| {
+        let mut one = url(name);
+        one.kind = Kind::Url {
+            url: format!("https://{name}.example.com/sse"),
+            sse: true,
+        };
+        one
+    };
+    bench.put(sse("open"), &[]).unwrap();
+    let mut guarded = sse("guarded");
+    guarded.vars = vec![token()];
+    bench.put(guarded, &[("Authorization", "k1")]).unwrap();
+    let made = bench.carry("claude").unwrap();
+    let servers = &config(&made.command)["mcpServers"];
+    assert_eq!(servers["open"]["type"], "sse");
+    assert!(servers["guarded"].is_null());
+    let refused = bench.hub.carried_in("t1").unwrap().refused;
+    assert_eq!(
+        refused,
+        [("guarded".to_string(), "不支持 SSE 传输".to_string())]
+    );
+}
+
 #[test]
 fn 不开会话的子命令不带_自己用了这个参数的说一声() {
     let bench = Bench::new();
@@ -346,8 +373,12 @@ fn 范围照项目算_自己配了同名的用它自己的() {
 
     let own = json!({ "mcpServers": { "A": { "type": "http", "url": "https://own/mcp" } } });
     std::fs::write(bench.home.join(".claude.json"), own.to_string()).unwrap();
+    assert!(bench.hub.carried_in("t1").is_some());
     assert!(bench.carry("claude").is_none());
     assert_eq!(bench.row("a").shadowed, ["claude"]);
+    // 这次一个也不用带：上一次启动的不留着
+    assert!(bench.hub.carried_in("t1").is_none());
+    assert!(!bench.home.join(".kuai/launch/at/t1").exists());
 }
 
 #[test]

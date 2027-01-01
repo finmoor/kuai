@@ -33,9 +33,17 @@ impl Sources for Arc<Fake> {
         folders.iter().map(|dir| fr_core::dir::show(dir)).collect()
     }
 
-    fn auto(&self) -> Vec<(String, Vec<Listed>)> {
+    fn login(&self, url: &str) -> Option<(String, library::Header)> {
+        let known = self.folders().iter().any(|dir| dir == url);
+        known.then(Default::default)
+    }
+
+    fn auto(&self) -> Vec<(String, Option<Vec<Listed>>)> {
         let list = |dir: &PathBuf| {
-            let names = std::fs::read_dir(dir).unwrap().flatten();
+            let Ok(names) = std::fs::read_dir(dir) else {
+                return (fr_core::dir::show(dir), None);
+            };
+            let names = names.flatten();
             let names = names.filter(|one| one.path().join(FILE).is_file());
             let names = names.map(|one| one.file_name().to_string_lossy().into_owned());
             let made = names.map(|name| Listed {
@@ -43,7 +51,7 @@ impl Sources for Arc<Fake> {
                 name,
                 ..Listed::default()
             });
-            (fr_core::dir::show(dir), made.collect())
+            (fr_core::dir::show(dir), Some(made.collect()))
         };
         self.folders.locked().iter().map(list).collect()
     }
@@ -441,6 +449,91 @@ fn 内置的跟着版本换_以前装的接过来() {
     assert_eq!(bench.row("kuai").seen["claude"], Seen::On);
 }
 
+/// 放进去的大文件认不出内容一样不一样：不当成一样的删掉。程序运行时留下的不算改过，也不备份。
+#[test]
+fn 用户放进去的大文件不丢() {
+    let bench = Bench::copying();
+    bench.write("src/a/SKILL.md", &skill("a", "one"));
+    let big = "x".repeat(api::FILE_MOST as usize + 1);
+    // 别人放的，内容一样、多一个大文件：占着位置，不腾
+    bench.write("claude/a/SKILL.md", &skill("a", "one"));
+    bench.write("claude/a/model.bin", &big);
+    bench.add("src", &["a"]).unwrap();
+    assert!(bench.at("claude/a/model.bin").is_file());
+    bench.write("agents/a/data.bin", &big);
+    bench.write("agents/a/__pycache__/x.pyc", "x");
+    bench.switch("a", "codex", false);
+    bench.switch("a", "opencode", false);
+    assert!(!bench.at("agents/a").exists());
+    let backups = bench.at(".kuai/backups/skills");
+    let saved = |file: &str| {
+        let all = std::fs::read_dir(&backups).unwrap().flatten();
+        all.map(|one| one.path().join("a").join(file))
+            .filter(|at| at.is_file())
+            .count()
+    };
+    assert_eq!((saved("data.bin"), saved("__pycache__/x.pyc")), (1, 0));
+
+    let linking = Bench::new();
+    linking.write("src/a/SKILL.md", &skill("a", "one"));
+    linking.write("claude/a/SKILL.md", &skill("a", "one"));
+    linking.write("claude/a/model.bin", &big);
+    linking.add("src", &["a"]).unwrap();
+    assert!(linking.at("claude/a/model.bin").is_file());
+}
+
+#[test]
+fn 没备份成的不删() {
+    let bench = Bench::new();
+    bench.write("src/a/SKILL.md", &skill("a", "one"));
+    bench.add("src", &["a"]).unwrap();
+    // 放备份的地方写不进去
+    bench.write(".kuai/backups/skills", "");
+    assert!(bench.ask(m::REMOVE, json!({ "name": "a" })).is_err());
+    assert!(bench.read(".kuai/skills/a/SKILL.md").is_some());
+    assert!(bench.read("claude/a/SKILL.md").is_some(), "放出去的也还在");
+    std::fs::remove_file(bench.at(".kuai/backups/skills")).unwrap();
+    bench.ask(m::REMOVE, json!({ "name": "a" })).unwrap();
+    assert!(!bench.at(".kuai/skills/a").exists() && !bench.at("claude/a").exists());
+}
+
+#[test]
+fn 程序运行时留下的不算正文() {
+    let bench = Bench::new();
+    bench.write("src/a/SKILL.md", &skill("a", "one"));
+    bench.write("src/a/run.py", "print(1)");
+    bench.add("src", &["a"]).unwrap();
+    let was = bench.row("a").skill.files;
+    bench.write(".kuai/skills/a/__pycache__/run.pyc", "x");
+    bench.write(".kuai/skills/a/.venv/bin/python", "x");
+    assert!(!bench.lib.renew_loose());
+    assert_eq!(bench.row("a").skill.files, was);
+    bench.write(".kuai/skills/a/run.py", "print(2)");
+    assert!(bench.lib.renew_loose());
+    assert_eq!(bench.row("a").skill.files.len(), 2);
+}
+
+#[test]
+fn 来源一时读不成的_读成了以后不把原有的全装上() {
+    let bench = Bench::new();
+    let names = || -> Vec<String> {
+        let all = bench.lib.shelf().skills.into_iter();
+        all.map(|row| row.skill.name)
+            .filter(|name| name != api::BUILTIN)
+            .collect()
+    };
+    // 开着自动加入的文件夹还没挂上
+    bench.sources.follow(&bench.at("kit")).unwrap();
+    bench.lib.join_new();
+    bench.write("kit/a/SKILL.md", &skill("a", "one"));
+    bench.write("kit/b/SKILL.md", &skill("b", "one"));
+    bench.lib.join_new();
+    assert!(names().is_empty(), "{:?}", names());
+    bench.write("kit/c/SKILL.md", &skill("c", "one"));
+    bench.lib.join_new();
+    assert_eq!(names(), ["c"]);
+}
+
 #[test]
 fn 更新_用户改过的文件留着_答应的才换() {
     let bench = Bench::copying();
@@ -474,6 +567,20 @@ fn 更新_用户改过的文件留着_答应的才换() {
     commit("two");
     bench.ask(m::CHECK, json!({})).unwrap();
     assert_eq!(bench.row("a").skill.newer.len(), 40);
+    // 来源移除了、技能留着：不再查更新；又加回来的照常查
+    let source = bench.at("repo");
+    let shown = fr_core::dir::show(&source);
+    bench.lib.kept.locked().apply(|kept| {
+        let one = kept.skills.iter_mut().find(|one| one.name == "a").unwrap();
+        one.source = shown.clone();
+    });
+    bench.lib.left(&shown, false).unwrap();
+    bench.ask(m::CHECK, json!({})).unwrap();
+    assert_eq!(bench.row("a").skill.newer, "");
+    bench.sources.follow(&source).unwrap();
+    bench.ask(m::CHECK, json!({})).unwrap();
+    assert_eq!(bench.row("a").skill.newer.len(), 40);
+    bench.sources.folders.locked().clear();
     bench.write("claude/a/b.md", "mine");
     let done = bench.ask(m::UPDATE, json!({ "name": "a" })).unwrap();
     assert_eq!(done["findings"], json!([]));

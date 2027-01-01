@@ -433,6 +433,10 @@ impl Plugins {
             None => {
                 let (url, _) = from.unwrap_or_default();
                 self.remove_source(&url).map_err(Held::Failed)?;
+                // 留着的技能不再查更新；要删的自己会同步过来
+                if let Some(lib) = crate::skills::lib() {
+                    std::thread::spawn(move || lib.left(&url, false));
+                }
             }
             Some(to) => {
                 let url = to.get("url").and_then(Value::as_str).unwrap_or_default();

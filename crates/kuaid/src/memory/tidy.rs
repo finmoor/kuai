@@ -194,9 +194,13 @@ impl Memory {
 
     /// 开始整理。`first`：刚导入的，取消了要说一声没整理。
     pub(super) fn launch(self: &Arc<Self>, ask: Tidy, auto: bool, first: bool) -> Result<()> {
-        let one = self.find(&ask.key, &ask.dir)?;
+        let mut one = self.find(&ask.key, &ask.dir)?;
         if !one.on {
             return Err(refuse(ErrorCode::Conflict, tr("此项目未使用记忆")));
+        }
+        // 头一次用上的先导入，也才有地方记整理到哪了
+        if !one.opened && !one.dir.is_empty() {
+            self.admit(&mut one)?;
         }
         let stop = Arc::new(AtomicBool::new(false));
         {
@@ -289,7 +293,8 @@ impl Memory {
             ),
         };
         // 排不进这一次的不算整理过
-        marks.extend(turns.into_iter().take(talks.len() - left.min(talks.len())));
+        let seen = turns.len().saturating_sub(left);
+        marks.extend(turns.into_iter().take(seen));
         let model = self.kept.locked().get().setup.model.clone();
         let (mut used, mut steps) = (0, Vec::<Step>::new());
         for (nth, batch) in batches.iter().enumerate() {

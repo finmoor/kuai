@@ -496,7 +496,7 @@ impl Tasks {
     }
 
     /// 预设从 `before` 改成了 `after`。没了的：用着它的任务接着在它选的运行环境里运行，不会改到主机上；
-    /// 并进了另一个的（`folded`：并掉的、留下的）：任务改指留下的那个。
+    /// 并进了另一个的（`folded`：并掉的、留下的）、撞了编号另起一条的（原来的、新的）：任务改指后一个。
     pub fn follow_presets(
         &self,
         before: &[Preset],
@@ -506,18 +506,15 @@ impl Tasks {
         let mut file = self.file.locked();
         let mut next = file.clone();
         for task in &mut next.tasks {
+            if let Some((_, to)) = folded.filter(|(from, _)| *from == task.preset.id) {
+                task.preset.id = to.to_string();
+                continue;
+            }
             let gone = (before.iter())
                 .find(|preset| preset.id == task.preset.id)
                 .filter(|preset| !after.iter().any(|now| now.id == preset.id));
-            let Some(gone) = gone else {
-                continue;
-            };
-            match folded.filter(|(from, _)| *from == gone.id) {
-                Some((_, to)) => task.preset.id = to.to_string(),
-                None if task.job.is_none() && task.runner.is_none() => {
-                    task.runner = gone.runner.clone();
-                }
-                None => {}
+            if let Some(gone) = gone.filter(|_| task.job.is_none() && task.runner.is_none()) {
+                task.runner = gone.runner.clone();
             }
         }
         if next != *file {

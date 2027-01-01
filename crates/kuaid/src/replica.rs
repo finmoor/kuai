@@ -935,10 +935,14 @@ fn absorb_listed(shared: &Shared, mut theirs: Part) -> Result<()> {
         &store.replica.merged,
     )?;
     shared.ssh_store_changed(&before, &store);
-    let folded: Vec<(String, String)> = (outcome.folded.iter())
+    // 撞了编号、改了的在前：改了以后还可能并进别的
+    let server = |key: &str| Some(key.strip_prefix(replica::SERVER)?.strip_prefix(':')?.to_string());
+    let renamed = outcome.renamed.iter();
+    let renamed = renamed.filter_map(|(from, to)| Some((server(from)?, server(to)?)));
+    let folded = (outcome.folded.iter())
         .filter(|(kind, ..)| kind == replica::SERVER)
-        .map(|(_, from, to)| (from.clone(), to.clone()))
-        .collect();
+        .map(|(_, from, to)| (from.clone(), to.clone()));
+    let folded: Vec<(String, String)> = renamed.chain(folded).collect();
     shared.follow_merged(&before, &store, &folded);
     Ok(())
 }

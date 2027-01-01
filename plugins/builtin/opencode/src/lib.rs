@@ -21,7 +21,7 @@ pub mod records;
 pub mod search;
 pub mod service;
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
 use std::time::{Duration, Instant};
@@ -99,6 +99,8 @@ struct Known {
     parents: HashMap<String, String>,
     /// 替 Kuai 登记的 MCP 服务：（目录，名称）→ 内容
     carried: HashMap<(String, String), Value>,
+    /// 说到过的目录
+    met: HashSet<String>,
 }
 
 impl Served {

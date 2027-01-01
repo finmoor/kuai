@@ -49,7 +49,7 @@ struct Lack {
     bad: String,
 }
 
-fn litter(file: &str) -> bool {
+pub(super) fn litter(file: &str) -> bool {
     file.split('/').any(|part| LITTER.contains(&part))
 }
 

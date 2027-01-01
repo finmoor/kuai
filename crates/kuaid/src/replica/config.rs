@@ -38,7 +38,7 @@ impl Config {
         let mut kept = self.0.locked();
         if !kept.opened {
             let beside = |name| shared.workspaces.path().with_file_name(name);
-            let fresh = !beside(FILE).exists();
+            let fresh = !beside(FILE).exists() && !beside(super::unify::MARK).exists();
             kept.file = Stored::open(beside(FILE));
             // 新装的没有要升级的
             if fresh {
@@ -351,6 +351,10 @@ impl Kept {
             };
             if let Ok(_) | Err(Held::Part(_)) = done {
                 self.halfway.extend(leaning);
+                // 加上、去掉一个预设会连着动先后和默认的那个：不是这台改的
+                if kind.id == ledger::PRESET {
+                    self.halfway.insert(ledger::key(ledger::DEFAULT, "default"));
+                }
             }
             match done {
                 Ok(now) => {

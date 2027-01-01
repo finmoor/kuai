@@ -227,8 +227,16 @@ pub fn site(url: &str, header: &Header) -> Result<Vec<Skill>, String> {
     rules::index(url, &text).ok_or_else(unknown)
 }
 
-/// 取网站上的一个技能，放在 `beside` 里的一边：内容和清单写的摘要不一样的不要。
-pub fn take_artifact(one: &Artifact, header: &Header, beside: &Path) -> Result<Staged, String> {
+/// 取网站 `site` 上的一个技能，放在 `beside` 里的一边：内容和清单写的摘要不一样的不要。请求头只给网站自己：清单里可以写
+/// 别处的地址。
+pub fn take_artifact(
+    one: &Artifact,
+    (site, header): (&str, &Header),
+    beside: &Path,
+) -> Result<Staged, String> {
+    let own = fr_core::mcp::origin(&one.url) == fr_core::mcp::origin(site);
+    let none = Header::default();
+    let header = if own { header } else { &none };
     let got = get(&one.url, header, tree::COPY_MAX as usize)?;
     if format!("sha256:{:x}", Sha256::digest(&got.body)) != one.digest.to_lowercase() {
         return Err(tr("下载的内容与来源的清单不符").to_string());

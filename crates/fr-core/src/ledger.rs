@@ -1269,12 +1269,13 @@ impl Ledger {
                 });
             }
         }
-        // 先加、后删：并掉的那条删的时候，留下的已经在了
+        // 先加、后删：并掉的那条删的时候，留下的已经在了。同一种里加的在改的前面：撞了编号、另起一条的照原来那条认，
+        // 那时它还没换成别处的
         steps.sort_by_key(|step| {
             let kind = KINDS
                 .iter()
                 .position(|kind| Some(kind) == Kind::of(&step.key));
-            (step.to.is_none(), kind)
+            (step.to.is_none(), kind, step.from.is_some())
         });
         steps
     }

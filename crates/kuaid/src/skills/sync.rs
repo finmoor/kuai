@@ -17,7 +17,6 @@ use serde_json::json;
 
 use super::pack::plain;
 use super::*;
-use crate::native::library;
 use crate::replica::homes::{Held, Home, Swap};
 
 /// 没取成的隔多久再试
@@ -118,7 +117,7 @@ impl Lib {
     fn copy_here(&self, name: &str, to: &Fields) -> Option<From> {
         let (url, under) = (text(to, "url"), text(to, "path"));
         // 路径是别的主机说的
-        if (under.split('/')).any(|part| part == ".." || part.contains(':')) {
+        if !library::inside(under) {
             return None;
         }
         let dir = (self.around.sources).copy_of(url)?.join(under);
@@ -253,7 +252,10 @@ impl Lib {
                 }
             }
             let files = match text(to, "url").is_empty() {
-                true => sums(&self.home(&name)).map_err(Held::Failed)?,
+                true => {
+                    let had = ours.map(|now| now.files.clone()).unwrap_or_default();
+                    sums_now(&self.home(&name), &had).map_err(Held::Failed)?
+                }
                 false => files,
             };
             self.kept.locked().change(|kept| {
@@ -302,7 +304,10 @@ impl Lib {
     /// 从文件夹来的换成 `dir` 里的 `files`：换掉、去掉的先备份，程序运行时留下的不动。
     fn swap(&self, name: &str, dir: &Path, files: &BTreeMap<String, String>) -> Result<(), Held> {
         let home = self.home(name);
-        let was = plain(&sums(&home).unwrap_or_default());
+        let was = match home.is_dir() {
+            true => plain(&sums_now(&home, &BTreeMap::new()).map_err(Held::Failed)?),
+            false => BTreeMap::new(),
+        };
         let gone: Vec<String> = (was.iter())
             .filter(|(file, sum)| files.get(*file) != Some(*sum))
             .map(|(file, _)| file.clone())
@@ -354,25 +359,23 @@ impl Lib {
         std::fs::create_dir_all(&beside).map_err(|err| err.to_string())?;
         let (url, path) = (text(to, "url"), text(to, "path"));
         let follow = to.get("follow") == Some(&json!(true));
+        let (login, header) = self.login(url);
         let staged = match text(to, "digest") {
             "" => {
                 let commit = match follow {
-                    true => source::branch_head(url, "", "", &self.root)?,
+                    true => source::branch_head(url, "", &login, &self.root)?,
                     false => text(to, "commit").to_string(),
                 };
-                library::take_dir(url, &commit, path, &beside)?
+                library::take_dir((url, &login), &commit, path, &beside)?
             }
-            digest => library::take_site(url, name, digest, &beside)?,
+            digest => library::take_site((url, &header), name, digest, &beside)?,
         };
         let files = sums(staged.dir())?;
         // 内容和账上写的不是一份，或者不合规矩
-        let seen = self.seen_in(staged.dir(), staged.dir(), &[]);
         if (!follow && tree_of(&files) != text(to, "tree")) || !files.contains_key(FILE) {
             return Err(tr("来源中已没有此技能").into());
         }
-        match seen.bad.is_empty() || seen.name != name {
-            true => Ok(staged),
-            false => Err(seen.bad),
-        }
+        unfit(staged.dir())?;
+        Ok(staged)
     }
 }

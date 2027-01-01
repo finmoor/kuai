@@ -188,6 +188,7 @@ fn events(from: &mut impl BufRead, each: &mut dyn FnMut(&str, &str) -> bool) {
 }
 
 /// 旧的 SSE 传输：一条一直开着的 GET，头一个事件说往哪里 POST。发 `messages`，收到的交给 `each`，它返回假就断开。
+/// 没有要发的是只看它是不是：看到头一个事件就断开。回状态，不是 SSE 的、没说往哪里发的是 0。
 pub fn old_sse(
     to: &To,
     messages: &[Value],
@@ -200,13 +201,15 @@ pub fn old_sse(
     if open.status != 200 || !is_events(&open) {
         return Ok(if open.status == 200 { 0 } else { open.status });
     }
+    let mut told = false;
     events(&mut open, &mut |kind, data| {
         if kind == "endpoint" {
+            told = true;
             let there = To {
                 url: join(&to.url, data),
                 headers: to.headers.clone(),
             };
-            if origin(&there.url) != origin(&to.url) {
+            if origin(&there.url) != origin(&to.url) || messages.is_empty() {
                 return false;
             }
             let messages = messages.to_vec();
@@ -220,7 +223,7 @@ pub fn old_sse(
         }
         serde_json::from_str(data).map_or(true, &mut *each)
     });
-    Ok(200)
+    Ok(if told { 200 } else { 0 })
 }
 
 #[cfg(test)]
@@ -241,6 +244,31 @@ pub(super) mod tests {
             }
         });
         format!("http://{host}/mcp")
+    }
+
+    /// 只有旧的 SSE 传输的：POST 不认，GET 一直开着。
+    pub fn old_server() -> String {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let host = listener.local_addr().unwrap();
+        std::thread::spawn(move || {
+            for mut stream in listener.incoming().flatten() {
+                std::thread::spawn(move || {
+                    let mut head = String::new();
+                    let mut reader = std::io::BufReader::new(stream.try_clone().unwrap());
+                    while reader.read_line(&mut head).is_ok_and(|read| read > 2) {}
+                    if !head.starts_with("GET") {
+                        let no = "HTTP/1.1 405 Method Not Allowed\r\nContent-Length: 0\r\n";
+                        let _ = write!(stream, "{no}Connection: close\r\n\r\n");
+                        return;
+                    }
+                    let events = "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\n\r\n";
+                    let _ = write!(stream, "{events}event: endpoint\ndata: /say\n\n");
+                    // 对面断开才完
+                    let _ = reader.read_line(&mut head);
+                });
+            }
+        });
+        format!("http://{host}/old-sse")
     }
 
     fn answer(mut stream: std::net::TcpStream, token: &str, sse: bool) -> std::io::Result<()> {

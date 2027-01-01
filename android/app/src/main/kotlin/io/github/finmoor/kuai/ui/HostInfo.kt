@@ -255,6 +255,7 @@ internal fun LoadScreen(title: String, host: String, connected: Boolean, feed: L
 
 /**
  * 会话占用：内存条、占内存多的会话在前，最多 [most] 个，多的点「全部」（[onMore]）去看。点了打开会话，闲着的能马上休眠。
+ * 主机页上没有会话的不列：下面就是连接和开关。
  */
 @Composable
 internal fun SessionUses(core: Core, host: String, feed: UsesFeed, most: Int, onMore: () -> Unit, onOpen: (String) -> Unit) {
@@ -263,6 +264,7 @@ internal fun SessionUses(core: Core, host: String, feed: UsesFeed, most: Int, on
     var error by remember { mutableStateOf<String?>(null) }
     val latest by feed.uses.collectAsState()
     val sessions = latest?.sessions.orEmpty()
+    if (sessions.isEmpty() && most < Int.MAX_VALUE) return
     SectionLabel(stringResource(R.string.session_usage)) {
         if (sessions.size > most) TextLink(stringResource(R.string.all_count, sessions.size), onClick = onMore)
     }

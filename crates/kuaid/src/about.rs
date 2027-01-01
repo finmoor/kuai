@@ -409,7 +409,14 @@ pub(crate) fn main_repo(root: &Path) -> Option<PathBuf> {
     let dir = PathBuf::from(text.trim().strip_prefix("gitdir:")?.trim());
     let dir = match dir.is_absolute() {
         true => dir,
-        false => root.join(dir),
+        // 写的是相对路径的：去掉里面的 `..`，同一个目录只有一种写法
+        false => (root.join(dir).components()).fold(PathBuf::new(), |mut made, part| {
+            match part {
+                std::path::Component::ParentDir => drop(made.pop()),
+                part => made.push(part),
+            }
+            made
+        }),
     };
     // `<主仓库>/.git/worktrees/<名字>`
     let git = dir
