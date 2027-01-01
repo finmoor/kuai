@@ -3,7 +3,7 @@
 use serde::Serialize;
 
 use crate::i18n::tr;
-use crate::lack::Lack;
+use crate::lack::{self, Lack};
 use crate::ledger::{CHANNEL, Class, DEFAULT, Kind, LOOK, PLUGIN, SOURCE};
 use crate::look::Part;
 use crate::span::Span;
@@ -137,9 +137,7 @@ pub fn tags(store: &Store, me: &str, key: &str, span: &Span) -> Vec<Tag> {
         .map(|machine| Tag {
             name: host_name(store, me, machine),
             on: (picked.as_ref()).is_some_and(|hosts| hosts.contains(machine)),
-            lack: (store.replica.members.get(machine))
-                .and_then(|member| member.lacks.get(key))
-                .cloned(),
+            lack: lack::on(store, machine, key, span).cloned(),
             machine: machine.to_string(),
         })
         .collect();

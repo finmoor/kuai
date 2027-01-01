@@ -1,13 +1,17 @@
 //! 某台主机上用不了的几条预设、插件、MCP 服务，缺什么。各台自己看、自己报（[`crate::replica::Member::lacks`]）：那台上
 //! 不列、不启动，别的主机照它写明，补上以后自动就有。
 //!
-//! 只报拿得准的：命令是自己写的（别名、函数）不查。
+//! 只报拿得准的：命令是自己写的（别名、函数）不查。配置目录没登录过，别的主机上登录过才算缺（[`on`]）：哪台都没有的是刚加的账号，
+//! 藏起来就没法打开它去登录。
 
 use std::collections::BTreeMap;
 
 use serde::{Deserialize, Serialize};
 
 use crate::i18n::tr;
+use crate::replica::Member;
+use crate::span::Span;
+use crate::store::Store;
 use crate::tf;
 
 /// 账上的键（[`crate::ledger::key`]）→ 缺什么。
@@ -38,6 +42,16 @@ pub struct Lack {
     pub why: Why,
     #[serde(skip_serializing_if = "String::is_empty")]
     pub what: String,
+}
+
+/// 主机 `machine` 上用不了 `key`（账上的键）的原因；`span` 是它用在哪几台。
+pub fn on<'a>(store: &'a Store, machine: &str, key: &str, span: &Span) -> Option<&'a Lack> {
+    let members = &store.replica.members;
+    let lack = members.get(machine)?.lacks.get(key)?;
+    let has = |(id, member): (&String, &Member)| {
+        span.on(id) && !member.is_gone() && !member.lacks.contains_key(key)
+    };
+    (lack.why != Why::Login || members.iter().any(has)).then_some(lack)
 }
 
 impl Lack {

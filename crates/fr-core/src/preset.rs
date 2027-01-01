@@ -10,7 +10,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use crate::i18n::{tr, trc};
-use crate::lack::Lack;
+use crate::lack::{self, Lack};
 use crate::ledger::{self, Fields};
 use crate::program::{Place as ResumePlace, Program, PromptArg, moved};
 use crate::runners::{self, Knot};
@@ -611,13 +611,13 @@ pub fn resolved(host: &str, store: &crate::store::Store) -> Vec<Preset> {
 /// 同 [`resolved`]；`me` 是这台的标识：程序表里这台的写空的，它报的缺什么照标识找。
 pub fn resolved_by(host: &str, me: &str, store: &crate::store::Store) -> Vec<Preset> {
     let mut list = ordered(arrange(host, store.presets.as_deref()), &store.preset_order);
-    if let Some(member) = store.replica.members.get(me) {
-        let of = |id: &str| member.lacks.get(&ledger::key(ledger::PRESET, id));
-        (list.iter_mut()).for_each(|preset| preset.lacking(of(&preset.id)));
-        // 一家 AI 程序都没装的（刚开始用）照样列着：不然新建会话里只剩终端，不知道能做什么
-        if !(list.iter()).any(|preset| preset.shown && preset.program().is_some()) {
-            list = list.into_iter().map(Preset::whole).collect();
-        }
+    for preset in &mut list {
+        let key = ledger::key(ledger::PRESET, &preset.id);
+        preset.lacking(lack::on(store, me, &key, &preset.span));
+    }
+    // 一家 AI 程序都没装的（刚开始用）照样列着：不然新建会话里只剩终端，不知道能做什么
+    if !(list.iter()).any(|preset| preset.shown && preset.program().is_some()) {
+        list = list.into_iter().map(Preset::whole).collect();
     }
     list
 }
@@ -1405,6 +1405,21 @@ mod tests {
         off[at].put_span(Span::none(), "me");
         let kept = stored("me", &off, &[]).unwrap();
         assert!(!codex(&kept).shown && codex(&kept).lack.is_none());
+        // 配置目录没登录过：别的主机上登录过才不列
+        let login = crate::replica::Member {
+            lacks: [(
+                ledger::key(ledger::PRESET, "codex"),
+                Lack::new(Why::Login, "~/a"),
+            )]
+            .into(),
+            ..member.clone()
+        };
+        (store.replica.members).insert("me".into(), login.clone());
+        assert!(codex(&resolved("me", &store)).shown);
+        (store.replica.members).insert("other".into(), login);
+        assert!(codex(&resolved("me", &store)).shown);
+        (store.replica.members).insert("other".into(), Default::default());
+        assert!(!codex(&resolved("me", &store)).shown);
         // 一家都没装：照样列着
         let all = builtins("").into_iter().filter(|p| p.program().is_some());
         let lacks = all.map(|p| {
