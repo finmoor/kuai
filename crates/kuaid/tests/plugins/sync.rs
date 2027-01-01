@@ -156,6 +156,87 @@ fn 一台卡住_别的主机照样同步() {
     assert!(used.as_secs() < 25, "等了 {used:?}");
 }
 
+/// 某台没装、没登录过、找不到命令的：那台上不列，别的主机写明是哪台、缺什么，补上以后自动就有。
+#[test]
+fn 某台用不了的不列_写明缺什么_补上就有() {
+    let (Some(mut pc), Some(mut server)) = (Home::new(), Home::new()) else {
+        return;
+    };
+    let put = |home: &Home, name: &str| {
+        let file = home.dir.join("tools").join(name);
+        std::fs::write(file.with_extension(std::env::consts::EXE_EXTENSION), "").unwrap();
+    };
+    // 只看得到 `tools` 里的程序，不看这台电脑上装了什么
+    let only = |home: &mut Home| {
+        let tools = home.dir.join("tools");
+        std::fs::create_dir_all(&tools).unwrap();
+        home.env.retain(|(name, _)| name != "FR_TEST_PATH");
+        let path = tools.to_string_lossy().into_owned();
+        home.env.push(("FR_TEST_PATH".into(), path));
+    };
+    only(&mut server);
+    server.kuai(&["daemon", "start"]);
+    reaches(&mut pc, &[("server", &server)]);
+    pc.kuai(&["daemon", "stop", "--yes"]);
+    only(&mut pc);
+    pc.kuai(&["daemon", "start"]);
+    for name in ["claude", "codex", "uvx"] {
+        put(&pc, name);
+    }
+    put(&server, "claude");
+    let team = pc.dir.join("team");
+    std::fs::create_dir_all(&team).unwrap();
+    std::fs::write(team.join("settings.json"), "{}").unwrap();
+    let team = team.to_string_lossy().into_owned();
+    let add = ["preset", "add", "--name", "工作号", "--command", "claude"];
+    pc.kuai(&[&add[..], &["--home", &team]].concat());
+    pc.kuai(&["mcp", "add", "--name", "fetch", "uvx", "mcp-server-fetch"]);
+
+    let listed = |home: &Home| -> Vec<String> { usable(home).into_keys().collect() };
+    server.sees("预设", || preset(&server, "工作号"));
+    pc.wait_or(
+        "电脑上列的",
+        || (listed(&pc) == ["Claude Code", "Codex", "工作号"]).then_some(()),
+        || {
+            let store = pc.api("state.get", json!({}));
+            format!("{:?}\n{:#}", listed(&pc), store["replica"]["members"])
+        },
+    );
+    // 配置目录在电脑的主目录下：记成 `~/team`，服务器上没有
+    server.sees("服务器上列的", || {
+        (listed(&server) == ["Claude Code"]).then_some(())
+    });
+    // 电脑知道服务器缺什么
+    let lacks = || {
+        let status = pc.json(&["sync", "status"]);
+        let mut hosts = status["hosts"].as_array()?.iter();
+        let server = hosts.find(|one| one["me"] == false)?["machine"].as_str()?;
+        let store = pc.api("state.get", json!({}));
+        Some(store["replica"]["members"][server]["lacks"].clone())
+    };
+    pc.sees("电脑知道服务器缺什么", || {
+        let lacks = lacks()?;
+        let login = lacks.as_object()?.values().any(|one| one["why"] == "login");
+        (login && lacks["pre:codex"]["what"] == "Codex" && lacks["mcp:fetch"]["what"] == "uvx")
+            .then_some(())
+    });
+    let table = pc.kuai(&["preset", "list"]);
+    let codex = table.lines().find(|line| line.contains("Codex")).unwrap();
+    assert!(codex.contains("未安装 Codex"), "{table}");
+
+    put(&server, "codex");
+    std::fs::create_dir_all(server.dir.join("team")).unwrap();
+    std::fs::write(server.dir.join("team/.claude.json"), "{}").unwrap();
+    server.sees("装好、登录好就有", || {
+        // 不等它半分钟看一次
+        server.kuai(&["sync", "now"]);
+        (listed(&server) == ["Claude Code", "Codex", "工作号"]).then_some(())
+    });
+    pc.sees("电脑不再写它没装", || {
+        lacks()?["pre:codex"].is_null().then_some(())
+    });
+}
+
 /// 换成旧版的常驻进程。
 fn older(home: &mut Home, old: &std::path::Path) {
     let bin = home.dir.join(".kuai").join("0.9.0-older");

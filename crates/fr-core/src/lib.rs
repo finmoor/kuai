@@ -37,6 +37,7 @@ pub mod ignore;
 pub mod impact;
 pub mod join;
 pub mod keys;
+pub mod lack;
 pub mod ledger;
 pub mod library;
 pub mod link_rule;

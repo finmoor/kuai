@@ -875,6 +875,7 @@ pub(crate) mod tests {
             span: Default::default(),
             places,
             menu_only: false,
+            lack: None,
             background,
             program: String::new(),
             home: String::new(),

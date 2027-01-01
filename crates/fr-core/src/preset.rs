@@ -10,7 +10,8 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use crate::i18n::{tr, trc};
-use crate::ledger::Fields;
+use crate::lack::Lack;
+use crate::ledger::{self, Fields};
 use crate::program::{Place as ResumePlace, Program, PromptArg, moved};
 use crate::runners::{self, Knot};
 use crate::shell::Quote;
@@ -43,6 +44,9 @@ pub struct Preset {
     /// 在这台的「新建终端」菜单里列出来：由 [`Self::span`]、[`Self::menu_only`] 得出（[`Self::settle`]）
     #[serde(default = "yes", skip_serializing_if = "is_yes")]
     pub shown: bool,
+    /// 这台上用不了：缺什么（[`crate::lack`]）。本来要列的才写，写了 [`Self::shown`] 就不列；不存，存的时候换回来
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub lack: Option<Lack>,
     /// 还出现在哪些右键菜单里（提交、分支、文件）：命令里可以用 `$sha`、`$branch`、`$file`、`$repo`、
     /// `$remote`，点的时候换成点的那个对象
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -81,7 +85,24 @@ pub fn hand_on(store: &mut Store, removed: &BTreeMap<String, String>, me: &str) 
 impl Preset {
     /// 主机 `me` 上列不列，照 [`Self::span`]。
     pub fn settle(&mut self, me: &str) {
-        self.shown = self.span.on(me) && !self.aside();
+        let on = self.span.on(me) && !self.aside();
+        self.lack.take_if(|_| !on);
+        self.shown = on && self.lack.is_none();
+    }
+
+    /// 这台上缺 `lack`：本来要列的不列。
+    fn lacking(&mut self, lack: Option<&Lack>) {
+        if let Some(lack) = lack.filter(|_| self.shown) {
+            (self.shown, self.lack) = (false, Some(lack.clone()));
+        }
+    }
+
+    /// 存的写法：只记选没选，不记这会儿缺不缺。
+    fn whole(mut self) -> Preset {
+        if self.lack.take().is_some() {
+            self.shown = true;
+        }
+        self
     }
 
     /// 只在右键菜单里。
@@ -106,6 +127,7 @@ impl Preset {
             hue: None,
             span: Span::default(),
             shown: true,
+            lack: None,
             places: Vec::new(),
             menu_only: false,
             background: false,
@@ -251,6 +273,7 @@ fn builtin_preset(program: Program) -> Option<Preset> {
         hue: None,
         span: Span::default(),
         shown: true,
+        lack: None,
         places: Vec::new(),
         menu_only: false,
         background: false,
@@ -351,7 +374,8 @@ fn complete(host: &str, saved: &[Preset], old: bool) -> Vec<Preset> {
 /// 一样（一个没加、都显示、先后没动）就不存，是 None。`before`：原来存着的，里面没列出来的（[`absent`]）
 /// 接着存在它前面那个后面。
 pub fn stored(host: &str, list: &[Preset], before: &[Preset]) -> Option<Vec<Preset>> {
-    let mut list = complete(host, list, false);
+    let list: Vec<Preset> = list.iter().cloned().map(Preset::whole).collect();
+    let mut list = complete(host, &list, false);
     for (order, gone) in before.iter().enumerate() {
         if !absent(host, gone) || list.iter().any(|preset| preset.id == gone.id) {
             continue;
@@ -578,9 +602,24 @@ pub fn started_with(all: &[Preset], name: &str, command: &str) -> Option<(String
         })
 }
 
-/// 主机 `host`（它的标识；kuaid 自己用空的）上现在的预设：存的加上内置的（[`arrange`]），照各台共用的先后排。
+/// 主机 `host`（它的标识；kuaid 自己用空的，另见 [`resolved_by`]）上现在的预设：存的加上内置的（[`arrange`]），照各台共用的
+/// 先后排；这台上用不了的不列。
 pub fn resolved(host: &str, store: &crate::store::Store) -> Vec<Preset> {
-    ordered(arrange(host, store.presets.as_deref()), &store.preset_order)
+    resolved_by(host, host, store)
+}
+
+/// 同 [`resolved`]；`me` 是这台的标识：程序表里这台的写空的，它报的缺什么照标识找。
+pub fn resolved_by(host: &str, me: &str, store: &crate::store::Store) -> Vec<Preset> {
+    let mut list = ordered(arrange(host, store.presets.as_deref()), &store.preset_order);
+    if let Some(member) = store.replica.members.get(me) {
+        let of = |id: &str| member.lacks.get(&ledger::key(ledger::PRESET, id));
+        (list.iter_mut()).for_each(|preset| preset.lacking(of(&preset.id)));
+        // 一家 AI 程序都没装的（刚开始用）照样列着：不然新建会话里只剩终端，不知道能做什么
+        if !(list.iter()).any(|preset| preset.shown && preset.program().is_some()) {
+            list = list.into_iter().map(Preset::whole).collect();
+        }
+    }
+    list
 }
 
 /// 同 [`resolved`]，带来它的插件不在这台上的也在：同步要的是它。
@@ -1091,6 +1130,7 @@ mod tests {
             hue: None,
             span: Span::default(),
             shown: true,
+            lack: None,
             places: Vec::new(),
             menu_only: false,
             background: false,
@@ -1340,6 +1380,43 @@ mod tests {
             (of("custom-c"), of("custom-b"), of("")),
             (Some("c"), Some("a"), None)
         );
+    }
+
+    #[test]
+    fn 这台上用不了的不列_存的时候照选的存() {
+        use crate::lack::{Lack, Why};
+        let mut store = Store::default();
+        let lack = Lack::new(Why::Program, "Codex");
+        let key = ledger::key(ledger::PRESET, "codex");
+        let member = crate::replica::Member {
+            lacks: [(key, lack.clone())].into(),
+            ..Default::default()
+        };
+        store.replica.members.insert("me".into(), member.clone());
+        let codex = |list: &[Preset]| list.iter().find(|p| p.id == "codex").cloned().unwrap();
+        let list = resolved("me", &store);
+        assert_eq!((codex(&list).shown, codex(&list).lack), (false, Some(lack)));
+        assert!(codex(&resolved("other", &store)).shown);
+        // 原样存回去：和没改过一样
+        assert_eq!(stored("me", &list, &[]), None);
+        // 关掉了再存：缺不缺都不列
+        let mut off = list.clone();
+        let at = off.iter().position(|p| p.id == "codex").unwrap();
+        off[at].put_span(Span::none(), "me");
+        let kept = stored("me", &off, &[]).unwrap();
+        assert!(!codex(&kept).shown && codex(&kept).lack.is_none());
+        // 一家都没装：照样列着
+        let all = builtins("").into_iter().filter(|p| p.program().is_some());
+        let lacks = all.map(|p| {
+            let lack = Lack::new(Why::Program, p.name.clone());
+            (ledger::key(ledger::PRESET, &p.id), lack)
+        });
+        let none = crate::replica::Member {
+            lacks: lacks.collect(),
+            ..member
+        };
+        store.replica.members.insert("me".into(), none);
+        assert!(codex(&resolved("me", &store)).shown);
     }
 
     #[test]
@@ -1620,6 +1697,7 @@ mod tests {
             hue: Some(2),
             span: Span::only(["m2".into()]),
             shown: false,
+            lack: None,
             places: vec![Place::Commit],
             menu_only: false,
             background: true,

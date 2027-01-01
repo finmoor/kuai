@@ -375,7 +375,7 @@ impl Shared {
     }
 
     pub fn presets(&self) -> Vec<fr_core::preset::Preset> {
-        fr_core::preset::resolved("", &self.workspaces.get())
+        fr_core::preset::resolved_by("", self.workspaces.machine(), &self.workspaces.get())
     }
 
     /// 会话现在连着哪个对话记到归档那边：归档线程隔 10 秒才看一次，刚连上的归档、休眠以后也要接得上。

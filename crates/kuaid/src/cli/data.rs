@@ -14,7 +14,7 @@ use fr_core::repo::StatusItem;
 use fr_core::secrets::SecretRef;
 use fr_core::ssh::Target;
 use fr_core::store::{Op, Reach, RepoRef, Server, Store};
-use fr_core::sync_view::used_on;
+use fr_core::sync_view;
 use fr_core::tf;
 use serde_json::{Value, json};
 
@@ -31,6 +31,18 @@ use super::roll;
 struct Repo {
     path: String,
     name: String,
+}
+
+/// 预设用在哪几台：那几台里有用不了的，后面写缺什么。
+fn on_hosts(store: &Store, me: &str, preset: &Preset) -> String {
+    let key = fr_core::ledger::key(fr_core::ledger::PRESET, &preset.id);
+    let tags = sync_view::tags(store, me, &key, &preset.span);
+    let lacking = sync_view::lacking(&tags, &preset.span);
+    let used = sync_view::used_on(&tags, &preset.span);
+    match lacking.is_empty() {
+        true => used,
+        false => tf!("{hosts}（{why}）", hosts = used, why = lacking.join("；")),
+    }
 }
 
 fn repos(store: &Store) -> Vec<Repo> {
@@ -768,7 +780,7 @@ fn preset_once(ctx: &Ctx, cmd: PresetCmd) -> Result<()> {
                     preset.id.clone(),
                     preset.name.clone(),
                     preset.command.clone(),
-                    used_on(&store, &client.hello.machine, &preset.span),
+                    on_hosts(&store, &client.hello.machine, preset),
                     match preset.id == default {
                         true => tr("默认运行").into(),
                         false => String::new(),
@@ -800,10 +812,7 @@ fn preset_once(ctx: &Ctx, cmd: PresetCmd) -> Result<()> {
                     (preset.resume_command(&client.hello.machine)).unwrap_or_default(),
                 ),
                 (tr("内置"), out::yes_no(preset.builtin())),
-                (
-                    tr("主机"),
-                    used_on(&store, &client.hello.machine, &preset.span),
-                ),
+                (tr("主机"), on_hosts(&store, &client.hello.machine, preset)),
                 (tr("默认运行"), out::yes_no(preset.id == default)),
             ])
         }
@@ -821,6 +830,7 @@ fn preset_once(ctx: &Ctx, cmd: PresetCmd) -> Result<()> {
                     span: Default::default(),
                     places: Vec::new(),
                     menu_only: false,
+                    lack: None,
                     background: false,
                     program: String::new(),
                     home: String::new(),

@@ -226,6 +226,7 @@
 .pplaces { display: flex; flex-wrap: wrap; gap: 16px; }
 .phosts { align-self: flex-start; display: inline-flex; flex-wrap: wrap; gap: 2px; padding: 2px; border-radius: 6px; background: var(--hov); }
 .phosts button { height: 26px; padding: 0 12px; border-radius: 4px; color: var(--mute); }
+.plack { margin-top: 6px; color: var(--mute); font-size: calc(12px * var(--k)); line-height: 1.5; white-space: pre-line; }
 .phosts button.on { background: var(--pri); color: var(--on); }
 .pbad { margin: 10px 0 0; font-size: var(--t); color: var(--bad); }
 /* 添加技能目录 */

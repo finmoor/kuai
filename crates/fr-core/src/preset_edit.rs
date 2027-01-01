@@ -17,6 +17,7 @@ pub fn examples() -> Vec<Preset> {
         hue: None,
         span: Default::default(),
         shown: false,
+        lack: None,
         places: vec![place],
         menu_only: false,
         background: false,

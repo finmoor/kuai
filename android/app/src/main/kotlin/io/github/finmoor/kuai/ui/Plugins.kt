@@ -438,7 +438,7 @@ private fun Installed(
     lines.forEach { (line, row) ->
         val pick = row?.pick?.takeIf { choosing }
         val open = { if (pick == null) onOpen(line.name) else if (pick.act.isNotEmpty()) acts.store.toggle(line.name, "") }
-        val on = tagsOf(core, host, line, hosted.shared)?.takeIf { !it.all && !it.none }?.label.orEmpty()
+        val on = tagsOf(core, host, line, hosted.shared)?.takeIf { !it.none && (!it.all || it.tip.isNotEmpty()) }?.label.orEmpty()
         InstalledLine(line, row, pick, of[line.name], on, live && !busy, onRetry = retry, onOpen = open) { if (pick == null) onMore(line) }
     }
     if (choosing) return
@@ -598,7 +598,7 @@ internal fun ProviderRows(rows: List<SessionProvider>) {
 
 /** 插件用在哪几台主机；只有一台、还没确认、只装在这台的（从目录装的）没有。 */
 private fun tagsOf(core: Core, host: String, line: PluginLine, shared: Boolean): HostTags? =
-    if (!shared || line.alone || line.enable?.primary == true || (line.enable == null && !line.disable)) null else core.hostTags(host, line.span)
+    if (!shared || line.alone || line.enable?.primary == true || (line.enable == null && !line.disable)) null else core.hostTags(host, line.name, line.span)
 
 /** 卸载前的确认：会断开、关闭哪些（`closes`），删什么，别的主机跟着卸的（`also`）；它存过数据的多一个开关（默认不删）。 */
 @Composable

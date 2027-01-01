@@ -311,16 +311,16 @@ export function PresetsSection() {
   );
 }
 
-/** 用在哪几台：一排小牌，去掉最后一台回到所有主机；只有一台主机时没有。 */
-function HostChips(props: { span: Span; onPick: (span: Span) => void }) {
+/** 用在哪几台：一排小牌，去掉最后一台回到所有主机；只有一台主机时没有。`id`：改的是哪个、命令和目录还没动，照它写各台缺什么。 */
+function HostChips(props: { id: string; span: Span; onPick: (span: Span) => void }) {
   const host = core();
   if (!host) return null;
   const now = JSON.stringify(props.span);
-  const tags = JSON.parse(host.host_tags(now)) as HostTags;
+  const tags = JSON.parse(host.host_tags(props.id && `pre:${props.id}`, now)) as HostTags;
   if (tags.tags.length < 2) return null;
   const pick = (key: string) => {
     const span = host.host_picked(now, key);
-    props.onPick((JSON.parse(host.host_tags(span)) as HostTags).none ? {} : (JSON.parse(span) as Span));
+    props.onPick((JSON.parse(host.host_tags("", span)) as HostTags).none ? {} : (JSON.parse(span) as Span));
   };
   return (
     <div class="pf pf2">
@@ -335,6 +335,7 @@ function HostChips(props: { span: Span; onPick: (span: Span) => void }) {
           </button>
         ))}
       </div>
+      {tags.tip && <small class="plack">{tags.tip}</small>}
     </div>
   );
 }
@@ -620,7 +621,7 @@ function PresetForm(props: { draft: Preset; onClose: () => void }) {
               ))}
             </div>
           </div>
-          <HostChips span={draft.span ?? {}} onPick={(span) => set({ span })} />
+          <HostChips id={draft.command === props.draft.command && draft.home === props.draft.home ? draft.id : ""} span={draft.span ?? {}} onPick={(span) => set({ span })} />
           <div class="pf pf2">
             <span class="pfl">{t("出现在")}</span>
             <div class="pplaces">

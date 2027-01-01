@@ -2948,6 +2948,7 @@ mod tests {
             hue: None,
             span: Default::default(),
             shown: true,
+            lack: None,
             places: Vec::new(),
             menu_only: false,
             background: false,

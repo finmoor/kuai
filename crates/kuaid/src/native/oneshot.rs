@@ -61,7 +61,7 @@ pub(super) fn command_of(program: Program, presets: &[Preset]) -> String {
 }
 
 /// 命令里的程序在这台主机上。
-pub(super) fn installed(command: &str, path: Option<&str>) -> bool {
+pub fn installed(command: &str, path: Option<&str>) -> bool {
     let Some(word) = fr_core::task::program_word(command) else {
         return false;
     };

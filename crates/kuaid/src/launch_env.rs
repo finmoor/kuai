@@ -273,6 +273,24 @@ pub fn known_path() -> Option<String> {
     Env::for_command("").get("PATH").map(str::to_string)
 }
 
+/// 同 [`known_path`]，要拿它说「没装」：没读过登录 shell 的去读，读不到的是 None。读过的不管过没过期，别处起程序时会再读。
+pub fn sure_path() -> Option<String> {
+    #[cfg(debug_assertions)]
+    if let Ok(path) = std::env::var("FR_TEST_PATH") {
+        return Some(path);
+    }
+    #[cfg(unix)]
+    {
+        let kept = KEPT_VARS.lock().unwrap_or_else(|e| e.into_inner()).clone();
+        if let Some((_, Ok(vars))) = kept {
+            return (vars.into_iter().find(|(name, _)| name == "PATH")).map(|(_, value)| value);
+        }
+    }
+    let (vars, failed) = base();
+    let path = vars.into_iter().find(|(name, _)| same_name(name, "PATH"));
+    path.filter(|_| failed.is_none()).map(|(_, value)| value)
+}
+
 /// 没有命令前面那一段时的环境：常驻进程自己的，盖上登录 shell 里的（存着的；shell 里没设的变量
 /// 也盖成空）。读不到登录 shell 时第二项是原因。
 #[cfg(unix)]

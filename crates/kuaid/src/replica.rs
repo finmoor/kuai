@@ -22,6 +22,7 @@ use std::time::{Duration, Instant};
 
 use anyhow::Result;
 use fr_core::i18n::tr;
+use fr_core::lack::Lacks;
 use fr_core::ledger::Class;
 use fr_core::protocol::{ApiError, DialFailure, ErrorCode, method as m};
 use fr_core::replica::{self, Member, Shared as Part};
@@ -65,6 +66,8 @@ const STUCK: Duration = Duration::from_secs(6 * 60 * 60);
 const ADMIT: Duration = Duration::from_secs(15);
 /// 没人说改了什么，隔这么久也记一次账：有的（插件的开发目录、换了的登录）变了没人来说
 const LOOK: Duration = Duration::from_secs(60);
+/// 隔多久重看一遍这台上缺什么（[`lacking`]）
+const LACKS: Duration = Duration::from_secs(30);
 
 /// 同步的状态，放在 [`Shared`] 里；干活的线程见 [`start`]。
 #[derive(Default)]
@@ -86,6 +89,8 @@ struct State {
     stale: bool,
     /// 上次记账的时刻
     looked: Option<Instant>,
+    /// 这台上用不了的几条、什么时候看的（[`lacking`]）：有什么改过就重看
+    lacks: Option<(Instant, Lacks)>,
     /// 各台这次运行的号：标识一样的两台认得出来
     twins: Twins,
     /// 刚连上、等着交换的链路（[`reach`]）：占着，交换以前不收走
@@ -222,7 +227,8 @@ impl std::error::Error for Outdated {}
 impl Replicator {
     /// 可能同步的东西改过（存了盘）：干活的线程记账，变了的排一次交换。
     pub fn changed(&self) {
-        self.state.locked().stale = true;
+        let mut state = self.state.locked();
+        (state.stale, state.lacks) = (true, None);
         self.wake.notify_all();
     }
 
@@ -237,7 +243,7 @@ impl Replicator {
     /// 马上和各台交换一次（前端点了「立即同步」）。
     pub fn poke(&self) {
         let mut state = self.state.locked();
-        state.stale = true;
+        (state.stale, state.lacks) = (true, None);
         state.dirty = Some(Instant::now() - SETTLE);
         for peer in state.peers.values_mut() {
             (peer.retry, peer.stuck) = (None, None);
@@ -570,6 +576,20 @@ fn mine(shared: &Shared) -> Result<Part> {
     Ok(part)
 }
 
+/// 这台上用不了的几条。查程序在不在要翻 `PATH` 里各个目录，没改什么的半分钟看一次；一时看不准的照旧。
+fn lacking(shared: &Shared, me: &str) -> Lacks {
+    let kept = shared.replica.state.locked().lacks.clone();
+    if let Some((_, lacks)) = kept.filter(|(at, _)| at.elapsed() < LACKS) {
+        return lacks;
+    }
+    let lacks = crate::lacks::look(shared).unwrap_or_else(|| {
+        let was = (shared.workspaces.kept().replica.members).remove(me);
+        was.map(|was| was.lacks).unwrap_or_default()
+    });
+    shared.replica.state.locked().lacks = Some((Instant::now(), lacks.clone()));
+    lacks
+}
+
 /// 更新本机在「参与的主机」里的那项（名称、公钥、摘要）：别的主机据此看出和它同步了没有。
 fn touch_me(shared: &Shared) -> Result<()> {
     let me = shared.workspaces.machine().to_string();
@@ -593,6 +613,7 @@ fn touch_me(shared: &Shared) -> Result<()> {
         addrs: facts.addrs,
         lets: let_in::lets(shared),
         projects: told_projects(),
+        lacks: lacking(shared, &me),
         ..Member::default()
     };
     let text = now.text(&me);

@@ -166,7 +166,7 @@ internal fun HostsSheet(title: String, tags: HostTags, none: String, busy: Boole
             onDismiss()
         }
         MenuSep()
-        tags.tags.forEach { tag -> PickLine(tag.name, on = tag.on, enabled = !busy) { onPick(tag.machine) } }
+        tags.tags.forEach { tag -> PickLine(tag.name, on = tag.on, sub = tag.why, enabled = !busy && (tag.on || !tag.never)) { onPick(tag.machine) } }
         MenuSep()
         PickLine(none, on = tags.none, enabled = !busy) {
             onPick("none")

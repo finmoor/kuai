@@ -74,7 +74,7 @@ pub fn span(client: &mut Client, text: &str) -> Result<Span> {
         _ => {}
     }
     let me = client.hello.machine.clone();
-    let tags = tags(&client.store()?, &me, &Span::default());
+    let tags = tags(&client.store()?, &me, "", &Span::default());
     let mut machines = Vec::new();
     for name in text.split([',', '，']).map(str::trim) {
         match name {

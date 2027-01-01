@@ -230,6 +230,7 @@ impl PresetForm {
             icon: self.icon.clone(),
             hue: self.hue,
             shown: true,
+            lack: None,
             span: self.span.clone(),
             places: self.places.clone(),
             menu_only: self.menu_only,
@@ -880,7 +881,14 @@ impl Render for PresetForm {
                 }))
         });
         let form = cx.entity();
-        let hosts = crate::sync::host_chips(&self.app, &self.machine, &self.span, cx, {
+        // 各台缺什么是照存着的说的：命令、配置目录改了就不准了
+        let now = self.draft(cx);
+        let same = (&now.command, &now.home) == (&self.base.command, &self.base.home);
+        let key = match same && !self.base.id.is_empty() {
+            true => fr_core::ledger::key(fr_core::ledger::PRESET, &self.base.id),
+            false => String::new(),
+        };
+        let hosts = crate::sync::host_chips(&self.app, &self.machine, (&key, &self.span), cx, {
             move |span, cx| {
                 form.update(cx, |this, cx| {
                     this.span = span;

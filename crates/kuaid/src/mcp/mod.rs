@@ -23,6 +23,7 @@ use std::sync::{Arc, Mutex, OnceLock};
 
 use anyhow::Result;
 use fr_core::i18n::tr;
+use fr_core::lack::{Lack, Why};
 use fr_core::mcp::{self as api, Asked, Board, Checked, End, Kind, Row, Save, Server, method as m};
 use fr_core::preset::Preset;
 use fr_core::program::Program;
@@ -459,6 +460,23 @@ impl Hub {
             .filter(|seat| {
                 seat.state == api::SeatState::Ready && !seat.writes.is_empty() && !seat.agreed
             })
+            .collect()
+    }
+
+    /// 这台上找不到要运行的命令的服务（编号）。由插件提供的算在插件那里。
+    pub fn lacks(&self, path: &str) -> Vec<(String, Lack)> {
+        let lack = |one: &One| {
+            let api::Kind::Cmd { command, .. } = &one.server.kind else {
+                return None;
+            };
+            let file = crate::launch_env::expand_home(command);
+            let file = file.as_deref().unwrap_or(command);
+            let found = fr_plugin::program::find(file, std::ffi::OsStr::new(path));
+            (found.is_none()).then(|| (one.server.id.clone(), Lack::new(Why::Command, command)))
+        };
+        let servers = self.kept.locked().get().servers.clone();
+        (servers.iter().filter(|one| one.asked.is_none()))
+            .filter_map(lack)
             .collect()
     }
 

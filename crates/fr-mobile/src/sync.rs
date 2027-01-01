@@ -51,10 +51,11 @@ impl Core {
         self.also_gone(&host)
     }
 
-    /// 用在哪几台（`span`：[`Span`] 的 JSON）写成标签。
-    pub fn host_tags(&self, host: String, span: String) -> HostTags {
+    /// 插件 `name` 用在哪几台（`span`：[`Span`] 的 JSON）写成标签。
+    pub fn host_tags(&self, host: String, name: String, span: String) -> HostTags {
+        let key = fr_core::ledger::key(fr_core::ledger::PLUGIN, &name);
         self.spanned(&host, |board| {
-            sync::host_tags(board.store(), board.machine(), &span_of(&span))
+            sync::host_tags(board.store(), board.machine(), &key, &span_of(&span))
         })
     }
 

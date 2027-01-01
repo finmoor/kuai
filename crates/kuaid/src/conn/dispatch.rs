@@ -861,6 +861,10 @@ pub(super) fn handle(
             spawn(move || {
                 let presets = fr_core::preset::resolved("", &shared.workspaces.get());
                 let status = crate::programs::status(ask.refresh, &presets);
+                // 多半是刚装好、刚登录
+                if ask.refresh {
+                    shared.replica.changed();
+                }
                 conn.reply(id, Ok(serde_json::to_value(status).unwrap_or_default()));
             });
         }

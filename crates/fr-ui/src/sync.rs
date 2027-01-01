@@ -6,12 +6,13 @@ use std::rc::Rc;
 use std::time::Duration;
 
 use fr_core::i18n::tr;
+use fr_core::lack::Lack;
 use fr_core::ledger::Class;
 use fr_core::protocol::{CAP_SYNC, method};
 use fr_core::span::Span;
 use fr_core::store::{Store, now_ms};
 use fr_core::sync::{Pick, Status};
-use fr_core::sync_view::{self, Odd, SyncRow};
+use fr_core::sync_view::{self, Odd, SyncRow, Used};
 use fr_core::tf;
 use gpui_kit::assets::IconName;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
@@ -205,7 +206,7 @@ pub fn hosts(app: &Entity<AppState>, host: &str, cx: &App) -> usize {
     let store = app.machine(host).map(|machine| &machine.store);
     let me = app.machine_id(host);
     store.map_or(1, |store| {
-        sync_view::tags(store, me, &Span::default()).len()
+        sync_view::tags(store, me, "", &Span::default()).len()
     })
 }
 
@@ -247,20 +248,22 @@ pub fn when(ms: u64) -> String {
 /// 标签最多写几台，再多的收成「+N」
 const MOST: usize = 3;
 
-/// 表单里选用在哪几台：一排小牌，点法同 [`host_cell`] 的菜单，去掉最后一台回到所有主机。只有一台主机时没有。
+/// 表单里选用在哪几台：一排小牌，点法同 [`host_cell`] 的菜单，去掉最后一台回到所有主机；选着的里面有用不了 `key`（账上的键，
+/// 新加的是空的）的，下面写明。只有一台主机时没有。
 pub fn host_chips(
     app: &Entity<AppState>,
     host: &str,
-    span: &Span,
+    (key, span): (&str, &Span),
     cx: &App,
     set: impl Fn(Span, &mut App) + 'static,
 ) -> Option<Div> {
     let state = app.read(cx);
     let me = state.machine_id(host).to_string();
-    let tags = sync_view::tags(&state.machine(host)?.store, &me, span);
+    let tags = sync_view::tags(&state.machine(host)?.store, &me, key, span);
     if tags.len() < 2 {
         return None;
     }
+    let lacking = sync_view::lacking(&tags, span);
     let machines: Vec<String> = tags.iter().map(|tag| tag.machine.clone()).collect();
     let all = span.hosts().is_none();
     let set = Rc::new(set);
@@ -279,19 +282,26 @@ pub fn host_chips(
         })
         .collect();
     let first = chip(0, tr("所有主机").to_string(), all, Span::every());
-    Some(ui::segs(cx).flex_wrap().child(first).children(hosts))
+    let chips = ui::segs(cx).flex_wrap().child(first).children(hosts);
+    let notes = lacking.into_iter().map(|line| {
+        div()
+            .text_size(ui::text_px(12.))
+            .text_color(Look::of(cx).muted)
+            .child(line)
+    });
+    Some(v_flex().gap(px(6.)).child(chips).children(notes))
 }
 
 /// 点了菜单里的一项，改成用在这几台。
 pub type SetSpan = Rc<dyn Fn(Span, &mut Window, &mut App)>;
 
 /// 预设、插件的一行右边那一格：用在哪几台的标签，点开是菜单；只有一台主机、`alone`（只在这台上有）时是开关。`none` 是一台都没有时写的字
-/// （「不显示」「已停用」），`name` 是这一行的名称（读屏用）。
+/// （「不显示」「已停用」），`name` 是这一行的名称（读屏用），`key` 是它在账上的键：用不了的那几台照它写明缺什么。
 pub fn host_cell(
     app: &Entity<AppState>,
     host: &str,
     (id, name): (SharedString, &str),
-    span: &Span,
+    (key, span): (&str, &Span),
     (none, alone): (&'static str, bool),
     set: Option<SetSpan>,
     cx: &App,
@@ -301,13 +311,34 @@ pub fn host_cell(
     let Some(machine) = state.machine(host) else {
         return div().into_any_element();
     };
-    let tags = sync_view::tags(&machine.store, &me, span);
+    let tags = sync_view::tags(&machine.store, &me, key, span);
     let said = match span.is_none() {
         true => none.to_string(),
-        false => sync_view::used_on(&machine.store, &me, span),
+        false => sync_view::used_on(&tags, span),
     };
     let label = SharedString::from(format!("{name}{}{said}", tr("：")));
     if alone || tags.len() < 2 {
+        // 这台上用不了的不画开关，写缺什么
+        let lack = (tags.iter().find(|tag| tag.machine == me)).and_then(|tag| tag.lack.as_ref());
+        if let Some(lack) = lack.filter(|_| span.on(&me)) {
+            let text = lack.full();
+            if lack.in_programs(key) {
+                // 去那里安装、登录
+                return ui::link_text(id, text, cx)
+                    .on_click(|_, _, cx| {
+                        crate::hooks::host_page(crate::hooks::HostPage::Programs, cx)
+                    })
+                    .into_any_element();
+            }
+            return div()
+                .flex_none()
+                .max_w(px(220.))
+                .truncate()
+                .text_size(ui::text_px(12.5))
+                .text_color(Look::of(cx).muted)
+                .child(text)
+                .into_any_element();
+        }
         return Switch::new(id)
             .small()
             .checked(span.on(&me))
@@ -325,9 +356,8 @@ pub fn host_cell(
             .into_any_element();
     }
     let look = Look::of(cx);
-    let on: Vec<&str> = (tags.iter().filter(|tag| tag.on))
-        .map(|tag| tag.name.as_str())
-        .collect();
+    let used = sync_view::used(&tags, span);
+    let lacking = sync_view::lacking(&tags, span);
     let chip = || {
         div()
             .flex_none()
@@ -339,25 +369,33 @@ pub fn host_cell(
             .whitespace_nowrap()
     };
     let tint = ui::pick_tint(cx);
-    let chips: Vec<Div> = match (span.hosts().is_none(), on.is_empty()) {
-        (true, _) => vec![chip().bg(look.selected).child(tr("所有主机"))],
-        (_, true) => vec![chip().px_0().text_color(look.muted).child(none)],
-        _ => {
-            let one = |name: &str| {
+    let plain = |text: &'static str| vec![chip().px_0().text_color(look.muted).child(text)];
+    let many = matches!(&used, Used::Some(on) if on.len() > MOST);
+    let chips: Vec<Div> = match &used {
+        Used::All => vec![chip().bg(look.selected).child(tr("所有主机"))],
+        Used::None => plain(none),
+        Used::Nowhere => plain(tr("均不可用")),
+        Used::Some(on) => {
+            let one = |name: &str, dim: bool| {
                 chip()
                     .bg(tint.picked)
                     .max_w(px(120.))
                     .truncate()
+                    .when(dim, |chip| chip.opacity(0.5))
                     .child(SharedString::from(name.to_string()))
             };
-            let mut chips: Vec<Div> = on.iter().take(MOST).map(|name| one(name)).collect();
+            let mut chips: Vec<Div> = (on.iter().take(MOST))
+                .map(|tag| one(&tag.name, tag.lack.is_some()))
+                .collect();
             if on.len() > MOST {
-                chips.push(one(&format!("+{}", on.len() - MOST)));
+                chips.push(one(&format!("+{}", on.len() - MOST), false));
             }
             chips
         }
     };
-    let whole = SharedString::from(said);
+    // 写不下的全写出来，再是各台缺什么
+    let whole: Vec<String> = (many.then_some(said).into_iter()).chain(lacking).collect();
+    let whole = SharedString::from(whole.join("\n"));
     let trigger = Button::new(id.clone())
         .ghost()
         .small()
@@ -371,7 +409,7 @@ pub fn host_cell(
                     .text_color(look.muted),
             ),
         )
-        .when(on.len() > MOST, |button| button.tooltip(whole));
+        .when(!whole.is_empty(), |button| button.tooltip(whole));
     let Some(set) = set else {
         return trigger.into_any_element();
     };
@@ -385,8 +423,14 @@ pub fn host_cell(
         .content(move |_, _, cx| {
             let state = cx.entity().downgrade();
             // 点一台不关，能接着点；点了头尾两项就关
-            let row = |at: usize, label: SharedString, on: bool, next: Span, close: bool| {
+            let row = |at: usize,
+                       label: SharedString,
+                       on: bool,
+                       next: Span,
+                       close: bool,
+                       lack: Option<&Lack>| {
                 let (set, state) = (set.clone(), state.clone());
+                let never = lack.is_some_and(Lack::never) && !on;
                 h_flex()
                     .id(SharedString::from(format!("{stem}-{at}")))
                     .test_support()
@@ -396,10 +440,19 @@ pub fn host_cell(
                     .px(px(8.))
                     .gap(px(16.))
                     .rounded(px(6.))
-                    .cursor_pointer()
                     .text_size(ui::text_px(13.))
-                    .hover(|el| el.bg(look.hover))
+                    .map(|el| match never {
+                        true => el.text_color(look.muted),
+                        false => el.cursor_pointer().hover(|el| el.bg(look.hover)),
+                    })
                     .child(div().flex_1().min_w_0().truncate().child(label))
+                    .children(lack.map(|lack| {
+                        div()
+                            .flex_none()
+                            .text_size(ui::text_px(12.))
+                            .text_color(look.muted)
+                            .child(lack.short())
+                    }))
                     .child(div().w(px(14.)).flex_none().when(on, |el| {
                         el.child(
                             Icon::new(IconName::Check)
@@ -408,6 +461,9 @@ pub fn host_cell(
                         )
                     }))
                     .on_click(move |_, window, cx| {
+                        if never {
+                            return;
+                        }
                         set(next.clone(), window, cx);
                         if close {
                             state.update(cx, |state, cx| state.dismiss(window, cx)).ok();
@@ -418,13 +474,21 @@ pub fn host_cell(
             let line = || div().my(px(4.)).h(px(1.)).bg(line_color);
             let hosts = (tags.iter().enumerate()).map(|(at, tag)| {
                 let next = span.toggled(&tag.machine, &machines);
-                row(at + 1, tag.name.clone().into(), tag.on, next, false)
+                let lack = tag.lack.as_ref();
+                row(at + 1, tag.name.clone().into(), tag.on, next, false, lack)
             });
             let all = span.hosts().is_none();
             v_flex()
                 .min_w(px(200.))
                 .max_w(px(320.))
-                .child(row(0, tr("所有主机").into(), all, Span::every(), true))
+                .child(row(
+                    0,
+                    tr("所有主机").into(),
+                    all,
+                    Span::every(),
+                    true,
+                    None,
+                ))
                 .child(line())
                 // 主机多的在中间滚，头尾两项总看得见
                 .child(
@@ -441,6 +505,7 @@ pub fn host_cell(
                     span.is_none(),
                     Span::none(),
                     true,
+                    None,
                 ))
         });
     popover.into_any_element()

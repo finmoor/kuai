@@ -3,6 +3,7 @@
 use serde::Serialize;
 
 use crate::i18n::tr;
+use crate::lack::Lack;
 use crate::ledger::{CHANNEL, Class, DEFAULT, Kind, LOOK, PLUGIN, SOURCE};
 use crate::look::Part;
 use crate::span::Span;
@@ -118,10 +119,13 @@ pub struct Tag {
     pub machine: String,
     pub name: String,
     pub on: bool,
+    /// 在那台上用不了：缺什么
+    pub lack: Option<Lack>,
 }
 
 /// 名单里能选的各台（连过、不经别的程序到的），连着的那台在前，别的按名称；`on` 是单独点上了的：用在所有主机上的都不算。
-pub fn tags(store: &Store, me: &str, span: &Span) -> Vec<Tag> {
+/// `key` 是这一条在账上的键，照它看各台缺什么；空的不看。
+pub fn tags(store: &Store, me: &str, key: &str, span: &Span) -> Vec<Tag> {
     let listed = store.servers.iter().filter(|one| one.reach.is_none());
     let mut machines: Vec<&str> = (listed.filter_map(|one| one.machine.as_deref()))
         .filter(|machine| !machine.is_empty() && *machine != me)
@@ -133,6 +137,9 @@ pub fn tags(store: &Store, me: &str, span: &Span) -> Vec<Tag> {
         .map(|machine| Tag {
             name: host_name(store, me, machine),
             on: (picked.as_ref()).is_some_and(|hosts| hosts.contains(machine)),
+            lack: (store.replica.members.get(machine))
+                .and_then(|member| member.lacks.get(key))
+                .cloned(),
             machine: machine.to_string(),
         })
         .collect();
@@ -140,18 +147,65 @@ pub fn tags(store: &Store, me: &str, span: &Span) -> Vec<Tag> {
     tags
 }
 
-/// 用在哪几台上，写成字。
-pub fn used_on(store: &Store, me: &str, span: &Span) -> String {
-    if span.hosts().is_none() {
-        return tr("所有主机").to_string();
+/// 一行右边写的：用在哪几台。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub enum Used {
+    /// 都有
+    All,
+    /// 一台都没选
+    None,
+    /// 选的是所有主机，哪台都用不了
+    Nowhere,
+    /// 只在这几台：选的是所有主机的，写真能用的；点名的照选的写，用不了的带着缺什么
+    Some(Vec<Tag>),
+}
+
+pub fn used(tags: &[Tag], span: &Span) -> Used {
+    let picked = span.hosts();
+    let works: Vec<Tag> = match &picked {
+        None => tags
+            .iter()
+            .filter(|tag| tag.lack.is_none())
+            .cloned()
+            .collect(),
+        Some(_) => tags.iter().filter(|tag| tag.on).cloned().collect(),
+    };
+    match (picked.is_none(), works.len()) {
+        (true, 0) if !tags.is_empty() => Used::Nowhere,
+        (true, n) if n == tags.len() => Used::All,
+        (false, 0) => Used::None,
+        _ => Used::Some(works),
     }
-    let tags = tags(store, me, span);
-    let names: Vec<&str> = (tags.iter().filter(|tag| tag.on))
-        .map(|tag| tag.name.as_str())
-        .collect();
-    match names.is_empty() {
-        true => tr("未启用").to_string(),
-        false => names.join(tr("、")),
+}
+
+/// 缺东西的各台，缺一样的写一行：「study、nas：未登录 ~/.claude-work」。没选的不写。
+pub fn lacking(tags: &[Tag], span: &Span) -> Vec<String> {
+    let used = |tag: &&Tag| tag.on || span.hosts().is_none();
+    let mut lines: Vec<(Vec<&str>, String)> = Vec::new();
+    for tag in tags.iter().filter(used) {
+        let Some(why) = tag.lack.as_ref().map(Lack::full) else {
+            continue;
+        };
+        match lines.iter_mut().find(|(_, other)| *other == why) {
+            Some((names, _)) => names.push(&tag.name),
+            None => lines.push((vec![&tag.name], why)),
+        }
+    }
+    (lines.into_iter())
+        .map(|(names, why)| tf!("{host}：{why}", host = names.join(tr("、")), why))
+        .collect()
+}
+
+/// 用在哪几台上，写成字。
+pub fn used_on(tags: &[Tag], span: &Span) -> String {
+    match used(tags, span) {
+        Used::All => tr("所有主机").to_string(),
+        Used::None => tr("未启用").to_string(),
+        Used::Nowhere => tr("均不可用").to_string(),
+        Used::Some(tags) => {
+            let names: Vec<&str> = tags.iter().map(|tag| tag.name.as_str()).collect();
+            names.join(tr("、"))
+        }
     }
 }
 

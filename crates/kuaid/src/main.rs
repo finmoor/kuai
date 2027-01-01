@@ -56,6 +56,7 @@ mod join;
 mod junction;
 mod kept;
 mod keyring;
+mod lacks;
 mod launch_env;
 mod let_in;
 mod logfile;

@@ -44,11 +44,28 @@ export interface HostsBoard {
 /** 用在哪几台（`fr_core::span::Span`），原样交回核心。 */
 export type Span = Record<string, unknown>;
 
+/** 一台主机的标签；`why`：在那台上用不了，缺什么；`never`：选了也没用。 */
+interface HostTag {
+  machine: string;
+  name: string;
+  on: boolean;
+  why: string;
+  never: boolean;
+}
+
 export interface HostTags {
   all: boolean;
   none: boolean;
   label: string;
-  tags: { machine: string; name: string; on: boolean }[];
+  /** 一行右边的标签；空着写 `label` */
+  shows: HostTag[];
+  /** 各台缺什么，一台一行 */
+  tip: string;
+  /** 连着的这台缺什么，写全 */
+  lack: string;
+  /** `lack` 在「AI 程序」页能补上 */
+  fix: boolean;
+  tags: HostTag[];
 }
 
 /** 上一次问到的（原样的 JSON），和按哪次连接、哪一版名单、第几次变过的情况问的 */
@@ -125,13 +142,24 @@ const MOST = 3;
 export function HostCell(props: { tags: HostTags; name: string; none: string; alone?: boolean; disabled?: boolean; onPick: (pick: string) => void }) {
   const { tags, name, none, onPick } = props;
   if (props.alone || tags.tags.length < 2) {
+    // 这台上用不了的不画开关，写缺什么
+    if (tags.fix)
+      return (
+        <button class="lack fix" onClick={() => go("/manage/programs")}>
+          {tags.lack}
+        </button>
+      );
+    if (tags.lack) return <small class="lack">{tags.lack}</small>;
     return <Switch small on={!tags.none} label={name} disabled={props.disabled} onChange={(on) => onPick(on ? "all" : "none")} />;
   }
-  const on = tags.tags.filter((tag) => tag.on);
+  const on = tags.shows;
   const said = tags.none ? none : tags.label;
-  const row = (key: string, text: string, picked: boolean, run: () => void) => (
-    <button key={key} role="menuitemcheckbox" aria-checked={picked} disabled={props.disabled} onClick={run}>
+  // 写不下的全写出来，再是各台缺什么
+  const tip = [on.length > MOST ? said : "", tags.tip].filter(Boolean).join("\n");
+  const row = (key: string, text: string, picked: boolean, run: () => void, why = "", never = false) => (
+    <button key={key} role="menuitemcheckbox" aria-checked={picked} disabled={props.disabled || (never && !picked)} onClick={run}>
       <span>{text}</span>
+      {why && <small>{why}</small>}
       {picked && <Icon name="check" />}
     </button>
   );
@@ -141,11 +169,12 @@ export function HostCell(props: { tags: HostTags; name: string; none: string; al
       float
       align="left"
       button={(open, toggle) => (
-        <button class={`hostcell ${open ? "on" : ""}`} aria-label={`${name}${t("：")}${said}`} title={on.length > MOST ? said : undefined} disabled={props.disabled} onClick={toggle}>
-          {tags.all && <i class="all">{t("所有主机")}</i>}
-          {tags.none && <i class="none">{none}</i>}
+        <button class={`hostcell ${open ? "on" : ""}`} aria-label={`${name}${t("：")}${said}`} title={tip || undefined} disabled={props.disabled} onClick={toggle}>
+          {!on.length && <i class={tags.all && !tags.tip ? "all" : "none"}>{said}</i>}
           {on.slice(0, MOST).map((tag) => (
-            <i key={tag.machine}>{tag.name}</i>
+            <i key={tag.machine} class={tag.why ? "dim" : ""}>
+              {tag.name}
+            </i>
           ))}
           {on.length > MOST && <i>{`+${on.length - MOST}`}</i>}
           <Icon name="down" />
@@ -160,7 +189,7 @@ export function HostCell(props: { tags: HostTags; name: string; none: string; al
           })}
           <hr />
           {/* 点一台不关，能接着点 */}
-          {tags.tags.map((tag) => row(tag.machine, tag.name, tag.on, () => onPick(tag.machine)))}
+          {tags.tags.map((tag) => row(tag.machine, tag.name, tag.on, () => onPick(tag.machine), tag.why, tag.never))}
           <hr />
           {row("none", none, tags.none, () => {
             onPick("none");

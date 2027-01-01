@@ -17,6 +17,7 @@ use std::time::{Duration, Instant};
 
 use fr_core::form;
 use fr_core::i18n::tr;
+use fr_core::lack::{Lack, Why};
 use fr_core::library::{self as shelves, Intro, ShowAsk, key};
 use fr_core::offers::{self, Offer, What};
 use fr_core::plugins as api;
@@ -1594,6 +1595,25 @@ impl Plugins {
             programs,
             openers: self.contested(),
         }
+    }
+
+    /// 启用着、这台上用不了的：声明会运行的程序没有，必填的设置没填。
+    pub fn lacks(&self, path: &str) -> Vec<(String, Lack)> {
+        let lack = |one: &Known| {
+            if let Some(program) = missing(one.manifest.uses.as_ref(), Some(path)).first() {
+                return Some(Lack::new(Why::Command, program));
+            }
+            let shown = self.settings_shown(one);
+            let empty = |field: &&fr_core::form::Field| {
+                let given = shown.values.contains_key(&field.id) || shown.set.contains(&field.id);
+                field.required && field.default.is_none() && !given
+            };
+            let field = shown.settings.iter().find(empty)?;
+            Some(Lack::new(Why::Setting, field.shown()))
+        };
+        (self.known().iter().filter(|one| one.usable))
+            .filter_map(|one| Some((one.manifest.name.clone(), lack(one)?)))
+            .collect()
     }
 
     /// 一个插件的设置给各端看的那几样（别的字段空着）。

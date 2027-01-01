@@ -2474,11 +2474,11 @@ impl Host {
         Ok(json(&board))
     }
 
-    /// 用在哪几台（[`fr_core::span::Span`]）写成标签（[`fr_front::sync::HostTags`]）。
-    pub fn host_tags(&self, span: &str) -> Result<String, JsError> {
+    /// 用在哪几台（[`fr_core::span::Span`]）写成标签（[`fr_front::sync::HostTags`]）；`key` 是这一条在账上的键，新加的是空的。
+    pub fn host_tags(&self, key: &str, span: &str) -> Result<String, JsError> {
         let span = serde_json::from_str(span).map_err(bad)?;
         let (store, me) = (self.board.store(), self.board.machine());
-        Ok(json(&fr_front::sync::host_tags(store, me, &span)))
+        Ok(json(&fr_front::sync::host_tags(store, me, key, &span)))
     }
 
     /// 用在哪几台里有没有连着的这台。

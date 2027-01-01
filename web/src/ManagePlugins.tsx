@@ -82,7 +82,7 @@ const tag = signal("");
 
 /** 用在哪几台主机上。 */
 function hostTags(row: PluginRow): HostTags {
-  return JSON.parse(core()!.host_tags(JSON.stringify(row.span))) as HostTags;
+  return JSON.parse(core()!.host_tags(`plg:${row.name}`, JSON.stringify(row.span))) as HostTags;
 }
 
 /** 点了标签菜单里的一项。这台不再用的，有开着的先问一句。 */

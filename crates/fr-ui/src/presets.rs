@@ -650,6 +650,7 @@ pub(crate) fn run_dialog(
                         span: Default::default(),
                         places: Vec::new(),
                         menu_only: false,
+                        lack: None,
                         background: false,
                         program: String::new(),
                         home: String::new(),
@@ -883,11 +884,12 @@ fn table(app: &Entity<AppState>, machine: &str, writable: bool, cx: &mut App) ->
                 }
             });
         });
+        let key = fr_core::ledger::key(fr_core::ledger::PRESET, &preset.id);
         let hosts = crate::sync::host_cell(
             app,
             &machine,
             (format!("preset-hosts-{index}").into(), &preset.name),
-            &preset.span,
+            (&key, &preset.span),
             (tr("不显示"), false),
             writable.then_some(set),
             cx,
@@ -1144,6 +1146,7 @@ fn edit_dialog(machine: SharedString, existing: Option<Preset>, window: &mut Win
         span: Default::default(),
         places: Vec::new(),
         menu_only: false,
+        lack: None,
         background: false,
         program: String::new(),
         home: String::new(),

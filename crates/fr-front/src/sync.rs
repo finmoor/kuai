@@ -2,10 +2,11 @@
 //! [`fr_core::sync_view`]。
 
 use fr_core::i18n::tr;
+use fr_core::lack::Lack;
 use fr_core::span::Span;
 use fr_core::store::Store;
 use fr_core::sync::Status;
-use fr_core::sync_view::{self, SyncRow};
+use fr_core::sync_view::{self, SyncRow, Tag, Used};
 use fr_core::tf;
 use serde::Serialize;
 
@@ -61,6 +62,10 @@ pub struct HostTag {
     pub machine: String,
     pub name: String,
     pub on: bool,
+    /// 在那台上用不了：缺什么，几个字
+    pub why: String,
+    /// 选了也没用，不让选
+    pub never: bool,
 }
 
 /// 预设、插件用在哪几台：一行右边的标签和点开的菜单。
@@ -71,8 +76,16 @@ pub struct HostTags {
     pub all: bool,
     /// 一台都没有
     pub none: bool,
-    /// 写成一句：所有主机、未启用，或各台的名称
+    /// 写成一句：所有主机、未启用、均不可用，或各台的名称
     pub label: String,
+    /// 一行右边的标签：都有的、一台都没有的是空的，写 [`Self::label`]；`why` 不空的调淡
+    pub shows: Vec<HostTag>,
+    /// 悬停写的：各台缺什么，一台一行；都不缺是空的
+    pub tip: String,
+    /// 连着的这台缺什么，写全；选了它才写
+    pub lack: String,
+    /// [`Self::lack`] 在「AI 程序」页能补上：点它过去
+    pub fix: bool,
     /// 能选的各台，连着的那台在前
     pub tags: Vec<HostTag>,
 }
@@ -151,26 +164,36 @@ pub fn board(store: &Store, status: &Status, clock: Clock) -> HostsBoard {
     }
 }
 
-/// `span` 写成标签；`me` 是连着的那台。
-pub fn host_tags(store: &Store, me: &str, span: &Span) -> HostTags {
-    let tags = sync_view::tags(store, me, span).into_iter();
+/// `span` 写成标签；`me` 是连着的那台，`key` 是这一条在账上的键。
+pub fn host_tags(store: &Store, me: &str, key: &str, span: &Span) -> HostTags {
+    let tags = sync_view::tags(store, me, key, span);
+    let one = |tag: Tag| HostTag {
+        why: tag.lack.as_ref().map(Lack::short).unwrap_or_default(),
+        never: tag.lack.as_ref().is_some_and(Lack::never),
+        machine: tag.machine,
+        name: tag.name,
+        on: tag.on,
+    };
+    let here = tags.iter().find(|tag| tag.machine == me && span.on(me));
+    let lack = here.and_then(|tag| tag.lack.clone());
     HostTags {
         all: span.hosts().is_none(),
         none: span.is_none(),
-        label: sync_view::used_on(store, me, span),
-        tags: (tags)
-            .map(|tag| HostTag {
-                machine: tag.machine,
-                name: tag.name,
-                on: tag.on,
-            })
-            .collect(),
+        label: sync_view::used_on(&tags, span),
+        shows: match sync_view::used(&tags, span) {
+            Used::Some(tags) => tags.into_iter().map(one).collect(),
+            _ => Vec::new(),
+        },
+        tip: sync_view::lacking(&tags, span).join("\n"),
+        fix: lack.as_ref().is_some_and(|lack| lack.in_programs(key)),
+        lack: lack.as_ref().map(Lack::full).unwrap_or_default(),
+        tags: tags.into_iter().map(one).collect(),
     }
 }
 
 /// 删除的确认里多写的一句：和别的主机共用着的，各台一起删；只有一台时是空的。
 pub fn also_gone(store: &Store, me: &str) -> String {
-    match sync_view::tags(store, me, &Span::default()).len() > 1 {
+    match sync_view::tags(store, me, "", &Span::default()).len() > 1 {
         true => tr("所有主机一起删除。").to_string(),
         false => String::new(),
     }
@@ -178,7 +201,7 @@ pub fn also_gone(store: &Store, me: &str) -> String {
 
 /// 菜单里点了一项以后用在哪几台：`all`、`none`，或者一台的机器标识。
 pub fn picked(store: &Store, me: &str, span: &Span, pick: &str) -> Span {
-    let all = sync_view::tags(store, me, span).into_iter();
+    let all = sync_view::tags(store, me, "", span).into_iter();
     match pick {
         "all" => Span::every(),
         "none" => Span::none(),
@@ -235,10 +258,54 @@ mod tests {
     }
 
     #[test]
+    fn 用不了的写明缺什么_所有主机的只列能用的() {
+        use fr_core::lack::{Lack, Why};
+        let mut store = two();
+        let lacks = |one: Option<Lack>| fr_core::replica::Member {
+            lacks: one
+                .into_iter()
+                .map(|one| ("pre:x".to_string(), one))
+                .collect(),
+            ..Default::default()
+        };
+        let unsigned = Lack::new(Why::Login, "~/.claude-work");
+        (store.replica.members).insert("b".into(), lacks(Some(unsigned)));
+        let shows = |store: &Store, span: &Span| {
+            let tags = host_tags(store, "a", "pre:x", span);
+            let shows: Vec<_> = (tags.shows.into_iter())
+                .map(|tag| (tag.name, !tag.why.is_empty()))
+                .collect();
+            (tags.label, shows, tags.tip)
+        };
+        let desk = ("desk".to_string(), false);
+        let laptop = ("laptop".to_string(), true);
+        let tip = tf!(
+            "{host}：{why}",
+            host = "laptop",
+            why = tf!("未登录 {dir}", dir = "~/.claude-work")
+        );
+        // 选的是所有主机：只列能用的
+        let all = shows(&store, &Span::every());
+        assert_eq!(all, ("desk".into(), vec![desk.clone()], tip.clone()));
+        // 点名选了它：调淡
+        let one = shows(&store, &Span::only(["b".to_string()]));
+        assert_eq!(one, ("laptop".into(), vec![laptop], tip));
+        // 没选它的不提
+        let other = shows(&store, &Span::only(["a".to_string()]));
+        assert_eq!(other, ("desk".into(), vec![desk], String::new()));
+        // 都用不了
+        (store.replica.members).insert("a".into(), lacks(Some(Lack::new(Why::System, ""))));
+        let none = shows(&store, &Span::every());
+        assert_eq!((none.0, none.1), (tr("均不可用").into(), Vec::new()));
+        let tags = host_tags(&store, "a", "pre:x", &Span::every());
+        assert!(tags.tags[0].never && tags.lack == tr("系统不支持"));
+    }
+
+    #[test]
     fn 点一台只给它_都点上是所有主机() {
         let store = two();
         let tags = |span: &Span| {
-            let tags = host_tags(&store, "a", span);
+            let tags = host_tags(&store, "a", "", span);
             let on: Vec<String> = (tags.tags.into_iter().filter(|tag| tag.on))
                 .map(|tag| tag.name)
                 .collect();
@@ -248,7 +315,7 @@ mod tests {
         assert_eq!(tags(&all), (true, false, String::new()));
         let one = picked(&store, "a", &all, "b");
         assert_eq!(tags(&one), (false, false, "laptop".into()));
-        assert_eq!(host_tags(&store, "a", &one).label, "laptop");
+        assert_eq!(host_tags(&store, "a", "", &one).label, "laptop");
         assert_eq!(picked(&store, "a", &one, "a"), all);
         assert_eq!(picked(&store, "a", &one, "all"), all);
         assert_eq!(

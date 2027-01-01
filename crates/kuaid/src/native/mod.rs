@@ -62,6 +62,7 @@ use fr_plugin::proto::{
 
 pub use installed::{MANIFEST, read_manifest, several};
 pub use library::CHANGES;
+pub use oneshot::installed as has_command;
 #[cfg(test)]
 pub use plugins::ALSO;
 use plugins::{BEAT, Plugins};

@@ -5,6 +5,7 @@
 use anyhow::{Result, anyhow, bail};
 use fr_core::dir::tilde;
 use fr_core::i18n::tr;
+use fr_core::ledger;
 use fr_core::preset::{self, Place, Preset};
 use fr_core::preset_edit::{
     self, HomeState, drop_index, duplicate, home_state, icon_for, lift_home, same_login,
@@ -249,7 +250,12 @@ impl Board {
                     command: preset.command.clone(),
                     resume: preset.resume.clone(),
                     resume_auto,
-                    hosts: host_tags(store, self.machine(), &preset.span),
+                    hosts: host_tags(
+                        store,
+                        self.machine(),
+                        &ledger::key(ledger::PRESET, &preset.id),
+                        &preset.span,
+                    ),
                     runner: runners.mark(preset.runner.as_ref()),
                 }
             })
@@ -362,6 +368,7 @@ impl Board {
                 span: Default::default(),
                 places: Vec::new(),
                 menu_only: false,
+                lack: None,
                 background: false,
                 program: String::new(),
                 home: String::new(),
@@ -532,6 +539,7 @@ impl Board {
             span: Default::default(),
             places: Vec::new(),
             menu_only: false,
+            lack: None,
             background: false,
             program: String::new(),
             home: String::new(),

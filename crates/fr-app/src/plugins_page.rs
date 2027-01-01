@@ -716,11 +716,12 @@ impl PluginsPage {
         let set: fr_ui::sync::SetSpan = Rc::new(move |span, window, cx| {
             host.update(cx, |host, cx| host.spread(name.clone(), span, window, cx));
         });
+        let key = fr_core::ledger::key(fr_core::ledger::PLUGIN, &row.name);
         Some(fr_ui::sync::host_cell(
             &self.app,
             &self.key,
             (format!("plugin-hosts-{index}").into(), &row.name),
-            &row.span,
+            (&key, &row.span),
             (tr("已停用"), row.alone),
             (!busy).then_some(set),
             cx,

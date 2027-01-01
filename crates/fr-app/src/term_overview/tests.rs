@@ -17,6 +17,7 @@ fn 设为定时任务_认出开会话的预设和加的模型() {
         span: Default::default(),
         places: Vec::new(),
         menu_only: false,
+        lack: None,
         background: false,
         program: String::new(),
         home: String::new(),
