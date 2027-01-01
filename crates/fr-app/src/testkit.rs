@@ -393,20 +393,28 @@ impl Drop for Ui {
     fn drop(&mut self) {
         // 挂了：带出常驻进程那边的样子，CI 上没有别的可看
         if std::thread::panicking() {
-            let asks: [&[&str]; 3] = [
-                &["session", "list", "--json"],
-                &["api", "talk.inspect", "{}"],
-                &["log", "-n", "60"],
-            ];
-            for ask in asks {
+            let say = |home: &std::path::Path, ask: &[&str]| {
                 let said = std::process::Command::new(&self.kuaid)
                     .args(ask)
-                    .env("FR_KUAID_HOME", self.dir.join("kuaid-home"))
+                    .env("FR_KUAID_HOME", home)
                     .output();
                 if let Ok(said) = said {
                     let text = String::from_utf8_lossy(&said.stdout).into_owned();
                     eprintln!("--- kuai {}\n{text}", ask.join(" "));
                 }
+            };
+            let own = self.dir.join("kuaid-home");
+            say(&own, &["session", "list", "--json"]);
+            say(&own, &["api", "talk.inspect", "{}"]);
+            say(&own, &["log", "-n", "60"]);
+            // 有另一台主机的：两边各自看到的同步情况
+            if !self.others.is_empty() {
+                say(&own, &["api", "sync.status", "{}"]);
+            }
+            for home in &self.others {
+                eprintln!("--- {}", home.display());
+                say(home, &["api", "sync.status", "{}"]);
+                say(home, &["log", "-n", "60"]);
             }
         }
         // 设置、kuaid 的主目录和程序指到空目录（见模块说明），不还原成没设：没设就是这台电脑真的 Kuai

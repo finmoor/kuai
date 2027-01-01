@@ -117,12 +117,10 @@ async fn 用密码加入_拨开关_答复请求_改名_退出(cx: &mut TestAppCo
 
     // 它请求：右上角提醒，点允许
     server.kuai(&["api", "host.ask", "{}"]);
-    until(cx, handle, "请求的提醒", |window, _| {
-        ready(window, "roll-allow")
-    })
-    .await;
+    // 提醒滑进来的时候点会点空
+    until(cx, handle, "请求的提醒", settled("roll-allow")).await;
     in_window(cx, handle, |window, cx| window.click("roll-allow", cx));
-    wait(cx, "又允许了", |_| {
+    until(cx, handle, "又允许了", |_, _| {
         passes(&me) == Some(PassState::Login)
     })
     .await;
