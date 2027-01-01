@@ -1244,7 +1244,11 @@ impl Core {
             repo: root,
             path,
             turns,
-            expect: FsExpect { mtime, size },
+            expect: FsExpect {
+                mtime,
+                size,
+                sum: 0,
+            },
             confine: true,
         }))?;
         Ok(RotatedView {

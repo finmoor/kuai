@@ -45,6 +45,8 @@ struct Stamp {
     exists: bool,
     mtime: u64,
     size: u64,
+    #[serde(default)]
+    sum: u64,
     gb: bool,
     bom: bool,
     crlf: bool,
@@ -56,6 +58,7 @@ impl Stamp {
             exists: stat.exists,
             mtime: stat.mtime,
             size: stat.size,
+            sum: stat.sum,
             gb: decoded.is_some_and(|one| one.encoding == Encoding::Gb18030),
             bom: decoded.is_some_and(|one| one.bom),
             crlf: decoded.is_some_and(|one| one.crlf),
@@ -257,6 +260,7 @@ impl Core {
                 expect: (was.exists && !force).then_some(FsExpect {
                     mtime: was.mtime,
                     size: was.size,
+                    sum: was.sum,
                 }),
             };
             Ok(Some(channel.fs_write(params, was.encode(&text)).await?))
@@ -266,6 +270,7 @@ impl Core {
                 exists: true,
                 mtime: one.stat.mtime,
                 size: one.stat.size,
+                sum: one.stat.sum,
                 ..was
             };
             now.write()

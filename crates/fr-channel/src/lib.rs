@@ -794,7 +794,7 @@ impl Channel {
         let (channel, repo, path) = (self.clone(), repo.to_string(), path.to_string());
         async move {
             let first = limit.min(fr_core::files::READ_MAX);
-            let (stat, mut bytes) = channel
+            let (mut stat, mut bytes) = channel
                 .read_some(&repo, &path, (0, first), Some(limit), confine)
                 .await?;
             if stat.size > limit {
@@ -810,6 +810,7 @@ impl Channel {
                     break;
                 }
                 bytes.extend_from_slice(&more);
+                stat.sum = fr_core::files::sum_of(&bytes);
             }
             Ok((stat, bytes))
         }

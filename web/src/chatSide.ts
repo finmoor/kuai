@@ -161,7 +161,7 @@ export function useTextFile(dir: string, name: string): TextFile {
     try {
       const params: Record<string, unknown> = { repo: dir, path: name };
       if (conflict === "gone" || (!read.exists && conflict !== "changed")) params.create = true;
-      else if (!force && read.stat) params.expect = { mtime: read.stat.mtime, size: read.stat.size };
+      else if (!force && read.stat) params.expect = { mtime: read.stat.mtime, size: read.stat.size, sum: read.stat.sum };
       const bytes = file_encode(text, read.as.encoding, read.as.bom, read.as.crlf);
       const done = await live.call<{ conflict?: boolean; stat: FsStat }>("fs.write", params, bytes);
       if (mine !== turn.current) return !done.conflict;
@@ -212,12 +212,12 @@ async function exists(dir: string, name: string): Promise<boolean> {
 async function fetchText(dir: string, name: string): Promise<Read | string> {
   const live = connection();
   if (!live) throw new Error(t("主机未连接"));
-  const stat = await live.call<FsStat>("fs.stat", { repo: dir, path: name });
+  let stat = await live.call<FsStat>("fs.stat", { repo: dir, path: name });
   if (!stat.exists) return { exists: false, saved: "", readonly: "", as: FRESH };
   if (stat.dir) return t("无法打开目录");
   const unfit = t("无法读取：不是文本文件，或文件过大。");
   if (stat.size > MOST) return unfit;
-  const got = JSON.parse(file_decode(await readAll(dir, name, stat.size))) as Decoded;
+  const got = JSON.parse(file_decode(await readAll(dir, name, stat.size, undefined, (now) => (stat = now)))) as Decoded;
   if (got.binary) return unfit;
   return { exists: true, saved: got.text, readonly: stat.readonly ? t("文件只读。") : (got.readonly ?? ""), stat, as: got };
 }

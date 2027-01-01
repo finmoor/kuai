@@ -143,9 +143,10 @@ pub fn local_file_name(name: &str) -> String {
     out
 }
 
-/// 两次看到的是不是同一版：有没有、大小、修改时间都一样。
+/// 两次看到的是不是同一版：有没有、大小、修改时间都一样；两次都算过内容的，内容也一样。
 pub fn same_version(a: &FsStat, b: &FsStat) -> bool {
-    a.exists == b.exists && a.size == b.size && a.mtime == b.mtime
+    let read = a.sum != 0 && b.sum != 0;
+    (a.exists, a.size, a.mtime) == (b.exists, b.size, b.mtime) && (!read || a.sum == b.sum)
 }
 
 #[cfg(test)]

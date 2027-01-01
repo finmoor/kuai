@@ -2743,6 +2743,9 @@ pub struct FsStat {
     /// inode 算；Windows 主机只在写入、截断的回音里给。0 是不知道
     #[serde(default, skip_serializing_if = "is_zero")]
     pub id: u64,
+    /// 内容的散列（[`crate::files::sum_of`]）：一次读完、整个写完时给。0 是没算
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub sum: u64,
 }
 
 /// `fs.space` 的结果：目录所在的盘的大小（字节）。
@@ -2766,11 +2769,14 @@ pub struct FsWrite {
     pub expect: Option<FsExpect>,
 }
 
-/// 打开文件时记下的修改时间和大小，保存时拿来看别人有没有动过。
+/// 打开文件时记下的修改时间、大小和内容的散列，保存时拿来看别人有没有动过。
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct FsExpect {
     pub mtime: u64,
     pub size: u64,
+    /// 同 [`FsStat::sum`]：改得一样长、修改时间又放回去的，只有内容看得出来。0 是不比
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub sum: u64,
 }
 
 impl From<FsStat> for FsExpect {
@@ -2778,6 +2784,7 @@ impl From<FsStat> for FsExpect {
         FsExpect {
             mtime: stat.mtime,
             size: stat.size,
+            sum: stat.sum,
         }
     }
 }

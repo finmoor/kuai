@@ -398,6 +398,7 @@ impl Opened {
                 readonly: true,
                 mode: entry.mode & 0o7777,
                 id: 0,
+                sum: 0,
             }),
             Err(err) if err.is(RpcError::MISSING) => Ok(FsStat::default()),
             Err(err) => Err(said(at, err)),

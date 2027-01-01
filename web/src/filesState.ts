@@ -26,6 +26,8 @@ export interface FsStat {
   dir?: boolean;
   size: number;
   mtime: number;
+  /** 内容的散列：一次读完、整个写完时给 */
+  sum?: number;
   readonly?: boolean;
 }
 
@@ -753,14 +755,21 @@ export function docOf(path: string): Doc | undefined {
   return space().docs.find((doc) => doc.path === path);
 }
 
-/** 分块读完工作区里的一个文件。 */
-export async function readAll(repo: string, path: string, size: number, progress?: (done: number) => void): Promise<Uint8Array> {
+/** 分块读完工作区里的一个文件。`seen`：一次就读完的，这时它的样子（带内容的散列）。 */
+export async function readAll(
+  repo: string,
+  path: string,
+  size: number,
+  progress?: (done: number) => void,
+  seen?: (stat: FsStat) => void,
+): Promise<Uint8Array> {
   const live = connection();
   if (!live) throw new Error(t("未连接"));
   const parts: Uint8Array[] = [];
   let done = 0;
   for (;;) {
-    const { payload } = await live.fetch<FsStat>("fs.read", { repo, path, offset: done, len: READ });
+    const { result, payload } = await live.fetch<FsStat>("fs.read", { repo, path, offset: done, len: READ });
+    if (result.sum) seen?.(result);
     parts.push(payload);
     done += payload.length;
     progress?.(done);
@@ -922,7 +931,7 @@ async function load(doc: Doc, keepDraft = false): Promise<void> {
       doc.label = t("大文件");
       doc.note = tf("编辑器文件大小上限：{limit}。", { limit: sizeText(how.limit) });
     } else {
-      const bytes = await readAll(repo, path, stat.size);
+      const bytes = await readAll(repo, path, stat.size, undefined, (now) => (doc.stat = now));
       if (how.kind === "image") {
         if (doc.url) URL.revokeObjectURL(doc.url);
         doc.kind = "image";
@@ -1157,7 +1166,7 @@ export async function save(doc: Doc, force = false): Promise<boolean> {
   try {
     const params: Record<string, unknown> = { repo: doc.repo, path: doc.path };
     if (doc.gone) params.create = true;
-    else if (!force && doc.stat) params.expect = { mtime: doc.stat.mtime, size: doc.stat.size };
+    else if (!force && doc.stat) params.expect = { mtime: doc.stat.mtime, size: doc.stat.size, sum: doc.stat.sum };
     const done = await rpc<{ conflict?: boolean; stat: FsStat }>("fs.write", params, bytes);
     if (done.conflict) {
       doc.conflict = true;

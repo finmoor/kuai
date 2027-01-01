@@ -16,6 +16,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::UNIX_EPOCH;
 
 use anyhow::{Context as _, Result, bail};
+use sha2::{Digest as _, Sha256};
 
 use crate::i18n::tr;
 #[cfg(any(windows, unix))]
@@ -96,6 +97,7 @@ fn stat_of(meta: &Metadata, full: &Path) -> FsStat {
         readonly: readonly(meta, full),
         mode: mode_of(meta),
         id: identity(meta),
+        sum: 0,
     }
 }
 
@@ -189,10 +191,25 @@ fn stat_at(full: &Path) -> Result<FsStat> {
     }
 }
 
-/// 磁盘上的 `full` 还是 `expect` 那个样子（在，修改时间、大小都一样）。读不了算不是。
+/// 内容的散列（[`FsStat::sum`]）：53 位，网页里的数存得下；不会是 0。
+pub fn sum_of(bytes: &[u8]) -> u64 {
+    let whole = Sha256::digest(bytes);
+    let head = whole
+        .iter()
+        .take(8)
+        .fold(0, |sum, byte| (sum << 8) | u64::from(*byte));
+    (head >> 11).max(1)
+}
+
+/// 磁盘上的 `full` 还是 `expect` 那个样子（在，修改时间、大小都一样；记过内容的，内容也一样）。读不了算不是。
 pub fn unchanged(full: &Path, expect: FsExpect) -> bool {
-    stat_at(full)
-        .is_ok_and(|now| now.exists && now.mtime == expect.mtime && now.size == expect.size)
+    stat_at(full).is_ok_and(|now| same(full, &now, expect))
+}
+
+/// `full` 现在是 `now`，是不是还是 `expect` 那个样子。
+fn same(full: &Path, now: &FsStat, expect: FsExpect) -> bool {
+    let alike = now.exists && now.mtime == expect.mtime && now.size == expect.size;
+    alike && (expect.sum == 0 || fs::read(full).is_ok_and(|bytes| sum_of(&bytes) == expect.sum))
 }
 
 /// 是不是 Git 的数据目录的名字。照 git 自己的认法（core.protectNTFS、core.protectHFS，所有平台
@@ -359,7 +376,7 @@ fn read_at(
 ) -> Result<(FsStat, Vec<u8>)> {
     let unreadable = || tf!("无法读取 {path}", path = full.display());
     let mut file = File::open(full).with_context(unreadable)?;
-    let stat = stat_of(&file.metadata().with_context(unreadable)?, full);
+    let mut stat = stat_of(&file.metadata().with_context(unreadable)?, full);
     if stat.dir {
         bail!("{}", tf!("{path} 是目录", path));
     }
@@ -375,6 +392,9 @@ fn read_at(
     file.take(len)
         .read_to_end(&mut bytes)
         .with_context(unreadable)?;
+    if offset == 0 && bytes.len() as u64 == stat.size {
+        stat.sum = sum_of(&bytes);
+    }
     Ok((stat, bytes))
 }
 
@@ -403,11 +423,7 @@ pub fn write(params: &FsWrite, bytes: &[u8]) -> Result<FsWritten> {
     if params.create && current.exists {
         bail!("{}", exists());
     }
-    let changed = |now: &FsStat| {
-        params.expect.is_some_and(|expect| {
-            !now.exists || now.mtime != expect.mtime || now.size != expect.size
-        })
-    };
+    let changed = |now: &FsStat| (params.expect).is_some_and(|expect| !same(&full, now, expect));
     if changed(&current) {
         return Ok(FsWritten {
             conflict: true,
@@ -418,7 +434,7 @@ pub fn write(params: &FsWrite, bytes: &[u8]) -> Result<FsWritten> {
         fs::create_dir_all(parent)
             .with_context(|| tf!("无法创建 {path}", path = parent.display()))?;
     }
-    // 写临时文件的这一会儿别人改了、删了：不换（只比得了毫秒和大小，窗口缩到改名之前那一下）
+    // 写临时文件的这一会儿别人改了、删了：不换（窗口缩到改名之前那一下）
     let unchanged = || stat_at(&full).is_ok_and(|now| !changed(&now));
     match replace(&full, bytes, params.create, unchanged) {
         Ok(true) => {}
@@ -437,7 +453,10 @@ pub fn write(params: &FsWrite, bytes: &[u8]) -> Result<FsWritten> {
     }
     Ok(FsWritten {
         conflict: false,
-        stat: stat_at(&full)?,
+        stat: FsStat {
+            sum: sum_of(bytes),
+            ..stat_at(&full)?
+        },
     })
 }
 
@@ -1850,6 +1869,41 @@ mod tests {
         assert!(gone.conflict && !gone.stat.exists);
         // 没留下临时文件
         assert!(list(temp.repo(), "").unwrap().is_empty());
+    }
+
+    /// 改得一样长、修改时间又放了回去（有的生成器、解压、同步工具这样）：只有内容看得出来。
+    #[test]
+    fn 保存时别人改得一样长_修改时间也一样_照样不写() {
+        let temp = TempRepo::new();
+        temp.write("a.txt", b"one");
+        let (opened, bytes) = read(temp.repo(), "a.txt", 0, READ_MAX, None).unwrap();
+        assert_eq!(
+            (bytes.as_slice(), opened.sum),
+            (&b"one"[..], sum_of(b"one"))
+        );
+        fs::write(temp.0.join("a.txt"), "two").unwrap();
+        set_mtime(temp.repo(), "a.txt", opened.mtime).unwrap();
+        let now = stat(temp.repo(), "a.txt").unwrap();
+        assert_eq!((now.mtime, now.size), (opened.mtime, opened.size));
+        let save = |expect: FsExpect| {
+            let params = FsWrite {
+                repo: temp.repo().into(),
+                path: "a.txt".into(),
+                create: false,
+                expect: Some(expect),
+            };
+            write(&params, b"mine").unwrap()
+        };
+        assert!(save(opened.into()).conflict);
+        assert_eq!(fs::read(temp.0.join("a.txt")).unwrap(), b"two");
+        // 存成的那份也带着，接着存还比得出来
+        let (fresh, _) = read(temp.repo(), "a.txt", 0, READ_MAX, None).unwrap();
+        let saved = save(fresh.into());
+        assert!(!saved.conflict);
+        assert_eq!(saved.stat.sum, sum_of(b"mine"));
+        // 只读了一段的不算
+        let (part, _) = read(temp.repo(), "a.txt", 0, 2, None).unwrap();
+        assert_eq!(part.sum, 0);
     }
 
     #[test]

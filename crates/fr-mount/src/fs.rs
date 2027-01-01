@@ -601,6 +601,7 @@ fn stat_of(entry: &FsEntry) -> FsStat {
         readonly: entry.readonly,
         mode: entry.mode,
         id: entry.id,
+        sum: 0,
     }
 }
 
