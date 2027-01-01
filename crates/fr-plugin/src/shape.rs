@@ -197,6 +197,7 @@ pub const FROM_KUAID: &[Method] = methods! {
     "secret.list" SecretList => Secrets;
     "secret.get" SecretGet => SecretGot;
     "field.options" FieldAsk => Options;
+    "share.changed" ShareChanged;
     "ping" Value;
     "cancel" Cancel;
 };
@@ -216,6 +217,9 @@ pub const FROM_PLUGIN: &[Method] = methods! {
     "host.keep.get" HostKeep => HostKept;
     "host.keep.set" HostKeep => Nothing;
     "host.keep.delete" HostKeep => Nothing;
+    "host.share.list" Nothing => HostShared;
+    "host.share.set" HostShare => Nothing;
+    "host.share.delete" HostShare => Nothing;
     "host.log" HostLog;
     "records.dirty" RecordsDirty;
     "carry.lost" CarryLost;

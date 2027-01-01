@@ -18,6 +18,7 @@
 - The Memory page lists projects by host. Filter by host without leaving the page.
 - The Skills and MCP pages show what each host has on its own, such as skills and servers set up directly in an AI program. Pick a host above the list to see only its items.
 - Update all plugins at once from the Plugins page, or let official plugins update automatically. Plugins stay enabled after an update unless the new version asks for more permissions. Also available as `kuai plugin update` without a name and `kuai plugin auto-update`.
+- Prompts saved with the Prompts plugin are shared by all your hosts. Plugins can share their own data the same way.
 - Allowing Kuai to write Antigravity's MCP settings file now applies to all your hosts.
 - Presets can appear only in right-click menus, without being listed under New Terminal.
 - `kuai sync` now only has `status` and `now`. Use `--hosts` with `kuai preset add`, `kuai preset set` and `kuai plugin enable` to choose hosts.

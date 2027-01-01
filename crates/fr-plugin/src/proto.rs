@@ -1048,6 +1048,28 @@ pub struct HostKept {
     pub value: Option<String>,
 }
 
+/// 请求 `host.share.set`、`host.share.delete`（插件问 kuaid）：改、删一条各台主机共用的数据。
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct HostShare {
+    /// 插件自己起：字母、数字和 `-`、`_`、`.`
+    pub id: String,
+    /// 要换的几格，写 null 的去掉，没写的不动（`host.share.set`）
+    #[serde(default, skip_serializing_if = "serde_json::Map::is_empty")]
+    pub value: serde_json::Map<String, Value>,
+}
+
+/// `host.share.list` 的回答：编号 → 内容。
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct HostShared {
+    pub items: BTreeMap<String, serde_json::Map<String, Value>>,
+}
+
+/// 通知 `share.changed`：别的主机上改的换上了。
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct ShareChanged {
+    pub ids: Vec<String>,
+}
+
 /// `command.run`：用户点了菜单里的这条命令。回 [`fr_core::plugins::Outcome`]。
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct CommandRun {

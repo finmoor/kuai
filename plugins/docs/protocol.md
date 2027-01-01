@@ -197,6 +197,30 @@ SDK 里是处理函数的第二个参数里的 `signal`（`AbortSignal`），直
 - `id` 自己起，字母、数字和 `-`、`_`、`.`。`value` 是一段字，最多 64 KB。
 - 没存过的 `get` 回 `{"value": null}`，`delete` 照样算成。
 
+### `host.share.list`、`host.share.set`、`host.share.delete`
+
+插件自己的数据，用户的几台主机共用一份：在一台上改了，别的主机几秒内也有。一条是一个编号加几格，没有的那几格不写。各个插件只看得到自己的；卸载时选了删除数据的一起删。
+
+```json
+{"jsonrpc": "2.0", "id": 7, "method": "host.share.set", "params": {"id": "p1", "value": {"name": "审查", "text": "只看改动", "old": null}}}
+{"jsonrpc": "2.0", "id": 7, "result": {}}
+{"jsonrpc": "2.0", "id": 8, "method": "host.share.list", "params": {}}
+{"jsonrpc": "2.0", "id": 8, "result": {"items": {"p1": {"name": "审查", "text": "只看改动"}}}}
+{"jsonrpc": "2.0", "id": 9, "method": "host.share.delete", "params": {"id": "p1"}}
+{"jsonrpc": "2.0", "id": 9, "result": {}}
+```
+
+- `set` 只写变了的格子：没写的不动，写 `null` 的去掉。两台同时改同一条，格子不同的都留下，同一格取后改的。整条重写会盖掉别的主机刚改的。
+- `id` 自己起，字母、数字和 `-`、`_`、`.`。几台主机会各自加同样的内容时，用内容的散列当编号，合起来只有一条。
+- 一条最多 256 KB，一个插件最多 1000 条、4 MB，超过的回 `-32010`。大的、只对这台主机有意义的（缓存、路径）放数据目录。
+- 明文保存。密码、令牌用 `host.keep.set`，它只在这台主机上。
+
+别的主机上改的换上以后，正在运行的插件收到通知 `share.changed`；自己改的不通知。
+
+```json
+{"jsonrpc": "2.0", "method": "share.changed", "params": {"ids": ["p1"]}}
+```
+
 ### `host.sessions`
 
 这台主机上现在的会话。

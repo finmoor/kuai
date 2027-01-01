@@ -378,6 +378,17 @@ impl Plugins {
         }
     }
 
+    /// 换一条插件的共用数据，它起着的告诉它。
+    pub fn put_shared(&self, swap: &Swap) -> Result<Option<Fields>, Held> {
+        let done = self.share.put(swap)?;
+        let (plugin, id) = (ledger::id_of(&swap.step.key).split_once('/')).unwrap_or_default();
+        if let Some(running) = self.up(plugin) {
+            let ids = vec![id.to_string()];
+            running.notify("share.changed", fr_plugin::proto::ShareChanged { ids });
+        }
+        Ok(done)
+    }
+
     /// `name` 在用的，照 [`Self::read_plugins`] 再读一遍。
     fn plugin_now(&self, name: &str, used: Option<&Fields>) -> Result<Option<Fields>, Held> {
         if let Some(known) = self.find(name).filter(|known| known.shipped()) {

@@ -6,6 +6,8 @@ use std::time::Duration;
 
 use fr_plugin::serve::serve_on;
 
+use serde_json::Map;
+
 use super::*;
 use crate::book::tests::Dir;
 
@@ -16,12 +18,22 @@ struct Stand {
     said: Receiver<Value>,
     /// 说过、还没人看的
     left: Vec<Value>,
+    /// 存着的：编号 → 各格
+    shared: Map<String, Value>,
+    /// 存不下了
+    full: bool,
     last: u64,
 }
 
 impl Stand {
     fn new(name: &str) -> Stand {
+        Stand::with(name, |_| {})
+    }
+
+    /// 数据目录里先放好 `put` 写的。
+    fn with(name: &str, put: impl FnOnce(&Dir)) -> Stand {
         let dir = Dir::new(name);
+        put(&dir);
         let (read, write) = std::io::pipe().unwrap();
         let (answers, out) = std::io::pipe().unwrap();
         let agent = Prompts::new(dir.0.clone());
@@ -37,6 +49,8 @@ impl Stand {
             write,
             said,
             left: Vec::new(),
+            shared: Map::new(),
+            full: false,
             last: 0,
         };
         one.call("initialize", json!({ "protocol": 4 }));
@@ -61,8 +75,32 @@ impl Stand {
                 return self.left.remove(at);
             }
             let said = self.said.recv_timeout(Duration::from_secs(10));
-            self.left.push(said.expect("没等到"));
+            let said = said.expect("没等到");
+            match said["method"].as_str() {
+                Some(method) if method.starts_with("host.share.") => self.share(&said),
+                _ => self.left.push(said),
+            }
         }
+    }
+
+    /// 答 `host.share.*`。
+    fn share(&mut self, asked: &Value) {
+        let params = &asked["params"];
+        let id = params["id"].as_str().unwrap_or_default();
+        if self.full && asked["method"] == "host.share.set" {
+            let error = json!({ "code": RpcError::OTHER, "message": "写不了" });
+            return self.send(json!({ "id": asked["id"], "error": error }));
+        }
+        match asked["method"].as_str().unwrap() {
+            "host.share.set" => {
+                let one = self.shared.entry(id).or_insert(json!({}));
+                let cells = params["value"].as_object().unwrap().clone();
+                one.as_object_mut().unwrap().extend(cells);
+            }
+            "host.share.delete" => drop(self.shared.remove(id)),
+            _ => {}
+        }
+        self.send(json!({ "id": asked["id"], "result": { "items": self.shared } }));
     }
 
     fn answer(&mut self, id: u64) -> Value {
@@ -93,8 +131,11 @@ impl Stand {
         asked["params"].clone()
     }
 
-    fn kept(&self) -> Value {
-        serde_json::from_str(&self.dir.read("prompts.json")).unwrap()
+    /// 存着的叫 `name` 的那一个：编号、各格。
+    fn kept(&self, name: &str) -> (String, Value) {
+        let found = self.shared.iter().find(|(_, one)| one["name"] == name);
+        let (id, one) = found.unwrap_or_else(|| panic!("没有 {name}：{:?}", self.shared));
+        (id.clone(), one.clone())
     }
 }
 
@@ -146,12 +187,12 @@ fn 页面里加_输入框里打名称插入_要填的先问() {
         one.answer(id)["result"],
         json!({ "insert": { "text": "审查改动\n只看 web" } })
     );
-    let kept = one.kept();
-    assert_eq!((&kept[0]["used"], &kept[1]["used"]), (&json!(1), &json!(0)));
+    let used = |name: &str| one.kept(name).1["used"].clone();
+    assert_eq!((used("审查"), used("审查安全")), (json!(1), json!(0)));
 
     // 对得上几个的、从菜单里点的，问用哪个
     let id = one.run("insert", json!({ "kind": "session", "session": "t1" }));
-    let choice = one.fill(json!({ "id": kept[1]["id"] }));
+    let choice = one.fill(json!({ "id": one.kept("审查安全").0 }));
     assert_eq!(
         choice["fields"][0]["option_names"],
         json!(["审查", "审查安全", "管理提示词…"])
@@ -172,9 +213,7 @@ fn 页面里加_输入框里打名称插入_要填的先问() {
     assert_eq!(one.answer(id)["error"]["message"], "此提示词已被删除");
 
     // 次数存不下的照样插入
-    let file = one.dir.0.join("prompts.json");
-    std::fs::remove_file(&file).unwrap();
-    std::fs::create_dir(&file).unwrap();
+    one.full = true;
     let id = typed(&mut one, "审查");
     one.fill(json!({ "v0": "web" }));
     assert_eq!(
@@ -182,6 +221,39 @@ fn 页面里加_输入框里打名称插入_要填的先问() {
         json!({ "insert": { "text": "审查改动\n只看 web" } })
     );
     assert!(one.next(|said| said["method"] == "host.log")["params"]["text"].is_string());
+}
+
+#[test]
+fn 别的主机上改的_开着的页面跟着变_原来存的搬过来() {
+    let mut one = Stand::with("shared", |dir| {
+        dir.write(
+            "prompts.json",
+            r#"[{"id":"1","name":"旧的","text":"a","used":1}]"#,
+        );
+    });
+    let names = |changed: &Value| {
+        let rows = changed["blocks"][0]["rows"].as_array().unwrap();
+        rows.iter()
+            .map(|row| row["cells"][0].clone())
+            .collect::<Vec<_>>()
+    };
+    let opened = one.call("view.open", json!({ "key": "k", "page": "prompts" }));
+    assert_eq!(names(&opened["result"]), ["旧的"]);
+    assert_eq!(one.kept("旧的").1["used"], 1);
+    assert!(one.dir.read("prompts.json").is_empty());
+
+    let other = json!({ "name": "新的", "text": "b", "used": 5 });
+    one.shared.insert("p2".into(), other);
+    one.send(json!({ "method": "share.changed", "params": { "ids": ["p2"] } }));
+    let changed = one.next(|said| said["method"] == "view.changed");
+    assert_eq!(names(&changed["params"]), ["新的", "旧的"]);
+    // 关了的不再说；别的照做
+    one.send(json!({ "method": "view.close", "params": { "key": "k" } }));
+    let id = one.run(
+        "insert",
+        json!({ "kind": "input", "session": "t1", "text": "新的" }),
+    );
+    assert_eq!(one.answer(id)["result"]["insert"]["text"], "b");
 }
 
 #[test]
@@ -199,7 +271,7 @@ fn 消息存为提示词_太长的不存_删了的说一声() {
         one.answer(id)["result"],
         json!({ "message": "已存为提示词" })
     );
-    assert_eq!(one.kept()[0]["text"], text);
+    assert_eq!(one.kept("两行").1["text"], text);
     let mut long = message;
     long["cut"] = json!(true);
     let id = one.run("save", long);
@@ -211,12 +283,12 @@ fn 消息存为提示词_太长的不存_删了的说一声() {
     let closed = one.act("copy", "x");
     assert_eq!(one.answer(closed)["error"]["message"], "页面已关闭");
     one.call("view.open", json!({ "key": "k", "page": "prompts" }));
-    let kept = one.kept()[0]["id"].as_str().unwrap().to_string();
+    let kept = one.kept("两行").0;
     let id = one.act("copy", &kept);
     assert_eq!(one.answer(id)["result"], json!({ "copy": text }));
     let id = one.act("drop", &kept);
     assert!(one.answer(id)["error"].is_null());
-    assert_eq!(one.kept(), json!([]));
+    assert!(one.shared.is_empty());
     let id = one.act("copy", &kept);
     assert_eq!(one.answer(id)["error"]["message"], "此提示词已被删除");
     let id = one.act("nope", "");
@@ -227,5 +299,5 @@ fn 消息存为提示词_太长的不存_删了的说一声() {
     let cancelled = json!({ "code": RpcError::CANCELLED, "message": "已取消" });
     one.send(json!({ "id": asked["id"], "error": cancelled }));
     assert_eq!(one.answer(id)["error"]["code"], RpcError::CANCELLED);
-    assert_eq!(one.kept(), json!([]));
+    assert!(one.shared.is_empty());
 }

@@ -160,9 +160,11 @@ pub fn read(shared: &Shared, class: Class, ledger: &Ledger) -> Result<Home, Stri
         Class::Look => look(shared),
         Class::Notify => (native.notices()).read(native.plugins(), machine, ledger, others()),
         Class::Forges => native.plugins().read_forges(ledger, others()),
-        Class::Plugins => native
-            .plugins()
-            .read_plugins(ledger, shared.workspaces.machine()),
+        Class::Plugins => {
+            let mut home = native.plugins().read_plugins(ledger, machine)?;
+            home.items.extend(native.plugins().share.read()?);
+            Ok(home)
+        }
         Class::Mcp => match crate::mcp::hub() {
             Some(hub) => hub.read_sync(ledger, others()),
             None => Ok(Home::default()),
@@ -201,6 +203,7 @@ pub fn apply(shared: &Shared, swap: &Swap) -> Result<Option<Fields>, Held> {
             }
             done
         }
+        Some(ledger::SHARE) => shared.native.plugins().put_shared(swap),
         Some(ledger::PRESET) => put_preset(shared, swap),
         Some(ledger::DEFAULT) => put_default(shared, swap),
         Some(ledger::CHANNEL) => (shared.native.notices()).put(shared.native.plugins(), swap),

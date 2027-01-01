@@ -40,7 +40,7 @@ fn preset(home: &Home, name: &str) -> Option<String> {
 }
 
 impl Home {
-    fn sees<T>(&self, what: &str, check: impl FnMut() -> Option<T>) -> T {
+    pub(super) fn sees<T>(&self, what: &str, check: impl FnMut() -> Option<T>) -> T {
         self.wait_or(what, check, || self.run(&["sync", "status", "--json"]).1)
     }
 }
@@ -125,6 +125,58 @@ fn 插件_预设_通知跟着过去_服务器上改的也用上() {
         home.sees("卸载", || plugin(home, "todo").is_none().then_some(()));
     }
 }
+
+/// 插件自己的数据（`host.share.*`）：两台改同一条的不同格子，两样都留下；起着的收到 `share.changed`；删了的都没有了。
+#[test]
+fn 插件的共用数据_各台一份_改了告诉它() {
+    let (Some(mut pc), Some(server)) = (Home::new(), Home::new()) else {
+        return;
+    };
+    let commands = ["first", "second", "drop", "show"]
+        .map(|id| format!("[[command]]\nid = \"{id}\"\nname = \"{id}\"\nwhere = [\"app\"]\n"));
+    let code = r#"
+const { ask, serve } = require("./kuai.js");
+const seen = [];
+const does = {
+  first: () => ask("host.share.set", { id: "one", value: { text: "a", tags: ["x"] } }),
+  second: () => ask("host.share.set", { id: "one", value: { done: true, tags: null } }),
+  drop: () => ask("host.share.delete", { id: "one" }),
+  show: () => {},
+};
+serve({
+  "command.run": async ({ command }) => {
+    await does[command]();
+    return { message: JSON.stringify({ ...(await ask("host.share.list")), seen }) };
+  },
+}, { on: { "share.changed": ({ ids }) => seen.push(...ids) } });
+"#;
+    let dev = |home: &Home| super::commands::dev(home, "board", &commands.concat(), code);
+    dev(&server);
+    reaches(&mut pc, &[("server", &server)]);
+    dev(&pc);
+    let run = |home: &Home, id: &str| -> Value {
+        let said = home.kuai(&["plugin", "run", &format!("board/{id}"), "--app"]);
+        serde_json::from_str(&said).unwrap()
+    };
+    let has = |home: &Home, items: Value| {
+        home.sees("共用的数据", || {
+            (run(home, "show")["items"] == items).then_some(())
+        });
+    };
+    run(&server, "show");
+    let first = json!({ "text": "a", "tags": ["x"] });
+    assert_eq!(
+        run(&pc, "first"),
+        json!({ "items": { "one": first }, "seen": [] })
+    );
+    has(&server, json!({ "one": first }));
+    assert_eq!(run(&server, "show")["seen"], json!(["one"]));
+    run(&server, "second");
+    has(&pc, json!({ "one": { "text": "a", "done": true } }));
+    run(&pc, "drop");
+    has(&server, json!({}));
+}
+
 /// 一台登录上以后不说话（休眠的笔记本也差不多）：要等到超时，这期间别的主机照样收到改动。
 #[test]
 fn 一台卡住_别的主机照样同步() {

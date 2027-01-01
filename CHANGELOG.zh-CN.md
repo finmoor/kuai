@@ -16,6 +16,7 @@
 - 「记忆」页按主机列出项目，可在页内选择只看某台主机
 - 「技能」「MCP」页显示各台主机自有的内容，如直接在 AI 程序中配置的技能和服务；在列表上方选择主机，只看该主机的
 - 在「插件」页一次更新全部插件，或让官方插件自动更新；更新后保持启用，新版本要求更多权限的除外。命令行为不带名称的 `kuai plugin update` 和 `kuai plugin auto-update`
+- 保存的提示词由各台主机共用；插件也可以这样共用自己的数据
 - 允许 Kuai 写入 Antigravity 的 MCP 配置文件后，各台主机都生效，不必逐台允许
 - 预设可以只出现在右键菜单中，不列在「新建终端」里
 - `kuai sync` 只保留 `status` 和 `now`；在 `kuai preset add`、`kuai preset set`、`kuai plugin enable` 中用 `--hosts` 选择主机

@@ -8,6 +8,7 @@ mod book;
 
 use std::collections::{BTreeMap, HashMap};
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError, Weak};
 
 use fr_core::form::{Field, Kind, Values};
@@ -44,10 +45,13 @@ fn data() -> PathBuf {
 struct Prompts {
     /// 自己，回答以后还要做的带着它
     me: Weak<Prompts>,
+    /// 原来存在哪，搬过去就不用了
     dir: PathBuf,
     host: OnceLock<Host>,
     /// 头一次用到时读。读不了的不当成没有，下次再读
     book: Mutex<Option<Book>>,
+    /// 别的主机上改了：用之前再读
+    stale: AtomicBool,
     /// 开着的页面
     views: Mutex<HashMap<String, View>>,
 }
@@ -102,6 +106,7 @@ impl Prompts {
             dir,
             host: OnceLock::new(),
             book: Mutex::default(),
+            stale: AtomicBool::new(false),
             views: Mutex::default(),
         })
     }
@@ -112,19 +117,29 @@ impl Prompts {
         }
     }
 
+    fn host(&self) -> Reply<&Host> {
+        self.host.get().ok_or_else(RpcError::cancelled)
+    }
+
     /// 用一下存着的提示词。里面不能问用户：别的请求都在等。
     fn with<T>(&self, work: impl FnOnce(&mut Book) -> T) -> Reply<T> {
         let mut book = self.book.lock().unwrap_or_else(PoisonError::into_inner);
+        // 先记成读过了再读：读的时候又变了的，下次再读
+        let stale = self.stale.swap(false, Ordering::SeqCst);
         let book = match &mut *book {
-            Some(book) => book,
-            none => none.insert(Book::open(&self.dir, &|text| self.log(text))?),
+            Some(book) if !stale => book,
+            old => {
+                let read = Book::open(self.host()?, &self.dir, &|text| self.log(text));
+                old.insert(read.inspect_err(|_| self.stale.store(true, Ordering::SeqCst))?)
+            }
         };
         Ok(work(book))
     }
 
     /// 改了存下。
     fn change(&self, work: impl FnOnce(&mut Vec<Prompt>)) -> Reply<()> {
-        self.with(|book| book.change(&|text| self.log(text), work))?
+        let host = self.host()?;
+        self.with(|book| book.change(host, work))?
     }
 
     fn known(&self, id: &str) -> Reply<Prompt> {
@@ -133,8 +148,7 @@ impl Prompts {
 
     /// 弹一个框问用户，等他填好。取消了、没人在场是 [`RpcError::CANCELLED`]。
     fn ask(&self, by: &By, ask: HostAsk) -> Reply<Values> {
-        let host = self.host.get().ok_or_else(RpcError::cancelled)?;
-        host.ask(&HostAsk {
+        self.host()?.ask(&HostAsk {
             ask: by.ask.clone(),
             ..ask
         })
@@ -174,6 +188,7 @@ impl Prompts {
             confirm: say(en, "保存", "Save"),
             ..HostAsk::default()
         };
+        let host = self.host()?;
         loop {
             let values = self.ask(by, ask.clone())?;
             let (name, content) = (text(&values, "name"), text(&values, "text"));
@@ -192,11 +207,8 @@ impl Prompts {
                     let why = say(en, "已有同名的提示词", "Another prompt has this name");
                     errors.insert("name".to_string(), why);
                 }
-                (errors.is_empty()).then(|| {
-                    book.change(&|text| self.log(text), |items| {
-                        put(items, &was.id, name, content)
-                    })
-                })
+                let save = |items: &mut Vec<Prompt>| put(items, &was.id, name, content);
+                (errors.is_empty()).then(|| book.change(host, save))
             })?;
             if let Some(saved) = saved {
                 return saved;
@@ -331,6 +343,13 @@ impl Prompts {
             message: say(en, "已存为提示词", "Prompt saved"),
             ..Outcome::default()
         })
+    }
+
+    /// 在另一个线程上做：读消息的线程不能等锁，拿着锁的人可能正等 kuaid 回答。
+    fn aside(&self, work: impl FnOnce(&Prompts) + Send + 'static) {
+        if let Some(me) = self.me.upgrade() {
+            std::thread::spawn(move || work(&me));
+        }
     }
 
     fn views(&self) -> MutexGuard<'_, HashMap<String, View>> {
@@ -536,7 +555,12 @@ impl Agent for Prompts {
     }
 
     fn view_close(&self, close: ViewClose) {
-        self.views().remove(&close.key);
+        self.aside(move |me| drop(me.views().remove(&close.key)));
+    }
+
+    fn share_changed(&self, _: ShareChanged) {
+        self.stale.store(true, Ordering::SeqCst);
+        self.aside(|me| me.refresh());
     }
 }
 

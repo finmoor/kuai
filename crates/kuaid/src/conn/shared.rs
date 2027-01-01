@@ -127,6 +127,12 @@ impl Shared {
             shared.workspaces.codes();
             let machine = shared.workspaces.machine();
             (shared.native).load_plugins(crate::dirs::kuai_root(), machine);
+            let weak = Arc::downgrade(&shared);
+            (shared.native.plugins().share).on_change(Box::new(move || {
+                if let Some(shared) = weak.upgrade() {
+                    shared.replica.changed();
+                }
+            }));
             // 起程序以前：会话要带的 MCP 服务从这里来
             let projects = Arc::new(shared.projects());
             crate::mcp::install(shared.mcp_hub(projects.clone()));

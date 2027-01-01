@@ -5,14 +5,14 @@
 //! [`cancelled`]。
 
 use std::cell::RefCell;
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::io::{BufRead, BufReader, Write};
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use serde_json::{Value, json};
+use serde_json::{Map, Value, json};
 
 use crate::proto::*;
 use crate::rpc::{self, Incoming, Peer, RpcError};
@@ -120,6 +120,30 @@ impl Host {
         };
         let method = format!("host.keep.{what}");
         (self.0).call(&method, json!(keep), Duration::from_secs(10))
+    }
+
+    /// 各台主机共用的数据（`host.share.*`）：编号 → 内容。
+    pub fn shared(&self) -> Reply<BTreeMap<String, Map<String, Value>>> {
+        let answer = (self.0).call("host.share.list", json!({}), Duration::from_secs(10))?;
+        rpc::answer("host.share.list", answer).map(|found: HostShared| found.items)
+    }
+
+    /// 换一条里的几格：写 null 的去掉，没写的不动。
+    pub fn share(&self, id: &str, value: Map<String, Value>) -> Reply<()> {
+        self.sharing("set", id, value)
+    }
+
+    pub fn unshare(&self, id: &str) -> Reply<()> {
+        self.sharing("delete", id, Map::new())
+    }
+
+    fn sharing(&self, what: &str, id: &str, value: Map<String, Value>) -> Reply<()> {
+        let id = id.to_string();
+        let method = format!("host.share.{what}");
+        let ask = json!(HostShare { id, value });
+        (self.0)
+            .call(&method, ask, Duration::from_secs(10))
+            .map(drop)
     }
 
     /// 别的 `host.*` 请求。
@@ -237,6 +261,9 @@ pub trait Agent: Send + Sync + 'static {
     fn field_options(&self, ask: FieldAsk) -> Reply<fr_core::plugins::Options> {
         Err(RpcError::unsupported())
     }
+
+    /// 共用的数据在别的主机上改了。在读消息的线程上叫：不等 kuaid 回答，也不拿等着它的人拿着的锁。
+    fn share_changed(&self, changed: ShareChanged) {}
 
     // 菜单里的命令
     fn command_run(&self, run: CommandRun) -> Reply<fr_core::plugins::Outcome> {
@@ -467,6 +494,11 @@ fn notified(agent: &dyn Agent, method: &str, params: Value) {
         "files.close" => {
             if let Ok(close) = serde_json::from_value(params) {
                 agent.files_close(close);
+            }
+        }
+        "share.changed" => {
+            if let Ok(changed) = serde_json::from_value(params) {
+                agent.share_changed(changed);
             }
         }
         "session.close" => {

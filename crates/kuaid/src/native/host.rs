@@ -355,6 +355,18 @@ fn wrong(method: &str, answer: bool, value: &Value) -> Option<String> {
     })
 }
 
+/// 插件自己起的编号合不合规矩。
+pub(super) fn named(id: &str) -> Result<(), RpcError> {
+    let plain = |b: u8| b.is_ascii_alphanumeric() || b"-_.".contains(&b);
+    match !id.is_empty() && id.len() <= 100 && id.bytes().all(plain) {
+        true => Ok(()),
+        false => {
+            let text = "id 只能是字母、数字和 -、_、.，最多 100 个";
+            Err(RpcError::new(RpcError::INVALID_PARAMS, text))
+        }
+    }
+}
+
 impl Host {
     pub fn new(
         plugin: &str,
@@ -562,13 +574,7 @@ impl Host {
     /// `host.keep.*`。
     fn keep(&self, method: &str, params: Value) -> Result<Value, RpcError> {
         let ask: HostKeep = rpc::params(params)?;
-        let named = !ask.id.is_empty()
-            && ask.id.len() <= 100
-            && (ask.id.bytes()).all(|b| b.is_ascii_alphanumeric() || b"-_.".contains(&b));
-        if !named {
-            let text = "id 只能是字母、数字和 -、_、.，最多 100 个";
-            return Err(RpcError::new(RpcError::INVALID_PARAMS, text));
-        }
+        named(&ask.id)?;
         let id = format!("keep/{}", ask.id);
         let failed = |err: anyhow::Error| RpcError::other(format!("{err:#}"));
         match method {

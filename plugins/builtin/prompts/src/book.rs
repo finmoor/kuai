@@ -1,11 +1,13 @@
-//! 存着的提示词：增删改、按名称找，存在数据目录的 `prompts.json`（另装的那份 JavaScript 插件也是这样写的）。
+//! 存着的提示词：增删改、按名称找。存在 kuaid 那里，各台主机共用（`host.share.*`）：只说改了的几格，别的主机刚改
+//! 的不盖掉。原来存在数据目录的 `prompts.json`（另装的那份 JavaScript 插件也这样存），头一次读时搬过去。
 
-use std::io::{ErrorKind, Write};
+use std::collections::BTreeMap;
+use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use fr_plugin::rpc::RpcError;
-use fr_plugin::serve::Reply;
+use fr_plugin::serve::{Host, Reply};
 use serde::{Deserialize, Deserializer, Serialize};
 use serde_json::{Map, Value};
 
@@ -31,24 +33,88 @@ fn plain(name: &str) -> String {
     name.trim().to_lowercase()
 }
 
+/// 一条的各格，不带编号。
+type Cells = Map<String, Value>;
+
+/// 存提示词的地方：编号 → 各格。
+pub trait Shelf {
+    fn all(&self) -> Reply<BTreeMap<String, Cells>>;
+    /// 换给的几格，null 是去掉。
+    fn set(&self, id: &str, cells: Cells) -> Reply<()>;
+    fn delete(&self, id: &str) -> Reply<()>;
+}
+
+impl Shelf for Host {
+    fn all(&self) -> Reply<BTreeMap<String, Cells>> {
+        self.shared()
+    }
+
+    fn set(&self, id: &str, cells: Cells) -> Reply<()> {
+        self.share(id, cells)
+    }
+
+    fn delete(&self, id: &str) -> Reply<()> {
+        self.unshare(id)
+    }
+}
+
+impl Prompt {
+    fn cells(&self) -> Cells {
+        match serde_json::to_value(self) {
+            Ok(Value::Object(mut cells)) => {
+                cells.remove("id");
+                cells
+            }
+            _ => Cells::new(),
+        }
+    }
+
+    /// 缺名称、内容的不算。
+    fn of(id: String, mut cells: Cells) -> Option<Prompt> {
+        cells.insert("id".into(), id.into());
+        let one = Prompt::deserialize(Value::Object(cells)).ok()?;
+        (!one.name.is_empty() && !one.text.is_empty()).then_some(one)
+    }
+}
+
 pub struct Book {
-    file: PathBuf,
     items: Vec<Prompt>,
 }
 
 impl Book {
-    /// 读出目录 `dir` 里存着的；没有的是空的。`log` 写日志。
-    pub fn open(dir: &Path, log: &dyn Fn(&str)) -> Reply<Book> {
-        let file = dir.join("prompts.json");
-        let items = load(&file, log)?;
-        Ok(Book { file, items })
+    /// 读出存着的。`dir` 里有原来那份的搬过去；`log` 写日志。
+    pub fn open(shelf: &dyn Shelf, dir: &Path, log: &dyn Fn(&str)) -> Reply<Book> {
+        let mut all = shelf.all()?;
+        move_in(shelf, &mut all, &dir.join("prompts.json"), log)?;
+        let items = all.into_iter();
+        let items = items.filter_map(|(id, cells)| Prompt::of(id, cells));
+        Ok(Book {
+            items: items.collect(),
+        })
     }
 
     /// 改了存下。存不了的退回原来的样子：报了错的不能过一会儿又冒出来。
-    pub fn change(&mut self, log: &dyn Fn(&str), work: impl FnOnce(&mut Vec<Prompt>)) -> Reply<()> {
+    pub fn change(&mut self, shelf: &dyn Shelf, work: impl FnOnce(&mut Vec<Prompt>)) -> Reply<()> {
         let was = self.items.clone();
         work(&mut self.items);
-        save(&self.file, &self.items, log).inspect_err(|_| self.items = was)
+        self.save(shelf, &was).inspect_err(|_| self.items = was)
+    }
+
+    fn save(&self, shelf: &dyn Shelf, was: &[Prompt]) -> Reply<()> {
+        for one in &self.items {
+            let old = was.iter().find(|old| old.id == one.id);
+            let (mut cells, old) = (one.cells(), old.map(Prompt::cells).unwrap_or_default());
+            cells.retain(|name, value| old.get(name) != Some(value));
+            if !cells.is_empty() {
+                shelf.set(&one.id, cells)?;
+            }
+        }
+        for old in was {
+            if self.find(&old.id).is_none() {
+                shelf.delete(&old.id)?;
+            }
+        }
+        Ok(())
     }
 
     pub fn is_empty(&self) -> bool {
@@ -181,39 +247,47 @@ fn load(file: &Path, log: &dyn Fn(&str)) -> Reply<Vec<Prompt>> {
     }
 }
 
-/// 存下，上一份留成 `.bak`。先写到旁边再换上去：写到一半被结束，原来的还在。
-fn save(file: &Path, items: &[Prompt], log: &dyn Fn(&str)) -> Reply<()> {
-    let (new, backup) = (beside(file, ".new"), beside(file, ".bak"));
-    let write = || {
-        let mut options = std::fs::OpenOptions::new();
-        options.write(true).create(true).truncate(true);
-        #[cfg(unix)]
-        std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
-        let mut out = options.open(&new)?;
-        out.write_all(&serde_json::to_vec(items)?)?;
-        // 真写到盘上了再换：不然断电以后可能只剩个空文件
-        out.sync_all()
-    };
-    let replace = || {
-        file.parent().map_or(Ok(()), std::fs::create_dir_all)?;
-        patient(write)?;
-        match patient(|| std::fs::copy(file, &backup)) {
-            // 头一次存还没有上一份；别的只是少留一份，照样存
-            Err(err) if err.kind() != ErrorKind::NotFound => {
-                log(&format!("Could not write {}: {err}", backup.display()));
-            }
-            _ => {}
+/// 原来存在 `file` 里的搬到共用的那份里，搬完改名留着。编号换成内容的散列：几台各自搬，一样的并成一条。
+/// 已经有的不动；存不下的（太长）记进日志。
+fn move_in(
+    shelf: &dyn Shelf,
+    all: &mut BTreeMap<String, Cells>,
+    file: &Path,
+    log: &dyn Fn(&str),
+) -> Reply<()> {
+    if !file.exists() {
+        return Ok(());
+    }
+    for one in load(file, log)? {
+        let whole = fr_core::repo::digest([one.name.as_bytes(), b"\n", one.text.as_bytes()]);
+        let id = format!("f{whole}");
+        if all.contains_key(&id) {
+            continue;
         }
-        patient(|| std::fs::rename(&new, file))
-    };
-    replace().map_err(|err| {
-        let file = file.display();
-        RpcError::other(format!("无法写入 {file}：{err}")).en(format!("Cannot write {file}: {err}"))
-    })
+        match shelf.set(&id, one.cells()) {
+            Ok(()) => drop(all.insert(id, one.cells())),
+            Err(err) if err.code == RpcError::TOO_BIG => {
+                log(&format!(
+                    "Could not move prompt {}: {}",
+                    one.name, err.message
+                ));
+            }
+            Err(err) => return Err(err),
+        }
+    }
+    let moved = beside(file, ".moved");
+    if let Err(err) = patient(|| std::fs::rename(file, &moved)) {
+        log(&format!("Could not rename {}: {err}", file.display()));
+    }
+    Ok(())
 }
 
 #[cfg(test)]
 pub mod tests {
+    use std::cell::{Cell, RefCell};
+
+    use serde_json::json;
+
     use super::*;
 
     /// 临时的数据目录，用完删掉。
@@ -231,13 +305,9 @@ pub mod tests {
             std::fs::read_to_string(self.0.join(name)).unwrap_or_default()
         }
 
-        fn write(&self, name: &str, text: &str) {
+        pub fn write(&self, name: &str, text: &str) {
             std::fs::create_dir_all(&self.0).unwrap();
             std::fs::write(self.0.join(name), text).unwrap();
-        }
-
-        fn open(&self) -> Book {
-            Book::open(&self.0, &|_| {}).unwrap()
         }
     }
 
@@ -247,21 +317,55 @@ pub mod tests {
         }
     }
 
+    /// 替 kuaid 存着的；`full` 时存不下。
+    #[derive(Default)]
+    struct Kept {
+        all: RefCell<BTreeMap<String, Cells>>,
+        full: Cell<bool>,
+    }
+
+    impl Shelf for Kept {
+        fn all(&self) -> Reply<BTreeMap<String, Cells>> {
+            Ok(self.all.borrow().clone())
+        }
+
+        fn set(&self, id: &str, cells: Cells) -> Reply<()> {
+            if self.full.get() {
+                return Err(RpcError::new(RpcError::TOO_BIG, "满了"));
+            }
+            let mut all = self.all.borrow_mut();
+            all.entry(id.to_string()).or_default().extend(cells);
+            Ok(())
+        }
+
+        fn delete(&self, id: &str) -> Reply<()> {
+            self.all.borrow_mut().remove(id);
+            Ok(())
+        }
+    }
+
+    impl Kept {
+        fn open(&self, dir: &Dir) -> Book {
+            Book::open(self, &dir.0, &|_| {}).unwrap()
+        }
+
+        fn json(&self) -> Value {
+            json!(*self.all.borrow())
+        }
+    }
+
     fn names(found: Vec<&Prompt>) -> Vec<&str> {
         found.into_iter().map(|one| one.name.as_str()).collect()
     }
 
     #[test]
     fn 按名称找_一样的只有它_不然是有它的_用得多的在前() {
-        let dir = Dir::new("find");
-        dir.write(
-            "prompts.json",
-            r#"[null,{"id":"1","name":"审查","text":"a","used":0}]"#,
-        );
-        let mut all = dir.open();
+        let (kept, dir) = (Kept::default(), Dir::new("find"));
+        let mut all = kept.open(&dir);
         let change = |all: &mut Book, work: &dyn Fn(&mut Vec<Prompt>)| {
-            all.change(&|_| {}, work).unwrap();
+            all.change(&kept, work).unwrap();
         };
+        change(&mut all, &|items| put(items, "", "审查", "a"));
         change(&mut all, &|items| put(items, "", " 审查安全 ", "b"));
         change(&mut all, &|items| put(items, "", "Commit", "c"));
         change(&mut all, &|items| items[1].used = 3);
@@ -271,15 +375,15 @@ pub mod tests {
         assert_eq!(names(all.matching("没有")), [""; 0]);
         let id = all.items[2].id.clone();
         assert!(all.taken("COMMIT", "") && !all.taken("commit", &id));
-        change(&mut all, &|items| put(items, "1", "看代码", "d"));
+        let first = all.items[0].id.clone();
+        change(&mut all, &|items| put(items, &first, "看代码", "d"));
         assert_eq!(all.items.len(), 3);
-        assert_eq!(all.find("1").unwrap().text, "d");
+        assert_eq!(all.find(&first).unwrap().text, "d");
     }
 
     #[test]
     fn 一样多的照名称排_字母不分大小写_汉字照拼音() {
-        let dir = Dir::new("sort");
-        let mut all = dir.open();
+        let (kept, dir) = (Kept::default(), Dir::new("sort"));
         let given = [
             "重构",
             "b",
@@ -298,7 +402,8 @@ pub mod tests {
                 put(items, "", name, "x");
             }
         };
-        all.change(&|_| {}, add).unwrap();
+        let mut all = kept.open(&dir);
+        all.change(&kept, add).unwrap();
         let wanted = [
             "_x",
             "「引用」",
@@ -316,58 +421,66 @@ pub mod tests {
     }
 
     #[test]
-    fn 存成的样子和原来的插件一样_不认得的留着() {
-        let dir = Dir::new("same");
-        let kept = r#"[{"id":"1","name":"审查","text":"a\n{{b}}","used":2,"color":"red"}]"#;
-        dir.write("prompts.json", kept);
-        let mut all = dir.open();
-        all.change(&|_| {}, |_| {}).unwrap();
-        assert_eq!(dir.read("prompts.json"), kept);
-        // 上一份留着
-        all.change(&|_| {}, |items| items.clear()).unwrap();
-        assert_eq!(
-            (
-                dir.read("prompts.json").as_str(),
-                dir.read("prompts.json.bak")
-            ),
-            ("[]", kept.into())
-        );
-        // 次数没写、写坏了的从头数
-        dir.write("prompts.json", r#"[{"id":"1","name":"a","text":"b","used":null},{"id":"2","name":"b","text":"c"},{"id":"","name":"c","text":"d"}]"#);
-        let all = dir.open();
-        assert_eq!(
-            all.items.iter().map(|one| one.used).collect::<Vec<_>>(),
-            [0, 0]
-        );
+    fn 只说改了的几格_存不了的退回原样() {
+        let (kept, dir) = (Kept::default(), Dir::new("cells"));
+        let one = json!({ "name": "审查", "text": "a", "used": 2, "color": "red" });
+        let half = json!({ "used": 1 });
+        *kept.all.borrow_mut() = serde_json::from_value(json!({ "1": one, "half": half })).unwrap();
+        let mut all = kept.open(&dir);
+        assert_eq!(names(all.sorted()), ["审查"]);
+        // 别的主机刚改的内容，这里只加次数，不盖掉
+        kept.set("1", Cells::from_iter([("text".into(), json!("b"))]))
+            .unwrap();
+        all.change(&kept, |items| items[0].used += 1).unwrap();
+        let now = json!({ "name": "审查", "text": "b", "used": 3, "color": "red" });
+        assert_eq!(kept.json(), json!({ "1": now, "half": half }));
+
+        kept.full.set(true);
+        let failed = all.change(&kept, |items| put(items, "", "新的", "x"));
+        assert!(failed.is_err() && names(all.sorted()) == ["审查"]);
+        all.change(&kept, |items| items.clear()).unwrap();
+        assert_eq!(kept.json(), json!({ "half": half }));
     }
 
     #[test]
-    fn 坏了的改名留着_用上一份_存不了的退回原样() {
-        let dir = Dir::new("broken");
-        let good = r#"[{"id":"1","name":"a","text":"b","used":0}]"#;
-        dir.write("prompts.json", "[{");
-        dir.write("prompts.json.bak", good);
-        let mut all = dir.open();
+    fn 原来存的搬过去_两台一样的并成一条_坏了的用上一份() {
+        let (kept, dir) = (Kept::default(), Dir::new("move"));
+        let old = r#"[null,{"id":"1","name":"a","text":"b","used":null,"color":"red"},{"id":"","name":"c","text":"d"}]"#;
+        dir.write("prompts.json", old);
+        let all = kept.open(&dir);
         assert_eq!(names(all.sorted()), ["a"]);
         assert_eq!(
-            (dir.read("prompts.json.broken"), dir.read("prompts.json")),
-            ("[{".into(), good.into())
+            (all.items[0].used, &all.items[0].rest["color"]),
+            (0, &json!("red"))
         );
-        // 半个表情（JavaScript 存的）不算坏
-        dir.write(
-            "prompts.json",
-            r#"[{"id":"1","name":"a\ud83d","text":"b"}]"#,
+        assert_eq!(dir.read("prompts.json.moved"), old);
+        // 再开不搬了；另一台一样的那条，编号也一样
+        let other = Dir::new("move-2");
+        other.write(
+            "prompts.json.bak",
+            r#"[{"id":"9","name":"a","text":"b","used":4}]"#,
         );
-        assert_eq!(names(dir.open().sorted()), ["a\u{fffd}"]);
-        // 两份都坏了的从头来
-        dir.write("prompts.json", "{}");
-        dir.write("prompts.json.bak", "x");
-        assert!(dir.open().is_empty());
+        other.write("prompts.json", "[{");
+        kept.open(&dir);
+        let all = kept.open(&other);
+        assert_eq!((all.items.len(), all.items[0].used), (1, 0));
+        assert_eq!(other.read("prompts.json.broken"), "[{");
 
-        // `.new` 的位置上是个目录：写不进去
-        std::fs::create_dir(dir.0.join("prompts.json.new")).unwrap();
-        let err = all.change(&|_| {}, |items| items.clear()).unwrap_err();
-        assert!(err.message.starts_with("无法写入 "), "{}", err.message);
-        assert_eq!(names(all.sorted()), ["a"]);
+        // 半个表情（JavaScript 存的）不算坏；两份都坏了的从头来
+        let third = Dir::new("move-3");
+        third.write(
+            "prompts.json",
+            r#"[{"id":"1","name":"z\ud83d","text":"b"}]"#,
+        );
+        assert_eq!(names(kept.open(&third).sorted()), ["a", "z\u{fffd}"]);
+        third.write("prompts.json", "{}");
+        third.write("prompts.json.bak", "x");
+        assert_eq!(kept.open(&third).items.len(), 2);
+
+        // 太长的存不下：留在改了名的那份里
+        kept.full.set(true);
+        third.write("prompts.json", r#"[{"id":"1","name":"new","text":"b"}]"#);
+        assert_eq!(kept.open(&third).items.len(), 2);
+        assert!(third.read("prompts.json.moved").contains("new"));
     }
 }

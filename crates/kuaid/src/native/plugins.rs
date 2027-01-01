@@ -38,6 +38,7 @@ use super::running::{
 };
 use super::safe::{Owner, Safe};
 use super::secrets::own_refs;
+use super::share::Share;
 use super::trace::Journal;
 use crate::private::Stored;
 use crate::sync::LockExt as _;
@@ -398,6 +399,8 @@ pub struct Plugins {
     pub library: Library,
     /// 哪个主机名是哪种托管平台、读到的合并请求和检查
     pub forges: Forges,
+    /// 各个插件在各台主机之间共用的数据
+    pub share: Share,
     /// 编进来的在前，另装的照装的先后
     known: RwLock<Vec<Arc<Known>>>,
     /// 各家程序指定了谁（程序的编号 → 整家的、各组的）
@@ -455,6 +458,7 @@ impl Plugins {
             fetches: sync::Fetches::default(),
             library: Library::default(),
             forges: Forges::default(),
+            share: Share::default(),
             picks: RwLock::default(),
             running: Mutex::new(HashMap::new()),
             starting: Mutex::default(),
@@ -501,6 +505,7 @@ impl Plugins {
         let login = |url: &str| self.safe.get(&source_owner(url), LOGIN);
         (self.library).load(&root, &|url| login(url).ok().flatten().unwrap_or_default());
         self.forges.load(&root);
+        self.share.load(&root);
         self.store.load(root);
         self.take_over();
         for (owner, login) in self.store.take_logins() {
@@ -1854,7 +1859,8 @@ impl Plugins {
             (settings.change(|all| drop(all.remove(name)))).map_err(said)?;
         }
         drop(settings);
-        if !(secrets || kept || dir.is_some()) {
+        let shared = self.share.clear(name).map_err(said)?;
+        if !(secrets || kept || shared || dir.is_some()) {
             return Err(tf!("插件「{name}」未安装，也没有留下设置和数据", name));
         }
         if let Some(dir) = dir {
@@ -1895,6 +1901,9 @@ impl Plugins {
         let done = self.halted(name, || self.store.remove(name, data, rest));
         if data && done.is_ok() {
             self.forges.dropped(name);
+            if let Err(err) = self.share.clear(name) {
+                crate::daemon::log(&format!("Plugin {name}: {err:#}"));
+            }
         }
         self.retry(name);
         self.refresh();

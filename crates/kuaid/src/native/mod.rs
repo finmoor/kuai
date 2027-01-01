@@ -36,6 +36,7 @@ mod running;
 mod safe;
 mod search;
 mod secrets;
+mod share;
 pub mod source;
 mod steps;
 pub(crate) mod talk;
@@ -282,6 +283,7 @@ impl Inner {
     /// - `host.sessions`：这台主机上现在的会话。
     /// - `host.notice`：报一件事（清单里声明过的类型），经通知渠道发出去。
     /// - `host.memory.*`：读写项目记忆，要 `[grant] memory`。
+    /// - `host.share.*`：它自己的数据，各台主机共用（[`share`]）。
     fn answer(
         &self,
         plugin: &str,
@@ -308,6 +310,9 @@ impl Inner {
             "host.notice" => (rpc::params::<HostNotice>(params))
                 .and_then(|notice| self.notices.plugin_notice(&self.plugins, plugin, &notice))
                 .and_then(|heard| rpc::result(HostNoticed { heard })),
+            _ if method.starts_with("host.share.") => {
+                self.plugins.share.answer(plugin, method, params)
+            }
             _ if method.starts_with("host.memory.") => {
                 let access = self.plugins.grant(plugin).memory;
                 crate::memory::here()?.plugin(plugin, access, method, params)
