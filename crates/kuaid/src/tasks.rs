@@ -1942,7 +1942,8 @@ impl Tasks {
                 .and_then(|()| std::fs::write(screens.join(format!("{id}.bin")), dump));
             run.screen = saved.is_ok();
             (run.cols, run.rows) = (size.cols, size.rows);
-            note_last(run, session.summary(replies), replies);
+            let last = session.summary(replies, run.direct);
+            note_last(run, last, replies);
             if let Some((program, resume)) = shared.resume_of(&session) {
                 // 这会儿认不出会话号的（常驻进程刚换过程序、程序刚清空了对话）留着先前记下的
                 let before = run.resume.take().filter(|_| run.program == program);
@@ -2407,8 +2408,8 @@ impl Tasks {
                 changed = true;
                 continue;
             }
-            let last = session.summary(replies);
             let run = file.run_mut(&id).expect("上面刚找到");
+            let last = session.summary(replies, run.direct);
             changed |= note_last(run, last, replies);
             // 直接运行命令的用时到它结束为止
             if !run.direct {

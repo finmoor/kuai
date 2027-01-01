@@ -1,4 +1,4 @@
-//! 「管理此主机 → 预设」下面的「kuai 技能」（原型 `docs/design/ai-skill/design-demos/skill-install.html`
+//! 「设置 → 预设」下面的「kuai 技能」（原型 `docs/design/ai-skill/design-demos/skill-install.html`
 //! 的 A）：此主机上的 AI 程序读技能的目录、装没装，安装、卸载，「添加目录…」装到预设里没有的程序读的
 //! 目录。目录由那台的常驻进程从预设推出（`skill.list`），文件也由它写；装过的随常驻进程更新。
 //!

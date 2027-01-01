@@ -24,7 +24,7 @@
 - Remote desktop on Windows now uses the control built into the system, the same one as Remote Desktop Connection, so there is no need to add the host again or install a plugin. It connects directly when possible and through SSH otherwise, follows the window size, and has full screen, all displays, sound, clipboard and local drives.
 - Windows hosts on the Remote page that connect over SSH also have a desktop button, which opens the desktop through SSH.
 - Move a host's connection to its own window to see it next to your sessions or on another display. The desktop stays connected.
-- New MCP page under Manage This Host. Add an MCP server once, and Claude Code, Codex, OpenCode, Antigravity and pi sessions started by Kuai can all use it. MCP servers already set up in those programs keep working.
+- New MCP page in Settings. Add an MCP server once, and Claude Code, Codex, OpenCode, Antigravity and pi sessions started by Kuai can all use it. MCP servers already set up in those programs keep working.
 - Add an MCP server by pasting a URL, a command or a JSON configuration from its documentation, or pick a common one from the list. Kuai checks the connection and shows how many tools it offers.
 - Sign in to an MCP server once in Kuai, and all five AI programs can use it. Kuai renews the sign-in by itself, shows when it has expired, and signs out on the server too. If the browser cannot return to Kuai, paste the URL from its address bar.
 - Browse the official MCP registry while adding a server. Values to fill in come with the publisher's description.
@@ -35,16 +35,16 @@
 - An AI in a session can suggest an MCP server, which stays off until you allow it.
 - The MCP servers section in a session's details now tells the ones provided by Kuai from the ones in your own settings files, and says why one was left out.
 - New commands: `kuai mcp list`, `add`, `adopt`, `remove`, `on`, `off`, `check`, `login`, `logout` and `search`.
-- New Skills page under Manage This Host. Install a skill once, and Kuai links it into the skills directory of each AI program, so sessions you start from the command line can use it too, and an edit made in one program applies to all of them. Turn it on or off for each program.
+- New Skills page in Settings. Install a skill once, and Kuai links it into the skills directory of each AI program, so sessions you start from the command line can use it too, and an edit made in one program applies to all of them. Turn it on or off for each program.
 - Add skills from a GitHub repository, any Git URL or a directory on the host, or search skills.sh. Read the files before installing; lines that download and run code, read credentials or delete files are pointed out first.
 - Check installed skills for updates. Files you changed yourself are kept unless you choose to replace them, and you can view what you changed.
 - Let Kuai manage skills already in your AI programs' directories, including ones linked from your own folder or repository. They can stay where they are, with skills you add to the folder later picked up automatically, or move to Kuai. The page also shows about how many tokens skills use at the start of a session.
 - An AI in a session can suggest a skill, which stays off until you have looked at it and allowed it.
 - Skills sync between your hosts, including ones moved to Kuai from a folder: edit one on any host and the others follow. Skills left in their original folder stay on that host, unless the folder is in a Git repository.
 - The kuai skill moved from the Presets page to the Skills page.
-- New Sources page under Manage This Host. Add a Git repository, a folder on the host, an MCP registry or a website that publishes skills, and find its plugins, skills and MCP servers grouped by source when adding one. Kuai's own plugins, the official MCP registry and skills.sh are built in.
+- New Sources page in Settings. Add a Git repository, a folder on the host, an MCP registry or a website that publishes skills, and find its plugins, skills and MCP servers grouped by source when adding one. Kuai's own plugins, the official MCP registry and skills.sh are built in.
 - New commands: `kuai skill add`, `adopt`, `remove`, `on`, `off` and `update`, and `kuai source`.
-- New Memory page under Manage This Host. Claude Code, Codex, OpenCode, Antigravity and pi sessions started by Kuai in the same project share one memory: what you asked for, decisions made and causes found. One switch turns it on for a host, for every project except those you exclude, or only for those you select.
+- New Memory page in Settings. Claude Code, Codex, OpenCode, Antigravity and pi sessions started by Kuai in the same project share one memory: what you asked for, decisions made and causes found. One switch turns it on for all your hosts, for every project except those you exclude, or only for those you select.
 - Turning memory on can import what Claude Code already remembers about your projects. The original files are kept.
 - Read, search, add, edit, pin, archive and delete what is remembered, and see which program wrote each entry. Entries that appear to contain a password or key are left out.
 - Tidy up memory from recent sessions, by hand or automatically: duplicates are merged, outdated entries are archived and the index stays short. Every change is listed with its reason and can be undone.
@@ -95,6 +95,15 @@
 - Notifications are now off by default, including on devices where they were on only because that was the default. Turn on "Notify when a session needs attention" in Settings to get them.
 - The web app now uses the shared appearance, terminal, chat, shortcut, language and time zone settings instead of keeping its own in the browser.
 - Starting Kuai at sign-in is now shared too: turning it on or off applies to all your computers.
+- Changes reach your other hosts right away even while one host is offline or not responding.
+- Fixed presets losing their order and default, and scheduled tasks losing their preset, after adding a host that already had its own.
+- Fixed saved passwords being lost when a host was renamed because its name was already in use on another host.
+- Fixed skills from private sources not being checked for updates, and kept skills no longer being updated after their source was removed.
+- Fixed a memory entry kept to one host being overwritten or deleted by an entry with the same name on another host.
+- Fixed a check of an older MCP server (SSE) never finishing, and programs in the same directory losing their MCP servers when another session started.
+- Fixed very small numbers in Excel files being previewed as 0, and comparisons of SQLite files missing recent changes.
+- `kuai session new --chat … --wait` no longer loses the message when the program first asks whether to trust the folder.
+- A command task whose output does not end with a line break now shows its last line in the run list.
 - Fixed hosts syncing without a pause, and using CPU all the time, after you changed a host's code.
 - Fixed the file editor overwriting another program's change when that change kept the file's length and modification time.
 - Fixed the Linux app leaving behind an ended process each time it failed to connect to a host, which could use up the system's process limit after days of retrying.

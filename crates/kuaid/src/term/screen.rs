@@ -448,15 +448,16 @@ impl Screen {
     /// 程序结束了，光标停在 shell 的提示符那一行，上面是它最后的输出。
     /// - `replies`（运行的是 Claude Code、Codex 这类 AI 助手）：有它的回复（[`is_reply`]）时取最下面
     ///   那一条。光标藏着（Windows 上的 Claude Code）、用的是备用屏（Linux 上的 Claude Code）也找；
-    /// - 不是上面那种、在主屏上、光标看得见：取光标上面最近一行有字的；
+    /// - 不是上面那种、在主屏上、光标看得见：取光标上面最近一行有字的；`direct`（直接运行的命令，没有提示符）
+    ///   连光标那一行一起看，最后的输出可能没有换行；
     /// - 别的（光标藏着，比如弹出了要选的框；全屏程序；光标在第一行），同 [`Self::last_text`]。
-    pub fn summary_text(&self, replies: bool) -> String {
+    pub fn summary_text(&self, replies: bool, direct: bool) -> String {
         let mode = self.term.mode();
         let cursor = self.term.grid().cursor.point.line.0;
         if cursor <= 0 {
             return self.last_text();
         }
-        let above: Vec<String> = self.texts(cursor as usize).collect();
+        let above: Vec<String> = self.texts(cursor as usize + usize::from(direct)).collect();
         let reply = above.iter().find(|text| is_reply(text)).filter(|_| replies);
         let near = above.first().filter(|_| {
             mode.contains(TermMode::SHOW_CURSOR) && !mode.contains(TermMode::ALT_SCREEN)
@@ -1631,19 +1632,19 @@ mod tests {
             claude.last_text(),
             "\u{23f5}\u{23f5} auto mode on (shift+tab to cycle)"
         );
-        assert_eq!(claude.summary_text(true), "\u{25cf} kuai-42");
+        assert_eq!(claude.summary_text(true, false), "\u{25cf} kuai-42");
         // Windows 上的 Claude Code 藏着光标（还是停在输入框里）：照样找它的回复
         let hidden = screen(&format!("{claude_text}\x1b[?25l"));
-        assert_eq!(hidden.summary_text(true), "\u{25cf} kuai-42");
+        assert_eq!(hidden.summary_text(true, false), "\u{25cf} kuai-42");
         assert_eq!(
-            hidden.summary_text(false),
+            hidden.summary_text(false, false),
             "\u{23f5}\u{23f5} auto mode on (shift+tab to cycle)"
         );
         // Linux 上的 Claude Code 用备用屏：也照样找
         let alt = screen(&format!("\x1b[?1049h\x1b[H{claude_text}"));
-        assert_eq!(alt.summary_text(true), "\u{25cf} kuai-42");
+        assert_eq!(alt.summary_text(true, false), "\u{25cf} kuai-42");
         assert_eq!(
-            alt.summary_text(false),
+            alt.summary_text(false, false),
             "\u{23f5}\u{23f5} auto mode on (shift+tab to cycle)"
         );
         // Codex：最后一条回复，不是下面「用了多久」那一行
@@ -1653,7 +1654,7 @@ mod tests {
             "  GPT-6.2-Sol low \u{b7} ~/repo",
             "\x1b[2A\x1b[3G"
         ));
-        assert_eq!(codex.summary_text(true), "\u{2022} done");
+        assert_eq!(codex.summary_text(true, false), "\u{2022} done");
         // 程序报错退出、回到提示符：上面那行报错（比屏幕宽、折成了两行的，连起来）
         let failed = screen(concat!(
             "root@dev:~/app# claude --dangerously-skip-permissions \"$KUAI_TASK_PROMPT\"\r\n",
@@ -1662,18 +1663,18 @@ mod tests {
         ));
         assert_eq!(failed.last_text(), "root@dev:~/app#");
         assert_eq!(
-            failed.summary_text(true),
+            failed.summary_text(true, false),
             "--dangerously-skip-permissions cannot be used with root/sudo privileges"
         );
         let powershell = screen("PS C:\\work> Write-Output $env:P\r\nkuai-ok\r\nPS C:\\work> ");
-        assert_eq!(powershell.summary_text(false), "kuai-ok");
+        assert_eq!(powershell.summary_text(false, false), "kuai-ok");
         // 不是 AI 助手的程序输出里有「•」开头的行：照样取提示符上面那行
         let script = screen("$ ./build.sh\r\n\u{2022} step 1\r\nall done\r\n$ ");
-        assert_eq!(script.summary_text(false), "all done");
+        assert_eq!(script.summary_text(false, false), "all done");
         // 行尾放不下的宽字折到下一行：空出来的那一格不算
         let wide = format!("{}中文\r\n$ ", "x".repeat(59));
         assert_eq!(
-            screen(&wide).summary_text(false),
+            screen(&wide).summary_text(false, false),
             format!("{}中文", "x".repeat(59))
         );
         // 弹出了要选的框（光标藏起来了）、上面没有回复：照最后一行
@@ -1681,15 +1682,18 @@ mod tests {
             "Trust this folder?\r\n\u{203a} 1. Trust and continue\r\n  2. Back\r\n\r\n",
             "  enter continue \u{b7} esc back\x1b[?25l\x1b[3A"
         ));
-        assert_eq!(dialog.summary_text(true), "enter continue \u{b7} esc back");
+        assert_eq!(
+            dialog.summary_text(true, false),
+            "enter continue \u{b7} esc back"
+        );
         // 不是 AI 助手的全屏程序：照最后一行，不取光标上面那行；AI 助手照样找回复
         let full = screen("\x1b[?1049h\x1b[Hmenu\r\n\u{2022} item\r\nstatus\x1b[3;1H");
-        assert_eq!(full.summary_text(false), "status");
-        assert_eq!(full.summary_text(true), "\u{2022} item");
+        assert_eq!(full.summary_text(false, false), "status");
+        assert_eq!(full.summary_text(true, false), "\u{2022} item");
         // 光标在第一行：照最后一行
         let top = screen("first\r\nsecond\x1b[1;1H");
-        assert_eq!(top.summary_text(false), "second");
-        assert_eq!(screen("").summary_text(true), "");
+        assert_eq!(top.summary_text(false, false), "second");
+        assert_eq!(screen("").summary_text(true, false), "");
     }
 
     #[test]

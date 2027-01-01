@@ -1,4 +1,4 @@
-// 管理此主机 → 预设（同电脑版 fr-ui/src/presets.rs、preset_form.rs，技能卡同 fr-app/src/skill.rs）：列表、默认运行、
+// 设置 → 预设（同电脑版 fr-ui/src/presets.rs、preset_form.rs，技能卡同 fr-app/src/skill.rs）：列表、默认运行、
 // 用在哪几台、拖动排序、添加和编辑、复制为新预设、添加示例、kuai 技能。数据和规则在核心（fr-web 的 presets.rs）。
 import { Fragment, type ComponentChildren } from "preact";
 import { useEffect, useRef, useState } from "preact/hooks";

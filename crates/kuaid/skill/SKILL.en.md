@@ -339,7 +339,7 @@ kuai skill remove <name>                      # Also works for a program's own s
 kuai skill install|uninstall <dir>…           # Put this skill in a directory of another program
 ```
 
-- Add skills only when the user asks. One added from a session started by Kuai stays off until the user allows it; point them to Manage This Host › Skills.
+- Add skills only when the user asks. One added from a session started by Kuai stays off until the user allows it; point them to Settings › Skills.
 - When the output lists lines to look at (downloading and running programs, reading credentials, deleting files), stop and tell the user. Do not add `--anyway` yourself.
 
 ## MCP Servers
@@ -359,7 +359,7 @@ kuai mcp adopt <name>… [--move|--stay]        # Manage servers configured in t
 kuai mcp remove <id>                          # Use the name for one configured in a program; the file is backed up first
 ```
 
-- Add one only when the user asks. A server added from a session started by Kuai takes effect after the user allows it in Kuai: point them to Manage this host › MCP. Only the user can turn servers on or off, or remove them.
+- Add one only when the user asks. A server added from a session started by Kuai takes effect after the user allows it in Kuai: point them to Settings › MCP. Only the user can turn servers on or off, or remove them.
 - For secrets give only the name (`--env API_KEY`, `--header Authorization`); the user runs the command in a terminal and enters the value. Never put it in the command.
 - New sessions get the change; sessions already open need a restart.
 

@@ -274,11 +274,18 @@ impl Native {
         let which = match at {
             repo::Version::Stored { id, .. } => id.clone(),
             repo::Version::File(file) => {
-                let meta = std::fs::metadata(file)?;
-                let time = (meta.modified().ok())
-                    .and_then(|time| time.duration_since(UNIX_EPOCH).ok())
-                    .unwrap_or_default();
-                format!("{}\n{}\n{}", file.display(), time.as_nanos(), meta.len())
+                let stamp = |meta: std::fs::Metadata| {
+                    let time = (meta.modified().ok())
+                        .and_then(|time| time.duration_since(UNIX_EPOCH).ok())
+                        .unwrap_or_default();
+                    (time.as_nanos(), meta.len())
+                };
+                // SQLite 刚提交的先写在旁边的 `-wal` 里，文件本身没动
+                let mut wal = file.clone().into_os_string();
+                wal.push("-wal");
+                let wal = std::fs::metadata(wal).ok().map(stamp);
+                let own = stamp(std::fs::metadata(file)?);
+                format!("{}\n{own:?}\n{wal:?}", file.display())
             }
         };
         let extension = extension(path);

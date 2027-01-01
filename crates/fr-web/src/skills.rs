@@ -1,4 +1,4 @@
-//! 「管理此主机 › 技能」给界面的（规则、写的字都在 [`fr_front::skills`]）。`shelf` 都是 `skills.*` 回的那一份（JSON）。
+//! 「设置 › 技能」给界面的（规则、写的字都在 [`fr_front::skills`]）。`shelf` 都是 `skills.*` 回的那一份（JSON）。
 
 use fr_core::skills::{Fetched, Finding, Shelf, Shown};
 use fr_front::skills::{self as front, Place};

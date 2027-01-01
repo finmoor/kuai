@@ -939,6 +939,23 @@ fn 第一句话没交成_写明原因留着_换新程序后还在_重新发送()
     assert!(refused.contains("正在运行"), "{refused}");
 }
 
+/// 首条消息由 kuaid 拿着，命令行只等：输出这一轮的回复，转交的前面加了一段也认得出。
+#[test]
+fn 命令行新开对话等回复_转交的也认得出首条消息() {
+    let Some(starts) = Starts::new() else { return };
+    let home = &starts.home;
+    starts.preset(&starts.command);
+    let wait = ["--wait", "--timeout", "60s"];
+    let new = ["session", "new", "--chat", "替身", "--cwd", &starts.code];
+    let said = home.kuai(&[&new[..], &["第一句\n分两行"], &wait].concat());
+    assert!(said.contains("收到：第一句"), "{said}");
+    let term = home.json(&["session", "list"])["items"][0]["term"].clone();
+    let from = ["--from", term.as_str().unwrap(), "接着做"];
+    let said = home.kuai(&[&new[..], &from, &wait].concat());
+    assert!(said.contains("接着做"), "{said}");
+    assert!(!said.contains("收到：第一句"), "{said}");
+}
+
 #[test]
 fn 休眠的对话_照样发话等回复_读记录_权限模式不变() {
     let Some(starts) = Starts::new() else { return };

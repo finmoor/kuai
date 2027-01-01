@@ -1,4 +1,4 @@
-// 管理此主机 → MCP（同电脑版 fr-app/src/mcp_page.rs）：由 Kuai 启动的会话用的 MCP 服务。清单、单个服务、添加三页，
+// 设置 → MCP（同电脑版 fr-app/src/mcp_page.rs）：由 Kuai 启动的会话用的 MCP 服务。清单、单个服务、添加三页，
 // 添加和编辑、接管各程序自己配的、各种确认的对话框。写什么字、点了是什么都由核心定（`fr_front::mcp`），这里只画、只调接口。
 import { signal } from "@preact/signals";
 import type { ComponentChildren } from "preact";

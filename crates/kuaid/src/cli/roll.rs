@@ -154,7 +154,7 @@ pub fn pass(
         Err(err) if ApiError::from_anyhow(&err).details["check"] == true => bail!(
             "{}",
             tf!(
-                "请在 {name} 的「管理此主机 › 同步」中核对设备码，再用 --code 指定。",
+                "请在 {name} 的「管理此主机 › 连接」中核对设备码，再用 --code 指定。",
                 name
             )
         ),

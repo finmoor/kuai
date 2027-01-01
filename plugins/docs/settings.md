@@ -2,7 +2,7 @@
 
 要人填的几样（令牌、地址、预算）写在清单里，各端照着画表单，kuaid 存值、查值，插件起来时拿到。
 
-填的地方：「管理此主机」的「插件」页，手机在主机页的「插件」里。命令行用 `kuai plugin config`，见[调试](#调试)。
+填的地方：「设置」的「插件」页，手机在主机页的「插件」里。命令行用 `kuai plugin config`，见[调试](#调试)。
 
 外挂插件：[`opencode-budget`](https://github.com/finmoor/kuai-plugins-official/tree/main/plugins/opencode-budget) 要填每月预算，[`http-trigger`](https://github.com/finmoor/kuai-plugins-official/tree/main/plugins/http-trigger) 要填口令，[`disk-watch`](https://github.com/finmoor/kuai-plugins-official/tree/main/plugins/disk-watch)、[`permalink`](https://github.com/finmoor/kuai-plugins-official/tree/main/plugins/permalink) 都有默认值，不填也能用。
 

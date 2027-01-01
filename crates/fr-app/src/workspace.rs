@@ -2568,7 +2568,7 @@ impl Workspace {
         self.show_page(Page::Servers, window, cx);
     }
 
-    /// 到「管理此主机 › 记忆」，打开项目 `key`。
+    /// 到「设置 › 记忆」，打开项目 `key`。
     pub(crate) fn open_memory(&mut self, key: &str, window: &mut Window, cx: &mut Context<Self>) {
         self.open_host_section(crate::manager::Section::Memory, window, cx);
         let host = self.host.clone();

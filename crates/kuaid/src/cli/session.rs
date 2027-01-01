@@ -174,7 +174,7 @@ pub fn session(ctx: &Ctx, cmd: SessionCmd) -> Result<()> {
                     wake_chat(&mut client, &info.term, until)?;
                 }
                 let left = until.map(|until| until.saturating_duration_since(Instant::now()));
-                return chat_follow(ctx, &mut client, &info.term, Some(send), left);
+                return chat_follow(ctx, &mut client, &info.term, Some(Say::Now(send)), left);
             }
             let params =
                 json!({ "term": info.term, "text": text, "paste": !no_paste, "enter": enter });
@@ -1652,10 +1652,8 @@ fn chat_new(ctx: &Ctx, args: SessionNew, program: &str) -> Result<()> {
             Some(text) => Some(super::pick::runner(&mut client, text, &args.with)?),
             None => own,
         },
-        text: match args.wait {
-            true => String::new(),
-            false => text.clone(),
-        },
+        // 由 kuaid 拿着：程序先问别的（信任文件夹），答完再交给它，不会丢
+        text: text.clone(),
         ..agent::Open::default()
     };
     let opened: agent::Opened = client.call_as(m::CHAT_OPEN, json!(open))?;
@@ -1670,12 +1668,7 @@ fn chat_new(ctx: &Ctx, args: SessionNew, program: &str) -> Result<()> {
             true => out::json_line(&json!({ "term": opened.id }))?,
             false => errln!("{}", tf!("已新建 {term}", term = opened.id)),
         }
-        let send = agent::Send {
-            id: opened.id.clone(),
-            text,
-            ..agent::Send::default()
-        };
-        return chat_follow(ctx, &mut client, &opened.id, Some(send), limit);
+        return chat_follow(ctx, &mut client, &opened.id, Some(Say::First(text)), limit);
     }
     report_opened(ctx, &opened.id)
 }
@@ -1834,6 +1827,14 @@ fn aside_follow(ctx: &Ctx, client: &mut Client, id: &str, aside: &str) -> Result
     Ok(())
 }
 
+/// 等哪句话的回复。
+enum Say {
+    /// 现在发
+    Now(agent::Send),
+    /// 新开的对话带着的首条消息
+    First(String),
+}
+
 /// 跟着对话会话：回复逐字写出来，`--json` 时每件事原样一行。`send` 给了就先说这句话，等它所在的
 /// 那一轮结束，只写这一轮里它之后的（`--json` 时也只给这些条）：程序等人确认时、到了 `limit` 时
 /// 停下，退出码 1；没给就一直跟着，到 Ctrl+C。`limit` 从发出这句话算起：发送、订阅、等回复都算。
@@ -1841,7 +1842,7 @@ fn chat_follow(
     ctx: &Ctx,
     client: &mut Client,
     id: &str,
-    send: Option<agent::Send>,
+    send: Option<Say>,
     limit: Option<Duration>,
 ) -> Result<()> {
     let expired = deadline(&client.writer, limit.filter(|_| send.is_some()));
@@ -1851,7 +1852,11 @@ fn chat_follow(
         false => err,
     };
     let mut wait = match &send {
-        Some(send) => {
+        Some(Say::First(text)) => Some(Wait {
+            first: true,
+            ..Wait::new(String::new(), text.clone())
+        }),
+        Some(Say::Now(send)) => {
             let sent: agent::Sent = client.call_as(m::CHAT_SEND, json!(send)).map_err(late)?;
             if !sent.aside.is_empty() {
                 return aside_follow(ctx, client, id, &sent.aside).map_err(late);
@@ -1999,6 +2004,8 @@ struct Wait {
     /// 交之前对话里最后一句用户的话（`chat.send` 回的）：它和它前面的都不是
     after: String,
     text: String,
+    /// 新开的对话的首条消息：记录里头一句用户的话就是它（转交的前面加了一段），它之前问的也要人答
+    first: bool,
     /// 这句话的编号：在记录里出现、认出来以后才有
     id: String,
     /// 它在第几轮：交给程序以后才知道
@@ -2023,6 +2030,7 @@ impl Wait {
         Wait {
             after,
             text,
+            first: false,
             id: String::new(),
             turn: None,
             before: HashSet::new(),
@@ -2052,12 +2060,12 @@ impl Wait {
                 if self.end.is_some() {
                     return Ok(false);
                 }
-                if self.turn.is_some() && snapshot.asks.iter().any(waits) {
+                if self.ours() && snapshot.asks.iter().any(waits) {
                     self.needs_answer = true;
                     return Ok(false);
                 }
                 // 快照里的「出错」可能是以前的（这句话还排着、没交出去）
-                let fresh = self.turn.is_some();
+                let fresh = self.ours();
                 Ok(self.status(snapshot.info.status, &snapshot.info.error, fresh))
             }
             ChatEvent::Info(info) => Ok(self.status(info.status, &info.error, true)),
@@ -2073,7 +2081,7 @@ impl Wait {
                 Ok(true)
             }
             // 这一轮里程序等人确认：停下，留给人。还没轮到这句话时的确认是前面那一轮的
-            ChatEvent::Ask(ask) if self.turn.is_some() && waits(ask) => {
+            ChatEvent::Ask(ask) if self.ours() && waits(ask) => {
                 self.needs_answer = true;
                 Ok(false)
             }
@@ -2081,10 +2089,15 @@ impl Wait {
         }
     }
 
+    /// 现在问的、出的错都算这句话的：轮到它了，或者它就是首条。
+    fn ours(&self) -> bool {
+        self.turn.is_some() || self.first
+    }
+
     /// 是这句话：用户说的、原文一样（换行的写法、头尾的空白不算，交给程序时会去掉）。
     fn said(&self, item: &agent::Item) -> bool {
         let bare = |text: &str| text.replace("\r\n", "\n").trim().to_string();
-        matches!(&item.body, Body::User { text, .. } if bare(text) == bare(&self.text))
+        matches!(&item.body, Body::User { text, .. } if self.first || bare(text) == bare(&self.text))
     }
 
     fn item(&mut self, item: &agent::Item, json: bool, printer: &mut Printer) -> Result<()> {
@@ -2836,6 +2849,28 @@ mod tests {
         ];
         assert_eq!(run(&mut wait, events), Some(1));
         assert!(wait.outcome().is_err());
+    }
+
+    #[test]
+    fn 新开的对话等首条消息_头一句就是它_之前问的也停下() {
+        let first = || Wait {
+            first: true,
+            ..Wait::new(String::new(), "接着做".into())
+        };
+        // 转交的前面加了一段
+        let mut wait = first();
+        let events = vec![
+            snapshot(info(Status::Starting, &[]), Vec::new()),
+            ChatEvent::Item(Box::new(user("u1", 1, "请接续会话 a\n\n接着做"))),
+            ChatEvent::Item(Box::new(turn_end("k", 1, agent::TurnEnd::Done))),
+        ];
+        assert_eq!(run(&mut wait, events), Some(2));
+        assert!(wait.outcome().is_ok());
+        // 先问信不信任文件夹
+        let mut wait = first();
+        let events = vec![snapshot(info(Status::Starting, &[]), Vec::new()), ask()];
+        assert_eq!(run(&mut wait, events), Some(1));
+        assert!(wait.needs_answer);
     }
 
     #[test]

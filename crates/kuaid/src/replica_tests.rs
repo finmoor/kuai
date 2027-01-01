@@ -469,6 +469,16 @@ fn 登录被拒绝的不一直试() {
     state.dirty = Some(now);
     let up = ["b".to_string()];
     assert_eq!(ids(state.due(&peers, &up, |_| false, soon(5))), ["b", "a"]);
+    // 正在另外连的不算，这期间的改动照样先给连着的；连上了再轮到它
+    state.peers.get_mut("a").unwrap().dialing = true;
+    state.tried(&peers[1], Ok(()), false, soon(6));
+    state.dirty = Some(soon(7));
+    assert_eq!(ids(state.due(&peers, &up, |_| false, soon(10))), ["b"]);
+    let peer = state.peers.get_mut("a").unwrap();
+    (peer.dialing, peer.reached, peer.retry) = (false, true, Some(soon(11)));
+    assert_eq!(ids(state.due(&peers, &[], |_| false, soon(11))), ["a"]);
+    state.tried(&peers[0], Ok(()), false, soon(11));
+    assert!(!state.peers["a"].reached);
 }
 
 /// `from` 说的，还没带内容。

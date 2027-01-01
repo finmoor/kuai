@@ -1,4 +1,4 @@
-// 管理此主机 → 记忆（同电脑版 fr-app/src/memory_page.rs）：总开关、使用范围、各项目的记忆、自动整理的设置；一个项目的各条，
+// 设置 → 记忆（同电脑版 fr-app/src/memory_page.rs）：总开关、使用范围、各项目的记忆、自动整理的设置；一个项目的各条，
 // 会话右侧栏点开的是同一个部件；开启、选项目、与其他项目共用、整理、结果、新建和编辑的对话框。写什么字都由核心定（`fr_front::memory`），这里只画、只调
 // 接口。记忆变了、整理有进展，主机都推一次（`sync_turn`），照着重读。
 import { ByHost, type Desk, type Host, useHosts } from "./byHost";

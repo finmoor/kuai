@@ -1,4 +1,4 @@
-// 管理此主机 → 插件（同电脑版 fr-app/src/plugins_page.rs）：「已安装」是此主机上的插件，启用（先确认）、停用、
+// 设置 → 插件（同电脑版 fr-app/src/plugins_page.rs）：「已安装」是此主机上的插件，启用（先确认）、停用、
 // 更新、设置、复制、卸载；「插件库」和介绍在 PluginStore.tsx。
 import { signal } from "@preact/signals";
 import { useEffect } from "preact/hooks";

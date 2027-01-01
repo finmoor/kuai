@@ -1,4 +1,4 @@
-//! 「管理此主机 → 预设」（同电脑版 `fr-ui/src/presets.rs`、`preset_form.rs`）：主机上的预设列表、默认运行、
+//! 「设置 → 预设」（同电脑版 `fr-ui/src/presets.rs`、`preset_form.rs`）：主机上的预设列表、默认运行、
 //! 用在哪几台、拖动排序、删除、添加示例、添加和编辑的表单。改了整份写回（`SetPresets`）；
 //! 排序、复制、表单里的纯计算在 [`fr_core::preset_edit`]，电脑版也用它。
 

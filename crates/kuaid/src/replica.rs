@@ -30,6 +30,7 @@ use fr_core::sync::{self, Digests, Exchange, Pick, Status};
 
 use crate::conn::Shared;
 use crate::dial::Local;
+use crate::dial::link::{Hold, Link};
 use crate::let_in;
 use crate::twin::{self, Twins};
 
@@ -87,6 +88,8 @@ struct State {
     looked: Option<Instant>,
     /// 各台这次运行的号：标识一样的两台认得出来
     twins: Twins,
+    /// 刚连上、等着交换的链路（[`reach`]）：占着，交换以前不收走
+    holds: HashMap<String, Hold>,
     /// 上次给各端看的是什么、是第几次
     shown: String,
     turn: u64,
@@ -108,11 +111,15 @@ struct Peer {
     checked: Option<Instant>,
     /// 还没放行这台，等过一次了（[`ADMIT`]）
     held: bool,
+    /// 正在另外连（[`reach`]）
+    dialing: bool,
+    /// 另外连上了，轮到它交换
+    reached: bool,
 }
 
 impl State {
     /// 这一轮要交换的：本机改过（等够了）的全部、到了重试时刻的、连着而该比摘要的。`mute` 是不能登录这台的（见
-    /// [`live_check`]）。一台一台来，连着的在前：没连着的可能要等到超时，不耽误它们。
+    /// [`live_check`]）。一台一台来，连着的在前；没连着的另外去连（[`reach`]），正在连的这一轮不算。
     fn due(
         &mut self,
         peers: &[Server],
@@ -124,11 +131,15 @@ impl State {
         if all {
             self.dirty = None;
         }
-        self.peers
-            .retain(|id, _| peers.iter().any(|server| server.id == *id));
+        let listed = |id: &str| peers.iter().any(|server| server.id == id);
+        self.peers.retain(|id, _| listed(id));
+        self.holds.retain(|id, _| listed(id));
         let mut due: Vec<Server> = (peers.iter())
             .filter(|server| {
                 let peer = self.peers.entry(server.id.clone()).or_default();
+                if peer.dialing {
+                    return false;
+                }
                 let up = live.contains(&server.id);
                 let retry = peer.retry.is_some_and(|at| now >= at);
                 let every = live_check(mute(server));
@@ -166,8 +177,10 @@ impl State {
 
     /// 和 `server` 交换过一次。`awaited`：它还没放行这台，被拒绝了也接着试。
     fn tried(&mut self, server: &Server, result: Result<()>, awaited: bool, now: Instant) {
+        self.holds.remove(&server.id);
         let peer = self.peers.entry(server.id.clone()).or_default();
         peer.checked = Some(now);
+        peer.reached = false;
         match result {
             Ok(()) => {
                 peer.ok_at = Some(now_ms());
@@ -459,6 +472,15 @@ fn run(weak: Weak<Shared>) {
                 due.extend(fresh);
                 due.sort_by_key(&waits);
             }
+            // 还没放行这台的要照先后来：先问的那几台替它说好了再去
+            let whole = due.iter().any(&waits);
+            let near = |server: &Server| {
+                let peer = state.peers.get(&server.id);
+                whole || live.contains(&server.id) || peer.is_some_and(|peer| peer.reached)
+            };
+            let (due, far): (Vec<_>, Vec<_>) = due.into_iter().partition(near);
+            drop(state);
+            far.into_iter().for_each(|server| reach(&shared, server));
             due
         };
         for server in &due {
@@ -482,7 +504,7 @@ fn run(weak: Weak<Shared>) {
         if let Some(at) = state.dirty {
             wait = wait.min((at + SETTLE).saturating_duration_since(Instant::now()));
         }
-        for peer in state.peers.values() {
+        for peer in state.peers.values().filter(|peer| !peer.dialing) {
             if let Some(at) = peer.retry {
                 wait = wait.min(at.saturating_duration_since(Instant::now()));
             }
@@ -490,6 +512,51 @@ fn run(weak: Weak<Shared>) {
         let _ =
             (shared.replica.wake).wait_timeout_locked(state, wait.max(Duration::from_millis(50)));
     }
+}
+
+/// 没连着的另开一个线程去连，连上了再轮到它交换：关着机、连上了不说话的要等到超时，这期间别的主机照样同步。
+fn reach(shared: &Arc<Shared>, server: Server) {
+    (shared.replica.state.locked().peers)
+        .entry(server.id.clone())
+        .or_default()
+        .dialing = true;
+    let shared = shared.clone();
+    std::thread::spawn(move || {
+        let linked = link_to(&shared, &server);
+        let awaited = let_in::awaited(&shared, &shared.workspaces.kept(), &server);
+        let linked = linked.map_err(|err| let_in::why(&shared, &server.id, err));
+        let now = Instant::now();
+        let mut state = shared.replica.state.locked();
+        if let Some(peer) = state.peers.get_mut(&server.id) {
+            peer.dialing = false;
+        }
+        match linked {
+            Ok((_, hold)) => {
+                if let Some(peer) = state.peers.get_mut(&server.id) {
+                    (peer.reached, peer.retry) = (true, Some(now));
+                    state.holds.insert(server.id.clone(), hold);
+                }
+                drop(state);
+            }
+            Err(err) => {
+                state.tried(&server, Err(err), awaited, now);
+                drop(state);
+                shared.replica.tell(&shared);
+            }
+        }
+        shared.replica.wake.notify_all();
+    });
+}
+
+/// 到名单里的 `server` 的链路：有就用，没有就不问人地连一条。
+fn link_to(shared: &Arc<Shared>, server: &Server) -> Result<(Arc<Link>, Hold)> {
+    let local = Local {
+        store: shared.workspaces.get(),
+        build: shared.build.clone(),
+        exe: crate::exe()?,
+    };
+    let linked = shared.hosts.quiet_link(&server.id, &local);
+    linked.inspect_err(|err| let_in::refused(shared, err))
 }
 
 /// 本机这一份，交换前补好时间戳，带上密码。
@@ -553,13 +620,7 @@ pub(crate) fn own_member(shared: &Shared) -> Result<Member> {
 
 /// 和名单里的 `server` 交换一次。
 pub(crate) fn exchange(shared: &Arc<Shared>, server: &Server) -> Result<()> {
-    let local = Local {
-        store: shared.workspaces.get(),
-        build: shared.build.clone(),
-        exe: crate::exe()?,
-    };
-    let linked = shared.hosts.quiet_link(&server.id, &local);
-    let (link, _hold) = linked.inspect_err(|err| let_in::refused(shared, err))?;
+    let (link, _hold) = link_to(shared, server)?;
     // 链路上的编号是接通那时的，它后来改了就是旧的：认过的听它交换时说的（[`coded`]）
     let known = server.machine.as_deref() == Some(&link.machine) && !server.codes.is_empty();
     let codes = if known { &server.codes } else { &link.codes };
