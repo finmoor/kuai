@@ -748,9 +748,11 @@ impl Fake {
         if let Some(name) = spawned {
             self.spawn(&name);
         }
-        let long = match text.contains("slow") {
-            true => Duration::from_secs(8),
-            false => self.work,
+        let long = match &text {
+            // 等人停：机器再忙也不会先答完
+            text if text.contains("endless") => Duration::from_secs(600),
+            text if text.contains("slow") => Duration::from_secs(8),
+            _ => self.work,
         };
         self.working = Some((text, Instant::now(), Instant::now() + long));
     }

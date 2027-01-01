@@ -23,7 +23,7 @@ async fn btw_的答案在卡片里_能翻_能追问_能交给子任务_发话时
         "command": command,
         "key": fr_core::task::term_key(&cwd, 1),
         "cwd": cwd,
-        "text": "slow 慢慢来",
+        "text": "endless 慢慢来",
     });
     ui.kuai(&["api", "chat.open", &open.to_string()]);
     let (id, _) = first_terminal(&ui, handle, cx).await;

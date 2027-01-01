@@ -463,7 +463,7 @@ impl LoginDialog {
             // 在上一台填的客户端还没同步过来
             Ok(begun) if begun.started.needs_client && filled && self.left > 0 => {
                 self.left -= 1;
-                return self.ask(SYNCED.0, window, cx);
+                self.ask(SYNCED.0, window, cx);
             }
             Ok(begun) => {
                 self.waiting = false;
