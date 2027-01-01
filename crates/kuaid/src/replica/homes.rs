@@ -210,6 +210,10 @@ pub fn apply(shared: &Shared, swap: &Swap) -> Result<Option<Fields>, Held> {
             Some(hub) => hub.put_sync(swap),
             None => Err(Held::Failed(String::new())),
         },
+        Some(ledger::MCP_SET) => match crate::mcp::hub() {
+            Some(hub) => hub.put_agreed(swap),
+            None => Err(Held::Failed(String::new())),
+        },
         Some(ledger::SKILL) => match crate::skills::lib() {
             Some(lib) => lib.put_sync(swap),
             None => Err(Held::Failed(String::new())),

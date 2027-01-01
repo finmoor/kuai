@@ -8,10 +8,11 @@ use fr_core::plugins::{
     method as m,
 };
 use fr_core::program::Program;
+use fr_core::store::Op;
 use fr_core::tf;
 use serde_json::json;
 
-use super::args::{LangArg, PluginCmd};
+use super::args::{LangArg, OnOffArg, PluginCmd};
 use super::client::Client;
 use super::library;
 use super::out::{self, Ctx, Table};
@@ -413,33 +414,8 @@ pub fn plugin(ctx: &Ctx, cmd: PluginCmd) -> Result<()> {
             Ok(())
         }
         PluginCmd::Add { what, source } => add(ctx, &mut client, out::targets(what)?, source),
-        PluginCmd::Update { name } => {
-            let ask = Source {
-                name: name.clone(),
-                ..Source::default()
-            };
-            closing(ctx, &mut client, &name)?;
-            let list: Plugins = client.call_as(m::UPDATE, json!(ask))?;
-            if ctx.json {
-                return out::json(&list);
-            }
-            let state = (list.plugins.iter())
-                .find(|one| one.name == name)
-                .map_or(State::Enabled, |one| one.state);
-            if !ctx.quiet {
-                match state {
-                    State::Changed => outln!(
-                        "{}",
-                        tf!(
-                            "已更新「{name}」。文件已更改，请运行 kuai plugin enable {name} 重新确认",
-                            name = name.as_str()
-                        )
-                    ),
-                    _ => outln!("{}", tf!("已更新「{name}」", name = name.as_str())),
-                }
-            }
-            Ok(())
-        }
+        PluginCmd::Update { names } => update(ctx, &mut client, names),
+        PluginCmd::AutoUpdate { set } => auto_update(ctx, &mut client, set),
         PluginCmd::Remove { name, data } => {
             let list: Plugins = client.call_as(m::LIST, json!({}))?;
             if data && !list.plugins.iter().any(|one| one.name == name) {
@@ -910,6 +886,97 @@ fn closing(ctx: &Ctx, client: &mut Client, name: &str) -> Result<()> {
         true => Ok(()),
         false => out::confirm(ctx, &lines, tr("是否继续？")),
     }
+}
+
+/// `kuai plugin update`：不写名称的是全部有新版的。有没成的，别的照样更新，退出码 1。
+fn update(ctx: &Ctx, client: &mut Client, names: Vec<String>) -> Result<()> {
+    let mut list: Plugins = client.call_as(
+        match names.is_empty() {
+            true => m::OUTDATED,
+            false => m::LIST,
+        },
+        json!({}),
+    )?;
+    let names = match names.is_empty() {
+        false => names,
+        true => (list.plugins.iter())
+            .filter(|one| one.newer.is_some())
+            .map(|one| one.name.clone())
+            .collect(),
+    };
+    if names.is_empty() && !ctx.json && !ctx.quiet {
+        outln!("{}", tr("所有插件均为最新"));
+    }
+    let mut lines = Vec::new();
+    for name in &names {
+        lines.extend(using_lines(client, name)?);
+    }
+    if !lines.is_empty() {
+        out::confirm(ctx, &lines, tr("是否继续？"))?;
+    }
+    let mut failed = None;
+    for name in &names {
+        let ask = Source {
+            name: name.clone(),
+            ..Source::default()
+        };
+        match client.call_as::<Plugins>(m::UPDATE, json!(ask)) {
+            Ok(now) => list = now,
+            Err(err) if names.len() == 1 => return Err(err),
+            Err(err) => {
+                errln!("{name}: {err:#}");
+                failed = Some(err);
+                continue;
+            }
+        }
+        if ctx.json || ctx.quiet {
+            continue;
+        }
+        let mut plugins = list.plugins.iter();
+        let state = plugins.find(|one| one.name == *name).map(|one| one.state);
+        match state {
+            Some(State::Changed) => outln!(
+                "{}",
+                tf!(
+                    "已更新「{name}」。新版本需要更多权限，请运行 kuai plugin enable {name} 确认",
+                    name
+                )
+            ),
+            _ => outln!("{}", tf!("已更新「{name}」", name)),
+        }
+    }
+    if ctx.json {
+        out::json(&list)?;
+    }
+    match failed {
+        Some(err) => Err(err),
+        None => Ok(()),
+    }
+}
+
+/// `kuai plugin auto-update`（「插件」页的「自动更新」）。
+fn auto_update(ctx: &Ctx, client: &mut Client, set: Option<OnOffArg>) -> Result<()> {
+    client.require(fr_core::protocol::CAP_PLUGIN_AUTO)?;
+    let store = match set {
+        None => client.store()?,
+        Some(set) => client.apply(vec![Op::SetPluginAuto {
+            on: set == OnOffArg::On,
+        }])?,
+    };
+    let on = !store.plugin_auto_off;
+    if ctx.json {
+        return out::json(&json!({ "on": on }));
+    }
+    if !ctx.quiet {
+        outln!(
+            "{}",
+            match on {
+                true => tr("自动更新 Kuai 官方插件：已开启"),
+                false => tr("自动更新 Kuai 官方插件：已关闭"),
+            }
+        );
+    }
+    Ok(())
 }
 
 /// `kuai plugin show`

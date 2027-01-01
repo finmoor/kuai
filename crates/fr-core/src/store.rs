@@ -139,6 +139,9 @@ pub struct Store {
     /// 会话因额度用完停下的，重置后不自动继续（「AI 程序」里的开关关了）。默认继续，见 kuaid 的 `go_on`
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub go_on_off: bool,
+    /// 官方插件有新版本时不自动更新（「插件」页里的开关关了）。默认更新，见 kuaid 的 `plugin_auto`
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub plugin_auto_off: bool,
     /// 不在通知区显示图标（「常驻进程」里的开关关了）。默认显示，只有 Windows 上有，见 kuaid 的 `tray`
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub tray_off: bool,
@@ -955,6 +958,10 @@ pub enum Op {
     SetGoOn {
         on: bool,
     },
+    /// 自动更新官方插件（[`Store::plugin_auto_off`] 的反面）
+    SetPluginAuto {
+        on: bool,
+    },
     /// 在不在通知区显示图标（[`Store::tray_off`] 的反面）
     SetTray {
         on: bool,
@@ -1553,6 +1560,10 @@ impl Store {
                 self.go_on_off = !*on;
                 self.note_power();
             }
+            Op::SetPluginAuto { on } => {
+                self.plugin_auto_off = !*on;
+                self.note_power();
+            }
             Op::SetQuota { on, every } => {
                 if *every > QUOTA_EVERY_MAX {
                     bail!(
@@ -1602,7 +1613,7 @@ impl Store {
             .unwrap_or_default()
     }
 
-    /// 额度和休眠里和默认不一样的几项：各台主机共用。
+    /// 常驻进程照着做的几项（额度、休眠、自动更新插件）里和默认不一样的：各台主机共用。
     fn power(&self) -> Fields {
         let on = |off: bool| off.then(|| off.into());
         let minutes = |minutes: u32| (minutes > 0).then(|| minutes.into());
@@ -1612,6 +1623,7 @@ impl Store {
             ("quota_off", on(self.quota_off)),
             ("quota_every", minutes(self.quota_every)),
             ("go_on_off", on(self.go_on_off)),
+            ("plugin_auto_off", on(self.plugin_auto_off)),
         ];
         (all.into_iter())
             .filter_map(|(name, value)| Some((name.to_string(), value?)))
@@ -1629,9 +1641,10 @@ impl Store {
         self.quota_off = on("quota_off");
         self.quota_every = minutes("quota_every").min(QUOTA_EVERY_MAX);
         self.go_on_off = on("go_on_off");
+        self.plugin_auto_off = on("plugin_auto_off");
     }
 
-    /// 额度和休眠改过了，或者升级以前就改过：记进共用的里面。
+    /// 这几项改过了，或者升级以前就改过：记进共用的里面。
     pub fn note_power(&mut self) {
         let power = self.power();
         if !power.is_empty() || self.look.contains_key(Part::Power.id()) {

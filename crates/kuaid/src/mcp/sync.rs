@@ -3,6 +3,8 @@
 //! 运行什么、连哪里、密钥是一组，整组取后改的；名称、不带给哪几家、哪些项目各算各的。都带着改它的那台的签名。只在
 //! 这台主机上的范围（没有远端的仓库、定时任务）不往外说；AI 加的还没允许的、插件带来的不同步。
 
+use std::collections::BTreeSet;
+
 use fr_core::ledger::{self, Fields, Item, Ledger, Secret};
 use fr_core::mcp::{Kind, Server, Var};
 use fr_core::protocol::ErrorCode;
@@ -80,6 +82,11 @@ fn server_of(id: &str, fields: &Fields, now: Option<&Server>, own: &Own) -> Opti
     server.wrong().is_none().then_some(server)
 }
 
+fn agreed_of(kept: &super::Kept) -> Fields {
+    let agreed = kept.agreed.iter();
+    agreed.map(|one| (one.clone(), json!(true))).collect()
+}
+
 impl Hub {
     fn seen(&self, all: &Kepts, server: &Server, var: &str) -> Seen {
         if let Some(value) = self.secret_in(all, server, var) {
@@ -122,7 +129,8 @@ impl Hub {
     /// 清单变没变：开着的页面据此重读。
     pub fn mark(&self) -> String {
         let mut kept = self.kept.locked();
-        fr_core::mcp::digest_of(&json!(kept.get().servers).to_string())
+        let now = kept.get();
+        fr_core::mcp::digest_of(&json!([now.servers, now.agreed]).to_string())
     }
 
     pub fn read_sync(&self, ledger: &Ledger, others: bool) -> Result<Home, String> {
@@ -133,6 +141,7 @@ impl Hub {
         };
         let all = self.values();
         let mut home = Home::default();
+        home.items.extend(self.read_agreed());
         for One { server, asked } in servers {
             if asked.is_some() {
                 continue;
@@ -155,6 +164,33 @@ impl Hub {
             });
         }
         Ok(home)
+    }
+
+    /// 同意往里写的几家程序：在一台上同意，各台都算。
+    fn read_agreed(&self) -> Option<Item> {
+        let fields = agreed_of(self.kept.locked().get());
+        (!fields.is_empty()).then(|| Item {
+            key: ledger::key(ledger::MCP_SET, "all"),
+            fields,
+            since: None,
+        })
+    }
+
+    pub fn put_agreed(&self, swap: &Swap) -> Result<Option<Fields>, Held> {
+        let some = |fields: Fields| (!fields.is_empty()).then_some(fields);
+        {
+            let mut kept = self.kept.locked();
+            kept.ready()?;
+            if some(agreed_of(kept.get())) != swap.step.from {
+                return Err(Held::Moved);
+            }
+            let to = swap.step.to.iter().flatten();
+            let to = to.filter(|(_, on)| **on == json!(true));
+            let to: BTreeSet<String> = to.map(|(program, _)| program.clone()).collect();
+            kept.change(|kept| kept.agreed = to)?;
+        }
+        self.write_files();
+        Ok(some(agreed_of(self.kept.locked().get())))
     }
 
     pub fn put_sync(&self, swap: &Swap) -> Result<Option<Fields>, Held> {

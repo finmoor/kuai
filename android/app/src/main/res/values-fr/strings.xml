@@ -852,4 +852,10 @@
     <string name="hosts_share">Tous les hôtes partagent les mêmes réglages : peu importe où vous les modifiez. Les sessions, les dépôts, les tâches planifiées et les connexions des programmes restent sur chaque hôte.</string>
     <string name="hosts_alone">Les hôtes ajoutés partagent les réglages de celui-ci, mots de passe et jetons compris.</string>
     <string name="notify_channels">Canaux de notification</string>
+    <string name="plugins_update_all">Tout mettre à jour (%1$d)</string>
+    <string name="plugins_auto">Mettre à jour automatiquement</string>
+    <string name="plugins_auto_note">Les extensions officielles sont mises à jour dès qu’une nouvelle version est disponible. Celles d’autres sources se mettent à jour manuellement.</string>
+    <string name="skill_own_none">Aucune autre compétence sur cet hôte</string>
+    <string name="mcp_own_none">Aucun serveur MCP configuré sur cet hôte</string>
+    <string name="mem_elsewhere">Absent des hôtes connectés</string>
 </resources>

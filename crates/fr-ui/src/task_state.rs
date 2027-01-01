@@ -782,6 +782,11 @@ impl AppState {
         self.apply(key, vec![fr_core::store::Op::SetGoOn { on }], cx);
     }
 
+    /// 自动更新官方插件，见 [`fr_core::store::Store::plugin_auto_off`]。
+    pub fn set_plugin_auto(&mut self, key: &str, on: bool, cx: &mut Context<Self>) {
+        self.apply(key, vec![fr_core::store::Op::SetPluginAuto { on }], cx);
+    }
+
     /// 重启主机 `key` 的常驻进程，会话留着：断开以后照常重连。
     pub fn restart_daemon(&mut self, key: &str, cx: &mut Context<Self>) {
         let Some(conn) = self.task_conn(key, cx) else {

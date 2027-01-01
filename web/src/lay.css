@@ -157,3 +157,10 @@
   .ly-acts .btn.sm { height: 34px; padding: 0 13px; border-radius: 10px; font-size: calc(13.5px * var(--k)); }
   .ly-acts .ib { width: 34px; height: 34px; }
 }
+.ly-pick.faint { opacity: .6; }
+/* 按主机列的几处：一排主机，「全部」时一台一组 */
+.byh { display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: 8px; }
+.byh-one + .byh-one { margin-top: 10px; }
+.byh-head { display: flex; align-items: center; gap: 8px; min-height: 30px; margin-bottom: 4px; font-size: calc(13px * var(--k)); }
+.byh-head b { font-weight: 400; } .byh-head small { color: var(--mute); } .byh-head i { flex: 1; }
+.byh-none { display: flex; align-items: center; padding-right: 14px; } .byh-none > :first-child { flex: 1; }

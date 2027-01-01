@@ -22,6 +22,12 @@ pub fn skill_page(shelf: &str) -> Result<String, JsError> {
     told(shelf, front::page)
 }
 
+/// 另一台主机 `host` 上单有的（[`front::there`]）。
+#[wasm_bindgen]
+pub fn skill_there(shelf: &str, host: &str) -> Result<String, JsError> {
+    told(shelf, |shelf| front::there(shelf, host))
+}
+
 /// 左栏的个数、点（[`front::SkillSide`]）。
 #[wasm_bindgen]
 pub fn skill_side(shelf: &str) -> Result<String, JsError> {

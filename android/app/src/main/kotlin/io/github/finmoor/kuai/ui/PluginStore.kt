@@ -135,6 +135,15 @@ internal class PluginActs(private val core: Core, private val host: String, val 
 
     fun update(name: String) = ask(name, "update") { scope.launch { call { store.update(name) } } }
 
+    /** 有新版的一起更新，一个一个来；要断开连接的合在一起先问一句。 */
+    fun updateAll(names: List<String>) {
+        val go: () -> Unit = { scope.launch { call { store.updateAll(names) } } }
+        scope.launch {
+            val ask = call { store.askAll(names) }.getOrNull()
+            if (ask == null) go() else asking = PluginAsking(ask, go)
+        }
+    }
+
     fun disable(name: String) = ask(name, "disable") { run { store.disable(name) } }
 
     /** 用在哪几台里点了 [pick]（`all`、`none`、一台的机器标识）。这台不再用的先问。 */

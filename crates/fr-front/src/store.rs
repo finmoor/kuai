@@ -1006,7 +1006,11 @@ pub struct StoreAsk {
 /// 更新（`update`）、停用（`disable`）插件 `name` 前要不要先问：有开着的连接、页面才问，没有的直接做，
 /// 是 None。
 pub fn store_ask(plugins: &Plugins, name: &str, what: &str, using: &Using) -> Option<StoreAsk> {
-    let closes = using_text(using);
+    // 更新时页面、面板自己会重新打开
+    let closes = match what {
+        "update" => using_text(&held(using)),
+        _ => using_text(using),
+    };
     if closes.is_empty() {
         return None;
     }
@@ -1026,13 +1030,31 @@ pub fn store_ask(plugins: &Plugins, name: &str, what: &str, using: &Using) -> Op
                     newer
                 ))
             });
-            let mut body = moves.unwrap_or_default() + &closes;
-            if !plugin.is_some_and(|plugin| plugin.dev) {
-                body += tr("更新后需重新确认。");
-            }
+            let body = moves.unwrap_or_default() + &closes;
             ask(tf!("更新插件「{name}」？", name), body, tr("更新"))
         }
         _ => ask(tf!("停用插件「{name}」？", name), closes, tr("停用")),
+    })
+}
+
+/// 更新就断了的：页面、面板除外。
+fn held(using: &Using) -> Using {
+    let items = using.items.iter();
+    Using {
+        items: items
+            .filter(|one| !["page", "panel"].contains(&one.kind.as_str()))
+            .cloned()
+            .collect(),
+    }
+}
+
+/// 一起更新 `count` 个之前要不要先问，`using` 是各个开着的合在一起；没有要断开的直接做，是 None。
+pub fn store_ask_all(count: u32, using: &Using) -> Option<StoreAsk> {
+    let closes = using_text(&held(using));
+    (!closes.is_empty()).then(|| StoreAsk {
+        title: tf!("更新 {n} 个插件？", n = count),
+        body: closes,
+        button: tr("全部更新").to_string(),
     })
 }
 
@@ -1797,9 +1819,15 @@ mod tests {
         assert_eq!(ask("update", Vec::new()), None);
         let update = ask("update", vec![item("connect", "交换机")]).unwrap();
         assert_eq!(update.title, "更新插件「telnet」？");
+        assert_eq!(update.body, "1.0.0 → 1.1.0。将断开 1 个连接：交换机。");
+        // 页面自己会重新打开
+        assert_eq!(ask("update", vec![item("page", "服务一览")]), None);
+        let all = |items: Vec<UsingItem>| store_ask_all(3, &Using { items });
+        assert_eq!(all(vec![item("page", "服务一览")]), None);
+        let asked = all(vec![item("page", "服务一览"), item("connect", "交换机")]).unwrap();
         assert_eq!(
-            update.body,
-            "1.0.0 → 1.1.0。将断开 1 个连接：交换机。更新后需重新确认。"
+            (&*asked.title, &*asked.body),
+            ("更新 3 个插件？", "将断开 1 个连接：交换机。")
         );
         let off = ask(
             "disable",

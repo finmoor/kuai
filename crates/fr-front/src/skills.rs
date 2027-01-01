@@ -492,6 +492,27 @@ pub fn page(shelf: &Shelf) -> SkillPage {
     }
 }
 
+/// 另一台主机 `host` 上的，接在窗口这台的后面：只有那台能用的（不在仓库里的文件夹，留在原处、搬进来的都是），和它的程序
+/// 自有的。共用的这边已经列了。
+pub fn there(shelf: &Shelf, host: &str) -> SkillPage {
+    let mut shelf = shelf.clone();
+    let alone = |from: &From| match from {
+        From::Stay { url, .. } => url.is_empty(),
+        from => matches!(from, From::Dir { .. }),
+    };
+    shelf.skills.retain(|row| alone(&row.skill.from));
+    let mut page = page(&shelf);
+    let only = tf!("仅用于 {host}", host);
+    for row in &mut page.rows {
+        row.tags.push(only.clone());
+    }
+    for group in &mut page.groups {
+        group.note = only.clone();
+    }
+    page.cost = String::new();
+    page
+}
+
 pub fn side(shelf: &Shelf) -> SkillSide {
     let need = shelf
         .skills
@@ -1360,11 +1381,39 @@ mod tests {
             *one = stay(&one.skill.name.clone(), "https://example.com/me/kit");
         }
         assert_eq!(page(&shelf).groups[0].note, "其他主机使用已推送的版本");
+        // 那边也有，不用再列
+        assert!(there(&shelf, "dev").groups.is_empty());
         let gone = releasing(&shelf, "/w/kit", "").unwrap();
         assert_eq!(gone.names, ["a", "b", "c"]);
         assert!(gone.title.starts_with("停止管理") && !gone.keep.is_empty());
         let one = removal(&shelf, "a", "").unwrap();
         assert!(one.body.contains("/w/kit/a 中的内容不受影响"));
+    }
+
+    #[test]
+    fn 另一台主机上的_只列那台能用的和自有的() {
+        let _zh = fr_core::i18n::scoped(Some(fr_core::i18n::Lang::Zh));
+        let mut shelf = shelf();
+        shelf.skills = vec![stay("a", ""), stay("b", ""), stay("c", "")];
+        shelf.skills[2].skill.source = "/w/one".into();
+        let mut moved = stay("d", "");
+        moved.skill.from = From::Dir {
+            path: "/w/d".into(),
+        };
+        moved.skill.source = String::new();
+        let mut shared = stay("f", "");
+        shared.skill.from = From::Builtin;
+        shelf.skills.extend([moved, shared]);
+        shelf.own = vec![Own {
+            name: "e".into(),
+            ..Own::default()
+        }];
+        let shown = there(&shelf, "dev");
+        let names: Vec<&str> = shown.rows.iter().map(|row| &*row.name).collect();
+        assert_eq!((names, shown.groups.len()), (vec!["c", "d"], 1));
+        assert_eq!(shown.rows[0].tags, ["留在原处", "仅用于 dev"]);
+        assert_eq!(shown.groups[0].note, "仅用于 dev");
+        assert_eq!((shown.own.len(), &*shown.cost), (1, ""));
     }
 
     #[test]

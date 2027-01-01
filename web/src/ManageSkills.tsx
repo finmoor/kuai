@@ -3,6 +3,7 @@
 import { signal } from "@preact/signals";
 import type { ComponentChildren } from "preact";
 import { useEffect, useRef, useState } from "preact/hooks";
+import { ByHost, type Desk, type Host, useHosts } from "./byHost";
 import type { FileView } from "./chat-types";
 import {
   skill_adding,
@@ -18,6 +19,7 @@ import {
   skill_removal,
   skill_side,
   skill_sources,
+  skill_there,
   skill_text,
   skill_touched,
   skill_typed,
@@ -34,7 +36,7 @@ import { DiffFile } from "./PluginBlocks";
 import { Aside, Btn, Card, Line, List, ListRow, Name, Nothing, PrefPage, Section } from "./prefs";
 import { Shelf, type ShelfNow, type ShelfRow } from "./shelf";
 import { openDir } from "./openPath";
-import { call, can, core, generation, go, link, tick } from "./state";
+import { call, can, core, generation, go, link, switchHost, tick } from "./state";
 import { useSync, withAlso } from "./sync";
 import { autofocus, Cancel, Check, confirm, Dialog, fail, menu, type MenuEntry, reason, Switch } from "./ui";
 import "./manageMcp.css";
@@ -206,8 +208,8 @@ type Open =
   | { kind: "changes"; name: string }
   | { kind: "allow"; name: string }
   | { kind: "mend"; name: string; program: string }
-  | { kind: "own"; own: Own }
-  | { kind: "adopt"; own: Own }
+  | { kind: "own"; own: Own; desk: Desk }
+  | { kind: "adopt"; own: Own; desk: Desk }
   | { kind: "release"; source: string }
   | { kind: "update"; name: string; changed: string[]; findings: string }
   | null;
@@ -228,6 +230,16 @@ export function loadSkills(): Promise<void> {
 /** 主机回的那一份；没读到过是空的。 */
 export const skillShelf = (): string => raw.value;
 
+/** 看着的这台上的 */
+const here: Desk = {
+  get raw() {
+    return raw.value;
+  },
+  call,
+  take,
+  load: loadSkills,
+};
+
 /** 左栏写的：几个、要人处理的（写在点上）。 */
 export function skillSide(): { count: number; need: string } | null {
   void lang.value;
@@ -235,13 +247,13 @@ export function skillSide(): { count: number; need: string } | null {
 }
 
 /** 让主机做一个改动，回的是改完以后的整份；没成的说原因，再读一遍。 */
-async function change(method: string, params: object): Promise<boolean> {
+async function change(method: string, params: object, desk = here): Promise<boolean> {
   try {
-    take(await call(method, params));
+    desk.take(await desk.call(method, params));
     return true;
   } catch (err) {
     fail(reason(err));
-    void loadSkills();
+    void desk.load();
     return false;
   }
 }
@@ -271,12 +283,12 @@ function flip(name: string, seat: Seat): void {
 }
 
 /** 整组开、关一家：有没开的先都开。 */
-async function flipAll(group: Group, seat: Seat): Promise<void> {
+async function flipAll(group: Group, seat: Seat, desk = here): Promise<void> {
   const on = !seat.on || seat.note !== "";
   for (const row of group.rows) {
     const one = row.seats.find((it) => it.id === seat.id);
     if (!one || one.on === on || stuck(one)) continue;
-    if (!(await change("skills.switch", { name: row.name, program: seat.id, on }))) return;
+    if (!(await change("skills.switch", { name: row.name, program: seat.id, on }, desk))) return;
   }
 }
 
@@ -301,9 +313,9 @@ async function remove(name: string): Promise<void> {
 }
 
 /** 去掉各程序自有的一行；链接失效的不用问。 */
-async function drop(own: Own): Promise<void> {
-  const ask = own.dead ? null : read<Ask | null>(skill_dropping(raw.value, own.paths));
-  if (own.dead || (ask && (await confirm({ ...ask, danger: true })))) await change("skills.drop", { paths: own.paths });
+async function drop(own: Own, desk: Desk): Promise<void> {
+  const ask = own.dead ? null : read<Ask | null>(skill_dropping(desk.raw, own.paths));
+  if (own.dead || (ask && (await confirm({ ...ask, danger: true })))) await change("skills.drop", { paths: own.paths }, desk);
 }
 
 /** 有新版的都更新。要问的留到最后，先问头一个，其余的在各自那一行上点。 */
@@ -434,7 +446,7 @@ function Findings(props: { list: Finding[]; onOpen?: (file: string) => void }) {
 }
 
 /** 看一个技能的内容：左边文件列表，右边正文。`ask` 是 `skills.read` 的参数，`file` 空着是正文。 */
-function Reader(props: { ask: object; file: string; onFile: (file: string) => void; onText?: (text: Text) => void }) {
+function Reader(props: { ask: object; file: string; desk?: Desk; onFile: (file: string) => void; onText?: (text: Text) => void }) {
   const { file, onFile } = props;
   const [files, setFiles] = useState<string[]>([]);
   const [got, setGot] = useState<{ text?: Text; error?: string } | null>(null);
@@ -443,7 +455,7 @@ function Reader(props: { ask: object; file: string; onFile: (file: string) => vo
     if (!live) return;
     let mine = true;
     setGot(null);
-    call("skills.read", { ...props.ask, file }).then(
+    (props.desk ?? here).call("skills.read", { ...props.ask, file }).then(
       (shown) => {
         if (!mine) return;
         const text = read<Text>(skill_text(file, JSON.stringify(shown)));
@@ -522,10 +534,15 @@ const waiting = () => error.value || (link.value.phase === "live" ? t("正在读
 // ---------- 清单 ----------
 
 /** 清单的一行；`inside`：在来源的那一组里，不再写从哪来。 */
-function SkillLine(props: { row: Row; off: boolean; inside?: boolean }) {
-  const { row, off } = props;
+/** 点开一个：别的主机上的换到那台看。 */
+const openOne = (name: string, host?: Host) => (host ? void switchHost(host.chain, host.name, pageOf(name)) : go(pageOf(name)));
+
+/** `host`：别的主机上的，只能开关，别的点开到那台上做。 */
+function SkillLine(props: { row: Row; off: boolean; inside?: boolean; host?: Host }) {
+  const { row, off, host } = props;
+  const turn = (seat: Seat) => (host && seat.look !== "lost" ? void change("skills.switch", { name: row.name, program: seat.id, on: !seat.on }, host.desk!) : host ? openOne(row.name, host) : flip(row.name, seat));
   return (
-    <ListRow class="mcp-row" onClick={() => go(pageOf(row.name))}>
+    <ListRow class="mcp-row" onClick={() => openOne(row.name, host)}>
       <Tile mark={row.mark} />
       <Named name={row.name} tags={row.tags} from={props.inside ? "" : row.from} about={row.about} />
       {row.state && (
@@ -533,15 +550,15 @@ function SkillLine(props: { row: Row; off: boolean; inside?: boolean }) {
           <span title={row.state}>{row.state}</span>
         </Cell>
       )}
-      <ActButton row={row} off={off} />
-      {!row.asked && <Seats seats={row.seats} off={off} onFlip={(seat) => flip(row.name, seat)} />}
+      {!host && <ActButton row={row} off={off} />}
+      {!row.asked && <Seats seats={row.seats} off={off} onFlip={turn} />}
     </ListRow>
   );
 }
 
 /** 从同一个来源加的几个：组头是来源，整组的菜单和开关。 */
-function GroupPart(props: { group: Group; off: boolean }) {
-  const { group, off } = props;
+function GroupPart(props: { group: Group; off: boolean; host?: Host }) {
+  const { group, off, host } = props;
   const items = (): MenuEntry[] => {
     const release = read<Release | null>(skill_releasing(raw.value, group.id, ""));
     return [
@@ -566,12 +583,12 @@ function GroupPart(props: { group: Group; off: boolean }) {
           )}
         </span>
         {group.note && <Cell>{group.note}</Cell>}
-        <MoreButton disabled={off} items={items} />
-        <Seats seats={group.seats} off={off} all onFlip={(seat) => void flipAll(group, seat)} />
+        {!host && <MoreButton disabled={off} items={items} />}
+        <Seats seats={group.seats} off={off} all onFlip={(seat) => void flipAll(group, seat, host?.desk ?? here)} />
       </div>
       <List>
         {group.rows.map((row) => (
-          <SkillLine key={row.name} row={row} off={off} inside />
+          <SkillLine key={row.name} row={row} off={off} inside host={host} />
         ))}
       </List>
     </section>
@@ -579,12 +596,12 @@ function GroupPart(props: { group: Group; off: boolean }) {
 }
 
 /** 各程序自有的一行：一个，或者链接到同一个文件夹的几个。失效的只能移除。 */
-function OwnLine(props: { own: Own; off: boolean }) {
-  const { own, off } = props;
-  const look = () => void (dialog.value = { kind: "own", own });
+function OwnLine(props: { own: Own; off: boolean; desk: Desk }) {
+  const { own, off, desk } = props;
+  const look = () => void (dialog.value = { kind: "own", own, desk });
   const items = (): MenuEntry[] => [
     { text: t("查看内容"), run: look },
-    ...(own.drop ? [{ sep: true as const }, { text: own.drop, danger: true, run: () => void drop(own) }] : []),
+    ...(own.drop ? [{ sep: true as const }, { text: own.drop, danger: true, run: () => void drop(own, desk) }] : []),
   ];
   return (
     <ListRow class="mcp-row" onClick={own.dead ? undefined : look}>
@@ -619,8 +636,8 @@ function OwnLine(props: { own: Own; off: boolean }) {
           disabled={off}
           onClick={(event) => {
             event.stopPropagation();
-            if (own.dead) void drop(own);
-            else dialog.value = { kind: "adopt", own };
+            if (own.dead) void drop(own, desk);
+            else dialog.value = { kind: "adopt", own, desk };
           }}
         >
           {own.dead ? own.drop : own.adopt}
@@ -638,6 +655,7 @@ function OwnLine(props: { own: Own; off: boolean }) {
 function ListPage(props: { off: boolean }) {
   const { off } = props;
   const page = raw.value ? read<Page>(skill_page(raw.value)) : null;
+  const hosts = useHosts("skills.list", "skill_lib", here);
   // 自动加入的看过一次就不再标「新增」
   useEffect(() => () => seen(), []);
   const newer = page ? [...page.rows, ...page.groups.flatMap((group) => group.rows)].filter((row) => row.act === "update").map((row) => row.name) : [];
@@ -668,15 +686,38 @@ function ListPage(props: { off: boolean }) {
         </Section>
       )}
       {page?.groups.map((group) => <GroupPart key={group.id} group={group} off={off} />)}
-      {page && page.own.length > 0 && (
-        <Section title={t("各程序自有")} count={page.own_count} note={t("照常生效，不受以上开关控制")}>
-          <List>
-            {page.own.map((own) => (
-              <OwnLine key={own.paths[0]} own={own} off={off} />
+      {hosts.map((host) => {
+        if (host.me || !host.desk?.raw) return null;
+        const there = read<Page>(skill_there(host.desk.raw, host.name));
+        return (
+          <div key={host.id}>
+            {there.rows.length > 0 && (
+              <Section>
+                <List>
+                  {there.rows.map((row) => (
+                    <SkillLine key={row.name} row={row} off={off} host={host} />
+                  ))}
+                </List>
+              </Section>
+            )}
+            {there.groups.map((group) => (
+              <GroupPart key={group.id} group={group} off={off} host={host} />
             ))}
-          </List>
-        </Section>
-      )}
+          </div>
+        );
+      })}
+      <ByHost
+        hosts={hosts}
+        title={t("各程序自有")}
+        note={t("照常生效，不受以上开关控制")}
+        none={t("此主机上没有程序自有的技能")}
+        part={(host) => {
+          const desk = host ? host.desk : here;
+          if (!desk?.raw) return null;
+          const { own, own_count } = read<Page>(skill_page(desk.raw));
+          return { count: own_count, rows: own.map((one) => <OwnLine key={one.paths[0]} own={one} off={off} desk={desk} />) };
+        }}
+      />
       {page?.cost && (
         <Section title={t("开始会话时占用")}>
           <p class="pf-lead">{page.cost}</p>
@@ -1101,9 +1142,9 @@ export function Ways(props: { ways: Way[]; stay: boolean; disabled?: boolean; on
 }
 
 /** 各程序自有的：看内容。几个的先列出来。 */
-function OwnDialog(props: { own: Own; onClose: () => void }) {
-  const { own } = props;
-  const [list] = useState(() => (own.count > 0 ? (read<Adopt | null>(skill_adopting(raw.value, own.paths))?.picks ?? []) : []));
+function OwnDialog(props: { own: Own; desk: Desk; onClose: () => void }) {
+  const { own, desk } = props;
+  const [list] = useState(() => (own.count > 0 ? (read<Adopt | null>(skill_adopting(desk.raw, own.paths))?.picks ?? []) : []));
   const [at, setAt] = useState(own.count > 0 ? "" : own.paths[0]);
   const [file, setFile] = useState("");
   const one = list.find((it) => it.path === at);
@@ -1111,7 +1152,7 @@ function OwnDialog(props: { own: Own; onClose: () => void }) {
     <Dialog title={one?.name ?? own.name} onClose={props.onClose} width={820} class="mdlg mcp-dlg skl-dlg">
       <div class="skl-roll">
         {at ? (
-          <Reader key={at} ask={{ path: at }} file={file} onFile={setFile} />
+          <Reader key={at} ask={{ path: at }} file={file} desk={desk} onFile={setFile} />
         ) : (
           <List>
             {list.map((it) => (
@@ -1133,7 +1174,7 @@ function OwnDialog(props: { own: Own; onClose: () => void }) {
           {t("关闭")}
         </button>
         {own.adopt && (
-          <button class="btn pri" onClick={() => (dialog.value = { kind: "adopt", own })}>
+          <button class="btn pri" onClick={() => (dialog.value = { kind: "adopt", own, desk })}>
             {own.adopt}
           </button>
         )}
@@ -1143,8 +1184,9 @@ function OwnDialog(props: { own: Own; onClose: () => void }) {
 }
 
 /** 由 Kuai 接管：选哪几个，留在原处还是移过来，以后新增的加不加。 */
-function AdoptDialog(props: { own: Own; onClose: () => void }) {
-  const [view] = useState(() => read<Adopt | null>(skill_adopting(raw.value, props.own.paths)));
+function AdoptDialog(props: { own: Own; desk: Desk; onClose: () => void }) {
+  const { desk } = props;
+  const [view] = useState(() => read<Adopt | null>(skill_adopting(desk.raw, props.own.paths)));
   const [picked, setPicked] = useState(() => view?.picks.map((one) => one.path) ?? []);
   const [stay, setStay] = useState(view?.ways[0]?.stay ?? true);
   const [auto, setAuto] = useState(true);
@@ -1160,7 +1202,7 @@ function AdoptDialog(props: { own: Own; onClose: () => void }) {
     setBusy(true);
     setBad("");
     try {
-      take(await call("skills.adopt", { paths: many ? picked : props.own.paths, stay, auto: view.auto !== "" && stay && full && auto }));
+      desk.take(await desk.call("skills.adopt", { paths: many ? picked : props.own.paths, stay, auto: view.auto !== "" && stay && full && auto }));
     } catch (err) {
       setBad(reason(err));
       setBusy(false);
@@ -1391,9 +1433,9 @@ function Dialogs() {
     case "mend":
       return <MendDialog name={now.name} program={now.program} onClose={close} />;
     case "own":
-      return <OwnDialog own={now.own} onClose={close} />;
+      return <OwnDialog own={now.own} desk={now.desk} onClose={close} />;
     case "adopt":
-      return <AdoptDialog own={now.own} onClose={close} />;
+      return <AdoptDialog own={now.own} desk={now.desk} onClose={close} />;
     case "release":
       return <ReleaseDialog source={now.source} onClose={close} />;
     default:

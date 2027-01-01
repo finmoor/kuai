@@ -4,6 +4,7 @@
 //!
 //! 写什么字由 [`fr_front::memory`] 定，这里只画、只调接口。记忆变了、整理有进展，主机都推一次，照着重读。
 
+use std::collections::BTreeSet;
 use std::rc::Rc;
 use std::sync::Weak;
 
@@ -34,6 +35,8 @@ use gpui_kit::prelude::*;
 use gpui_kit::*;
 use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
+
+use crate::by_host::{self, ByHost, HostPick, Part, Words};
 
 mod dialogs;
 mod pane;
@@ -148,13 +151,10 @@ fn relist(shelf: &mut Shelf, list: Vec<String>) {
     }
 }
 
-/// 点了一排主机里的一台（设备键）
-pub type PickHost = Rc<dyn Fn(String, &mut App)>;
-
 pub struct MemoryPage {
     host: Host,
-    /// 换一台主机看：开关、整理的设置各台共用，项目按主机列
-    pick: PickHost,
+    /// 各台主机：开关、整理的设置各台共用，项目按主机列。自己就是别的主机的那一份时没有
+    by: Option<ByHost<MemoryPage>>,
     /// 读到的；读到之前留着上次的
     shelf: Option<Shelf>,
     /// 没读到的原因
@@ -178,11 +178,24 @@ pub struct MemoryPage {
 }
 
 impl MemoryPage {
-    pub fn new(app: Entity<AppState>, key: &str, pick: PickHost, cx: &mut Context<Self>) -> Self {
+    pub fn new(
+        app: Entity<AppState>,
+        key: &str,
+        pick: Entity<HostPick>,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        let by = ByHost::new(&app, key, CAP_MEMORY, pick, cx);
+        let mut page = Self::on(app, key, cx);
+        page.by = Some(by);
+        page
+    }
+
+    /// 只有主机 `key` 上的。
+    fn on(app: Entity<AppState>, key: &str, cx: &mut Context<Self>) -> Self {
         let watch = cx.observe(&app, |this: &mut Self, _, cx| this.follow(cx));
         let mut page = Self {
             host: Host::new(app, key),
-            pick,
+            by: None,
             shelf: None,
             error: None,
             order: Rc::default(),
@@ -212,7 +225,32 @@ impl MemoryPage {
     pub fn home(&mut self, cx: &mut Context<Self>) {
         self.open = None;
         self.going = None;
+        for peer in self.by.iter().flat_map(ByHost::peers) {
+            peer.update(cx, |peer, cx| peer.home(cx));
+        }
         cx.notify();
+    }
+
+    /// 打开主机 `host` 上的项目 `key`。
+    pub fn show_on(&mut self, host: &str, key: &str, cx: &mut Context<Self>) {
+        self.home(cx);
+        if host == self.host.key {
+            return self.show(key, cx);
+        }
+        let hosts = self.hosts(cx);
+        let found = hosts.iter().find(|one| one.key == host);
+        let peer = (self.by.as_ref()).and_then(|by| by.peer(found?).cloned());
+        if let Some(peer) = peer {
+            peer.update(cx, |peer, cx| peer.show(key, cx));
+        }
+    }
+
+    fn hosts(&mut self, cx: &mut Context<Self>) -> Vec<by_host::Host> {
+        let app = self.host.app.clone();
+        let by = self.by.as_mut();
+        by.map_or(Vec::new(), |by| {
+            by.hosts(cx, |key, cx| Self::on(app.clone(), key, cx))
+        })
     }
 
     /// 打开项目 `key`。
@@ -553,32 +591,100 @@ impl MemoryPage {
         prefs::card(rows, cx)
     }
 
-    /// 一排主机：看哪台上的项目。只有一台时没有。
-    fn render_hosts(&self, cx: &App) -> Option<Div> {
-        let app = self.host.app.read(cx);
-        let own = app.machine_id(&self.host.key).to_string();
-        let mut seen = std::collections::BTreeSet::new();
-        let hosts: Vec<(String, SharedString, bool)> = (app.machine_keys().into_iter())
-            .filter(|key| (app.live_conn(key)).is_some_and(|conn| conn.can(CAP_MEMORY)))
-            .filter(|key| seen.insert(app.machine_id(key).to_string()))
-            .map(|key| {
-                let on = app.machine_id(&key) == own;
-                let name = app.machine_name(&key);
-                (key, name, on)
-            })
+    /// 一台上的几个项目。`query` 是筛选框里写的；`many` 是有几台主机，只列这台上有的。还没读到的是 None。
+    fn part(&self, query: &str, many: bool, cx: &mut Context<Self>) -> Option<Part> {
+        let (page, off) = (
+            memory::home(self.shelf.as_ref()?, query),
+            !self.host.live(cx),
+        );
+        let rows = page.rows.iter().filter(|row| !many || !row.dir.is_empty());
+        let rows: Vec<AnyElement> = (rows.enumerate())
+            .map(|(at, row)| self.project_row(at, row, page.busy, off, cx))
             .collect();
-        (hosts.len() > 1).then(|| {
-            let chips = (hosts.into_iter().enumerate()).map(|(at, (key, name, on))| {
-                let pick = self.pick.clone();
-                ui::seg(("mem-host", at), name.clone(), on, cx)
-                    .test_support()
-                    .aria_label(name)
-                    .on_click(move |_, _, cx| pick(key.clone(), cx))
-            });
-            h_flex()
-                .mb(px(8.))
-                .child(ui::segs(cx).flex_wrap().children(chips))
+        let idle = (!page.idle.is_empty()).then(|| {
+            lay::cell(Look::of(cx))
+                .id("mem-idle")
+                .test_support()
+                .aria_label(page.idle.clone())
+                .child(page.idle.clone())
+                .into_any_element()
+        });
+        Some(Part {
+            count: rows.len(),
+            rows,
+            side: idle,
         })
+    }
+
+    /// 连着的哪台主机上都没有的项目：只在没连着的主机上的，仓库删了的。
+    fn elsewhere(&self, query: &str, cx: &mut Context<Self>) -> Option<Part> {
+        let here = |shelf: &Shelf| -> BTreeSet<String> {
+            let places = shelf.projects.iter().filter(|one| !one.dir.is_empty());
+            places.map(|one| one.key.clone()).collect()
+        };
+        let mut known = here(self.shelf.as_ref()?);
+        for peer in self.by.iter().flat_map(ByHost::peers) {
+            // 有一台还没读到：先不说哪台都没有
+            known.extend(here(peer.read(cx).shelf.as_ref()?));
+        }
+        let (page, off) = (
+            memory::home(self.shelf.as_ref()?, query),
+            !self.host.live(cx),
+        );
+        // 和这台上的行用不同的编号
+        let first = page.rows.len();
+        let rows = (page.rows.iter()).filter(|row| row.dir.is_empty() && !known.contains(&row.key));
+        let rows: Vec<AnyElement> = (rows.zip(first..))
+            .map(|(row, at)| self.project_row(at, row, page.busy, off, cx))
+            .collect();
+        (!rows.is_empty()).then(|| Part {
+            count: rows.len(),
+            rows,
+            side: None,
+        })
+    }
+
+    /// 各台上的项目。
+    fn render_projects(
+        &mut self,
+        query: &str,
+        filter: bool,
+        cx: &mut Context<Self>,
+    ) -> Option<AnyElement> {
+        let hosts = self.hosts(cx);
+        let many = hosts.len() > 1;
+        let rest = many.then(|| self.elsewhere(query, cx)).flatten();
+        let find = self.find.as_ref().filter(|_| filter);
+        let find = find.map(|(find, _)| {
+            div()
+                .mb(px(8.))
+                .child(ui::filter_field(find, cx))
+                .into_any_element()
+        });
+        let by = self.by.take()?;
+        let words = Words {
+            title: trc("记忆", "项目"),
+            note: "",
+            none: match query.trim().is_empty() {
+                true => tr("暂无记忆"),
+                false => tr("没有匹配的项目"),
+            },
+            stays: true,
+        };
+        let rest = rest.map(|part| (tr("不在已连接的主机上"), part));
+        let made = by.section(
+            &hosts,
+            words,
+            find,
+            rest,
+            |peer, cx| match peer {
+                Some(peer) => peer.update(cx, |peer, cx| peer.part(query, many, cx)),
+                None => self.part(query, many, cx),
+            },
+            cx,
+        );
+        self.by = Some(by);
+        made
     }
 
     fn render_list(&mut self, off: bool, window: &mut Window, cx: &mut Context<Self>) -> Div {
@@ -586,7 +692,11 @@ impl MemoryPage {
         let query = (self.find.as_ref()).map(|(find, _)| find.read(cx).value().to_string());
         let page = (self.shelf.as_ref())
             .map(|shelf| memory::home(shelf, query.as_deref().unwrap_or_default()));
-        let many = page.as_ref().is_some_and(|page| page.filter);
+        let many = {
+            let peers = self.by.iter().flat_map(ByHost::peers);
+            let shelves = peers.filter_map(|peer| peer.read(cx).shelf.as_ref());
+            (shelves.chain(&self.shelf)).any(|shelf| memory::home(shelf, "").filter)
+        };
         if many && self.find.is_none() {
             let find = cx.new(|cx| InputState::new(window, cx).placeholder(tr("筛选项目")));
             let heard = cx.subscribe(&find, |_, _, event: &InputEvent, cx| {
@@ -615,36 +725,8 @@ impl MemoryPage {
             parts.push(prefs::section(None, lines, cx).into_any_element());
         }
         if page.on {
-            let mut rows: Vec<AnyElement> = Vec::new();
-            if let Some((find, _)) = self.find.as_ref().filter(|_| page.filter) {
-                rows.push(prefs::free(ui::filter_field(find, cx)).into_any_element());
-            }
-            if page.rows.is_empty() {
-                let text = match page.filter {
-                    true => tr("没有匹配的项目"),
-                    false => tr("暂无记忆"),
-                };
-                rows.push(prefs::nothing(text, cx));
-            }
-            let all = page.rows.iter().enumerate();
-            rows.extend(all.map(|(at, row)| self.project_row(at, row, page.busy, off, cx)));
-            let idle = (!page.idle.is_empty()).then(|| {
-                lay::cell(Look::of(cx))
-                    .id("mem-idle")
-                    .test_support()
-                    .aria_label(page.idle.clone())
-                    .child(page.idle.clone())
-            });
-            let count = Some(page.rows.len()).filter(|n| *n > 0);
-            let title = prefs::heading(trc("记忆", "项目"), cx)
-                .mb(px(4.))
-                .children(count.map(|n| n.to_string()))
-                .child(div().flex_1())
-                .children(idle);
-            let list = (v_flex().child(title))
-                .children(self.render_hosts(cx))
-                .child(prefs::list(rows, cx));
-            parts.push(prefs::section(None, list, cx).into_any_element());
+            let query = query.unwrap_or_default();
+            parts.extend(self.render_projects(&query, many, cx));
             let setup = self.render_setup(off, window, cx);
             parts.push(prefs::section(Some(tr("自动整理").into()), setup, cx).into_any_element());
             let note = tr("会话开始时只加载索引，正文在用到时读取。");
@@ -886,9 +968,15 @@ impl Render for MemoryPage {
             self.open = Some((pane, heard));
         }
         let off = !self.host.live(cx);
-        match self.open.as_ref().map(|(pane, _)| pane.clone()) {
+        // 点开了别的主机上的一个
+        let deep = |page: &Self| page.open.is_some() || page.going.is_some();
+        if let Some(peer) = self.by.as_ref().and_then(|by| by.find(deep, cx)) {
+            return peer.into_any_element();
+        }
+        let page = match self.open.as_ref().map(|(pane, _)| pane.clone()) {
             Some(pane) => self.render_one(&pane, off, cx),
             None => self.render_list(off, window, cx),
-        }
+        };
+        page.into_any_element()
     }
 }

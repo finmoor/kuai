@@ -75,6 +75,7 @@ pub const API: u32 = 1;
 /// - `mail`：主机编号（[`crate::store::Op::SetCode`]、[`Hello::codes`]）、会话之间互发消息（`mail.*`，见
 ///   [`crate::mail`]、[`crate::agent::Info::awaits`]）
 /// - `mcp`：MCP 服务的清单，由 Kuai 启动的会话带上（`mcp.*`，见 [`crate::mcp`]）
+/// - `plugin_auto`：自动更新官方插件（[`crate::store::Op::SetPluginAuto`]）
 /// - `go_on`：额度重置后自动继续（[`crate::store::Op::SetGoOn`]、`chat.go_on`、[`crate::agent::Info::rest`]）
 pub const CAPABILITIES: &[&str] = &[
     CAP_PROXY,
@@ -88,6 +89,7 @@ pub const CAPABILITIES: &[&str] = &[
     CAP_SLEEP,
     CAP_QUOTA_SET,
     CAP_GO_ON,
+    CAP_PLUGIN_AUTO,
     CAP_MAIL,
     CAP_CLOSE,
     CAP_TRAY,
@@ -202,6 +204,9 @@ pub const CAP_QUOTA_SET: &str = "quota_set";
 
 /// 见 [`CAPABILITIES`]。
 pub const CAP_GO_ON: &str = "go_on";
+
+/// 见 [`CAPABILITIES`]。
+pub const CAP_PLUGIN_AUTO: &str = "plugin_auto";
 
 /// 见 [`CAPABILITIES`]。
 pub const CAP_MAIL: &str = "mail";
@@ -593,7 +598,7 @@ pub mod method {
     pub const SSH_OPEN: &str = "ssh.open";
     pub const SSH_LOAD: &str = "ssh.load";
     /// 两台主机的 kuaid 互相交换（[`crate::sync::Exchange`]）。同步的种类、字段变了就换末尾的号
-    pub const SYNC_EXCHANGE: &str = "sync.exchange.8";
+    pub const SYNC_EXCHANGE: &str = "sync.exchange.9";
     /// 登录进来的主机说自己是谁、以后凭哪把钥匙登录（[`crate::pass::Enter`]）
     pub const HOST_ENTER: &str = "host.enter";
     /// 允许、不允许一台主机登录其他主机，或者从名单里移除它（[`crate::pass::PassAsk`]）

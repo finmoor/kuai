@@ -2031,6 +2031,15 @@ impl Host {
         json(&self.board.set_go_on(on))
     }
 
+    /// 自动更新官方插件。
+    pub fn plugin_auto(&self) -> bool {
+        !self.board.store().plugin_auto_off
+    }
+
+    pub fn set_plugin_auto(&self, on: bool) -> String {
+        json(&self.board.set_plugin_auto(on))
+    }
+
     pub fn set_opencode_standalone(&self, on: bool) -> String {
         json(&self.board.set_opencode_standalone(on))
     }

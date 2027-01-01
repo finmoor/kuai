@@ -279,7 +279,8 @@ kuai plugin list | show <plugin>                    # Installed plugins and what
 kuai plugin search [<text>] [--refresh]             # Plugins in the library; show also works for those not installed
 kuai plugin add <name, directory, or git URL>… | enable <plugin>… [--hosts all|<host>,…] | disable <plugin>   # A plugin runs only after it is enabled; without hosts `enable` applies to this host, and `disable` applies to all hosts; add --source <source> if several sources have the name. With several, one failure does not stop the others, and the exit code is nonzero
 kuai source list | add <address> | remove <source>   # Where plugins, skills and MCP servers come from: Git repositories, MCP registries, websites, folders on the host. Kuai does not review third-party ones; add or remove only at the user's request
-kuai plugin outdated | update <plugin> | remove <plugin> [--data]
+kuai plugin outdated | update [<plugin>…] | remove <plugin> [--data]   # Without names, update covers every plugin with a new version; one that asks for more permissions must be enabled again
+kuai plugin auto-update [on|off]                    # Update official plugins automatically, on all hosts; change only at the user's request
 kuai plugin config <plugin> [<name>=<value>…]       # View or fill in settings
 kuai plugin commands [<place>]                      # Menu commands; to run one:
 kuai plugin run <plugin-name/command> --repo <dir>  # Or --file, --session, --commit, --branch, --link, --app

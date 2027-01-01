@@ -126,6 +126,8 @@ pub struct McpRow {
     pub seats: Vec<McpSeat>,
     /// 留在原处的：「留在 ~/.codex/config.toml」。不能编辑
     pub stay: String,
+    /// 另一台主机上留在原处的：「仅用于 T14P」（[`there`]）
+    pub only: String,
     /// 移走以后又出现了：「已再次写入 …，可能由其他软件维护」，给「再次移除」「改为留在原处」（`mcp.mend`）
     pub back: String,
 }
@@ -404,6 +406,7 @@ fn row(board: &Board, row: &Row, checking: &[String]) -> McpRow {
             Some(at) => tf!("留在 {path}", path = at.path.as_str()),
             None => String::new(),
         },
+        only: String::new(),
         back: match row.back.as_str() {
             "" => String::new(),
             path => tf!("已再次写入 {path}，可能由其他软件维护", path),
@@ -431,6 +434,16 @@ pub fn page(board: &Board, checking: &[String]) -> McpPage {
             })
             .collect(),
     }
+}
+
+/// 另一台主机 `host` 上的，接在窗口这台的后面：留在原处、只有那台能用的，和它的程序自行配置的。共用的这边已经列了。
+pub fn there(board: &Board, host: &str, checking: &[String]) -> McpPage {
+    let mut page = page(board, checking);
+    page.rows.retain(|row| !row.stay.is_empty());
+    for row in &mut page.rows {
+        row.only = tf!("仅用于 {host}", host);
+    }
+    page
 }
 
 pub fn side(board: &Board) -> McpSide {

@@ -51,6 +51,12 @@ pub fn mcp_page(board: String, checking: Vec<String>) -> McpPage {
     front::page(&read(&board), &checking)
 }
 
+/// 另一台主机 `host` 上的：只有那台能用的，和它的程序自行配置的。
+#[uniffi::export]
+pub fn mcp_there(board: String, host: String, checking: Vec<String>) -> McpPage {
+    front::there(&read(&board), &host, &checking)
+}
+
 /// 主机页那一行写的：几个、要人处理的。
 #[uniffi::export]
 pub fn mcp_side(board: String) -> McpSide {

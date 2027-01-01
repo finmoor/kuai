@@ -48,9 +48,9 @@ export function FilterField(props: {
 }
 
 /** 筛选用的一块小牌：选中的有底，后面跟个数。 */
-export function PickChip(props: { text: string; count?: number; on: boolean; onClick: () => void }) {
+export function PickChip(props: { text: string; count?: number; on: boolean; faint?: boolean; tip?: string; onClick: () => void }) {
   return (
-    <button class={`ly-pick ${props.on ? "on" : ""}`} aria-pressed={props.on} onClick={props.onClick}>
+    <button class={`ly-pick ${props.on ? "on" : ""} ${props.faint ? "faint" : ""}`} aria-pressed={props.on} title={props.tip || undefined} onClick={props.onClick}>
       {props.text}
       {props.count !== undefined && <span>{props.count}</span>}
     </button>

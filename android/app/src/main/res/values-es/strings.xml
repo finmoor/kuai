@@ -852,4 +852,10 @@
     <string name="hosts_share">Todos los hosts comparten la misma configuración: da igual en cuál se cambie. Las sesiones, los repositorios, las tareas programadas y los inicios de sesión de los programas se quedan en cada host.</string>
     <string name="hosts_alone">Los hosts que añadas comparten la configuración con este, incluidas las contraseñas y los tokens.</string>
     <string name="notify_channels">Canales de notificación</string>
+    <string name="plugins_update_all">Actualizar todos (%1$d)</string>
+    <string name="plugins_auto">Actualizar automáticamente</string>
+    <string name="plugins_auto_note">Los complementos oficiales se actualizan cuando hay una versión nueva. Los de otras fuentes se actualizan manualmente.</string>
+    <string name="skill_own_none">No hay otras skills en este host</string>
+    <string name="mcp_own_none">No hay servidores MCP configurados en este host</string>
+    <string name="mem_elsewhere">No está en ningún host conectado</string>
 </resources>

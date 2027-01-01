@@ -158,3 +158,4 @@
   .pls-ih { flex-wrap: wrap; }
   .pls-ia { flex-basis: 100%; }
 }
+.plg-auto { display: inline-flex; align-items: center; gap: 8px; margin-left: auto; font-size: var(--t); }

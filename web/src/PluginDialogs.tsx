@@ -2,13 +2,13 @@
 // 都从这里打开。更新、停用、卸载、改设置会断开它正开着的连接、页面：先说清楚断开哪些。
 import { signal } from "@preact/signals";
 import { useEffect, useState } from "preact/hooks";
-import { plugin_store_ask, plugin_using_note, plugin_using_text } from "./core/fr_web";
+import { plugin_store_ask, plugin_store_ask_all, plugin_using_note, plugin_using_text } from "./core/fr_web";
 import { t } from "./i18n";
 import { BatchAsk } from "./pluginBatch";
 import { PluginLogDialog } from "./PluginLog";
 import { formCells, formSubmit, PluginForm, typedOf } from "./PluginForm";
 import { viewTabs } from "./pluginOpen";
-import { plugins, pluginsRaw, runPlugin, updatePlugin, type Confirm, type PluginRow } from "./plugins";
+import { plugins, pluginsRaw, runPlugin, updatePlugin, updatePlugins, type Confirm, type PluginRow } from "./plugins";
 import { call } from "./state";
 import { useSync, withAlso } from "./sync";
 import { confirm, Dialog, reason } from "./ui";
@@ -71,6 +71,14 @@ export async function disablePlugin(name: string): Promise<void> {
 /** 更新插件 `name`；没成的原因写在它那一行、介绍里。 */
 export async function updateAsked(name: string): Promise<void> {
   if (await mayClose(name, "update")) await updatePlugin(name);
+}
+
+/** 一起更新，一个一个来；要断开连接的合在一起先问一句。 */
+export async function updateAllAsked(names: string[]): Promise<void> {
+  const using = await Promise.all(names.map(usingOf));
+  const ask = JSON.parse(plugin_store_ask_all(names.length, using)) as { title: string; body: string; button: string } | null;
+  if (ask && !(await confirm({ title: ask.title, body: ask.body, action: ask.button }))) return;
+  await updatePlugins(names);
 }
 
 /** 启用；必填的设置还没填的，接着打开它。 */

@@ -279,7 +279,8 @@ kuai plugin list | show <插件>                       # 装着的，各提供�
 kuai plugin search [<文字>] [--refresh]              # 插件库中有哪些；show 也能看没装的
 kuai plugin add <名称、目录或 git 地址>… | enable <插件>… [--hosts all|<主机>,…] | disable <插件>   # 装好后须启用才运行；`enable` 不写主机时在此主机上启用，`disable` 在所有主机上停用；几个插件源中有同名的加 --source <插件源>。写几个时，没成的不影响其余，退出码非 0
 kuai source list | add <地址> | remove <来源>          # 插件、技能、MCP 服务从哪查找：Git 仓库、MCP 目录、网站、主机上的文件夹。第三方的 Kuai 不审查，用户要求才添加、移除
-kuai plugin outdated | update <插件> | remove <插件> [--data]
+kuai plugin outdated | update [<插件>…] | remove <插件> [--data]   # update 不写插件时更新全部有新版本的；新版本需要更多权限的，更新后须重新启用
+kuai plugin auto-update [on|off]                    # 自动更新官方插件，各主机共用；用户要求才改
 kuai plugin config <插件> [<名称>=<值>…]             # 查看或填写设置
 kuai plugin commands [<位置>]                        # 菜单命令；运行：
 kuai plugin run <插件名/命令> --repo <目录>          # 或 --file、--session、--commit、--branch、--link、--app

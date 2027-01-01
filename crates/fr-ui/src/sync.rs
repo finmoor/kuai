@@ -11,7 +11,7 @@ use fr_core::protocol::{CAP_SYNC, method};
 use fr_core::span::Span;
 use fr_core::store::{Store, now_ms};
 use fr_core::sync::{Pick, Status};
-use fr_core::sync_view::{self, Odd};
+use fr_core::sync_view::{self, Odd, SyncRow};
 use fr_core::tf;
 use gpui_kit::assets::IconName;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
@@ -26,6 +26,7 @@ use serde_json::Value;
 
 use crate::app_state::AppState;
 use crate::lay::Look;
+use crate::machines::{LOCAL, relay_key};
 use crate::ui;
 
 /// 点了「立即同步」最多等这么久，等不到也不再转
@@ -42,6 +43,19 @@ pub struct HostSync {
     poked: Option<u64>,
     _task: Option<Task<()>>,
     _watch: Subscription,
+}
+
+/// `own` 的名单里的一行是这个程序里的哪台：窗口看着别的主机时，它的名单里可能有本机、有本机也直接连着的。
+pub fn key_of(app: &AppState, own: &str, row: &SyncRow) -> String {
+    if row.me {
+        return own.to_string();
+    }
+    let known = |key: &String| !row.machine.is_empty() && app.machine_id(key) == row.machine;
+    match app.machine_keys().into_iter().find(known) {
+        Some(key) => key,
+        None if own == LOCAL => row.server.clone(),
+        None => relay_key(own, &row.server),
+    }
 }
 
 #[derive(Default)]

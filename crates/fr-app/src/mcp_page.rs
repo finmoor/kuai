@@ -9,6 +9,7 @@ use std::sync::Weak;
 use fr_channel::Connection;
 use fr_core::i18n::{tr, trc};
 use fr_core::mcp::{Adopt, Adopted, Agree, Board, Check, Mend, Range, Switch as Turn, method};
+use fr_core::protocol::CAP_MCP;
 use fr_front::mcp::{
     self, McpAct, McpAsk, McpLook, McpOne, McpOwn, McpRange, McpRow, McpSeat, McpSide, McpState,
     McpTone, McpVar,
@@ -35,6 +36,8 @@ use gpui_kit::prelude::*;
 use gpui_kit::*;
 use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
+
+use crate::by_host::{ByHost, HostPick, Part, Words};
 
 mod add;
 mod dialogs;
@@ -74,6 +77,8 @@ pub struct McpPage {
     at: At,
     ranging: Ranging,
     adding: add::Adding,
+    /// 各台主机；自己就是别的主机的那一份时没有
+    by: Option<ByHost<McpPage>>,
     _watch: Subscription,
 }
 
@@ -105,7 +110,20 @@ fn stuck(seat: &McpSeat) -> bool {
 }
 
 impl McpPage {
-    pub fn new(app: Entity<AppState>, key: &str, cx: &mut Context<Self>) -> Self {
+    pub fn new(
+        app: Entity<AppState>,
+        key: &str,
+        pick: Entity<HostPick>,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        let by = ByHost::new(&app, key, CAP_MCP, pick, cx);
+        let mut page = Self::on(app, key, cx);
+        page.by = Some(by);
+        page
+    }
+
+    /// 只有主机 `key` 上的。
+    fn on(app: Entity<AppState>, key: &str, cx: &mut Context<Self>) -> Self {
         let watch = cx.observe(&app, |this: &mut Self, _, cx| this.follow(cx));
         let mut page = Self {
             app,
@@ -120,6 +138,7 @@ impl McpPage {
             at: At::List,
             ranging: Ranging::default(),
             adding: add::Adding::default(),
+            by: None,
             _watch: watch,
         };
         page.follow(cx);
@@ -140,6 +159,9 @@ impl McpPage {
         self.at = At::List;
         self.ranging = Ranging::default();
         self.adding = add::Adding::default();
+        for peer in self.by.iter().flat_map(ByHost::peers) {
+            peer.update(cx, |peer, cx| peer.home(cx));
+        }
         cx.notify();
     }
 
@@ -643,7 +665,8 @@ impl McpPage {
         let from = (!row.plugin.is_empty()).then(|| tr("插件").to_string());
         let range = Some(row.range.clone()).filter(|range| !range.is_empty());
         let stay = (!row.stay.is_empty()).then(|| tr("留在原处").to_string());
-        let chips = from.into_iter().chain(stay).chain(range);
+        let only = Some(row.only.clone()).filter(|only| !only.is_empty());
+        let chips = from.into_iter().chain(stay).chain(only).chain(range);
         let chips = chips.map(|text| chip(text, look));
         let back = (!row.back.is_empty()).then(|| {
             let (text, tip) = (tr("原配置中再次出现"), SharedString::from(row.back.clone()));
@@ -718,9 +741,7 @@ impl McpPage {
         }
         parts.push(prefs::section(None, prefs::list(rows, cx), cx).into_any_element());
         if let Some(page) = page {
-            if !page.own.is_empty() {
-                parts.push(self.render_own(&page.own, page.adoptable, off, cx));
-            }
+            parts.extend(self.render_hosts(cx));
             parts.push(prefs::lead(page.tail, cx).into_any_element());
             if !page.writes.is_empty() {
                 let rows: Vec<AnyElement> = (page.writes.into_iter().enumerate())
@@ -742,16 +763,60 @@ impl McpPage {
         prefs::page("host-mcp", head, prefs::WIDE, None, parts)
     }
 
-    /// 各程序自己配的：接管，去掉。
-    fn render_own(
-        &self,
-        own: &[McpOwn],
-        adoptable: u32,
-        off: bool,
-        cx: &mut Context<Self>,
-    ) -> AnyElement {
-        let look = Look::of(cx);
-        let all = (adoptable > 1).then(|| {
+    /// 别的主机 `name` 上留在原处、只有它能用的。
+    fn render_there(&self, name: &str, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let page = mcp::there(self.board.as_ref()?, name, &self.checking);
+        let off = !self.live(cx);
+        let rows: Vec<AnyElement> = (page.rows.iter().enumerate())
+            .map(|(at, row)| self.server_row(at, row, off, cx))
+            .collect();
+        (!rows.is_empty())
+            .then(|| prefs::section(None, prefs::list(rows, cx), cx).into_any_element())
+    }
+
+    /// 别的主机上单有的，和各程序自行配置的。
+    fn render_hosts(&mut self, cx: &mut Context<Self>) -> Vec<AnyElement> {
+        // 窗口这台的那一份才有
+        let Some(mut by) = self.by.take() else {
+            return Vec::new();
+        };
+        let app = self.app.clone();
+        let hosts = by.hosts(cx, |key, cx| Self::on(app.clone(), key, cx));
+        let mut parts: Vec<AnyElement> = Vec::new();
+        for host in &hosts {
+            let Some(peer) = by.peer(host) else { continue };
+            let made = peer.update(cx, |peer, cx| peer.render_there(&host.name, cx));
+            parts.extend(made.map(|made| {
+                let id = SharedString::from(format!("there-{}", host.id));
+                div().id(id).w_full().child(made).into_any_element()
+            }));
+        }
+        let own = by.section(
+            &hosts,
+            Words {
+                title: tr("各程序自行配置"),
+                note: tr("照常生效，不受以上开关控制"),
+                none: tr("此主机上没有自行配置的服务"),
+                stays: false,
+            },
+            None,
+            None,
+            |peer, cx| match peer {
+                Some(peer) => peer.update(cx, |peer, cx| peer.own_part(cx)),
+                None => self.own_part(cx),
+            },
+            cx,
+        );
+        parts.extend(own);
+        self.by = Some(by);
+        parts
+    }
+
+    /// 各程序自己配的：接管，去掉。还没读到的是 None。
+    fn own_part(&self, cx: &mut Context<Self>) -> Option<Part> {
+        let (page, off) = (mcp::page(self.board.as_ref()?, &[]), !self.live(cx));
+        let (own, look) = (&page.own, Look::of(cx));
+        let all = (page.adoptable > 1).then(|| {
             prefs::button("mcp-adopt-all", tr("全部由 Kuai 管理…"))
                 .flex_none()
                 .disabled(off)
@@ -800,17 +865,11 @@ impl McpPage {
                     .into_any_element()
             })
             .collect();
-        v_flex()
-            .w_full()
-            .mb(px(18.))
-            .child(
-                counted(tr("各程序自行配置"), own.len(), cx)
-                    .child(tr("照常生效，不受以上开关控制"))
-                    .child(div().flex_1())
-                    .children(all),
-            )
-            .child(prefs::list(rows, cx))
-            .into_any_element()
+        Some(Part {
+            count: own.len(),
+            rows,
+            side: all.map(IntoElement::into_any_element),
+        })
     }
 
     fn own_menu(
@@ -1320,7 +1379,12 @@ impl McpPage {
 impl Render for McpPage {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let off = !self.live(cx);
-        match self.at.clone() {
+        // 点开了别的主机上的一个
+        let open = (self.by.as_ref()).and_then(|by| by.find(|page| page.at != At::List, cx));
+        if let Some(peer) = open {
+            return peer.into_any_element();
+        }
+        let page = match self.at.clone() {
             At::Add => self.render_add(off, cx),
             At::List => self.render_list(off, cx),
             At::One(id) => {
@@ -1331,7 +1395,8 @@ impl Render for McpPage {
                     None => self.render_list(off, cx),
                 }
             }
-        }
+        };
+        page.into_any_element()
     }
 }
 

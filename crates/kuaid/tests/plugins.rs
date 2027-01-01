@@ -2919,10 +2919,14 @@ fn 选由谁做_记样本_更新_停用_卸载() {
     let all = format!("样本：{count} 个，0 个不一致");
     assert!(count > 1 && checked.contains(&all), "{checked}");
 
-    // 来源变了：看得出有新的，更新以后要重新确认；没确认的这一阵画面没人做，不落到别家
+    // 来源变了：看得出有新的，更新以后接着用，不用重新确认
     assert_eq!(home.kuai(&["plugin", "outdated", "-q"]), "pi-view");
-    let updated = home.kuai(&["plugin", "update", "pi-view"]);
-    assert!(updated.contains("重新确认"), "{updated}");
+    let updated = home.kuai(&["plugin", "update"]);
+    assert_eq!(updated, "已更新「pi-view」");
+    seen_by("pi-view");
+    // 自己改了文件的要重新确认：没确认的这一阵画面没人做，不落到别家
+    let file = home.dir.join(".kuai/plugins/pi-view/mine.txt");
+    std::fs::write(file, "mine").unwrap();
     seen_by("");
     let ask = json!({ "id": term, "text": "没人做" }).to_string();
     let failed = home.fails(&["api", "chat.send", &ask]);

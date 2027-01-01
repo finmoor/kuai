@@ -14,7 +14,10 @@
 - Settings that differed between hosts are combined on first start after updating: every preset, plugin and server is kept and stays on the hosts that used it, and single settings such as the theme follow the hosts already sharing them. The previous settings are saved in `~/.kuai/backup`.
 - Deleting something shared removes it from all hosts. A deleted preset can be restored from the notice that appears.
 - New Chat page in Settings with the chat font, size and what to show when opening an AI session.
-- The Memory page lists projects by host.
+- The Memory page lists projects by host. Filter by host without leaving the page.
+- The Skills and MCP pages show what each host has on its own, such as skills and servers set up directly in an AI program. Pick a host above the list to see only its items.
+- Update all plugins at once from the Plugins page, or let official plugins update automatically. Plugins stay enabled after an update unless the new version asks for more permissions. Also available as `kuai plugin update` without a name and `kuai plugin auto-update`.
+- Allowing Kuai to write Antigravity's MCP settings file now applies to all your hosts.
 - Presets can appear only in right-click menus, without being listed under New Terminal.
 - `kuai sync` now only has `status` and `now`. Use `--hosts` with `kuai preset add`, `kuai preset set` and `kuai plugin enable` to choose hosts.
 - Open a host's desktop, terminal or files without switching the window to it. Click the icon next to a host in the host menu: Windows hosts open their desktop, other hosts a terminal, in a tab in the title bar. Switching pages or hosts keeps the connection; closing the tab ends it.

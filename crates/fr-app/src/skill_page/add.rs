@@ -12,7 +12,7 @@ use gpui_kit::component::input::{InputEvent, InputState};
 
 use super::reader::{OpenFile, findings};
 use super::*;
-use crate::mcp_page::find_field;
+use crate::mcp_page::{counted, find_field};
 use crate::memory_page::Host;
 use crate::shelf::{self, ShelfEvent, ShelfGive};
 use crate::source_page;

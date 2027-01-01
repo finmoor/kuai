@@ -20,6 +20,7 @@ use crate::workspace::Workspace;
 
 mod aside;
 mod branches;
+mod by_host;
 mod commit_panes;
 mod drafts;
 mod export;

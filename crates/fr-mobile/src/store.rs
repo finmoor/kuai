@@ -8,6 +8,8 @@ use fr_channel::Connection;
 use fr_core::i18n::tr;
 use fr_core::library::{Intro, ListAsk, Listing, ShotAsk, ShowAsk};
 use fr_core::plugins::{Named, Plugins, Source, Spread, Using, method};
+use fr_core::protocol::CAP_PLUGIN_AUTO;
+use fr_core::store::Op;
 use fr_core::tf;
 use fr_front::batch::{Batch, BatchConfirm, BatchPick};
 use fr_front::store::{
@@ -207,9 +209,13 @@ impl PluginStore {
             update: method == method::UPDATE,
             error: String::new(),
         };
-        if !self.change(|state| state.begin(work.clone())) {
-            return;
+        if self.change(|state| state.begin(work.clone())) {
+            self.carry(work, method, params);
         }
+    }
+
+    /// 开始了的做完。
+    fn carry(&self, work: StoreWork, method: &str, params: Value) {
         let got = self.run(method, params);
         let failed = got.err().map(|err| StoreWork {
             error: err.to_string(),
@@ -467,6 +473,56 @@ impl PluginStore {
             ..Source::default()
         };
         self.work(name, String::new(), method::UPDATE, json!(ask));
+    }
+
+    /// 有新版的几个。
+    pub fn newer(&self) -> Vec<String> {
+        let plugins = self.installed().map(|list| list.plugins);
+        (plugins.into_iter().flatten())
+            .filter(|line| line.update && !line.newer.is_empty())
+            .map(|line| line.name)
+            .collect()
+    }
+
+    /// 一起更新 `names` 之前要不要先问：有要断开的连接才问。
+    pub fn ask_all(&self, names: Vec<String>) -> Option<StoreAsk> {
+        let items = names.iter().flat_map(|name| self.using(name).items);
+        let using = Using {
+            items: items.collect(),
+        };
+        store::store_ask_all(names.len() as u32, &using)
+    }
+
+    /// 一起更新，一个一个来；没成的原因写在各自那一行。
+    pub fn update_all(&self, names: Vec<String>) {
+        let work = |name: &String| StoreWork {
+            name: name.clone(),
+            update: true,
+            ..StoreWork::default()
+        };
+        let mine: Vec<String> = (names.into_iter())
+            .filter(|name| self.change(|state| state.begin(work(name))))
+            .collect();
+        for name in mine {
+            let ask = Source {
+                name: name.clone(),
+                ..Source::default()
+            };
+            self.carry(work(&name), method::UPDATE, json!(ask));
+        }
+    }
+
+    /// 自动更新开着没有（各台共用）；主机的版本旧、没连着是 None。
+    pub fn auto(&self) -> Option<bool> {
+        let able = self.conn().is_ok_and(|conn| conn.can(CAP_PLUGIN_AUTO));
+        let inner = self.inner.upgrade().filter(|_| able)?;
+        inner.read_board(&self.host, |board| !board.store().plugin_auto_off)
+    }
+
+    pub fn set_auto(&self, on: bool) -> Result<(), CoreError> {
+        runtime().block_on((self.conn()?).state_apply(vec![Op::SetPluginAuto { on }]))?;
+        self.change(|_| ());
+        Ok(())
     }
 
     /// 安装：`source` 是主机上的目录或 git 地址。装上是「未确认」。

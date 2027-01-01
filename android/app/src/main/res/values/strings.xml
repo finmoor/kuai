@@ -822,4 +822,10 @@
     <string name="hosts_share">All hosts share one set of settings, so changing it on any host changes it everywhere. Sessions, repositories, scheduled tasks and program sign-ins stay on each host.</string>
     <string name="hosts_alone">Hosts you add share one set of settings with this one, including passwords and tokens.</string>
     <string name="notify_channels">Notification channels</string>
+    <string name="plugins_update_all">Update all %1$d</string>
+    <string name="plugins_auto">Update automatically</string>
+    <string name="plugins_auto_note">Official plugins update when a new version is available. Update plugins from other sources yourself.</string>
+    <string name="skill_own_none">No other skills on this host</string>
+    <string name="mcp_own_none">No MCP servers set up on this host</string>
+    <string name="mem_elsewhere">Not on a connected host</string>
 </resources>

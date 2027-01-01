@@ -139,8 +139,12 @@ async fn 插件库_搜索_看介绍_装上_启用_更新和停用前说关掉哪
     cx.wait_for(handle, WAIT, |window, _| shown(window, "plugin-title"))
         .await;
 
-    // 出了新版：「已安装」里检查更新，更新前写明关掉哪些；更新以后要重新确认
+    // 两个都出了新版：「已安装」里检查更新，一起更新。它的页面开着，自己会重新打开，不用问；更新以后接着用
+    ui.kuai(&["plugin", "auto-update", "off"]);
+    ui.kuai(&["plugin", "add", "beta"]);
+    ui.kuai(&["plugin", "enable", "beta", "-y"]);
     plugin(&store, "alpha", "1.1.0", "第一个");
+    plugin(&store, "beta", "1.1.0", "第二个");
     publish(&store);
     in_window(cx, handle, |window, cx| {
         ws.update(cx, |ws, cx| {
@@ -162,19 +166,32 @@ async fn 插件库_搜索_看介绍_装上_启用_更新和停用前说关掉哪
             ..OpenAsk::default()
         })
     });
-    let version = |ui: &Ui| plugin_of(ui, "alpha").unwrap().version;
     in_window(cx, handle, move |window, cx| {
-        window.click(("plugin-update", row), cx)
+        assert!(!ticked(window, "plugins-auto"));
+        window.click("plugins-update-all", cx)
     });
-    cx.wait_for(handle, WAIT, settled("ok")).await;
-    assert_eq!(version(&ui), "1.0.0", "还没点「更新」");
-    in_window(cx, handle, |window, cx| window.click("ok", cx));
-    cx.wait_for(handle, WAIT, closed).await;
     cx.wait_for(handle, WAIT, move |window, _| {
-        ready(window, ("plugin-enable", row))
+        !shown(window, ("plugin-update", row))
+            && !shown(window, "plugins-update-all")
+            && plugin_on(window, row) == Some(true)
     })
     .await;
-    assert_eq!(version(&ui), "1.1.0");
+    wait(cx, "第二个也更新了", |_| {
+        plugin_of(&ui, "beta").unwrap().version == "1.1.0"
+    })
+    .await;
+    for name in ["alpha", "beta"] {
+        let one = plugin_of(&ui, name).unwrap();
+        let now = (&*one.version, one.state);
+        assert_eq!(now, ("1.1.0", fr_core::plugins::State::Enabled), "{name}");
+    }
+    // 开关各台共用，命令行看到的是同一份
+    in_window(cx, handle, |window, cx| window.click("plugins-auto", cx));
+    wait(cx, "自动更新开了", |_| {
+        ui.kuai(&["plugin", "auto-update", "--json"])
+            .contains("true")
+    })
+    .await;
     drop(page);
 
     // 日志里有它刚才收发的
@@ -200,16 +217,6 @@ async fn 插件库_搜索_看介绍_装上_启用_更新和停用前说关掉哪
         .await;
 
     // 没有在用的：停用不问
-    in_window(cx, handle, move |window, cx| {
-        window.click(("plugin-enable", row), cx)
-    });
-    cx.wait_for(handle, WAIT, settled("ok")).await;
-    in_window(cx, handle, |window, cx| window.click("ok", cx));
-    cx.wait_for(handle, WAIT, closed).await;
-    cx.wait_for(handle, WAIT, move |window, _| {
-        plugin_on(window, row) == Some(true)
-    })
-    .await;
     in_window(cx, handle, move |window, cx| {
         window.click(plugin_switch(row), cx)
     });

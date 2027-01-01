@@ -18,6 +18,7 @@ use fr_core::ledger::{self, Class};
 use fr_core::library::Listing;
 use fr_core::plugins::{Pick, PluginRow, Plugins, Source, View, method};
 use fr_core::sync_view::Odd;
+use fr_core::tf;
 use fr_front::store::{InstalledRow, installed_view};
 use fr_ui::app_state::AppState;
 use fr_ui::hooks::PluginPlace;
@@ -30,6 +31,7 @@ use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::dialog::DialogFooter;
 use gpui_kit::component::input::{InputEvent, InputState};
 use gpui_kit::component::menu::{DropdownMenu as _, PopupMenuItem};
+use gpui_kit::component::switch::Switch;
 use gpui_kit::component::{
     ActiveTheme as _, Disableable as _, Sizable as _, WindowExt as _, h_flex, v_flex,
 };
@@ -833,6 +835,60 @@ impl PluginsPage {
         (body, bar)
     }
 
+    /// 「全部更新 3」：两个以上有新版才有。
+    fn update_all(&self, cx: &mut Context<Self>) -> Option<Button> {
+        let host = self.host.read(cx);
+        let works = host.works();
+        let newer = |row: &&PluginRow| row.update && !row.newer.is_empty();
+        let names: Vec<String> = (host.view()?.rows.iter())
+            .filter(newer)
+            .map(|row| row.name.clone())
+            .collect();
+        let busy = (works.iter()).any(|one| one.update && one.error.is_empty());
+        (names.len() > 1).then(|| {
+            lay::aside("plugins-update-all", tf!("全部更新 {n}", n = names.len()))
+                .loading(busy)
+                .disabled(busy || self.live(cx).is_none())
+                .on_click(cx.listener(move |this, _, window, cx| {
+                    let names = names.clone();
+                    (this.host).update(cx, |host, cx| host.update_all(names, window, cx))
+                }))
+        })
+    }
+
+    /// 「自动更新」，各台共用。
+    fn render_auto(&self, cx: &mut Context<Self>) -> Option<Div> {
+        let conn = self.live(cx)?;
+        if !conn.can(fr_core::protocol::CAP_PLUGIN_AUTO) {
+            return None;
+        }
+        let app = self.app.read(cx);
+        let on = app
+            .machine(&self.key)
+            .is_some_and(|own| !own.store.plugin_auto_off);
+        let label = trc("开关", "自动更新");
+        let tip = tr("官方插件有新版本时自动更新。来自其他来源的需手动更新。");
+        let switch = Switch::new("plugins-auto")
+            .small()
+            .accessibility_label(label)
+            .checked(on)
+            .on_click(cx.listener(move |this, _: &bool, _, cx| {
+                let key = this.key.clone();
+                (this.app).update(cx, |app, cx| app.set_plugin_auto(&key, !on, cx));
+            }));
+        Some(
+            h_flex().ml_auto().child(
+                h_flex()
+                    .id("plugins-auto-line")
+                    .gap(px(8.))
+                    .text_size(ui::text_px(13.))
+                    .child(label)
+                    .child(switch)
+                    .tooltip(move |window, cx| ui::tip(tip, window, cx)),
+            ),
+        )
+    }
+
     /// 「已安装｜插件库」。
     fn render_switch(&self, cx: &mut Context<Self>) -> Div {
         let part = |id: &'static str, text: &'static str, to: Shown| {
@@ -942,7 +998,7 @@ impl Render for PluginsPage {
             .gap(px(6.))
             .when(store, |head| head.child(self.store_tools(window, cx)))
             .when(!store, |head| {
-                head.child(
+                head.children(self.update_all(cx)).child(
                     lay::aside("plugins-check", tr("检查更新"))
                         .disabled(!live || busy)
                         .on_click(cx.listener(|this, _, window, cx| {
@@ -972,8 +1028,9 @@ impl Render for PluginsPage {
             false => {
                 let any = (self.host.read(cx).view()).is_some_and(|view| !view.rows.is_empty());
                 let field = any.then(|| store::find_field(&find, cx));
+                let auto = self.render_auto(cx);
                 (
-                    bar.children(field),
+                    bar.children(field).children(auto),
                     self.render_installed(&find, window, cx),
                 )
             }

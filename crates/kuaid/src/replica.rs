@@ -293,6 +293,7 @@ impl Replicator {
         (status.peers.iter_mut()).for_each(|peer| peer.ok_at = peer.ok_at.map(|_| 0));
         // AI 加了等着允许的不在账上，页面也要重读
         let marks = [
+            Some(shared.native.plugins().mark()),
             crate::mcp::hub().map(|hub| hub.mark()),
             crate::skills::lib().map(|lib| lib.mark()),
             crate::memory::here().map(|memory| memory.mark()),

@@ -392,6 +392,7 @@ pub fn run(resume: Option<&str>) -> Result<()> {
     crate::awake::Awake::start(&shared);
     crate::doze::start_idle(&shared);
     crate::go_on::start(&shared);
+    crate::plugin_auto::start(&shared);
     crate::mail::start(&shared);
     // 开着开机时启动的话，改成启动这一版
     crate::autostart::refresh();

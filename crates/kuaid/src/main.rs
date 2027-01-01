@@ -78,6 +78,7 @@ mod pair;
 mod pipe;
 #[cfg(target_os = "linux")]
 mod place;
+mod plugin_auto;
 mod private;
 mod programs;
 mod projects;

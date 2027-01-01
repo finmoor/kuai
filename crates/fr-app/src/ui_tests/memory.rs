@@ -27,7 +27,7 @@ fn shelf(ui: &Ui) -> Shelf {
 }
 
 /// 不经界面开启，写进去几条。
-fn filled(ui: &Ui, repo: &Path, notes: &[(&str, &str)]) {
+pub(super) fn filled(ui: &Ui, repo: &Path, notes: &[(&str, &str)]) {
     let dir = repo.to_string_lossy().into_owned();
     let on = Switch {
         on: Some(true),

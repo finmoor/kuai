@@ -64,7 +64,7 @@ pub fn start(shared: &Arc<Shared>) {
 }
 
 /// 休眠：多久看一次、设置里的一分钟实际多长。测试设 `FR_KUAID_SLEEP_FAST`：0.3 秒看一次，一分钟算一秒。
-fn timing() -> (Duration, Duration) {
+pub(crate) fn timing() -> (Duration, Duration) {
     static TIMING: std::sync::OnceLock<(Duration, Duration)> = std::sync::OnceLock::new();
     *TIMING.get_or_init(|| match std::env::var_os("FR_KUAID_SLEEP_FAST") {
         Some(_) => (Duration::from_millis(300), Duration::from_secs(1)),

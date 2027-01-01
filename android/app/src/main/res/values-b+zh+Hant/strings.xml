@@ -837,4 +837,10 @@
     <string name="hosts_share">各台共用一份設定，在哪台修改都一樣。工作階段、存放庫、排程工作和各程式的登入留在各台主機上。</string>
     <string name="hosts_alone">新增的主機與此主機共用一份設定，包括密碼和權杖。</string>
     <string name="notify_channels">通知管道</string>
+    <string name="plugins_update_all">全部更新 %1$d</string>
+    <string name="plugins_auto">自動更新</string>
+    <string name="plugins_auto_note">官方外掛有新版本時自動更新。來自其他來源的需手動更新。</string>
+    <string name="skill_own_none">此主機上沒有程式自有的技能</string>
+    <string name="mcp_own_none">此主機上沒有自行設定的服務</string>
+    <string name="mem_elsewhere">不在已連線的主機上</string>
 </resources>

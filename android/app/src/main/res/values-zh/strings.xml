@@ -817,4 +817,10 @@
     <string name="hosts_share">各台共用一份设置，在哪台修改都一样。会话、仓库、定时任务和各程序的登录留在各台主机上。</string>
     <string name="hosts_alone">添加的主机与此主机共用一份设置，包括密码和令牌。</string>
     <string name="notify_channels">通知渠道</string>
+    <string name="plugins_update_all">全部更新 %1$d</string>
+    <string name="plugins_auto">自动更新</string>
+    <string name="plugins_auto_note">官方插件有新版本时自动更新。来自其他来源的需手动更新。</string>
+    <string name="skill_own_none">此主机上没有程序自有的技能</string>
+    <string name="mcp_own_none">此主机上没有自行配置的服务</string>
+    <string name="mem_elsewhere">不在已连接的主机上</string>
 </resources>

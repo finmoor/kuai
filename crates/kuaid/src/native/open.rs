@@ -141,6 +141,13 @@ impl Opens {
             .collect()
     }
 
+    /// 插件 `plugin` 有停一下就断了的：连接、打开着的文件。页面、面板自己会重新打开，不算。
+    pub fn held(&self, plugin: &str) -> bool {
+        (self.table().values())
+            .filter(|one| one.plugin == plugin && !one.apart)
+            .any(|one| one.busy || !["page", "panel"].contains(&one.kind))
+    }
+
     /// 跟着 `key` 这一样的网页：现在在哪，插件重起后换到哪（退出了、还没重新开时端口是 0）；关了就
     /// 到头。没有这一样、开的不是网页的是 None。
     pub fn follow(&self, key: &str) -> Option<mpsc::Receiver<WebPage>> {
@@ -361,6 +368,11 @@ mod tests {
             }]
         );
         assert!(opens.used().contains("office-official"));
+        // 页面自己会重新打开，连接断了就断了
+        assert!(!opens.held("office-official"));
+        let link = opens.add("office-official", "connect", "交换机");
+        assert!(opens.held("office-official"));
+        drop(link);
         let (tx, rx) = std::sync::mpsc::channel();
         held.on_restart(move |running| tx.send(running.instance).unwrap());
         opens.revive(&plugins);

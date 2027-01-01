@@ -16,7 +16,7 @@ use fr_core::plugins::{
 };
 use fr_core::span::Span;
 use fr_front::batch::Batch;
-use fr_front::store::{StoreWork, store_ask, using_text};
+use fr_front::store::{StoreWork, store_ask, store_ask_all, using_text};
 use futures::channel::oneshot;
 use gpui_kit::component::button::{Button, ButtonVariant, ButtonVariants as _};
 use gpui_kit::component::checkbox::Checkbox;
@@ -46,8 +46,8 @@ pub struct HostPlugins {
     running: bool,
     /// 确认框开在哪个窗口
     asking: Option<AnyWindowHandle>,
-    /// 照主机报的第几份读的（[`fr_core::program::turn`]）
-    turn: u64,
+    /// 照主机报的第几份读的（[`fr_core::program::turn`]）、第几次变过时读的（自动更新过、别的主机传来的）
+    turn: (u64, u64),
     _watch: Subscription,
 }
 
@@ -79,7 +79,7 @@ impl HostPlugins {
                 batch: Batch::default(),
                 running: false,
                 asking: None,
-                turn: fr_core::program::turn(),
+                turn: Self::now(app, key, cx),
                 _watch: cx.observe(app, |this: &mut HostPlugins, _, cx| this.follow(cx)),
             };
             this.load(cx);
@@ -90,9 +90,14 @@ impl HostPlugins {
         one
     }
 
+    fn now(app: &Entity<AppState>, key: &str, cx: &App) -> (u64, u64) {
+        let sync = app.read(cx).machine(key).map_or(0, |own| own.store.sync);
+        (fr_core::program::turn(), sync)
+    }
+
     /// 主机上的插件在别处改了（另一端、命令行）：再读一遍。
     fn follow(&mut self, cx: &mut Context<Self>) {
-        let turn = fr_core::program::turn();
+        let turn = Self::now(&self.app, &self.key, cx);
         if std::mem::replace(&mut self.turn, turn) != turn && self.list.is_some() {
             self.load(cx);
         }
@@ -239,6 +244,25 @@ impl HostPlugins {
             .spawn(async move { heard.await.unwrap_or(Ok(())) })
     }
 
+    /// 正在做 `name`：它那一行转着。已经在做的是 false。
+    fn begin(&mut self, name: &str, source: &str, update: bool, live: bool) -> bool {
+        let doing = |one: &StoreWork| one.name == name && one.error.is_empty();
+        if self.works.iter().any(doing) {
+            return false;
+        }
+        self.works.retain(|one| one.name != name);
+        self.works.push(StoreWork {
+            name: name.to_string(),
+            source: source.to_string(),
+            update,
+            error: match live {
+                true => String::new(),
+                false => tr("主机未连接").to_string(),
+            },
+        });
+        true
+    }
+
     /// 装、更新一个：别的按钮不用等它；没成的原因写在它那一行。`source` 见 [`StoreWork::source`]。
     fn work(
         &mut self,
@@ -248,22 +272,11 @@ impl HostPlugins {
         params: Value,
         cx: &mut Context<Self>,
     ) {
-        let doing = |one: &StoreWork| one.name == name && one.error.is_empty();
-        if self.works.iter().any(doing) {
+        let conn = self.app.read(cx).live_conn(&self.key);
+        if !self.begin(name, source, method == method::UPDATE, conn.is_some()) {
             return;
         }
         let name = name.to_string();
-        let conn = self.app.read(cx).live_conn(&self.key);
-        self.works.retain(|one| one.name != name);
-        self.works.push(StoreWork {
-            name: name.clone(),
-            source: source.to_string(),
-            update: method == method::UPDATE,
-            error: match conn {
-                Some(_) => String::new(),
-                None => tr("主机未连接").to_string(),
-            },
-        });
         cx.notify();
         let Some(conn) = conn else {
             return;
@@ -271,25 +284,34 @@ impl HostPlugins {
         let ask = conn.plugins(method, params);
         cx.spawn(async move |this, cx| {
             let got = ask.await;
-            this.update(cx, |this, cx| {
-                match got {
-                    Ok(list) => {
-                        this.works.retain(|one| one.name != name);
-                        this.changed(list);
-                    }
-                    Err(err) => {
-                        log::warn!("Plugin {name}, method {method} failed: {err:#}");
-                        if let Some(one) = this.works.iter_mut().find(|one| one.name == name) {
-                            one.error = format!("{err:#}");
-                        }
-                        this.load(cx);
-                    }
-                }
-                cx.notify();
-            })
-            .ok();
+            this.update(cx, |this, cx| this.finish(&name, method, got, cx))
+                .ok();
         })
         .detach();
+    }
+
+    /// `name` 做完了。
+    fn finish(
+        &mut self,
+        name: &str,
+        method: &str,
+        got: anyhow::Result<Plugins>,
+        cx: &mut Context<Self>,
+    ) {
+        match got {
+            Ok(list) => {
+                self.works.retain(|one| one.name != name);
+                self.changed(list);
+            }
+            Err(err) => {
+                log::warn!("Plugin {name}, method {method} failed: {err:#}");
+                if let Some(one) = self.works.iter_mut().find(|one| one.name == name) {
+                    one.error = format!("{err:#}");
+                }
+                self.load(cx);
+            }
+        }
+        cx.notify();
     }
 
     /// 装插件源 `source`（[`fr_core::library::Origin::url`]）里的 `name`。
@@ -390,6 +412,53 @@ impl HostPlugins {
             });
             this.work(name, "", method::UPDATE, ask, cx)
         });
+    }
+
+    /// 一起更新 `names`，一个一个来；要断开连接的合在一起先问一句。没成的原因写在各自那一行。
+    pub fn update_all(&mut self, names: Vec<String>, window: &mut Window, cx: &mut Context<Self>) {
+        let asking: Vec<_> = names.iter().map(|name| self.using(name, cx)).collect();
+        cx.spawn_in(window, async move |this, cx| {
+            let mut using = Using::default();
+            for one in asking {
+                using.items.extend(one.await.items);
+            }
+            this.update_in(cx, |this, window, cx| {
+                let Some(ask) = store_ask_all(names.len() as u32, &using) else {
+                    return this.update_each(names, cx);
+                };
+                let this = cx.entity().downgrade();
+                let go = move |_: &mut Window, cx: &mut App| {
+                    let names = names.clone();
+                    this.update(cx, |this, cx| this.update_each(names, cx)).ok();
+                };
+                ui::confirm_in(ask.title, ask.body, ask.button, false, window, cx, go);
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    fn update_each(&mut self, names: Vec<String>, cx: &mut Context<Self>) {
+        let live = self.app.read(cx).live_conn(&self.key);
+        let names: Vec<String> = (names.into_iter())
+            .filter(|name| self.begin(name, "", true, live.is_some()))
+            .collect();
+        cx.notify();
+        let Some(conn) = live else { return };
+        cx.spawn(async move |this, cx| {
+            for name in names {
+                let ask = json!(Source {
+                    name: name.clone(),
+                    ..Source::default()
+                });
+                let got = conn.plugins(method::UPDATE, ask).await;
+                let done = this.update(cx, |this, cx| this.finish(&name, method::UPDATE, got, cx));
+                if done.is_err() {
+                    return;
+                }
+            }
+        })
+        .detach();
     }
 
     /// 启用前的确认：它能做什么、怎么运行、从哪来。回车不算，要点「启用」。内置的不用确认，直接启用。

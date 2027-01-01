@@ -636,3 +636,44 @@ fn 同步_一条一行_只在本机的范围不往外说_密钥认着地方() {
     assert!(matches!(put(&step(Some(now), None)), Ok(None)));
     assert!(two.hub.board().servers.is_empty() && two.hub.values().is_empty());
 }
+
+#[test]
+fn 同意写入配置的程序_在一台上同意_各台都算() {
+    use crate::replica::homes::{Held, Swap};
+    use fr_core::ledger::{Fields, Ledger, Step};
+    let (one, two) = (Bench::new(), Bench::new());
+    let agree = |bench: &Bench, on: bool| {
+        let ask = json!({ "program": "agy", "on": on });
+        bench.hub.request(m::AGREE, ask, From::default()).unwrap();
+    };
+    let read = |bench: &Bench| -> Option<Fields> {
+        let home = bench.hub.read_sync(&Ledger::default(), false).unwrap();
+        let mut items = home.items.into_iter();
+        items
+            .find(|item| item.key == "mcs:all")
+            .map(|item| item.fields)
+    };
+    let put = |from: Option<Fields>, to: Option<Fields>| {
+        let step = Step {
+            key: "mcs:all".into(),
+            from,
+            to,
+            into: None,
+        };
+        two.hub.put_agreed(&Swap {
+            step: &step,
+            secrets: &BTreeMap::new(),
+            folded: &|_| None,
+        })
+    };
+    assert_eq!(read(&one), None, "没同意过的不记");
+    agree(&one, true);
+    let said = read(&one);
+    assert_eq!(json!(said), json!({ "agy": true }));
+    assert!(matches!(put(None, said.clone()), Ok(now) if now == said));
+    assert_eq!(read(&two), said);
+    // 又变了的不盖；收回同意也跟着
+    assert!(matches!(put(None, None), Err(Held::Moved)));
+    assert!(matches!(put(said, None), Ok(None)));
+    assert_eq!(read(&two), None);
+}

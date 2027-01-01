@@ -1715,6 +1715,42 @@ impl Plugins {
         done
     }
 
+    /// 装着的、有新版的变没变：开着的页面据此重读。
+    pub fn mark(&self) -> String {
+        self.store.mark()
+    }
+
+    /// 自动更新：Kuai 官方来源里有新版、现在没有开着的连接的。没成的记在 `tried`（名字 → 哪一版、什么时候），
+    /// `again` 以后再试。回更新了几个。
+    pub fn update_idle(
+        &self,
+        tried: &mut HashMap<String, (String, Instant)>,
+        again: Duration,
+    ) -> usize {
+        tried.retain(|_, (_, at)| at.elapsed() < again);
+        let mut done = 0;
+        let official = self.library.official_url();
+        for (name, newer, official) in self.store.outdated(&official) {
+            let failed = tried
+                .get(&name)
+                .is_some_and(|(version, _)| *version == newer);
+            if !official || failed || self.is_builtin(&name) || self.opens.held(&name) {
+                continue;
+            }
+            match self.update(&name) {
+                Ok(()) => {
+                    crate::daemon::log(&format!("Updated plugin {name} to {newer}"));
+                    done += 1;
+                }
+                Err(err) => {
+                    crate::daemon::log(&format!("Could not update plugin {name}: {err}"));
+                    tried.insert(name, (newer, Instant::now()));
+                }
+            }
+        }
+        done
+    }
+
     /// `plugin.store.list`。读回来的有新版的，记在装着的那些上：接着的 `plugin.list` 就带着。
     pub fn shelf(&self, ask: &shelves::ListAsk) -> shelves::Listing {
         let (listing, shelves) = self.library.list(ask);

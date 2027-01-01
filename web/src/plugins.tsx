@@ -144,6 +144,18 @@ export function updatePlugin(name: string): Promise<void> {
   return work({ name, source: "", update: true }, "plugin.update", { name });
 }
 
+/** 一起更新：都先转起来，一个一个做。 */
+export async function updatePlugins(names: string[]): Promise<void> {
+  const mine = names.filter((name) => !works.value.some((one) => one.name === name && !one.error));
+  const waiting = (name: string): Work => ({ name, source: "", update: true, error: "" });
+  works.value = [...works.value.filter((one) => !mine.includes(one.name)), ...mine.map(waiting)];
+  for (const name of mine) {
+    const others = () => works.value.filter((one) => one.name !== name);
+    works.value = others();
+    await updatePlugin(name);
+  }
+}
+
 /** 问主机（它顺带核对一遍各个插件的文件变没变）。 */
 export function loadPlugins(): Promise<void> {
   if (link.value.phase !== "live" || !can("plugins")) return Promise.resolve();

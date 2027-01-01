@@ -1,6 +1,7 @@
 // 发布版不带控制台窗口；日志要看的话把标准错误重定向到文件
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+mod by_host;
 mod command_palette;
 mod forges_page;
 mod heir_dialog;

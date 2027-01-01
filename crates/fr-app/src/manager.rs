@@ -100,8 +100,8 @@ pub struct ManagerView {
     skills: Option<Entity<crate::skill_page::SkillsPage>>,
     /// 记忆那一页（见 [`Self::memory_page`]）
     memory: Option<Entity<crate::memory_page::MemoryPage>>,
-    /// 记忆页看的是哪台主机（设备键）；None 是窗口的这台
-    memory_at: Option<String>,
+    /// 记忆、技能、MCP 页看哪台的：几页共用
+    host_pick: Entity<crate::by_host::HostPick>,
     /// 「插件」那一页（哪台主机的）：「AI 程序」的提供方、左栏的数也读它
     plugins: Option<Entity<crate::plugins_page::PluginsPage>>,
     /// 「来源」那一页（哪台主机的）
@@ -295,7 +295,7 @@ impl ManagerView {
             mcp: None,
             skills: None,
             memory: None,
-            memory_at: None,
+            host_pick: cx.new(|_| Default::default()),
             plugins: None,
             sources: None,
             scroll: ScrollHandle::new(),
@@ -831,7 +831,8 @@ impl ManagerView {
             return kept.cloned();
         }
         let app = self.app.clone();
-        let page = cx.new(|cx| McpPage::new(app, key, cx));
+        let pick = self.host_pick.clone();
+        let page = cx.new(|cx| McpPage::new(app, key, pick, cx));
         // 左栏的数、点跟着它变
         cx.observe(&page, |_, _, cx| cx.notify()).detach();
         self.mcp = Some(page.clone());
@@ -853,7 +854,8 @@ impl ManagerView {
             return kept.cloned();
         }
         let app = self.app.clone();
-        let page = cx.new(|cx| SkillsPage::new(app, key, cx));
+        let pick = self.host_pick.clone();
+        let page = cx.new(|cx| SkillsPage::new(app, key, pick, cx));
         // 左栏的数、点跟着它变
         cx.observe(&page, |_, _, cx| cx.notify()).detach();
         self.skills = Some(page.clone());
@@ -875,13 +877,7 @@ impl ManagerView {
             return kept.cloned();
         }
         let app = self.app.clone();
-        let manager = cx.weak_entity();
-        let pick = std::rc::Rc::new(move |key: String, cx: &mut App| {
-            let _ = manager.update(cx, |this, cx| {
-                this.memory_at = Some(key);
-                cx.notify();
-            });
-        });
+        let pick = self.host_pick.clone();
         let page = cx.new(|cx| MemoryPage::new(app, key, pick, cx));
         // 左栏的数、点跟着它变
         cx.observe(&page, |_, _, cx| cx.notify()).detach();
@@ -889,19 +885,11 @@ impl ManagerView {
         Some(page)
     }
 
-    /// 记忆页看哪台：选过、还连着的那台，不然是窗口的这台。
-    fn memory_host(&self, cx: &App) -> String {
-        let app = self.app.read(cx);
-        let live = |key: &&String| app.live_conn(key).is_some();
-        let picked = self.memory_at.as_ref().filter(live).cloned();
-        picked.unwrap_or_else(|| self.host_key(cx))
-    }
-
     /// 打开主机 `host` 上的项目 `key`。
     pub(crate) fn show_memory(&mut self, host: &str, key: &str, cx: &mut Context<Self>) {
-        self.memory_at = None;
-        if let Some(page) = self.memory_page(host, cx) {
-            page.update(cx, |page, cx| page.show(key, cx));
+        let own = self.host_key(cx);
+        if let Some(page) = self.memory_page(&own, cx) {
+            page.update(cx, |page, cx| page.show_on(host, key, cx));
         }
     }
 
@@ -1126,7 +1114,6 @@ impl ManagerView {
             self.selected = None;
             self.worktrees = None;
             self.section = Section::Overview;
-            self.memory_at = None;
             self.filter.clear();
             if self.visible {
                 self.want_scan(cx);
@@ -1770,7 +1757,7 @@ impl ManagerView {
         // 要写有几个等着确认、几个服务、几个主机名
         let mcp = (self.mcp_page(&host, cx)).and_then(|page| page.read(cx).side());
         let skills = (self.skills_page(&host, cx)).and_then(|page| page.read(cx).side());
-        let at = self.memory_host(cx);
+        let at = self.host_key(cx);
         let memory = (self.memory_page(&at, cx)).and_then(|page| page.read(cx).side());
         let plugins = self.plugins_page(&host, cx);
         let waiting = plugins.map_or(0, |page| page.read(cx).waiting(cx));
@@ -3018,7 +3005,7 @@ impl ManagerView {
                 Some(page) => page.into_any_element(),
                 None => self.offline_page(tr("技能"), cx),
             },
-            Section::Memory => match self.memory_page(&self.memory_host(cx), cx) {
+            Section::Memory => match self.memory_page(&self.host_key(cx), cx) {
                 Some(page) => page.into_any_element(),
                 None => self.offline_page(tr("记忆"), cx),
             },

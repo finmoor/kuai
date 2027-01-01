@@ -86,7 +86,8 @@ kuai plugin config <名字>         # 看设置；后面写 名称=值… 是填
 kuai plugin list                 # 装着哪些
 kuai plugin log <名字>            # 日志：收发的消息、标准错误输出、什么时候起停。-f 一直看着
 kuai plugin outdated             # 哪些有新版本
-kuai plugin update <名字>         # 照安装时的来源更新，有改动的要重新 enable
+kuai plugin update [名字…]        # 照安装时的来源更新，不写名字是全部有新版本的；新版多要权限的要重新 enable
+kuai plugin auto-update [on|off] # 官方插件有新版本时自动更新，各台主机共用
 kuai plugin disable <名字>        # 在所有主机上停用
 kuai plugin remove <名字>         # 加 --data：它保存的数据、设置一起删
 kuai plugin copy <名字> --to <主机>  # 装到另一台主机，在那边再 enable
@@ -200,7 +201,7 @@ where = ["session", "file", "repo"]
 
 - 装的、更新的都是默认分支最新的提交，不看标签、发行版：没写完的放在别的分支。
 - 有没有新版看内容变没变（插件源里的只看它自己的目录），`version` 只给人看。
-- 用的人每次更新都要重新确认，零碎的改动攒着一起推。
+- 新版多要了权限，用的人更新后要重新确认才接着用；没多要的更新完照常用。
 - 协议号要和 Kuai 的一样，不能同时支持几个：Kuai 换了协议号，插件要跟着出一版。清单里的新写法，旧版的 Kuai 忽略。
 
 ## 插件源

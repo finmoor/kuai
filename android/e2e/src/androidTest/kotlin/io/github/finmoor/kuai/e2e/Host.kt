@@ -105,9 +105,9 @@ object Host {
     /** 临时目录里的 `path` 在电脑上的完整路径。 */
     fun place(path: String): String = call("place", JSONObject().put("path", path)).getString("out")
 
-    /** 替身 Claude Code 自己的技能目录里放一个。 */
-    fun ownSkill(name: String) {
-        call("own_skill", JSONObject().put("name", name))
+    /** 替身 Claude Code 自己的技能目录里放一个；[other]：在另一台主机上。 */
+    fun ownSkill(name: String, other: Boolean = false) {
+        call("own_skill", JSONObject().put("name", name).put("other", other))
     }
 
     /** 记忆关掉，自己加的来源、技能都去掉。 */

@@ -30,7 +30,7 @@ pub struct Grant {
     pub memory: Access,
 }
 
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Access {
     #[default]
@@ -43,6 +43,11 @@ pub enum Access {
 impl Grant {
     pub fn is_none(&self) -> bool {
         *self == Grant::default()
+    }
+
+    /// 没有比 `old` 多要。
+    pub fn within(&self, old: &Grant) -> bool {
+        self.memory <= old.memory
     }
 
     /// 启用前的确认里说的一句。

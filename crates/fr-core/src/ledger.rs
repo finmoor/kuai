@@ -104,6 +104,8 @@ pub const CHANNEL: &str = "not";
 pub const FORGE: &str = "frg";
 /// MCP 服务。
 pub const MCP: &str = "mcp";
+/// 同意往哪几家程序自己的 MCP 配置里写，只有一条：程序的编号 → true。
+pub const MCP_SET: &str = "mcs";
 /// 技能，编号是名称。
 pub const SKILL: &str = "skl";
 /// 项目记忆，编号是「项目的编号-名称」。
@@ -135,7 +137,7 @@ pub struct Kind {
 ///
 /// 各台的这张表要一样：加了种类、字段，改了分组，`sync.exchange` 的名字跟着换（加上版本号），两边不一样的不
 /// 互相同步，等另一台也更新。
-const KINDS: [Kind; 12] = [
+const KINDS: [Kind; 13] = [
     Kind {
         id: SOURCE,
         class: Class::Plugins,
@@ -195,6 +197,11 @@ const KINDS: [Kind; 12] = [
         ],
     },
     Kind {
+        id: MCP_SET,
+        class: Class::Mcp,
+        groups: &[],
+    },
+    Kind {
         id: SKILL,
         class: Class::Skills,
         // 换了内容要核对；开关各改各的
@@ -235,7 +242,7 @@ impl Kind {
         let (id, rest) = key.split_once(':')?;
         let known = match id {
             DEFAULT => rest == "default",
-            MEMORY_SET => rest == "all",
+            MEMORY_SET | MCP_SET => rest == "all",
             LOOK => crate::look::Part::find(rest).is_some(),
             _ => !rest.is_empty(),
         };
@@ -523,9 +530,9 @@ fn is_span(name: &str) -> bool {
     name == HOSTS || name.starts_with(WAS)
 }
 
-/// 没写的字段是没设过，不是删了（删了的有自己的时间戳）：用在哪几台、记忆的开关、默认预设和先后这些，两台凑起来。
+/// 没写的字段是没设过，不是删了（删了的有自己的时间戳）：用在哪几台、记忆的开关、同意写配置的程序、默认预设和先后这些，两台凑起来。
 fn is_open(kind: &Kind, name: &str) -> bool {
-    [MEMORY_SET, DEFAULT].contains(&kind.id) || is_span(name)
+    [MEMORY_SET, MCP_SET, DEFAULT].contains(&kind.id) || is_span(name)
 }
 
 /// 两份不在组里的字段合并：每个取后改的。时间戳一样、内容不一样的（不该有）挑法固定，各台结果一样。
@@ -594,6 +601,9 @@ fn merge_row(kind: &Kind, mine: &mut Row, theirs: &Row) {
 fn clash(kind: &Kind, a: &Fields, b: &Fields) -> bool {
     if kind.id == LOOK {
         return (a.iter()).any(|(name, value)| b.get(name).is_some_and(|other| other != value));
+    }
+    if kind.id == MCP_SET {
+        return false;
     }
     if kind.id == MEMORY_SET {
         // 使用范围是几个项目的一台、是全部的一台，凑不到一起；别的凑起来

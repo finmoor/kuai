@@ -34,6 +34,12 @@ pub fn skill_page(shelf: String) -> SkillPage {
     front::page(&read(&shelf))
 }
 
+/// 另一台主机 `host` 上的：只有那台能用的，和它的程序自有的。
+#[uniffi::export]
+pub fn skill_there(shelf: String, host: String) -> SkillPage {
+    front::there(&read(&shelf), &host)
+}
+
 /// 主机页那一行写的：几个、要人处理的。
 #[uniffi::export]
 pub fn skill_side(shelf: String) -> SkillSide {

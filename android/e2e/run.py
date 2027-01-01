@@ -432,9 +432,12 @@ def place(path, **_):
     return {'out': (WORK / path).as_posix()}
 
 
-def own_skill(name, **_):
+OWN = (FAKE / 'config' / 'skills', OTHER / '.claude' / 'skills')  # Claude Code 自己的技能目录：电脑、另一台主机
+
+
+def own_skill(name, other=False, **_):
     """替身 Claude Code 自己的技能目录里放一个。"""
-    make_skill(FAKE / 'config' / 'skills', name)
+    make_skill(OWN[other], name)
     return {}
 
 
@@ -454,9 +457,9 @@ def bare(**_):
         api('skills.remove', {'names': names})
     for name in ('shop', 'tools'):
         kuai('repo', 'remove', name)
-    skills = FAKE / 'config' / 'skills'
-    if skills.exists():
-        shutil.rmtree(skills)
+    for skills in OWN:
+        if skills.exists():
+            shutil.rmtree(skills)
     return {}
 
 

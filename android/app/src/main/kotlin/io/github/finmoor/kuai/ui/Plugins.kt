@@ -49,6 +49,7 @@ import io.github.finmoor.kuai.core.HostStatus
 import io.github.finmoor.kuai.core.PluginLine
 import io.github.finmoor.kuai.core.PluginList
 import io.github.finmoor.kuai.core.PluginSettings
+import io.github.finmoor.kuai.core.PluginStore
 import io.github.finmoor.kuai.core.ProgramLine
 import io.github.finmoor.kuai.core.RemoveAsk
 import io.github.finmoor.kuai.core.SessionProvider
@@ -305,6 +306,7 @@ fun PluginsScreen(core: Core, host: String, open: String? = null, library: Boole
                 }
                 Rolling(pad, scroll) {
                     picked?.note?.let { note -> BatchNotice(note, { name -> acts.setting = list?.plugins?.firstOrNull { it.name == name } }) { store.batchShut() } }
+                    if (!choosing && query.isBlank()) Updates(store, host, turn, list, live, acts)
                     picked?.takeIf { !list?.plugins.isNullOrEmpty() }?.let { StoreTags(it.tags, emptyList(), it.tag, "", onTag = { id -> mine = id }) }
                     Installed(core, host, list, picked, hosted, live, query.isBlank(), acts, choosing, onOpen = show, onMore = { more = it })
                 }
@@ -386,6 +388,24 @@ fun PluginsScreen(core: Core, host: String, open: String? = null, library: Boole
             acts.run { store.add(source) }
         }
     }
+}
+
+/** 最上面：自动更新的开关（各台共用），两个以上有新版的一起更新。 */
+@Composable
+private fun Updates(store: PluginStore, host: String, turn: Int, list: PluginList?, live: Boolean, acts: PluginActs) {
+    val synced = syncTurn(host)
+    val auto = remember(turn, live, synced) { store.auto() }
+    val newer = remember(turn) { store.newer() }
+    val busy = list?.plugins.orEmpty().any { it.working.isNotEmpty() }
+    if (auto != null) SwitchRow(stringResource(R.string.plugins_auto), auto, sub = stringResource(R.string.plugins_auto_note), enabled = live && !acts.busy) { on ->
+        acts.run { store.setAuto(on) }
+    }
+    if (newer.size > 1) RowItem(
+        stringResource(R.string.plugins_update_all, newer.size),
+        icon = R.drawable.ic_circle_arrow_up,
+        enabled = live && !busy,
+        onClick = { acts.updateAll(newer) },
+    ) { if (busy) Sticks(20.dp) }
 }
 
 /** 装着的几个，照用途、搜索的字 `picked` 列；`hosted` 里有还没照别的主机换上的几条：正在装的列在最后（还不知道是什么用途，

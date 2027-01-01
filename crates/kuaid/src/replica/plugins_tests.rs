@@ -227,18 +227,14 @@ fn 电脑上装的_服务器自己取来直接能用() {
         json!({ "list": "生活", "token": "t1", "dir": "D:/a" })
     );
 
-    // 新版：电脑上还没确认的不算；确认了就跟着。只给电脑用的，服务器上照旧停用
+    // 新版：更新以后接着用，服务器跟着。只给电脑用的，服务器上照旧停用
     let only = Span::only([pc.workspaces.machine().to_string()]);
     server.native.plugins().spread("todo", only).unwrap();
     server.replica.changed();
     sync(&pc, &server);
     hub.shelve("todo", "1.1.0");
     update(&pc, "todo");
-    assert_eq!(seen(&pc, "todo"), ("1.1.0".into(), Now::Changed));
-    follow(&pc, &server);
-    assert_eq!(seen(&server, "todo"), ("1.0.0".into(), Now::Disabled));
-    settled(&server);
-    enable(&pc, "todo");
+    assert_eq!(seen(&pc, "todo"), on("1.1.0"));
     follow(&pc, &server);
     assert_eq!(seen(&server, "todo"), ("1.1.0".into(), Now::Disabled));
     assert_eq!(

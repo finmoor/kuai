@@ -82,9 +82,7 @@ async fn 对话页认不出界面_能更换提供方也能切换到终端(cx: &m
 }
 
 #[gpui_kit::test]
-async fn 来源改了_检查更新后出有新版本_更新后等着重新确认(
-    cx: &mut TestAppContext,
-) {
+async fn 来源改了_检查更新后出有新版本_更新后接着用(cx: &mut TestAppContext) {
     let ui = Ui::new(cx);
     let (handle, ws, app) = ui.workspace(Ui::settings(), cx);
     ui.local_ready(&app, cx).await;
@@ -130,7 +128,7 @@ async fn 来源改了_检查更新后出有新版本_更新后等着重新确认
         window.click(("plugin-update", row), cx)
     });
     cx.wait_for(handle, WAIT, |window, _| {
-        ready(window, ("plugin-enable", row)) && !shown(window, ("plugin-newer", row))
+        plugin_on(window, row) == Some(true) && !shown(window, ("plugin-newer", row))
     })
     .await;
     assert_eq!(version(&ui), "99.0.0");

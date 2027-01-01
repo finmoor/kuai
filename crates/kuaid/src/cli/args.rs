@@ -403,10 +403,15 @@ pub enum PluginCmd {
         #[arg(long, value_name = trc("参数名", "来源"), help = tr("安装此来源中的；默认优先使用 Kuai 官方的"))]
         source: Option<String>,
     },
-    #[command(about = tr("按安装时的来源更新；文件有更改时需重新启用"))]
+    #[command(about = tr("按安装时的来源更新；不写名称更新全部有新版本的"))]
     Update {
         #[arg(value_name = trc("参数名", "名称"))]
-        name: String,
+        names: Vec<String>,
+    },
+    #[command(about = tr("自动更新 Kuai 官方插件；省略 on、off 时显示现状"))]
+    AutoUpdate {
+        #[arg(value_enum, value_name = "on|off")]
+        set: Option<OnOffArg>,
     },
     #[command(about = tr("卸载"))]
     Remove {

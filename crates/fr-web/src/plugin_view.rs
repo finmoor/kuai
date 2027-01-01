@@ -1,6 +1,7 @@
 //! 插件的页面、面板（[`fr_front::view`]）、插件库（[`fr_front::store`]）和表单里写成引用的密码，给网页用的
 //! 一层。
 
+use fr_core::plugins::Using;
 use fr_front::batch::{Batch, BatchPick};
 use fr_front::store;
 use fr_front::view::{self, Fit};
@@ -249,6 +250,17 @@ pub fn plugin_store_ask(
     let plugins = serde_json::from_str(plugins).map_err(bad)?;
     let using = serde_json::from_str(using).map_err(bad)?;
     Ok(json(&store::store_ask(&plugins, name, what, &using)))
+}
+
+/// 一起更新 `count` 个前要不要先问（[`store::store_ask_all`]）；`using` 是各个的 `plugin.using` 回的。
+#[wasm_bindgen]
+pub fn plugin_store_ask_all(count: u32, using: Vec<String>) -> Result<String, JsError> {
+    let mut all = Using::default();
+    for one in using {
+        let one: Using = serde_json::from_str(&one).map_err(bad)?;
+        all.items.extend(one.items);
+    }
+    Ok(json(&store::store_ask_all(count, &all)))
 }
 
 /// 开着的写成一句（[`store::using_text`]）。

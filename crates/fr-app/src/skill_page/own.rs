@@ -204,24 +204,77 @@ impl SkillsPage {
 
     // ---------- 各程序自有 ----------
 
-    /// 各程序目录里、不归 Kuai 管的：看内容，接管，去掉。
-    pub(super) fn render_own(
-        &self,
-        own: &[SkillOwn],
-        count: u32,
-        off: bool,
-        cx: &mut Context<Self>,
-    ) -> AnyElement {
-        let rows: Vec<AnyElement> = (own.iter().enumerate())
-            .map(|(at, one)| self.own_row(at, one, off, cx))
+    /// 各程序目录里、不归 Kuai 管的：看内容，接管，去掉。还没读到的是 None。
+    fn own_part(&self, cx: &mut Context<Self>) -> Option<Part> {
+        let (page, off) = (skills::page(self.shelf.as_ref()?), !self.live(cx));
+        Some(Part {
+            count: page.own_count as usize,
+            rows: (page.own.iter().enumerate())
+                .map(|(at, one)| self.own_row(at, one, off, cx))
+                .collect(),
+            side: None,
+        })
+    }
+
+    /// 别的主机 `name` 上留在原处、只有它能用的。
+    fn render_there(&self, name: &str, cx: &mut Context<Self>) -> Vec<AnyElement> {
+        let Some(page) = self.shelf.as_ref().map(|shelf| skills::there(shelf, name)) else {
+            return Vec::new();
+        };
+        let off = !self.live(cx);
+        let rows = page.rows.iter().enumerate();
+        let rows: Vec<AnyElement> = rows
+            .map(|(at, row)| self.skill_row(at, row, false, off, cx))
             .collect();
-        let note = tr("照常生效，不受以上开关控制");
-        v_flex()
-            .w_full()
-            .mb(px(18.))
-            .child(counted(tr("各程序自有"), count as usize, cx).child(note))
-            .child(prefs::list(rows, cx))
-            .into_any_element()
+        let mut parts = Vec::new();
+        if !rows.is_empty() {
+            parts.push(prefs::section(None, prefs::list(rows, cx), cx).into_any_element());
+        }
+        let mut first = page.rows.len();
+        for (nth, group) in page.groups.iter().enumerate() {
+            parts.push(self.render_group((nth, first), group, off, cx));
+            first += group.rows.len();
+        }
+        parts
+    }
+
+    /// 别的主机上单有的，和各程序自有的。
+    pub(super) fn render_hosts(&mut self, cx: &mut Context<Self>) -> Vec<AnyElement> {
+        // 窗口这台的那一份才有
+        let Some(mut by) = self.by.take() else {
+            return Vec::new();
+        };
+        let app = self.app.clone();
+        let hosts = by.hosts(cx, |key, cx| Self::on(app.clone(), key, cx));
+        let mut parts: Vec<AnyElement> = Vec::new();
+        for host in &hosts {
+            let Some(peer) = by.peer(host) else { continue };
+            let made = peer.update(cx, |peer, cx| peer.render_there(&host.name, cx));
+            if !made.is_empty() {
+                let id = SharedString::from(format!("there-{}", host.id));
+                let part = v_flex().id(id).w_full().children(made);
+                parts.push(part.into_any_element());
+            }
+        }
+        let own = by.section(
+            &hosts,
+            Words {
+                title: tr("各程序自有"),
+                note: tr("照常生效，不受以上开关控制"),
+                none: tr("此主机上没有程序自有的技能"),
+                stays: false,
+            },
+            None,
+            None,
+            |peer, cx| match peer {
+                Some(peer) => peer.update(cx, |peer, cx| peer.own_part(cx)),
+                None => self.own_part(cx),
+            },
+            cx,
+        );
+        parts.extend(own);
+        self.by = Some(by);
+        parts
     }
 
     /// 一个，或者链接到同一个文件夹的几个；失效的只能移除。

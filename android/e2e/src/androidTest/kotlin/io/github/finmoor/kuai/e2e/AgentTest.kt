@@ -117,4 +117,37 @@ class AgentTest : Flow() {
         check(Host.read("fake/config/skills/greet/SKILL.md").contains("greet 的正文")) { "原处的内容没了" }
         check(shelf().getJSONArray("own").objects().none { it.getString("name") == "greet" }) { "还列在各程序自有里" }
     }
+
+    @Test
+    fun 各程序自有的技能按主机列_选一台只看它_在那台上接管() {
+        Host.ownSkill("near")
+        Host.ownSkill("far", other = true)
+        val server = Host.kuai("host", "add", "build", "ops@server", "-q").substringAfterLast('\n').trim()
+        try {
+            settings("技能")
+            // 两台的都列着，一台一组
+            downTo("far")
+            upTo("near")
+            tap("build")
+            gone("near")
+            downTo("far")
+            tap("far")
+            tap("由 Kuai 管理…")
+            see("由 Kuai 管理 far？")
+            tap("留在原处")
+            tap("由 Kuai 管理")
+            gone("由 Kuai 管理 far？", 30)
+            holds("在那台上接管了", 30) {
+                val there = JSONObject(Host.other("api", "skills.list", "{}"))
+                there.getJSONArray("skills").objects().any { it.getJSONObject("skill").getString("name") == "far" }
+            }
+            check(managed("far") == null) { "这台上也有了" }
+            // 列在上面，写明只有那台能用
+            upTo("仅用于 build")
+            tap("全部")
+            downTo("near")
+        } finally {
+            Host.kuai("host", "delete", server, "--yes")
+        }
+    }
 }

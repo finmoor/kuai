@@ -603,6 +603,13 @@ impl AppState {
         self.connect_with(id, false, cx)
     }
 
+    /// 没连过的悄悄连一次：要输密码、确认主机密钥的算连不上（设置里按主机列内容时）。
+    pub fn connect_quietly(&mut self, id: &str, cx: &mut Context<Self>) {
+        if matches!(self.status(id), ConnStatus::Idle) {
+            drop(self.connect_with(id, true, cx));
+        }
+    }
+
     /// 没连着就连，正在连的那一次不沿用（多半是后台的重连：不许问人，用的还是原来存着的密码），
     /// 停下重新连；已经连着的不动。表单里刚存了新的密码、口令时用。
     pub fn connect_fresh(&mut self, id: &str, cx: &mut Context<Self>) -> Connecting {

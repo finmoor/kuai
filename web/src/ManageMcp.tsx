@@ -26,16 +26,18 @@ import {
   mcp_save_new,
   mcp_side,
   mcp_takeover,
+  mcp_there,
   mcp_took,
   source_service,
 } from "./core/fr_web";
+import { ByHost, type Desk, type Host, useHosts } from "./byHost";
 import { Disconnected, type Conn } from "./conn";
 import { lang, t, tf } from "./i18n";
 import { Icon, type Mark, ProgramIcon, Tile } from "./icons";
 import { Cell, CreateButton, FilterField, FormLine, FormNote, MoreButton, Strip } from "./lay";
 import { PCheck } from "./ManagePresets";
 import { Aside, Btn, Card, Drop, Free, Line, List, ListRow, Name, Nothing, PrefPage, RefreshButton, Section, Words } from "./prefs";
-import { call, can, connection, core, generation, go, link, quietOn, tick } from "./state";
+import { call, can, connection, core, generation, go, link, quietOn, switchHost, tick } from "./state";
 import { ItemDialog, ItemNames, type PickOffer } from "./repoPick";
 import { Shelf, type ShelfNow, type ShelfRow, type ShelfSection, sources } from "./shelf";
 import { useSync, withAlso } from "./sync";
@@ -73,6 +75,8 @@ interface Row {
   seats: Seat[];
   /** 「留在 <哪个文件>」：正文在那里，不能编辑 */
   stay: string;
+  /** 别的主机上留在原处的：「仅用于 T14P」 */
+  only: string;
   /** 移走以后又写回去了 */
   back: string;
 }
@@ -235,7 +239,7 @@ const checking = signal<string[]>([]);
 /** 开着的对话框 */
 type Open =
   | { kind: "form"; draft: Draft; add: boolean }
-  | { kind: "adopt"; only: string }
+  | { kind: "adopt"; only: string; desk: Desk }
   | { kind: "allow"; id: string }
   | { kind: "login"; id: string; name: string; begun: Begun }
   | null;
@@ -252,6 +256,16 @@ export function loadMcp(): Promise<void> {
   if (link.value.phase !== "live" || !can("mcp")) return Promise.resolve();
   return call("mcp.list").then(take, (err) => void (error.value = reason(err)));
 }
+
+/** 看着的这台上的 */
+const here: Desk = {
+  get raw() {
+    return raw.value;
+  },
+  call,
+  take,
+  load: loadMcp,
+};
 
 /** 左栏写的：几个、要人处理的（写在点上）。 */
 export function mcpSide(): { count: number; need: string } | null {
@@ -312,16 +326,16 @@ async function stopWriting(program: string): Promise<void> {
 }
 
 /** 问好了再做接管、移除（`mcp.adopt`、`mcp.drop`）；没做成的写原因。 */
-async function settle(method: string, found: { view: Ask; ask: object } | null, danger = false): Promise<boolean> {
+async function settle(method: string, found: { view: Ask; ask: object } | null, danger = false, desk = here): Promise<boolean> {
   if (!found || !(await asked(found.view, danger))) return false;
   let done: Took[];
   try {
-    const got = await call<{ board: unknown }>(method, found.ask);
+    const got = await desk.call<{ board: unknown }>(method, found.ask);
     done = read(mcp_took(JSON.stringify(got)));
-    take(got.board);
+    desk.take(got.board);
   } catch (err) {
     fail(reason(err));
-    void loadMcp();
+    void desk.load();
     return false;
   }
   const bad = done.filter((one) => one.bad);
@@ -338,12 +352,14 @@ async function takeover(id: string, program: string): Promise<void> {
 }
 
 /** 从各程序自己的配置里去掉一行。 */
-const drop = (own: Own) => settle("mcp.drop", read(mcp_dropping(raw.value, own.key)), true);
+const drop = (own: Own, desk: Desk) => settle("mcp.drop", read(mcp_dropping(desk.raw, own.key)), true, desk);
 
 /** 由 Kuai 接管一行：已有同名的是并过去。 */
-function adopt(own: Own): void {
-  if (own.twin) void takeover(own.twin, own.program);
-  else dialog.value = { kind: "adopt", only: own.key };
+function adopt(own: Own, desk: Desk): void {
+  if (!own.twin) dialog.value = { kind: "adopt", only: own.key, desk };
+  else if (desk === here) void takeover(own.twin, own.program);
+  // 并过去以后的开关各台共用，不用再开
+  else void settle("mcp.adopt", read(mcp_takeover(desk.raw, own.twin, own.program)), false, desk);
 }
 
 function seatsOf(id: string): Seat[] {
@@ -510,7 +526,7 @@ function ActButton(props: { row: Row; off: boolean }) {
 const stuck = (seat: Seat) => seat.look === "absent" || seat.look === "unsupported" || (seat.look === "own" && !seat.movable);
 
 /** 各家程序的图标，点一下开、关。 */
-function Seats(props: { row: Row; off: boolean }) {
+function Seats(props: { row: Row; off: boolean; still?: boolean }) {
   return (
     <span class="mcp-seats" onClick={(event) => event.stopPropagation()}>
       {props.row.seats.map((seat) => (
@@ -521,7 +537,7 @@ function Seats(props: { row: Row; off: boolean }) {
           aria-pressed={seat.look === "on" || seat.look === "own"}
           aria-label={seat.tip}
           title={seat.tip}
-          disabled={props.off || stuck(seat)}
+          disabled={props.off || props.still || stuck(seat)}
           onClick={() => flip(props.row.id, seat)}
         >
           <ProgramIcon icon={seat.logo} />
@@ -546,10 +562,11 @@ function Vars(props: { list: Var[] }) {
 
 // ---------- 清单 ----------
 
-function ServerRow(props: { row: Row; off: boolean }) {
-  const { row, off } = props;
+/** `host`：别的主机上的，点开到那台上改。 */
+function ServerRow(props: { row: Row; off: boolean; host?: Host }) {
+  const { row, off, host } = props;
   return (
-    <ListRow class="mcp-row" onClick={() => go(pageOf(row.id))}>
+    <ListRow class="mcp-row" onClick={() => (host ? void switchHost(host.chain, host.name, pageOf(row.id)) : go(pageOf(row.id)))}>
       <Tile mark={row.mark} />
       <Words
         title={
@@ -561,6 +578,7 @@ function ServerRow(props: { row: Row; off: boolean }) {
                 {t("留在原处")}
               </i>
             )}
+            {row.only && <i class="plg-chip">{row.only}</i>}
             {row.range && <i class="plg-chip">{row.range}</i>}
           </>
         }
@@ -575,16 +593,16 @@ function ServerRow(props: { row: Row; off: boolean }) {
           <span title={row.back}>{t("原配置中再次出现")}</span>
         </Cell>
       )}
-      <ActButton row={row} off={off} />
-      {!row.asked && <Seats row={row} off={off} />}
+      {!host && <ActButton row={row} off={off} />}
+      {!row.asked && <Seats row={row} off={off} still={Boolean(host)} />}
     </ListRow>
   );
 }
 
 /** 各程序自己配的一行。 */
-function OwnRow(props: { own: Own; off: boolean }) {
-  const { own, off } = props;
-  const items = (): MenuEntry[] => [{ text: own.drop, danger: true, run: () => void drop(own) }];
+function OwnRow(props: { own: Own; off: boolean; desk: Desk }) {
+  const { own, off, desk } = props;
+  const items = (): MenuEntry[] => [{ text: own.drop, danger: true, run: () => void drop(own, desk) }];
   return (
     <ListRow class="mcp-row">
       <Tile mark={own.mark} />
@@ -601,7 +619,7 @@ function OwnRow(props: { own: Own; off: boolean }) {
         <span title={own.paths}>{own.by}</span>
       </Cell>
       {own.adopt && (
-        <Btn disabled={off} onClick={() => adopt(own)}>
+        <Btn disabled={off} onClick={() => adopt(own, desk)}>
           {own.adopt}
         </Btn>
       )}
@@ -613,6 +631,7 @@ function OwnRow(props: { own: Own; off: boolean }) {
 function ListPage(props: { off: boolean }) {
   const { off } = props;
   const page = raw.value ? read<Page>(mcp_page(raw.value, checking.value)) : null;
+  const hosts = useHosts("mcp.list", "mcp", here);
   const side = (
     <>
       <RefreshButton busy={checking.value.length > 0} title={t("检查连接")} disabled={off || !page || checking.value.length > 0 || checkable().length === 0} onClick={() => void check(checkable())} />
@@ -629,26 +648,37 @@ function ListPage(props: { off: boolean }) {
           {page?.rows.map((row) => <ServerRow key={row.id} row={row} off={off} />)}
         </List>
       </Section>
-      {page && page.own.length > 0 && (
-        <Section
-          title={t("各程序自行配置")}
-          count={page.own.length}
-          note={t("照常生效，不受以上开关控制")}
-          side={
-            page.adoptable > 1 && (
-              <Btn disabled={off} onClick={() => (dialog.value = { kind: "adopt", only: "" })}>
-                {t("全部由 Kuai 管理…")}
-              </Btn>
-            )
-          }
-        >
-          <List>
-            {page.own.map((one) => (
-              <OwnRow key={one.key} own={one} off={off} />
-            ))}
-          </List>
-        </Section>
-      )}
+      {hosts.map((host) => {
+        const rows = !host.me && host.desk?.raw ? read<Page>(mcp_there(host.desk.raw, host.name, [])).rows : [];
+        return (
+          rows.length > 0 && (
+            <Section key={host.id}>
+              <List>
+                {rows.map((row) => (
+                  <ServerRow key={row.id} row={row} off={off} host={host} />
+                ))}
+              </List>
+            </Section>
+          )
+        );
+      })}
+      <ByHost
+        hosts={hosts}
+        title={t("各程序自行配置")}
+        note={t("照常生效，不受以上开关控制")}
+        none={t("此主机上没有自行配置的服务")}
+        part={(host) => {
+          const desk = host ? host.desk : here;
+          if (!desk?.raw) return null;
+          const { own, adoptable } = read<Page>(mcp_page(desk.raw, []));
+          const side = adoptable > 1 && (
+            <Btn disabled={off} onClick={() => (dialog.value = { kind: "adopt", only: "", desk })}>
+              {t("全部由 Kuai 管理…")}
+            </Btn>
+          );
+          return { count: own.length, side, rows: own.map((one) => <OwnRow key={one.key} own={one} off={off} desk={desk} />) };
+        }}
+      />
       {page && <p class="pf-lead">{page.tail}</p>}
       {page && page.writes.length > 0 && (
         <Section title={t("由 Kuai 写入的配置")}>
@@ -1424,8 +1454,8 @@ function Results(props: { list: Took[]; busy: boolean; onRetry: (at: number) => 
 }
 
 /** 由 Kuai 接管：逐个选内容、留在原处还是移过来。`only` 是只接管这一行，空着是全部。有没做成的才列结果。 */
-function AdoptDialog(props: { only: string; onClose: () => void }) {
-  const { only } = props;
+function AdoptDialog(props: { only: string; desk: Desk; onClose: () => void }) {
+  const { only, desk } = props;
   const [chosen, setChosen] = useState<Chosen[]>([]);
   const [waiting, setWaiting] = useState(false);
   const [bad, setBad] = useState("");
@@ -1435,8 +1465,9 @@ function AdoptDialog(props: { only: string; onClose: () => void }) {
     setWaiting(true);
     setBad("");
     try {
-      const got = await call<{ board: unknown }>("mcp.adopt", ask);
-      saved(got.board, "");
+      const got = await desk.call<{ board: unknown }>("mcp.adopt", ask);
+      if (desk === here) saved(got.board, "");
+      else desk.take(got.board);
       return read<Took[]>(mcp_took(JSON.stringify(got)));
     } catch (err) {
       setBad(reason(err));
@@ -1462,7 +1493,7 @@ function AdoptDialog(props: { only: string; onClose: () => void }) {
       </Dialog>
     );
   }
-  const { view, ask } = read<{ view: Adopt; ask: object }>(mcp_adopting(raw.value, only, JSON.stringify(chosen)));
+  const { view, ask } = read<{ view: Adopt; ask: object }>(mcp_adopting(desk.raw, only, JSON.stringify(chosen)));
   const set = (group: AdoptGroup, part: Partial<Chosen>) =>
     setChosen((all) => [...all.filter((one) => one.key !== group.key), { key: group.key, on: group.on, pick: group.pick, stay: group.stay, ...part }]);
   const run = async () => {
@@ -1612,7 +1643,7 @@ function Dialogs() {
     case "form":
       return <FormDialog draft={now.draft} add={now.add} onClose={close} />;
     case "adopt":
-      return <AdoptDialog only={now.only} onClose={close} />;
+      return <AdoptDialog only={now.only} desk={now.desk} onClose={close} />;
     case "allow":
       return <AllowDialog id={now.id} onClose={close} />;
     case "login":

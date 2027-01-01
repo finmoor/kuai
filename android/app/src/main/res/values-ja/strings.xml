@@ -837,4 +837,10 @@
     <string name="hosts_share">すべてのホストで 1 つの設定を共有しており、どのホストで変更しても同じです。セッション、リポジトリ、スケジュール、各プログラムのログインはそれぞれのホストに残ります。</string>
     <string name="hosts_alone">追加したホストは、パスワードやトークンも含めてこのホストと設定を共有します。</string>
     <string name="notify_channels">通知チャネル</string>
+    <string name="plugins_update_all">すべて更新 %1$d</string>
+    <string name="plugins_auto">自動更新</string>
+    <string name="plugins_auto_note">公式プラグインは新しいバージョンが出ると自動で更新されます。他の提供元のものは手動で更新してください。</string>
+    <string name="skill_own_none">このホストにプログラム独自のスキルはありません</string>
+    <string name="mcp_own_none">このホストに独自設定のサーバーはありません</string>
+    <string name="mem_elsewhere">接続中のホストにはないもの</string>
 </resources>

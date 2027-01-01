@@ -225,6 +225,10 @@ impl Board {
         vec![Op::SetGoOn { on }]
     }
 
+    pub fn set_plugin_auto(&self, on: bool) -> Vec<Op> {
+        vec![Op::SetPluginAuto { on }]
+    }
+
     pub fn set_opencode_standalone(&self, on: bool) -> Vec<Op> {
         vec![Op::SetOpencodeStandalone { on }]
     }

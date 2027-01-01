@@ -25,6 +25,12 @@ pub fn mcp_page(board: &str, checking: Vec<String>) -> Result<String, JsError> {
     told(board, |board| front::page(board, &checking))
 }
 
+/// 另一台主机 `host` 上单有的（[`front::there`]）。
+#[wasm_bindgen]
+pub fn mcp_there(board: &str, host: &str, checking: Vec<String>) -> Result<String, JsError> {
+    told(board, |board| front::there(board, host, &checking))
+}
+
 /// 左栏的个数、点（[`front::McpSide`]）。
 #[wasm_bindgen]
 pub fn mcp_side(board: &str) -> Result<String, JsError> {

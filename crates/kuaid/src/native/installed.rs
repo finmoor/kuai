@@ -802,10 +802,18 @@ impl Installed {
         }
     }
 
-    /// 换成取来的那一份，内容变了的要重新确认。运行着的先停下（Windows 上它占着的目录改不了名），换完之前
-    /// 不能再起。`code`：换了来源的，记成从哪来。
+    /// 换成取来的那一份。原来确认过的接着用；新版多要权限的、换了来源的要重新确认。运行着的先停下（Windows 上它
+    /// 占着的目录改不了名），换完之前不能再起。`code`：换了来源的，记成从哪来。
     pub fn swap(&self, name: &str, staged: Staged, code: Option<&Code>) -> Result<(), String> {
         let found = (self.one(name).filter(|found| !found.dev)).ok_or_else(|| gone(name))?;
+        let agreed = code.is_none() && matches!(found.state, State::Enabled | State::Disabled);
+        // 照装上的那一份比，不照它的版本号
+        let version = (read_manifest(staged.dir()).ok())
+            .filter(|new| {
+                let old = found.manifest.as_ref();
+                agreed && old.is_ok_and(|old| new.grant.within(&old.grant))
+            })
+            .map(|new| new.version);
         let plugins = self.plugins_dir()?;
         let old = plugins.join(format!(".{name}.old"));
         tree::remove(&old);
@@ -850,7 +858,41 @@ impl Installed {
             Err(_) => old,
         }]);
         self.updates.locked().found.remove(name);
+        if let Some(version) = version {
+            let digest = self.digest(name, &found.dir)?;
+            self.file.locked().apply(|file| {
+                if let Some(entry) = file.plugins.get_mut(name) {
+                    entry.confirmed = digest;
+                    entry.agree(entry.code(&version));
+                }
+            });
+        }
         Ok(())
+    }
+
+    /// 装着的、有新版的变没变：开着的页面据此重读。
+    pub fn mark(&self) -> String {
+        let found = self.updates.locked().found.clone();
+        let mut file = self.file.locked();
+        let plugins = file.get().plugins.iter();
+        let plugins: Vec<_> = plugins
+            .map(|(name, one)| (name, &one.commit, &one.taken, &one.confirmed, one.enabled))
+            .collect();
+        fr_core::mcp::digest_of(&format!("{found:?}{plugins:?}"))
+    }
+
+    /// 来源里有新版的几个：名字、新的版本、是不是 `official` 那个来源的。
+    pub fn outdated(&self, official: &str) -> Vec<(String, String, bool)> {
+        let found = self.updates.locked().found.clone();
+        let mut file = self.file.locked();
+        let plugins = &file.get().plugins;
+        (found.into_iter())
+            .filter_map(|(name, newer)| {
+                let entry = plugins.get(&name)?;
+                let official = library::key(&entry.source) == library::key(official);
+                Some((name, newer?, official))
+            })
+            .collect()
     }
 
     /// 卸掉：目录删掉（开发模式的只是不再记着，目录不动），记下的、指定它的选择一起去掉。它自己的
@@ -1312,7 +1354,7 @@ features = [{ id = "view" }]
     }
 
     #[test]
-    fn 更新来的大小和改动时刻一样_也要重新确认() {
+    fn 更新来的大小和改动时刻一样_摘要也跟着换() {
         let dir = scratch("same");
         let store = reopened(&dir);
         let from = source(&dir);
@@ -1334,7 +1376,7 @@ features = [{ id = "view" }]
         update(&store).unwrap();
         for store in [store, reopened(&dir)] {
             let found = store.one("pi-fix").unwrap();
-            assert_eq!(found.state, State::Changed);
+            assert_eq!(found.state, State::Enabled);
             assert_ne!(found.digest, digest);
         }
         let _ = std::fs::remove_dir_all(&dir);
@@ -1556,7 +1598,7 @@ features = [{ id = "view" }]
     }
 
     #[test]
-    fn 更新照原来的来源再取_内容变了要重新确认() {
+    fn 更新照原来的来源再取_接着用_多要权限的才重新确认() {
         let dir = scratch("update");
         let store = Installed::default();
         store.load(dir.join("home"));
@@ -1570,11 +1612,39 @@ features = [{ id = "view" }]
         std::fs::write(from.join("main.js"), "// 2 changed").unwrap();
         update(&store).unwrap();
         let updated = store.one("pi-fix").unwrap();
-        assert_eq!(updated.state, State::Changed);
+        assert_eq!(updated.state, State::Enabled);
         assert_eq!(
             std::fs::read_to_string(updated.dir.join("main.js")).unwrap(),
             "// 2 changed"
         );
+        // 停用着的更新完还是停用
+        store.set_span("pi-fix", Span::none(), false).unwrap();
+        std::fs::write(from.join("main.js"), "// 3 changed").unwrap();
+        update(&store).unwrap();
+        assert_eq!(store.one("pi-fix").unwrap().state, State::Disabled);
+        let digest = store.one("pi-fix").unwrap().digest;
+        store.enable("pi-fix", &digest).unwrap();
+        // 自己改了文件、还没确认的：更新也不替人确认
+        std::fs::write(updated.dir.join("main.js"), "// mine").unwrap();
+        assert_eq!(store.one("pi-fix").unwrap().state, State::Changed);
+        update(&store).unwrap();
+        assert_eq!(
+            store.one("pi-fix").unwrap().state,
+            State::Enabled,
+            "换回了确认过的"
+        );
+        std::fs::write(updated.dir.join("main.js"), "// mine").unwrap();
+        std::fs::write(from.join("main.js"), "// 4 changed").unwrap();
+        update(&store).unwrap();
+        assert_eq!(store.one("pi-fix").unwrap().state, State::Changed);
+        let digest = store.one("pi-fix").unwrap().digest;
+        store.enable("pi-fix", &digest).unwrap();
+        // 新版多要了权限
+        let manifest = std::fs::read_to_string(from.join(MANIFEST)).unwrap();
+        let more = manifest + "\n[grant]\nmemory = \"read\"\n";
+        std::fs::write(from.join(MANIFEST), more).unwrap();
+        update(&store).unwrap();
+        assert_eq!(store.one("pi-fix").unwrap().state, State::Changed);
         let _ = std::fs::remove_dir_all(&dir);
     }
 

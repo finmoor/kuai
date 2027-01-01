@@ -1,6 +1,7 @@
 // 管理此主机 → 记忆（同电脑版 fr-app/src/memory_page.rs）：总开关、使用范围、各项目的记忆、自动整理的设置；一个项目的各条，
 // 会话右侧栏点开的是同一个部件；开启、选项目、与其他项目共用、整理、结果、新建和编辑的对话框。写什么字都由核心定（`fr_front::memory`），这里只画、只调
 // 接口。记忆变了、整理有进展，主机都推一次（`sync_turn`），照着重读。
+import { ByHost, type Desk, type Host, useHosts } from "./byHost";
 import { signal } from "@preact/signals";
 import type { ComponentChildren } from "preact";
 import { useEffect, useMemo, useRef, useState } from "preact/hooks";
@@ -38,7 +39,7 @@ import { type AiNow, type AiSeat, OneshotPanel, PickDrop, PickRow } from "./pick
 import { DiffFile } from "./PluginBlocks";
 import { Aside, Btn, Card, Drop, Free, Line, List, ListRow, Nothing, PrefPage, Section } from "./prefs";
 import { ItemDialog, ItemNames, ItemPick, type PickItem, type PickOffer } from "./repoPick";
-import { call, can, core, generation, go, hostName, link, narrow, otherHosts, route, switchHost, tick } from "./state";
+import { call, can, core, generation, go, link, narrow, route, switchHost, tick } from "./state";
 import { useSync, withAlso } from "./sync";
 import { autofocus, Cancel, Check, confirm, Dialog, fail, type MenuEntry, reason, say, Switch } from "./ui";
 import { offsetAt } from "./zone";
@@ -247,6 +248,16 @@ export function loadMemory(): Promise<void> {
   return call("memory.list").then(accept, (err) => void (error.value = reason(err)));
 }
 
+/** 看着的这台上的 */
+const here: Desk = {
+  get raw() {
+    return raw.value;
+  },
+  call,
+  take: accept,
+  load: loadMemory,
+};
+
 /** 左栏写的：开着几个项目、几个的索引满了（写在点上）。 */
 export function memorySide(): { count: number; need: string } | null {
   void lang.value;
@@ -391,8 +402,10 @@ const waiting = () => error.value || (link.value.phase === "live" ? t("正在读
 
 // ---------- 清单 ----------
 
-function ProjectRow(props: { row: Project; busy: boolean; off: boolean }) {
-  const { row, off } = props;
+/** `host`：别的主机上的，点开到那台上做别的。 */
+function ProjectRow(props: { row: Project; busy: boolean; off: boolean; host?: Host }) {
+  const { row, off, host } = props;
+  const url = memoryUrl(row.key);
   const place = placeOf(row.key);
   /** 行里的按钮：不打开这一行 */
   const alone = (run: () => void) => (event: MouseEvent) => {
@@ -400,7 +413,7 @@ function ProjectRow(props: { row: Project; busy: boolean; off: boolean }) {
     run();
   };
   return (
-    <ListRow class="mem-row" onClick={row.open ? () => go(memoryUrl(row.key)) : undefined}>
+    <ListRow class="mem-row" onClick={row.open ? () => (host ? void switchHost(host.chain, host.name, url) : go(url)) : undefined}>
       <Icon name="folderGit" />
       <span class="ly-words">
         <b>
@@ -427,22 +440,22 @@ function ProjectRow(props: { row: Project; busy: boolean; off: boolean }) {
           {row.run}
         </Cell>
       )}
-      {row.run && (
+      {row.run && !host && (
         <Btn disabled={off} onClick={alone(cancel)}>
           {t("取消")}
         </Btn>
       )}
-      {row.news && (
+      {row.news && !host && (
         <Btn disabled={off} onClick={alone(() => (dialog.value = { kind: "result", key: row.key }))}>
           {t("查看结果")}
         </Btn>
       )}
-      {row.tidy && place && (
+      {row.tidy && !host && place && (
         <Btn disabled={off || props.busy} onClick={alone(() => (dialog.value = { kind: "tidy", place }))}>
           {mem_tidy_label()}
         </Btn>
       )}
-      {row.on ? (
+      {host ? null : row.on ? (
         <span onClick={(event) => event.stopPropagation()}>
           <MoreButton disabled={off} items={() => projectItems(row.key)} />
         </span>
@@ -504,9 +517,15 @@ function MainCard(props: { page: Home; off: boolean }) {
 
 function ListPage(props: { off: boolean }) {
   const { off } = props;
-  // 开关、整理的设置各台共用，项目按主机列：换一台看就是换到那台的这一页
-  const hosts = otherHosts().filter((one) => one.name !== hostName());
+  // 开关、整理的设置各台共用，项目按主机列
+  const hosts = useHosts("memory.list", "memory", here);
   const page = raw.value ? read<Home>(mem_home(raw.value, filter.value)) : null;
+  const many = hosts.length > 1;
+  const homes = many ? hosts.map((host) => (host.desk?.raw ? read<Home>(mem_home(host.desk.raw, filter.value)) : null)) : [];
+  // 连着的哪台上都没有的：只在没连着的主机上的，仓库删了的
+  const known = new Set(homes.flatMap((home) => home?.rows.filter((row) => row.dir).map((row) => row.key) ?? []));
+  const orphans = many && homes.every((home, at) => home || !hosts[at].live) ? (page?.rows.filter((row) => !row.dir && !known.has(row.key)) ?? []) : [];
+  const filters = page?.filter || homes.some((home) => home?.filter);
   return (
     <PrefPage title={t("记忆")} note={t("同一项目中，各程序共用一份")} back="/settings" wide class="mem">
       {!page && (
@@ -534,27 +553,26 @@ function ListPage(props: { off: boolean }) {
         </Section>
       )}
       {page?.on && (
-        <Section title={t("项目|记忆")} count={page.rows.length || undefined} side={page.idle && <Cell>{page.idle}</Cell>}>
-          {hosts.length > 0 && (
-            <div class="phosts mem-hosts" role="group" aria-label={t("主机")}>
-              <button type="button" class="on" aria-pressed={true}>
-                {hostName()}
-              </button>
-              {hosts.map((one) => (
-                <button key={one.chain} type="button" aria-pressed={false} onClick={() => void switchHost(one.chain, one.name, "/manage/memory")}>
-                  {one.name}
-                </button>
-              ))}
-            </div>
-          )}
-          <List>
-            {page.filter && <FilterField class="mem-find" value={filter.value} placeholder={t("筛选项目")} onInput={(text) => (filter.value = text)} />}
-            {page.rows.length === 0 && <Nothing>{page.filter ? t("没有匹配的项目") : t("暂无记忆")}</Nothing>}
-            {page.rows.map((row) => (
-              <ProjectRow key={row.key} row={row} busy={page.busy} off={off} />
-            ))}
-          </List>
-        </Section>
+        <ByHost
+          hosts={hosts}
+          title={t("项目|记忆")}
+          none={filter.value.trim() ? t("没有匹配的项目") : t("暂无记忆")}
+          stays
+          top={filters && <FilterField class="mem-find" value={filter.value} placeholder={t("筛选项目")} onInput={(text) => (filter.value = text)} />}
+          rest={
+            orphans.length > 0 && {
+              title: t("不在已连接的主机上"),
+              part: { count: orphans.length, rows: orphans.map((row) => <ProjectRow key={row.key} row={row} busy={page.busy} off={off} />) },
+            }
+          }
+          part={(host) => {
+            const home = host ? homes[hosts.indexOf(host)] : page;
+            if (!home) return null;
+            const rows = home.rows.filter((row) => !many || row.dir);
+            const other = host && !host.me ? host : undefined;
+            return { count: rows.length, side: home.idle && <Cell>{home.idle}</Cell>, rows: rows.map((row) => <ProjectRow key={row.key} row={row} busy={home.busy} off={off} host={other} />) };
+          }}
+        />
       )}
       {page?.on && <SetupSection off={off} />}
       {page?.on && <p class="pf-lead">{t("会话开始时只加载索引，正文在用到时读取。")}</p>}

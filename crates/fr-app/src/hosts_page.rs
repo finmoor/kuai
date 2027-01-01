@@ -7,7 +7,7 @@ use fr_core::sync_view::{self, Odd, SyncRow};
 use fr_core::tf;
 use fr_ui::app_state::AppState;
 use fr_ui::lay::Look;
-use fr_ui::machines::{LOCAL, relay_key};
+use fr_ui::machines::LOCAL;
 use fr_ui::sync::{self, HostSync};
 use fr_ui::{lay, prefs, ui};
 use gpui_kit::assets::IconName;
@@ -46,23 +46,10 @@ impl HostsPage {
         &self.key
     }
 
-    /// 一行是这个程序里的哪台：窗口看着别的主机时，它的名单里可能有本机、有本机也直接连着的。
-    fn key_of(&self, row: &SyncRow, cx: &App) -> String {
-        if row.me {
-            return self.key.clone();
-        }
-        let app = self.app.read(cx);
-        let known = |key: &String| !row.machine.is_empty() && app.machine_id(key) == row.machine;
-        match app.machine_keys().into_iter().find(known) {
-            Some(key) => key,
-            None if self.key == LOCAL => row.server.clone(),
-            None => relay_key(&self.key, &row.server),
-        }
-    }
-
     fn host_row(&self, ix: usize, row: &SyncRow, cx: &mut Context<Self>) -> AnyElement {
         let look = Look::of(cx);
-        let (key, name) = (self.key_of(row, cx), SharedString::from(row.name.clone()));
+        let key = sync::key_of(self.app.read(cx), &self.key, row);
+        let name = SharedString::from(row.name.clone());
         // 名单是窗口那台的：它自己不一定是眼前这台电脑
         let sub = match key == LOCAL {
             true if !row.old => tr("本机").to_string(),

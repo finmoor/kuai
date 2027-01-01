@@ -8,6 +8,7 @@ use std::sync::Weak;
 
 use fr_channel::Connection;
 use fr_core::i18n::{tr, trc};
+use fr_core::protocol::CAP_SKILL_LIB;
 use fr_core::skills::{Shelf, Switch as Turn, method};
 use fr_core::tf;
 use fr_front::skills::{
@@ -30,7 +31,8 @@ use gpui_kit::*;
 use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
 
-use crate::mcp_page::{chip, code_text, counted};
+use crate::by_host::{ByHost, HostPick, Part, Words};
+use crate::mcp_page::{chip, code_text};
 
 mod add;
 mod dialogs;
@@ -73,11 +75,26 @@ pub struct SkillsPage {
     /// 单个技能那一页上的内容，和它是哪一版的
     reader: Option<(String, Entity<Reader>)>,
     adding: add::Adding,
+    /// 各台主机；自己就是别的主机的那一份时没有
+    by: Option<ByHost<SkillsPage>>,
     _watch: Subscription,
 }
 
 impl SkillsPage {
-    pub fn new(app: Entity<AppState>, key: &str, cx: &mut Context<Self>) -> Self {
+    pub fn new(
+        app: Entity<AppState>,
+        key: &str,
+        pick: Entity<HostPick>,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        let by = ByHost::new(&app, key, CAP_SKILL_LIB, pick, cx);
+        let mut page = Self::on(app, key, cx);
+        page.by = Some(by);
+        page
+    }
+
+    /// 只有主机 `key` 上的。
+    fn on(app: Entity<AppState>, key: &str, cx: &mut Context<Self>) -> Self {
         let watch = cx.observe(&app, |this: &mut Self, _, cx| this.follow(cx));
         let mut page = Self {
             app,
@@ -93,6 +110,7 @@ impl SkillsPage {
             at: At::List,
             reader: None,
             adding: add::Adding::default(),
+            by: None,
             _watch: watch,
         };
         page.follow(cx);
@@ -113,6 +131,9 @@ impl SkillsPage {
         self.at = At::List;
         self.reader = None;
         self.adding = add::Adding::default();
+        for peer in self.by.iter().flat_map(ByHost::peers) {
+            peer.update(cx, |peer, cx| peer.home(cx));
+        }
         cx.notify();
     }
 
@@ -576,9 +597,7 @@ impl SkillsPage {
                 parts.push(self.render_group((nth, first), group, off, cx));
                 first += group.rows.len();
             }
-            if !page.own.is_empty() {
-                parts.push(self.render_own(&page.own, page.own_count, off, cx));
-            }
+            parts.extend(self.render_hosts(cx));
             if !page.cost.is_empty() {
                 let cost = div()
                     .id("skill-cost")
@@ -793,7 +812,12 @@ impl SkillsPage {
 impl Render for SkillsPage {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let off = !self.live(cx);
-        match self.at.clone() {
+        // 点开了别的主机上的一个
+        let open = (self.by.as_ref()).and_then(|by| by.find(|page| page.at != At::List, cx));
+        if let Some(peer) = open {
+            return peer.into_any_element();
+        }
+        let page = match self.at.clone() {
             At::Add => self.render_add(off, cx),
             At::List => self.render_list(off, cx),
             At::One(name) => {
@@ -803,7 +827,8 @@ impl Render for SkillsPage {
                     None => self.render_list(off, cx),
                 }
             }
-        }
+        };
+        page.into_any_element()
     }
 }
 

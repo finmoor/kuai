@@ -30,6 +30,7 @@ import io.github.finmoor.kuai.core.skillAllow
 import io.github.finmoor.kuai.core.skillDropping
 import io.github.finmoor.kuai.core.skillOne
 import io.github.finmoor.kuai.core.skillPage
+import io.github.finmoor.kuai.core.skillThere
 import io.github.finmoor.kuai.front.SkillAct
 import io.github.finmoor.kuai.front.SkillAllow
 import io.github.finmoor.kuai.front.SkillAsk
@@ -178,20 +179,24 @@ internal class SkillDesk(val core: Core, val host: String, private val scope: Co
 @Composable
 fun SkillsScreen(core: Core, host: String, live: Boolean, onBack: () -> Unit) {
     val scope = rememberCoroutineScope()
-    val desk = remember(core, host) { SkillDesk(core, host, scope) }
+    val desks = rememberDesks(host, core::canSkills, { SkillDesk(core, it, scope) }) { it.load() }
     // 开着哪一页：空的是清单，`add`、它里面的 `add/sources`，`s/<名称>` 是单个技能
     var at by rememberSaveable { mutableStateOf("") }
+    // 开着的那一页是哪台上的；共用的都在电脑上看
+    var on by rememberSaveable { mutableStateOf(host) }
+    val main = desks.first()
+    val now = desks.firstOrNull { it.id == on } ?: main
+    val desk = now.desk
     // 添加页写着的、取回来的：看完内容回来还在
     val adding = remember(at.startsWith("add")) { SkillAdding(SourceShelf(core, host, mcp = false, scope)) }
     var allowing by remember { mutableStateOf<SkillAllow?>(null) }
     var peek by remember { mutableStateOf<SkillPeek?>(null) }
     var changes by remember { mutableStateOf<String?>(null) }
-    // 别的主机上改的同步过来、会话里加的：重读
-    val turn = syncTurn(host)
-    LaunchedEffect(desk, live, turn) { if (live) desk.load() }
-    LaunchedEffect(desk, desk.shelf == null) { if (desk.shelf != null) desk.seen() }
+    LaunchedEffect(main, main.desk.shelf == null) { if (main.desk.shelf != null) main.desk.seen() }
     val scroll = rememberScrollState()
-    fun act(row: SkillRow) {
+    fun act(row: SkillRow, one: HostDesk<SkillDesk> = now) {
+        on = one.id
+        val desk = one.desk
         when (row.act) {
             SkillAct.ALLOW -> allowing = skillAllow(desk.shelf.orEmpty(), row.name)
             SkillAct.UPDATE -> desk.update(row.name)
@@ -203,30 +208,40 @@ fun SkillsScreen(core: Core, host: String, live: Boolean, onBack: () -> Unit) {
     val (seeing, seen) = peek to changes
     val (fresh, allow) = desk.fresh to allowing
     when {
-        seeing != null -> SkillTextPage(desk, seeing, live) { peek = null }
-        seen != null -> SkillChangesPage(desk, seen, live) { changes = null }
-        fresh != null -> SkillUpdatePage(desk, fresh, live) { desk.fresh = null }
-        allow != null -> SkillAllowPage(desk, allow, live) { allowing = null }
+        seeing != null -> SkillTextPage(desk, seeing, now.live) { peek = null }
+        seen != null -> SkillChangesPage(desk, seen, now.live) { changes = null }
+        fresh != null -> SkillUpdatePage(desk, fresh, now.live) { desk.fresh = null }
+        allow != null -> SkillAllowPage(desk, allow, now.live) { allowing = null }
         at == "add" -> SkillAddPage(desk, adding, live, onPeek = { peek = it }, onSources = { at = "add/sources" }) { at = "" }
         at == "add/sources" -> SourcesScreen(core, host, live) { at = "add" }
         at.startsWith("s/") -> SkillOnePage(
             desk,
             at.removePrefix("s/"),
-            live,
-            ::act,
+            now.live,
+            { act(it) },
             onPeek = { peek = it },
             onChanges = { changes = it },
         ) { at = "" }
         else -> {
             BackHandler(onBack = onBack)
-            SkillList(desk, live, ::act, scroll, onOpen = { at = it }, onPeek = { peek = it }, onBack)
+            val open = { one: HostDesk<SkillDesk>, page: String ->
+                on = one.id
+                at = page
+            }
+            SkillList(desks, { one, row -> act(row, one) }, scroll, open, onPeek = { one, it ->
+                on = one.id
+                peek = it
+            }, onBack)
         }
     }
-    desk.mending?.let { (name, program) -> SkillMendSheet(desk, name, program, live) { desk.mending = null } }
-    desk.asked?.let { one ->
-        Confirm(one.ask.title, one.ask.body, one.ask.action, danger = one.danger, onDismiss = { desk.asked = null }) {
-            desk.asked = null
-            one.run()
+    desk.mending?.let { (name, program) -> SkillMendSheet(desk, name, program, now.live) { desk.mending = null } }
+    desks.forEach { host ->
+        val desk = host.desk
+        desk.asked?.let { one ->
+            Confirm(one.ask.title, one.ask.body, one.ask.action, danger = one.danger, onDismiss = { desk.asked = null }) {
+                desk.asked = null
+                one.run()
+            }
         }
     }
 }
@@ -235,25 +250,25 @@ fun SkillsScreen(core: Core, host: String, live: Boolean, onBack: () -> Unit) {
 
 @Composable
 private fun SkillList(
-    desk: SkillDesk,
-    live: Boolean,
-    act: (SkillRow) -> Unit,
+    desks: List<HostDesk<SkillDesk>>,
+    act: (HostDesk<SkillDesk>, SkillRow) -> Unit,
     scroll: ScrollState,
-    onOpen: (String) -> Unit,
-    onPeek: (SkillPeek) -> Unit,
+    onOpen: (HostDesk<SkillDesk>, String) -> Unit,
+    onPeek: (HostDesk<SkillDesk>, SkillPeek) -> Unit,
     onBack: () -> Unit,
 ) {
-    val shelf = desk.shelf
-    val page = remember(shelf) { shelf?.let { skillPage(it) } }
-    // 开着的弹层：各程序自有的哪一行、正在接管的、哪个来源的那一组
-    var own by remember { mutableStateOf<SkillOwn?>(null) }
-    var adopting by remember { mutableStateOf<SkillOwn?>(null) }
-    var group by remember { mutableStateOf<String?>(null) }
+    val main = desks.first()
+    val (desk, live) = main.desk to main.live
+    val page = remember(desk.shelf) { desk.shelf?.let { skillPage(it) } }
+    // 开着的弹层：各程序自有的哪一行、正在接管的、哪个来源的那一组，和是哪台上的
+    var own by remember { mutableStateOf<Pair<HostDesk<SkillDesk>, SkillOwn>?>(null) }
+    var adopting by remember { mutableStateOf<Pair<HostDesk<SkillDesk>, SkillOwn>?>(null) }
+    var group by remember { mutableStateOf<Pair<HostDesk<SkillDesk>, String>?>(null) }
     LaunchedEffect(desk.error) { if (desk.error != null) scroll.animateScrollTo(0) }
     Page(head = {
         TopBar(stringResource(R.string.skills), onBack, trail = if (page == null || !live) null else ({
             BarButton(R.drawable.ic_refresh_cw, stringResource(R.string.check_updates), busy = desk.checking) { desk.check(emptyList()) }
-            BarButton(R.drawable.ic_plus, stringResource(R.string.skill_add)) { onOpen("add") }
+            BarButton(R.drawable.ic_plus, stringResource(R.string.skill_add)) { onOpen(main, "add") }
         }))
     }) { pad ->
         Rolling(pad, scroll) {
@@ -264,18 +279,30 @@ private fun SkillList(
                 return@Rolling
             }
             if (page.rows.isEmpty() && page.groups.isEmpty()) Lead(stringResource(R.string.skill_none))
-            page.rows.forEach { row -> SkillLine(row, row.name in desk.updating, live, { act(row) }) { onOpen("s/${row.name}") } }
-            page.groups.forEach { one ->
-                SectionLabel(one.title, note = one.rows.size.toString(), trail = {
-                    BarButton(R.drawable.ic_ellipsis, stringResource(R.string.more)) { group = one.id }
-                })
-                one.rows.forEach { row -> SkillLine(row, row.name in desk.updating, live, { act(row) }, inside = true) { onOpen("s/${row.name}") } }
+            desks.forEach { host ->
+                // 别的主机上只有那台能用的，接在后面
+                val there = if (host == main) page else remember(host.desk.shelf, host.name) { host.desk.shelf?.let { skillThere(it, host.name) } }
+                val line = @Composable { row: SkillRow, inside: Boolean ->
+                    SkillLine(row, row.name in host.desk.updating, host.live, { act(host, row) }, inside) { onOpen(host, "s/${row.name}") }
+                }
+                there?.rows?.forEach { row -> line(row, false) }
+                there?.groups?.forEach { one ->
+                    SectionLabel(one.title, note = listOf(one.rows.size.toString(), if (host == main) "" else one.note).filled(), trail = {
+                        BarButton(R.drawable.ic_ellipsis, stringResource(R.string.more)) { group = host to one.id }
+                    })
+                    one.rows.forEach { row -> line(row, true) }
+                }
             }
-            if (page.own.isNotEmpty()) {
-                SectionLabel(stringResource(R.string.skill_own), note = page.ownCount.toString())
-                page.own.forEach { one -> OwnLine(one, live, { desk.drop(one) }) { own = one } }
-                Lead(stringResource(R.string.mcp_own_note))
+            var owns = false
+            ByHost(desks, stringResource(R.string.skill_own), stringResource(R.string.skill_own_none)) { host ->
+                val mine = remember(host.desk.shelf) { host.desk.shelf?.let { skillPage(it) } } ?: return@ByHost null
+                owns = owns || mine.own.isNotEmpty()
+                HostPart(mine.ownCount.toInt()) {
+                    if (host != main) ErrorLine(host.desk.error)
+                    mine.own.forEach { one -> OwnLine(one, host.live, { host.desk.drop(one) }) { own = host to one } }
+                }
             }
+            if (owns) Lead(stringResource(R.string.mcp_own_note))
             if (page.cost.isNotEmpty()) {
                 SectionLabel(stringResource(R.string.skill_cost))
                 Lead(page.cost)
@@ -283,11 +310,14 @@ private fun SkillList(
             Spacer(Modifier.height(18.dp))
         }
     }
-    own?.let { one ->
-        SkillOwnSheet(desk, one, live, onAdopt = { adopting = one }, onPeek = onPeek) { own = null }
+    own?.let { (host, one) ->
+        SkillOwnSheet(host.desk, one, host.live, onAdopt = { adopting = host to one }, onPeek = { onPeek(host, it) }) { own = null }
     }
-    adopting?.let { one -> SkillAdoptSheet(desk, one, live) { adopting = null } }
-    page?.groups?.firstOrNull { it.id == group }?.let { one -> SkillGroupSheet(desk, one, live) { group = null } }
+    adopting?.let { (host, one) -> SkillAdoptSheet(host.desk, one, host.live) { adopting = null } }
+    group?.let { (host, id) ->
+        val one = host.desk.shelf?.let { skillPage(it) }?.groups?.firstOrNull { it.id == id } ?: return@let
+        SkillGroupSheet(host.desk, one, host.live) { group = null }
+    }
 }
 
 /** 清单的一行：名称下面是状态，平常的写说明；右边是在用它的几家程序，有要做的换成按钮。[inside]：在来源的那一组里，不再写从

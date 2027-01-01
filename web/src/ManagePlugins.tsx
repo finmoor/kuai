@@ -3,17 +3,17 @@
 import { signal } from "@preact/signals";
 import { useEffect } from "preact/hooks";
 import { Icon } from "./icons";
-import { t } from "./i18n";
+import { t, tf } from "./i18n";
 import { Cell, CreateButton, PickChip } from "./lay";
 import { type BatchBar, BatchBarView, type BatchNote, BatchNoteView, drawInstalled, PickBox, type StorePick } from "./pluginBatch";
 import { ViewIcon } from "./PluginBlocks";
-import { mayClose, pluginDialog, updateAsked } from "./PluginDialogs";
+import { mayClose, pluginDialog, updateAllAsked, updateAsked } from "./PluginDialogs";
 import { FindField, introUrl, PluginIntro, query, StoreBar, StoreFoot, StoreList, StoreTools, storeWhen } from "./PluginStore";
 import { loadPlugins, plugins, pluginsBusy, pluginsRaw, runPlugin, works, type PluginRow } from "./plugins";
 import { Aside, Btn, List, ListRow, Nothing, PrefPage } from "./prefs";
-import { core, generation, go, link } from "./state";
+import { call, can, core, generation, go, link } from "./state";
 import { HostCell, hostsBoard, RetryButton, useSync, type HostTags, type Span, type SyncOdd } from "./sync";
-import { fail, input, menu, type MenuEntry } from "./ui";
+import { attempt, fail, input, menu, type MenuEntry, Switch } from "./ui";
 import "./pluginStore.css";
 
 /** 从此主机上的目录、git 地址安装。 */
@@ -259,14 +259,24 @@ export function PluginsSection(props: { view?: "store" | "installed"; plugin?: s
   }, [store, failed]);
   if (props.plugin) return <PluginIntro key={`${props.plugin} ${props.source ?? ""}`} name={props.plugin} source={props.source ?? ""} from={props.view ?? "installed"} />;
   const busy = pluginsBusy.value;
+  const newer = (plugins.value?.view?.rows ?? []).filter((row) => row.update && row.newer).map((row) => row.name);
+  const updating = works.value.some((one) => one.update && !one.error);
+  const host = core();
   const side = (
     <>
       {store ? (
         <StoreTools />
       ) : (
-        <Aside disabled={!live || busy} onClick={() => void runPlugin("plugin.outdated", {})}>
-          {t("检查更新")}
-        </Aside>
+        <>
+          {newer.length > 1 && (
+            <Aside busy={updating} disabled={!live || updating} onClick={() => void updateAllAsked(newer)}>
+              {tf("全部更新 {n}", { n: newer.length })}
+            </Aside>
+          )}
+          <Aside disabled={!live || busy} onClick={() => void runPlugin("plugin.outdated", {})}>
+            {t("检查更新")}
+          </Aside>
+        </>
       )}
       <CreateButton text={t("安装插件…")} disabled={!live || busy} onClick={() => void installAsked()} />
     </>
@@ -283,6 +293,12 @@ export function PluginsSection(props: { view?: "store" | "installed"; plugin?: s
         </button>
       </div>
       {store ? <StoreBar /> : (plugins.value?.view?.rows.length ?? 0) > 0 && <FindField />}
+      {!store && host && can("plugin_auto") && (
+        <label class="plg-auto" title={t("官方插件有新版本时自动更新。来自其他来源的需手动更新。")}>
+          {t("自动更新|开关")}
+          <Switch small on={host.plugin_auto()} label={t("自动更新|开关")} disabled={!live} onChange={(on) => void attempt(() => call("state.apply", { ops: JSON.parse(host.set_plugin_auto(on)) as unknown[] }))} />
+        </label>
+      )}
     </>
   );
   return (

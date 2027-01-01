@@ -64,6 +64,7 @@ fn 插件库_搜索_介绍_安装_更新_离线() {
     hub(&store, &["todo", "ntfy", "wsl-reach", "docker-shell"]);
     publish(&store);
     let at = official(&mut home, &store);
+    home.kuai(&["plugin", "auto-update", "off"]);
     // 用户不让 git 自己去认裸仓库：照样读得到
     let config = "[safe]\n\tbareRepository = explicit\n";
     std::fs::write(home.dir.join("gitconfig"), config).unwrap();
@@ -132,7 +133,7 @@ fn 插件库_搜索_介绍_安装_更新_离线() {
     change(&extra.join("ntfy/README.md"), "ntfy", "NTFY");
     publish(&store);
     assert_eq!(outdated(&home), "");
-    // 加了一版：看得出，更新以后要重新确认
+    // 加了一版：看得出，更新以后接着用
     change(&extra.join("todo/plugin.toml"), &now, "9.1.0");
     change(
         &extra.join("todo/CHANGELOG.md"),
@@ -148,9 +149,8 @@ fn 插件库_搜索_介绍_安装_更新_离线() {
             .contains("有新版本")
     );
     let updated = home.kuai(&["plugin", "update", "todo"]);
-    assert!(updated.contains("重新确认"), "{updated}");
+    assert_eq!(updated, "已更新「todo」");
     assert_eq!(one(&home)["version"], "9.1.0");
-    home.kuai(&["plugin", "enable", "todo", "--yes"]);
     assert!((home.kuai(&["plugin", "view", "todo/todo"])).contains("没有待办了"));
     assert_eq!(outdated(&home), "");
 
@@ -165,6 +165,45 @@ fn 插件库_搜索_介绍_安装_更新_离线() {
     std::fs::create_dir_all(home.dir.join("mine")).unwrap();
     let failed = home.fails(&["plugin", "add", "mine"]);
     assert!(failed.contains("./mine"), "{failed}");
+}
+
+#[test]
+fn 官方插件自动更新_关着的_别处来的不动() {
+    let Some(mut home) = Home::new() else { return };
+    let store = home.dir.join("store");
+    hub(&store, &["todo"]);
+    publish(&store);
+    official(&mut home, &store);
+    home.env.push(("FR_KUAID_SLEEP_FAST".into(), "1".into()));
+    let other = home.dir.join("ntfy");
+    copy(&extra("ntfy"), &other);
+    home.kuai(&["plugin", "auto-update", "off"]);
+    home.kuai(&["plugin", "add", "todo", &other.to_string_lossy()]);
+    home.kuai(&["plugin", "enable", "todo", "ntfy", "--yes"]);
+
+    let now = version(&store.join("plugins/todo"));
+    change(&store.join("plugins/todo/plugin.toml"), &now, "9.1.0");
+    publish(&store);
+    change(&other.join("README.md"), "ntfy", "NTFY");
+    let newer = home.kuai(&["plugin", "outdated", "-q"]);
+    assert!(
+        newer.lines().count() == 2 && newer.contains("ntfy"),
+        "{newer}"
+    );
+    // 关着：看几遍都不动
+    std::thread::sleep(Duration::from_secs(1));
+    assert_eq!(mine(&home, "todo")["version"], now);
+
+    home.kuai(&["plugin", "auto-update", "on"]);
+    home.wait("自动更新", || {
+        (mine(&home, "todo")["version"] == "9.1.0").then_some(())
+    });
+    let (todo, ntfy) = (mine(&home, "todo"), mine(&home, "ntfy"));
+    assert_eq!(
+        (&todo["state"], &todo["newer"]),
+        (&json!("enabled"), &Value::Null)
+    );
+    assert!(ntfy["newer"].is_string(), "不是官方的，只提示：{ntfy}");
 }
 
 /// 一张 PNG 的开头：宽 `width`，高 800。
