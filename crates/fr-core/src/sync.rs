@@ -25,6 +25,9 @@ pub struct Exchange {
     /// 它这次运行的号（[`crate::protocol::DaemonInfo::run`]）：分得出克隆出来的
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub run: String,
+    /// 它现在的主机编号（[`crate::store::Store::codes`]）；旧版的没有
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub codes: Vec<String>,
     /// 它的钟（Unix 毫秒）
     #[serde(default)]
     pub now: u64,

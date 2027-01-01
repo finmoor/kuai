@@ -1361,10 +1361,7 @@ impl Store {
                     }
                     server.machine = Some(machine.clone()).filter(|machine| !machine.is_empty());
                     // 别的主机给的：不合规矩的不收
-                    server.codes = (codes.iter())
-                        .filter_map(|code| crate::session_no::checked(code).ok())
-                        .take(crate::session_no::KEPT + 1)
-                        .collect();
+                    server.codes = crate::session_no::kept(codes);
                 }
             }
             Op::SetPresets { presets, default } => {

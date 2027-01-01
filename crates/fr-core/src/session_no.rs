@@ -67,6 +67,12 @@ pub fn checked(code: &str) -> Result<String, &'static str> {
     Ok(code)
 }
 
+/// 一台主机说的自己的主机编号（现用的在前，后面是别名）里收得下的：不合规矩的不要，最多留 [`KEPT`] 个别名。
+pub fn kept(codes: &[String]) -> Vec<String> {
+    let codes = codes.iter().filter_map(|code| checked(code).ok());
+    codes.take(KEPT + 1).collect()
+}
+
 /// 随机的四位字母，不和 `taken` 里的重复。
 pub fn random(taken: impl Fn(&str) -> bool) -> String {
     loop {

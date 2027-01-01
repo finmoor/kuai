@@ -560,7 +560,10 @@ pub(crate) fn exchange(shared: &Arc<Shared>, server: &Server) -> Result<()> {
     };
     let linked = shared.hosts.quiet_link(&server.id, &local);
     let (link, _hold) = linked.inspect_err(|err| let_in::refused(shared, err))?;
-    seen(shared, server, &link.machine, &link.codes)?;
+    // 链路上的编号是接通那时的，它后来改了就是旧的：认过的听它交换时说的（[`coded`]）
+    let known = server.machine.as_deref() == Some(&link.machine) && !server.codes.is_empty();
+    let codes = if known { &server.codes } else { &link.codes };
+    seen(shared, server, &link.machine, codes)?;
     // 名单里的这台就是自己
     if link.machine == shared.workspaces.machine() {
         return Ok(());
@@ -622,6 +625,18 @@ pub(crate) fn seen(
     let_in::added(shared, &server.id, machine)
 }
 
+/// 交换的那台说了它现在的主机编号：记到名单里它那条上。
+fn coded(shared: &Shared, got: &Exchange) -> Result<()> {
+    let store = shared.workspaces.kept();
+    let told = |server: &&Server| {
+        !got.codes.is_empty() && server.machine.as_deref() == Some(got.from.as_str())
+    };
+    for server in store.servers.iter().filter(told) {
+        shared.workspaces.seen(server, &got.from, &got.codes)?;
+    }
+    Ok(())
+}
+
 /// 和名单里的 `server`（编号）、也就是 `to`（机器标识）交换一次；`call` 把一次 `sync.exchange` 发给对方、等回答。
 fn exchange_with(
     shared: &Shared,
@@ -638,6 +653,7 @@ fn exchange_with(
             let_in::unlisted(shared, server, to)?;
         }
         absorb(shared, &got, Some(server))?;
+        coded(shared, &got)?;
         Ok(got)
     };
     refresh(shared);
@@ -669,6 +685,7 @@ pub fn answer(shared: &Shared, ask: Exchange) -> Result<Exchange> {
     let known = replica::id_ok(&ask.from) && ask.from != shared.workspaces.machine();
     anyhow::ensure!(known, tr("主机的机器标识无效，未同步"));
     absorb(shared, &ask, None)?;
+    coded(shared, &ask)?;
     agreed(shared, &ask)?;
     // 不一样就回整份（它推过来合并了还不一样：它缺本机的）
     let whole = differ(shared, &ask.digests);
@@ -739,6 +756,7 @@ fn say(shared: &Shared, whole: &BTreeSet<Class>, need: &BTreeSet<String>) -> Res
     let [hosts, ssh] = listed;
     Ok(Exchange {
         run: twin::run().to_string(),
+        codes: shared.workspaces.codes(),
         now: now_ms(),
         key: config.public(shared),
         roll: store.replica.roll(),

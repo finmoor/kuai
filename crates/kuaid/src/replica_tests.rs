@@ -124,6 +124,45 @@ fn 两台交换_主机和密码都过去_删了也跟着删() {
     assert_eq!(password(&a, "h1"), None);
 }
 
+/// 改了编号以后，开着的链路上记的还是接通那时的：听它交换时说的，不然两种写法来回改，一直在同步。
+#[test]
+fn 改了主机编号_交换时说现在的_名单就定下来() {
+    let dir = TempDir::new();
+    let (a, b) = (machine(&dir, "a"), machine(&dir, "b"));
+    let codes = |shared: &Shared, of: &Shared| {
+        let of = of.workspaces.machine();
+        let servers = shared.workspaces.get().servers;
+        let found = servers
+            .into_iter()
+            .find(|one| one.machine.as_deref() == Some(of));
+        found.map(|one| one.codes).unwrap_or_default()
+    };
+    sync(&a, &b);
+    let first = b.workspaces.codes();
+    assert_eq!(codes(&a, &b), first);
+
+    let code = "desk".to_string();
+    b.workspaces.apply(&[Op::SetCode { code }]).unwrap();
+    sync(&a, &b);
+    assert_eq!(codes(&a, &b), ["desk", &first[0]]);
+    // 对方来交换的也记
+    let code = "den".to_string();
+    a.workspaces.apply(&[Op::SetCode { code }]).unwrap();
+    listed(&b, a.workspaces.machine());
+    sync(&a, &b);
+    assert_eq!(codes(&b, &a)[0], "den");
+
+    sync(&a, &b);
+    let digests = |shared: &Shared| digests_of(shared);
+    let was = (digests(&a), digests(&b));
+    for _ in 0..3 {
+        sync(&a, &b);
+        sync(&b, &a);
+    }
+    assert!(was == (digests(&a), digests(&b)));
+    assert_eq!(was.0, was.1);
+}
+
 /// 命令行、网页删主机：密码由常驻进程整理掉，不留墓碑。对方还没收到删除，给来的密码不能又存回来。
 #[test]
 fn 发起的那台删了主机_密码不从别处回来() {
