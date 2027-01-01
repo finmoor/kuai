@@ -1210,7 +1210,6 @@ pub fn hue_of(color: &str) -> Option<u32> {
 /// 黑白的）是 None。
 pub fn logo_art(logo: &str) -> Option<&'static str> {
     match logo {
-        "openai" => Some(include_str!("../assets/art/openai.svg")),
         "antigravity" => Some(include_str!("../assets/art/antigravity.svg")),
         _ => None,
     }

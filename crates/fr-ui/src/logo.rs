@@ -188,15 +188,13 @@ mod tests {
     #[gpui_kit::test]
     fn 彩色标志画得出来_有颜色(cx: &mut TestAppContext) {
         let renderer = cx.update(|cx| cx.svg_renderer());
-        for name in ["openai", "antigravity"] {
-            let image = rasterize(&renderer, logo_art(name).unwrap(), 32).unwrap();
-            assert_eq!(image.size(0), size(DevicePixels(32), DevicePixels(32)));
-            let pixels = image.as_bytes(0).unwrap();
-            let colored = (pixels.as_chunks::<4>().0.iter())
-                .filter(|one| one[3] > 200 && one[0].abs_diff(one[2]) > 40)
-                .count();
-            assert!(colored > 200, "{name} {colored}");
-        }
+        let image = rasterize(&renderer, logo_art("antigravity").unwrap(), 32).unwrap();
+        assert_eq!(image.size(0), size(DevicePixels(32), DevicePixels(32)));
+        let pixels = image.as_bytes(0).unwrap();
+        let colored = (pixels.as_chunks::<4>().0.iter())
+            .filter(|one| one[3] > 200 && one[0].abs_diff(one[2]) > 40)
+            .count();
+        assert!(colored > 200, "{colored}");
     }
 
     #[test]

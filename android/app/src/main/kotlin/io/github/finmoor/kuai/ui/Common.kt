@@ -101,7 +101,7 @@ private val logos = mapOf(
 )
 
 /** 官方彩色的标志，见 tools/make-android-icons.py。 */
-private val arts = mapOf("codex" to R.drawable.logo_codex_art, "agy" to R.drawable.logo_agy_art)
+private val arts = mapOf("agy" to R.drawable.logo_agy_art)
 
 /** MCP 服务、技能前面的方块：标志或首字母，底色是同一种颜色淡淡地铺；黑白的跟文字。[round]：圆角。 */
 @Composable

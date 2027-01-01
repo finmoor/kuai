@@ -3,7 +3,7 @@
 - 界面图标：Lucide（和电脑版同一份，取自 cargo 依赖 gpui-kit-assets，ISC 许可证），`ic_<名字>.xml`，
   描边，颜色由界面着色。
 - 程序图标：crates/fr-app/assets/logos 里的单色形状，`logo_<名字>.xml`，填充。官方有彩色的（和电脑版、网页同一份，
-  crates/fr-core/assets/art）另有 `logo_<名字>_art`：渐变的是矢量图；带模糊的矢量图画不了，画成 WebP（要 Pillow）。
+  crates/fr-core/assets/art）另有 `logo_<名字>_art`：带模糊的矢量图画不了，画成 WebP（要 Pillow）。
 - 系统标志：assets/os 里的单色形状（取自 Simple Icons，CC0；Windows 的四个方块是自己画的），`os_<名字>.xml`，名字是
   crates/fr-front/src/os.rs 认出来的。
 - 插件在左栏、列表里能用的图标：名单在 crates/fr-core/src/view.rs 的 `ICONS`，照它写
@@ -37,7 +37,7 @@ LOGOS = {
 }
 # 外框跟着文字的颜色，里面一块淡的（和网页 icons.tsx 里的一样）
 OPENCODE = [("M8 10h8v8H8z", 0.38), ("M16 6H8v12h8V6zm4 16H4V2h16v20z", 1)]
-ART = {"codex": "openai.svg", "agy": "antigravity.svg"}
+ART = {"agy": "antigravity.svg"}
 
 ROOT = Path(__file__).resolve().parent.parent
 OUT = ROOT / "android" / "app" / "src" / "main" / "res" / "drawable"
@@ -151,27 +151,6 @@ def vector(box: list[float], body: str) -> str:
         + group_open + body + group_close
         + "</vector>\n"
     )
-
-
-def gradient(svg: Path) -> str:
-    """一个形状、一道渐变的标志。"""
-    root = ET.parse(svg).getroot()
-    find = lambda tag: [el.attrib for el in root.iter() if el.tag.split("}")[-1] == tag]
-    (shape,), (line,) = find("path"), find("linearGradient")
-    stops = "".join(
-        f'                <item\n                    android:color="{stop["stop-color"]}"\n'
-        f'                    android:offset="{num(stop.get("offset", "0")):g}" />\n'
-        for stop in find("stop")
-    )
-    body = (
-        f'    <path android:pathData="{spaced(shape["d"])}">\n        <aapt:attr name="android:fillColor">\n'
-        f'            <gradient\n                android:startX="{line["x1"]}"\n                android:startY="{line["y1"]}"\n'
-        f'                android:endX="{line["x2"]}"\n                android:endY="{line["y2"]}"\n'
-        f'                android:type="linear">\n{stops}            </gradient>\n        </aapt:attr>\n    </path>\n'
-    )
-    space = 'xmlns:android="http://schemas.android.com/apk/res/android"'
-    whole = vector(points(root.get("viewBox")), body)
-    return whole.replace(space, space + '\n    xmlns:aapt="http://schemas.android.com/aapt"')
 
 
 def outline(d: str) -> list[tuple[float, float]]:
@@ -295,10 +274,7 @@ def main() -> None:
     (OUT / "logo_opencode.xml").write_text(vector([0, 0, 24, 24], body), encoding="utf-8")
     art = ROOT / "crates" / "fr-core" / "assets" / "art"
     for name, file in ART.items():
-        if "<filter" in (art / file).read_text(encoding="utf-8"):
-            painted(art / file, OUT.parent / "drawable-nodpi" / f"logo_{name}_art.webp")
-        else:
-            (OUT / f"logo_{name}_art.xml").write_text(gradient(art / file), encoding="utf-8")
+        painted(art / file, OUT.parent / "drawable-nodpi" / f"logo_{name}_art.webp")
     systems = sorted((ROOT / "assets" / "os").glob("*.svg"))
     for file in systems:
         paths, box = shapes(file)
