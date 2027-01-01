@@ -9,7 +9,7 @@
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, OnceLock};
-use std::time::{Duration, SystemTime};
+use std::time::{Duration, Instant, SystemTime};
 
 use fr_core::exec;
 use fr_core::i18n::tr;
@@ -25,7 +25,7 @@ use crate::sync::LockExt as _;
 const INTO: &str = "to-";
 const APART: &str = "at-";
 
-/// 隔多久看一遍有没有新的仓库、换了的远端
+/// 隔多久看一遍有没有换了的远端；仓库清单变了的马上看
 const TICK: Duration = Duration::from_secs(30);
 
 /// 存盘的。
@@ -167,8 +167,18 @@ pub fn start(projects: Arc<Projects>) {
         while let Some(projects) = watch.upgrade() {
             projects.settle(None);
             projects.root_some();
+            let listed = (projects.around.repos)();
             drop(projects);
-            std::thread::sleep(TICK);
+            let looked = Instant::now();
+            while looked.elapsed() < TICK {
+                std::thread::sleep(Duration::from_secs(1));
+                let Some(projects) = watch.upgrade() else {
+                    return;
+                };
+                if (projects.around.repos)() != listed {
+                    break;
+                }
+            }
         }
     });
 }
