@@ -729,12 +729,12 @@ impl Pane {
         cx: &mut Context<Self>,
     ) -> Div {
         let button = |id: &'static str, label: &'static str, act: Act, cx: &mut Context<Self>| {
-            prefs::button(id, label)
-                .disabled(off)
-                .on_click(cx.listener(move |this, _, window, cx| {
+            prefs::button(id, label).disabled(off).on_click(cx.listener(
+                move |this, _, window, cx| {
                     let name = this.on.clone();
                     this.act(&name, act, window, cx)
-                }))
+                },
+            ))
         };
         let about = note.about.clone();
         let remove = prefs::button("mem-remove", tr("删除"))

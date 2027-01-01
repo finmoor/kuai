@@ -384,6 +384,9 @@ fn add(
             return Ok(());
         }
     };
+    if names.is_empty() {
+        return Err(out::failed(tr("来源中没有可安装的新技能")));
+    }
     let mut risky = false;
     for name in &names {
         let one = (got.list.iter()).find(|one| one.name == *name);

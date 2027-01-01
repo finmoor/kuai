@@ -6794,6 +6794,8 @@
   "{name} 有需要留意的内容，请先查看": "{name} tiene contenido que conviene revisar antes",
   "此技能没有更新来源": "Esta habilidad no tiene origen de actualización",
   "来源中已没有此技能": "El origen ya no tiene esta habilidad",
+  "来源中没有可安装的新技能": "El origen no tiene habilidades nuevas para instalar",
+  "没有第 {n} 处改动": "No existe el cambio {n}",
   "此文件无法显示": "Este archivo no se puede mostrar",
   "需由用户在 Kuai 中操作": "El usuario debe hacerlo en Kuai",
   "没有程序 {program}": "No existe el programa {program}",

@@ -449,7 +449,7 @@ fn alike(a: &View, b: &View) -> bool {
         && a.leave == b.leave
         && page(a) == page(b)
         && a.status == b.status
-        && a.away() == b.away()
+        && a.visiting() == b.visiting()
 }
 
 /// 底下的列表里哪一行是 `want`（没给是主对话）。`subs` 是在跑的几个，先派的在前：名字、标题都一样的有几个时，照先后对。
@@ -1303,7 +1303,11 @@ impl Talk {
             };
         }
         let said = self.last_said();
-        let there = view.away();
+        let seat = |view: &View| {
+            let at = view.visiting();
+            at.map(|(name, title)| (name.to_string(), title.to_string()))
+        };
+        let there = seat(&view);
         let mut presses = 0;
         let sent = loop {
             let typed = self.typed(
@@ -1311,7 +1315,7 @@ impl Talk {
                 plugin,
                 |view| want.sure(&view.draft),
                 // 换到了别人那里（那个子任务刚结束）：这一句不是给它的
-                |view| other(view) || want.is(&view.draft) && view.away() == there,
+                |view| other(view) || want.is(&view.draft) && seat(view) == there,
             )?;
             on_input(&typed)?;
             let idle = typed.busy != Tri::Yes;

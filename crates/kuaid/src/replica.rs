@@ -936,7 +936,13 @@ fn absorb_listed(shared: &Shared, mut theirs: Part) -> Result<()> {
     )?;
     shared.ssh_store_changed(&before, &store);
     // 撞了编号、改了的在前：改了以后还可能并进别的
-    let server = |key: &str| Some(key.strip_prefix(replica::SERVER)?.strip_prefix(':')?.to_string());
+    let server = |key: &str| {
+        Some(
+            key.strip_prefix(replica::SERVER)?
+                .strip_prefix(':')?
+                .to_string(),
+        )
+    };
     let renamed = outcome.renamed.iter();
     let renamed = renamed.filter_map(|(from, to)| Some((server(from)?, server(to)?)));
     let folded = (outcome.folded.iter())

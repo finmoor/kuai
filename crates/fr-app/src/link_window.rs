@@ -123,8 +123,8 @@ impl LinkWindow {
             let shown = |ws: &WeakEntity<Workspace>| {
                 (ws.upgrade()).is_some_and(|ws| !ws.read(cx).is_parked())
             };
-            let home = (all.into_iter())
-                .find(|open| open.workspace == owner && shown(&open.workspace));
+            let home =
+                (all.into_iter()).find(|open| open.workspace == owner && shown(&open.workspace));
             let Some(open) = home.or_else(|| crate::windows::front(cx)) else {
                 return;
             };

@@ -35,7 +35,7 @@ fn finish(client: &mut Client, elevate: Option<Elevate>) -> Result<()> {
         true => client.call(m::PAIR_WAIT, wait).map(drop),
         false => {
             let _ = client.call(m::PAIR_WAIT, wait);
-            bail!("{}", tr("已取消"))
+            Err(super::out::cancelled())
         }
     }
 }

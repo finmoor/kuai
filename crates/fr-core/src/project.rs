@@ -314,8 +314,7 @@ mod tests {
 
     #[test]
     fn 别名和换地址的规则() {
-        let config =
-            "#---\n\nHost work gh\n  HostName github.com\n  User git\n\nHost other\n  HostName=x.test\n";
+        let config = "#---\n\nHost work gh\n  HostName github.com\n  User git\n\nHost other\n  HostName=x.test\n";
         let alias = |host: &str| host_name(config, host);
         for url in ["gh:me/web.git", "git@work:me/web", "ssh://git@gh/me/web"] {
             assert_eq!(address(url, alias).as_deref(), Some("github.com/me/web"));

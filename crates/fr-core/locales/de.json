@@ -6794,6 +6794,8 @@
   "{name} 有需要留意的内容，请先查看": "{name} enthält Inhalte, die Sie zuerst prüfen sollten",
   "此技能没有更新来源": "Für diesen Skill gibt es keine Aktualisierungsquelle",
   "来源中已没有此技能": "Die Quelle enthält diesen Skill nicht mehr",
+  "来源中没有可安装的新技能": "Die Quelle enthält keine neuen Skills zum Installieren",
+  "没有第 {n} 处改动": "Änderung {n} gibt es nicht",
   "此文件无法显示": "Diese Datei kann nicht angezeigt werden",
   "需由用户在 Kuai 中操作": "Dies muss der Benutzer in Kuai tun",
   "没有程序 {program}": "Kein Programm {program}",

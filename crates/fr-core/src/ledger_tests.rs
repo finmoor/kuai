@@ -340,6 +340,24 @@ fn 现在参与不了的_不发不收_能参与了再收() {
 }
 
 #[test]
+fn 头一次记账就参与不了的_也不发() {
+    let mut pc = Host::new("pc");
+    let apart = Aside {
+        apart: ["mcp:x".to_string()].into(),
+        ..Aside::default()
+    };
+    pc.ledger.aside(Class::Mcp, apart);
+    pc.set("mcp:x", Some(json!({ "name": "x", "only": null })));
+    pc.record();
+    assert!(pc.ledger.rows.is_empty(), "{:?}", pc.ledger.rows);
+    // 范围放开了：当作刚加的
+    pc.ledger.aside(Class::Mcp, Aside::default());
+    pc.set("mcp:x", Some(json!({ "name": "x" })));
+    pc.record();
+    assert!(pc.ledger.rows.contains_key("mcp:x"));
+}
+
+#[test]
 fn 原来就有的_别处删了也留着() {
     let mut pc = Host::with("pc", 1_000, &[("pre:c", preset("Claude", "claude"))]);
     let mut srv = Host::with("srv", 1_000, &[("pre:c", preset("Claude", "claude"))]);

@@ -597,7 +597,7 @@ fn index_text(place: &Place) -> String {
 
 pub fn book(book: &Book, clock: Clock) -> MemBook {
     let place = &book.place;
-    let project = project(place, true, book.run.as_ref());
+    let project = project(place, book.range == Range::All, book.run.as_ref());
     MemBook {
         note: joined([tf!("{n} 条记忆", n = place.count), index_text(place)]),
         last: match place.tidied {

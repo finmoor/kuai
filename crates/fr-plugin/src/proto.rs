@@ -2277,7 +2277,14 @@ impl View {
 
     /// 屏幕上正看着的是派出去的一个子任务，不是主对话：框里的字、在不在工作都是它的。
     pub fn away(&self) -> bool {
-        (self.mates.iter().flat_map(|mates| &mates.rows)).any(|mate| mate.shown && !mate.main)
+        self.visiting().is_some()
+    }
+
+    /// 正看着哪个子任务：名字、派它做什么。看着主对话的是 None。
+    pub fn visiting(&self) -> Option<(&str, &str)> {
+        (self.mates.iter().flat_map(|mates| &mates.rows))
+            .find(|mate| mate.shown && !mate.main)
+            .map(|mate| (mate.name.as_str(), mate.title.as_str()))
     }
 }
 

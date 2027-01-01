@@ -2,12 +2,14 @@
 
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::TcpStream;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use serde_json::Value;
 
 /// 连上最多等多久（服务没在听时快点知道）
 const CONNECT_WAIT: Duration = Duration::from_secs(2);
+/// 等回答的时候隔多久看一眼还等不等
+const LOOK: Duration = Duration::from_millis(200);
 
 /// 没问成。
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -107,7 +109,7 @@ impl Http {
         body: Option<&Value>,
         wait: Duration,
     ) -> std::io::Result<(u16, Vec<u8>)> {
-        stream.set_read_timeout(Some(wait))?;
+        stream.set_read_timeout(Some(LOOK.min(wait)))?;
         let body = match body {
             Some(body) => serde_json::to_vec(body).unwrap_or_default(),
             None => Vec::new(),
@@ -126,7 +128,11 @@ impl Http {
         stream.write_all(head.as_bytes())?;
         stream.write_all(&body)?;
         stream.flush()?;
-        let mut reader = BufReader::new(stream);
+        let mut reader = BufReader::new(Patient {
+            stream,
+            wait,
+            until: Instant::now() + wait,
+        });
         let (status, chunked, length) = read_head(&mut reader)?;
         let mut bytes = Vec::new();
         match (chunked, length) {
@@ -140,6 +146,39 @@ impl Http {
             }
         }
         Ok((status, bytes))
+    }
+}
+
+/// 隔一会儿看一眼还等不等：不等了就断开，服务那边跟着停下。
+struct Patient {
+    stream: TcpStream,
+    /// 多久没有动静算断了
+    wait: Duration,
+    until: Instant,
+}
+
+impl Read for Patient {
+    fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+        use std::io::ErrorKind;
+        loop {
+            match self.stream.read(buf) {
+                Err(err) if matches!(err.kind(), ErrorKind::WouldBlock | ErrorKind::TimedOut) => {
+                    if fr_plugin::serve::cancelled() {
+                        return Err(std::io::Error::new(
+                            ErrorKind::ConnectionAborted,
+                            "cancelled",
+                        ));
+                    }
+                    if Instant::now() >= self.until {
+                        return Err(err);
+                    }
+                }
+                other => {
+                    self.until = Instant::now() + self.wait;
+                    return other;
+                }
+            }
+        }
     }
 }
 

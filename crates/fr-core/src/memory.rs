@@ -722,6 +722,8 @@ pub struct Ask {
 pub struct Book {
     /// 总开关
     pub main: bool,
+    /// 在哪些项目里用
+    pub range: Range,
     pub place: Place,
     /// 各条的文件在哪个目录
     pub files: String,

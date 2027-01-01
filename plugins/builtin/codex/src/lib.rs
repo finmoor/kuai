@@ -254,6 +254,7 @@ impl Agent for Codex {
                     Some(claim) if claim.path.is_none() => {
                         let path = self.scan().find(&dir, &claim.conversation);
                         if let Some(kept) = self.sessions().get_mut(&at.session)
+                            && kept.open.at.run == at.run
                             && let Some(kept) = kept.claim.as_mut()
                             && kept.conversation == claim.conversation
                         {
@@ -357,7 +358,12 @@ impl Agent for Codex {
         let session = &ask.at.session;
         let foot = view::foot(&ask.screen);
         let mut main = None;
-        let path = (self.sessions().get_mut(session)).and_then(|open| {
+        let now = ask.at.run;
+        let mut sessions = self.sessions();
+        let open = sessions
+            .get_mut(session)
+            .filter(|open| open.open.at.run == now);
+        let path = open.and_then(|open| {
             let claim = open.claim.as_ref();
             main = claim.map(|claim| (open.dir.clone(), claim.conversation.clone()));
             if !foot.is_empty() && open.foot != foot {
@@ -366,6 +372,7 @@ impl Agent for Codex {
             }
             open.claim.as_ref()?.path.clone()
         });
+        drop(sessions);
         let cols = view::columns(&ask.screen);
         (self.originals).fill(session, path.as_deref(), cols, &mut view);
         if view::side_chat(&ask.screen)

@@ -848,6 +848,10 @@ impl Ledger {
             self.clock = hand.wall.max(self.clock + now.len() as u64 + 1);
             let first = self.clock - now.len() as u64;
             for (index, item) in now.iter().enumerate() {
+                if self.apart.contains(&item.key) {
+                    self.hold(&item.key, Some(item.fields.clone()));
+                    continue;
+                }
                 let listed = first + index as u64;
                 let at = Stamp {
                     at: item.since.map_or(listed, |since| since.clamp(1, listed)),

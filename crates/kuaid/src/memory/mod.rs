@@ -817,6 +817,7 @@ impl Memory {
         }
         Book {
             main: self.any(),
+            range: self.kept.locked().get().range,
             place: self.place(one, &(self.around.claude)(), &self.around.projects.view()),
             files: crate::dirs::shown(&self.dir(one).join("notes").to_string_lossy()),
             items: (notes.into_iter())

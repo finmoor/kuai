@@ -105,7 +105,11 @@ impl Times {
 
     /// 还有多久：「21 小时后」「3 天后」（按我这边的日子数）。
     pub fn until(&self, secs: i64) -> String {
-        task_text::until(&self.wall(secs), &self.wall(self.now))
+        // 照真的隔了多久算：夏令时拨钟那天，两边钟面上差的不是这么多
+        task_text::left(
+            (secs - self.now).div_euclid(60),
+            task_text::days(&self.wall(secs), &self.wall(self.now)),
+        )
     }
 
     /// 任务什么时候运行，按我的时区写：「每天 09:00」「每周二至……」；挂着触发器的也写上。

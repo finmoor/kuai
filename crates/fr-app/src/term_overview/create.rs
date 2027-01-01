@@ -105,14 +105,7 @@ impl TermOverview {
     ) {
         let text = tf!("终端启动失败：{err}", err);
         if self.host != home {
-            return self.left_behind(
-                home,
-                text,
-                prompt.unwrap_or_default(),
-                drafts,
-                window,
-                cx,
-            );
+            return self.left_behind(home, text, prompt.unwrap_or_default(), drafts, window, cx);
         }
         window.push_notification(fr_ui::failure::from_text(&text), cx);
         if let Some(prompt) = prompt {

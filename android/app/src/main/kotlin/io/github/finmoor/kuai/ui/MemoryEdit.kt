@@ -253,7 +253,7 @@ internal fun MemResultPage(desk: MemDesk, key: String, live: Boolean, onBack: ()
     }
     // 看过了：回去的那一页不再写「整理完成」
     val leave = {
-        scope.launch { desk.load() }
+        desk.reload()
         onBack()
     }
     BackHandler(onBack = leave)
@@ -323,6 +323,7 @@ internal fun MemWritePage(desk: MemDesk, writing: MemWriting, live: Boolean, onD
             call { desk.core.memorySave(desk.host, key, draft.copy(rev = rev)) }.fold({
                 clash = it.clash
                 if (it.clash.isEmpty()) {
+                    desk.reload()
                     onDone(it.name)
                     onBack()
                 }

@@ -444,11 +444,7 @@ mod tests {
         let made = without(json, "x.json", "a").unwrap().unwrap();
         assert!(made.find("\"z\"") < made.find("\"y\"") && !made.contains("\"a\""));
         let open = r#"{"mcp": {"servers": {"a": {}}}}"#;
-        assert!(
-            without(open, "opencode.json", "a")
-                .unwrap()
-                .is_some()
-        );
+        assert!(without(open, "opencode.json", "a").unwrap().is_some());
         assert!(without(json, "x.json", "none").is_err());
         // 在主目录里加的先生效：先去掉它，再来一次才是所有项目的那条
         let claude = r#"{"mcpServers": {"a": {}}, "projects": {"/home/b": {"mcpServers": {"a": {}}},

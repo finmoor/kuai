@@ -6794,6 +6794,8 @@
   "{name} 有需要留意的内容，请先查看": "{name} has content to review first",
   "此技能没有更新来源": "This skill has no source to update from",
   "来源中已没有此技能": "The source no longer has this skill",
+  "来源中没有可安装的新技能": "The source has no new skills to install",
+  "没有第 {n} 处改动": "There is no change {n}",
   "此文件无法显示": "This file cannot be shown",
   "需由用户在 Kuai 中操作": "The user must do this in Kuai",
   "没有程序 {program}": "No program {program}",

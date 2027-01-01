@@ -859,7 +859,9 @@ impl Hub {
         // 没人用了的目录也写上，空着：插件重新启动过，不记得在那里登记过
         let closed: Vec<Made> = {
             let mut closed = self.launches.closed.locked();
-            closed.extract_if(.., |one| one.program == program).collect()
+            closed
+                .extract_if(.., |one| one.program == program)
+                .collect()
         };
         for one in closed {
             let place = (one.shared.unwrap_or_default(), one.cwd);

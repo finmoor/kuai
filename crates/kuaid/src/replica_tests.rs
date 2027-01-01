@@ -659,7 +659,11 @@ fn 主机名单_编号撞了的改编号_密码跟着() {
     };
     for (shared, to) in [(&a, "one.test"), (&b, "two.test")] {
         let server = server(to);
-        (shared.workspaces).apply(&[Op::AddServer { server: server.clone() }]).unwrap();
+        (shared.workspaces)
+            .apply(&[Op::AddServer {
+                server: server.clone(),
+            }])
+            .unwrap();
         shared.secrets.set(&server, to).unwrap();
         std::thread::sleep(std::time::Duration::from_millis(5));
     }

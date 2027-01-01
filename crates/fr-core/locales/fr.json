@@ -6794,6 +6794,8 @@
   "{name} 有需要留意的内容，请先查看": "{name} contient des éléments à vérifier d’abord",
   "此技能没有更新来源": "Cette compétence n’a pas de source de mise à jour",
   "来源中已没有此技能": "La source ne contient plus cette compétence",
+  "来源中没有可安装的新技能": "La source ne contient aucune nouvelle compétence à installer",
+  "没有第 {n} 处改动": "La modification {n} n’existe pas",
   "此文件无法显示": "Ce fichier ne peut pas être affiché",
   "需由用户在 Kuai 中操作": "L’utilisateur doit le faire dans Kuai",
   "没有程序 {program}": "Aucun programme {program}",

@@ -27,7 +27,8 @@ pub fn plugin(ctx: &Ctx, cmd: PluginCmd) -> Result<()> {
             | PluginCmd::Call { .. }
             | PluginCmd::Record { .. }
     );
-    if local && super::client::remote().is_some() {
+    // 还没连：看的是写没写 `--host`
+    if local && super::client::target().is_some() {
         return Err(out::usage(tr(
             "此命令需在插件所在的主机上运行，不支持 --host",
         )));
@@ -492,20 +493,38 @@ pub fn plugin(ctx: &Ctx, cmd: PluginCmd) -> Result<()> {
                 Some(text) => Some(super::pick::span(&mut client, &text)?),
                 None => None,
             };
+            let Some(span) = span else {
+                return match names.as_slice() {
+                    [only] => enable(ctx, &mut client, only),
+                    names => enable_all(ctx, &mut client, names),
+                };
+            };
+            // 还要改用在哪几台：改完了才输出
+            let hush = Ctx {
+                json: false,
+                quiet: ctx.json || ctx.quiet,
+                yes: ctx.yes,
+            };
             // 不在这台上用的，这台不用确认
-            if (span.as_ref()).is_none_or(|span| span.on(&client.hello.machine)) {
-                match names.as_slice() {
-                    [only] => enable(ctx, &mut client, only)?,
-                    names => enable_all(ctx, &mut client, names)?,
+            let mut done = match span.on(&client.hello.machine) {
+                true => match names.as_slice() {
+                    [only] => enable(&hush, &mut client, only),
+                    names => enable_all(&hush, &mut client, names),
+                },
+                false => Ok(()),
+            };
+            let mut list = None;
+            for name in names {
+                let span = span.clone();
+                match client.call_as::<Plugins>(m::SPAN, json!(Spread { name, span })) {
+                    Ok(now) => list = Some(now),
+                    Err(err) => done = done.and(Err(err)),
                 }
             }
-            if let Some(span) = span {
-                for name in names {
-                    let span = span.clone();
-                    let _: Plugins = client.call_as(m::SPAN, json!(Spread { name, span }))?;
-                }
+            match list.filter(|_| ctx.json) {
+                Some(list) => out::json(&list).and(done),
+                None => done,
             }
-            Ok(())
         }
         PluginCmd::Disable { name } => {
             let ask = Named {

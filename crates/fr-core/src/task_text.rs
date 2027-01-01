@@ -146,14 +146,22 @@ pub fn said_when(at: i64, now: i64) -> String {
 
 /// 离那一刻还有多久：「46 分钟后」「21 小时后」「3 天后」（隔了几天按日子算，不按 24 小时）。
 pub fn until(at: &Wall, now: &Wall) -> String {
-    let minutes = at.minutes() - now.minutes();
+    left(at.minutes() - now.minutes(), days(at, now))
+}
+
+/// 隔了几天，按日子算。
+pub fn days(at: &Wall, now: &Wall) -> i64 {
+    day_number(at) - day_number(now)
+}
+
+/// 同 [`until`]：还有多少分钟，按日子算隔了几天。
+pub fn left(minutes: i64, days: i64) -> String {
     if minutes < 1 {
         return tr("即将运行").to_string();
     }
     if minutes < 60 {
         return tf!("{n} 分钟后", n = minutes);
     }
-    let days = day_number(at) - day_number(now);
     if minutes < 24 * 60 || days < 1 {
         return tf!("{n} 小时后", n = minutes / 60);
     }
