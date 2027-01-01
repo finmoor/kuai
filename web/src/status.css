@@ -16,8 +16,7 @@
 .hs-mine > span { min-width: 0; display: flex; flex-direction: column; align-items: flex-start; font-size: calc(12.5px * var(--k)); line-height: calc(18px * var(--k)); }
 .hs-mine em { font-style: normal; }
 .hs-mine button, .hs-one header button { flex: none; display: inline-flex; align-items: center; gap: 3px; height: calc(18px * var(--k)); font-size: var(--s); white-space: nowrap; }
-.hs-mine button { color: var(--mute); }
-.hs-one header button { color: var(--act); }
+.hs-mine button, .hs-one header button { color: var(--act); }
 .hs-mine button:hover, .hs-one header button:hover { color: var(--fg); }
 .hs-mine button svg, .hs-one header button svg { width: 11px; height: 11px; }
 .hs-list { display: flex; flex-direction: column; gap: 2px; max-height: 370px; overflow-y: auto; scrollbar-width: thin; }

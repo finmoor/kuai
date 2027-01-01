@@ -306,7 +306,7 @@ impl Pop {
     fn mine(&self, now: i64, cx: &App) -> Div {
         let mine = clock::mine(now);
         let theme = cx.theme();
-        let (muted, fg) = (theme.muted_foreground, theme.foreground);
+        let (act, fg) = (theme.link, theme.foreground);
         let status = self.status.clone();
         h_flex()
             .gap(px(12.))
@@ -334,7 +334,7 @@ impl Pop {
                             .gap(px(3.))
                             .cursor_pointer()
                             .text_size(ui::text_px(12.))
-                            .text_color(muted)
+                            .text_color(act)
                             .hover(|s| s.text_color(fg))
                             .tooltip(|window, cx| ui::tip(tr("更改时区"), window, cx))
                             .child(mine.zone)
@@ -361,7 +361,12 @@ impl Pop {
             (None, true) => String::new(),
             (None, false) => front::state(host.state).to_string(),
         };
-        let mut said = vec![host.name.clone()];
+        // 本机叫「本机」，同标题栏、主机菜单
+        let name = match host.host == LOCAL {
+            true => self.app.read(cx).machine_name(LOCAL),
+            false => host.name.clone().into(),
+        };
+        let mut said = vec![name.to_string()];
         said.extend(time.as_ref().map(|time| time.time.clone()));
         said.push(sub.clone());
         let theme = cx.theme();
@@ -394,7 +399,7 @@ impl Pop {
                     .flex_1()
                     .min_w_0()
                     .child(
-                        ui::clipped(("host-status-name", at), host.name.clone())
+                        ui::clipped(("host-status-name", at), name)
                             .text_size(ui::text_px(13.))
                             .when(picked, |name| name.font_weight(FontWeight::MEDIUM)),
                     )
