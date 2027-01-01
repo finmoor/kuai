@@ -13,6 +13,7 @@
 .hostcell i.all { color: var(--fg); background: var(--hov); }
 .hostcell i.none { padding: 0; color: var(--mute); background: none; }
 .lack { flex: none; max-width: 220px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--mute); }
+.lackrow { flex: none; display: inline-flex; align-items: center; gap: 8px; }
 button.lack.fix { color: var(--link, var(--act)); text-decoration: underline; text-underline-offset: 2px; }
 .hostcell i.dim { opacity: .5; }
 .hostcell svg { flex: none; width: 12px; height: 12px; color: var(--mute); }

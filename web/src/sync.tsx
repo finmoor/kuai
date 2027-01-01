@@ -142,15 +142,21 @@ const MOST = 3;
 export function HostCell(props: { tags: HostTags; name: string; none: string; alone?: boolean; disabled?: boolean; onPick: (pick: string) => void }) {
   const { tags, name, none, onPick } = props;
   if (props.alone || tags.tags.length < 2) {
-    // 这台上用不了的不画开关，写缺什么
+    // 这台上用不了的写缺什么；是少一个命令、没填设置的，开关留着：还能关掉
     if (tags.fix)
       return (
         <button class="lack fix" onClick={() => go("/manage/programs")}>
           {tags.lack}
         </button>
       );
-    if (tags.lack) return <small class="lack">{tags.lack}</small>;
-    return <Switch small on={!tags.none} label={name} disabled={props.disabled} onChange={(on) => onPick(on ? "all" : "none")} />;
+    const why = tags.lack && <small class="lack">{tags.lack}</small>;
+    if (why && tags.tags[0]?.never) return why;
+    return (
+      <span class="lackrow">
+        {why}
+        <Switch small on={!tags.none} label={name} disabled={props.disabled} onChange={(on) => onPick(on ? "all" : "none")} />
+      </span>
+    );
   }
   const on = tags.shows;
   const said = tags.none ? none : tags.label;

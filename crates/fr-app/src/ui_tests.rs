@@ -1907,6 +1907,14 @@ async fn 插件页安装一个插件_确认后启用_停用_卸载_主机上跟�
     use fr_core::plugins::State;
     let ui = Ui::new(cx);
     let source = alt_plugin(&ui);
+    // 用到的命令这台上没有：照样能启用、停用
+    let manifest = source.join("plugin.toml");
+    let text = std::fs::read_to_string(&manifest)
+        .unwrap()
+        .replace("\r\n", "\n");
+    let uses = "[uses]\nrun = [\"no-such-tool\", ";
+    assert!(text.contains("[uses]\nrun = ["));
+    std::fs::write(&manifest, text.replace("[uses]\nrun = [", uses)).unwrap();
     let (handle, ws, app) = ui.workspace(Ui::settings(), cx);
     ui.local_ready(&app, cx).await;
     in_window(cx, handle, |window, cx| {

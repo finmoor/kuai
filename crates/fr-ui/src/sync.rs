@@ -318,28 +318,28 @@ pub fn host_cell(
     };
     let label = SharedString::from(format!("{name}{}{said}", tr("：")));
     if alone || tags.len() < 2 {
-        // 这台上用不了的不画开关，写缺什么
+        // 这台上用不了的写缺什么；是少一个命令、没填设置的，开关留着：还能关掉
         let lack = (tags.iter().find(|tag| tag.machine == me)).and_then(|tag| tag.lack.as_ref());
-        if let Some(lack) = lack.filter(|_| span.on(&me)) {
-            let text = lack.full();
-            if lack.in_programs(key) {
-                // 去那里安装、登录
-                return ui::link_text(id, text, cx)
-                    .on_click(|_, _, cx| {
-                        crate::hooks::host_page(crate::hooks::HostPage::Programs, cx)
-                    })
-                    .into_any_element();
-            }
-            return div()
+        let lack = lack.filter(|_| span.on(&me));
+        if let Some(lack) = lack.filter(|lack| lack.in_programs(key)) {
+            // 去那里安装、登录
+            return ui::link_text(id, lack.full(), cx)
+                .on_click(|_, _, cx| crate::hooks::host_page(crate::hooks::HostPage::Programs, cx))
+                .into_any_element();
+        }
+        let why = lack.map(|lack| {
+            div()
                 .flex_none()
                 .max_w(px(220.))
                 .truncate()
                 .text_size(ui::text_px(12.5))
                 .text_color(Look::of(cx).muted)
-                .child(text)
-                .into_any_element();
+                .child(lack.full())
+        });
+        if lack.is_some_and(Lack::never) {
+            return div().children(why).into_any_element();
         }
-        return Switch::new(id)
+        let switch = Switch::new(id)
             .small()
             .checked(span.on(&me))
             .disabled(set.is_none())
@@ -352,7 +352,12 @@ pub fn host_cell(
                 if let Some(set) = &set {
                     set(span, window, cx);
                 }
-            })
+            });
+        return h_flex()
+            .flex_none()
+            .gap(px(8.))
+            .children(why)
+            .child(switch)
             .into_any_element();
     }
     let look = Look::of(cx);
