@@ -55,6 +55,8 @@ pub enum ManagerEvent {
     RunInTerminal(RepoEntry, Option<fr_ui::presets::Start>),
     /// 去这台主机（名单里的编号，空的是窗口这台）的「连接」
     HostConn(String),
+    /// 去这个会话（「概览」里点的）
+    Session(fr_term::term_board::TermId),
     /// 在这台主机的临时目录里新开一个终端运行它（「AI 程序」的安装、更新、登录），到会话页显示
     RunCommand(fr_ui::presets::Start),
 }
@@ -804,14 +806,19 @@ impl ManagerView {
     fn overview_page(
         &mut self,
         key: &str,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Entity<crate::overview_page::OverviewPage> {
-        use crate::overview_page::OverviewPage;
+        use crate::overview_page::{OverviewEvent, OverviewPage};
         if let Some(page) = self.overview.as_ref().filter(|p| p.read(cx).key() == key) {
             return page.clone();
         }
-        let app = self.app.clone();
-        let page = cx.new(|cx| OverviewPage::new(app, key, cx));
+        let (app, board) = (self.app.clone(), self.board.clone());
+        let page = cx.new(|cx| OverviewPage::new(app, board, key, window, cx));
+        cx.subscribe(&page, |_, _, event, cx| match event {
+            OverviewEvent::Session(id) => cx.emit(ManagerEvent::Session(id.clone())),
+        })
+        .detach();
         self.overview = Some(page.clone());
         page
     }
@@ -2989,7 +2996,7 @@ impl ManagerView {
     ) -> AnyElement {
         let none = || div();
         match section {
-            Section::Overview => self.overview_page(host, cx).into_any_element(),
+            Section::Overview => self.overview_page(host, window, cx).into_any_element(),
             Section::Programs => self.programs_page(host, cx).into_any_element(),
             Section::Notify => self.notify_page(host, cx).into_any_element(),
             Section::Web => self.web_page(host, window, cx).into_any_element(),

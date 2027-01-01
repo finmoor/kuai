@@ -197,7 +197,11 @@ pub fn memory(ctx: &Ctx, args: MemoryArgs) -> Result<()> {
         MemoryCmd::Result => tidied(ctx, &client.call_as(m::TIDIED, json!(ask))?),
         MemoryCmd::Undo { steps } => {
             let key = key(&mut client, &ask)?;
-            let steps = steps.iter().map(|nth| nth.saturating_sub(1)).collect();
+            let nth = |nth: &usize| {
+                let missing = || out::usage(tf!("没有第 {n} 处改动", n = nth));
+                nth.checked_sub(1).ok_or_else(missing)
+            };
+            let steps = steps.iter().map(nth).collect::<Result<_>>()?;
             let ask = Undo {
                 key,
                 steps,

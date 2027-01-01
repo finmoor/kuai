@@ -177,7 +177,9 @@ impl Agent for Claude {
         let mut sessions = self.sessions.lock().unwrap_or_else(|e| e.into_inner());
         // 登记文件正在重写、这一次没读到的：认出过的留着，不然下一次读记录成了「还没说过话」
         let known = found.conversation.is_some();
-        if let Some(kept) = sessions.get_mut(&ask.at.session).filter(|_| known) {
+        let kept = sessions.get_mut(&ask.at.session).filter(|_| known);
+        // 读的这一会儿同一个终端里可能又起了一次
+        if let Some(kept) = kept.filter(|kept| kept.open.at.run == ask.at.run) {
             kept.conversation = found.conversation.clone();
             kept.records = locate::records_path(&found.records);
         }
@@ -196,7 +198,8 @@ impl Agent for Claude {
                         if found.is_some() {
                             let mut sessions =
                                 self.sessions.lock().unwrap_or_else(|e| e.into_inner());
-                            if let Some(kept) = sessions.get_mut(&at.session) {
+                            let kept = sessions.get_mut(&at.session);
+                            if let Some(kept) = kept.filter(|kept| kept.open.at.run == at.run) {
                                 kept.records = found.clone();
                             }
                         }
@@ -301,14 +304,17 @@ impl Agent for Claude {
     fn view(&self, ask: ViewAsk) -> Reply<View> {
         let mut view = view::view(&ask.screen);
         let mut screens = self.screens.lock().unwrap_or_else(|e| e.into_inner());
+        let run = ask.at.run;
+        let mut seen = screens
+            .get_mut(&ask.at.session)
+            .filter(|seen| seen.run == run);
         if view.status.mode.as_deref() == Some("full")
-            && let Some(seen) = screens.get_mut(&ask.at.session)
+            && let Some(seen) = &mut seen
         {
             seen.full = true;
         }
         if !view.ask.file.is_empty() {
-            let found = (screens.get(&ask.at.session))
-                .and_then(|seen| plans::find(&view.ask.file, &seen.dir, &seen.cwd));
+            let found = seen.and_then(|seen| plans::find(&view.ask.file, &seen.dir, &seen.cwd));
             if let Some(file) = found {
                 view.ask.file = file.to_string_lossy().into();
             }

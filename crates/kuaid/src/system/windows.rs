@@ -28,7 +28,8 @@ use windows_sys::Win32::System::Threading::{
 use windows_sys::Win32::System::WindowsProgramming::DRIVE_FIXED;
 
 use super::gpu::Gpus;
-use super::{Meter, Proc};
+use super::past::Pulse;
+use super::{Meter, Proc, Scan};
 
 pub struct Machine {
     brief: bool,
@@ -101,6 +102,22 @@ impl Machine {
 pub fn uptime() -> Duration {
     // SAFETY: 只问一个数
     Duration::from_millis(unsafe { GetTickCount64() })
+}
+
+pub fn pulse() -> Option<Pulse> {
+    Some(Pulse {
+        cpu: cpu_times(),
+        mem: memory(),
+        net: traffic(),
+    })
+}
+
+pub fn scan() -> Option<Scan> {
+    Some(Scan {
+        cpu: cpu_times(),
+        mem: memory(),
+        procs: procs(),
+    })
 }
 
 fn wide(text: &str) -> Vec<u16> {

@@ -150,22 +150,26 @@ impl SkillsPage {
             anyway,
             stay: got.stay,
         });
-        let home = got.home;
+        let (home, key) = (got.home, got.fetched.key.clone());
         cx.notify();
         let ask = self.call::<Shelf>(method::ADD, ask, cx);
-        leave::wait(ask, window, cx, move |this, got, _, cx| {
-            match got {
-                Ok(shelf) => {
+        leave::wait(ask, window, cx, move |this, got, window, cx| {
+            // 等的时候返回了、又看着别的来源的，不动它
+            let here = this.adding.got.as_mut();
+            let here = here.filter(|now| now.fetched.key == key);
+            match (got, here) {
+                (Ok(shelf), here) => {
+                    let here = here.is_some();
                     this.put(shelf);
                     match home {
+                        _ if !here => {}
                         true => this.home(cx),
                         false => this.adding.got = None,
                     }
                 }
-                Err(why) => {
-                    if let Some(got) = &mut this.adding.got {
-                        (got.waiting, got.bad) = (false, Some(why));
-                    }
+                (Err(why), Some(now)) => (now.waiting, now.bad) = (false, Some(why)),
+                (Err(why), None) => {
+                    window.push_notification(fr_ui::failure::from_text(&why), cx);
                 }
             }
             cx.notify();

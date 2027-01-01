@@ -35,7 +35,7 @@ fn finish(client: &mut Client, elevate: Option<Elevate>) -> Result<()> {
         true => client.call(m::PAIR_WAIT, wait).map(drop),
         false => {
             let _ = client.call(m::PAIR_WAIT, wait);
-            bail!("{}", tr("已取消"))
+            Err(super::out::cancelled())
         }
     }
 }
@@ -154,7 +154,7 @@ pub fn pass(
         Err(err) if ApiError::from_anyhow(&err).details["check"] == true => bail!(
             "{}",
             tf!(
-                "请在 {name} 的「管理此主机 › 同步」中核对设备码，再用 --code 指定。",
+                "请在 {name} 的「管理此主机 › 连接」中核对设备码，再用 --code 指定。",
                 name
             )
         ),

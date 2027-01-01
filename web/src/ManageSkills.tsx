@@ -1,4 +1,4 @@
-// 管理此主机 → 技能（同电脑版 fr-app/src/skill_page.rs）：内容只有一份，各程序目录里是指向它的链接。清单（按来源分组、各程序
+// 设置 → 技能（同电脑版 fr-app/src/skill_page.rs）：内容只有一份，各程序目录里是指向它的链接。清单（按来源分组、各程序
 // 自有的）、单个技能、添加三页，看内容、看更改、更新、接管、停止管理、确认的对话框。写什么字、点了是什么都由核心定（`fr_front::skills`），这里只画、只调接口。
 import { signal } from "@preact/signals";
 import type { ComponentChildren } from "preact";

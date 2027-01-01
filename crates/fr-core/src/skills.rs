@@ -70,7 +70,7 @@ pub enum From {
     },
     /// 网站发布的
     Site { url: String, digest: String },
-    /// 从这台主机的目录拷进来的：不能更新
+    /// 从一台主机的目录拷进来的：不能更新。各台共用一份，`path` 是在原来那台主机上的
     Dir { path: String },
     /// 留在原处：正文就是这个目录，谁改了都立即生效，Kuai 不改它。在 git 仓库里、有远端的，另记 `url` 和在仓库里的
     /// 路径 `under`：别的主机照它跟着默认分支走
@@ -153,6 +153,9 @@ pub struct Shelf {
     /// 开着「自动加入新增的技能」的几个来源（[`Skill::source`]）
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub auto: Vec<String>,
+    /// 在别的主机上的几个来源文件夹（[`Skill::source`]）：技能是从那里移来的，这台没有这个文件夹
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub far: Vec<String>,
 }
 
 /// 一家读技能的程序。

@@ -1,4 +1,4 @@
-/* 主机信息：「概览」、SSH 主机的「负载」（条、行的底子在 ssh.css 的 `.ldr`；标题栏的占用在 shell.css） */
+/* 主机信息：SSH 主机的「负载」（条、行的底子在 ssh.css 的 `.ldr`；标题栏的占用在 shell.css） */
 
 /* 一条 */
 .hi-bar .ldbar { min-width: 24px; }
@@ -6,19 +6,13 @@
 .hi-bar .ldl.mono { font: calc(12.5px * var(--k)) var(--mono); }
 .hi-bar .ldbar i { background: var(--part); }
 .hi-bar.warn .ldbar i { background: var(--wdot); }
-.hi-bar.warn .ldv, .hi-bar.warn .hi-pc { color: var(--wait); }
-.hi-pc { flex: none; width: 36px; text-align: right; font-size: calc(12.5px * var(--k)); font-variant-numeric: tabular-nums; }
+.hi-bar.warn .ldv { color: var(--wait); }
 
-/* CPU 曲线：细的在「负载」里，带刻度的在「概览」里 */
+/* CPU 曲线 */
 .hi-plot { position: relative; height: 34px; margin: 2px 0 6px; border-bottom: 1px solid var(--line); color: var(--hue0); }
-.hi-plot.big { flex: 1; height: auto; min-height: 74px; margin: 10px 0 8px 36px; background: linear-gradient(var(--line), var(--line)) 0 0 / 100% 1px no-repeat, linear-gradient(var(--line), var(--line)) 0 50% / 100% 1px no-repeat; }
 .hi-plot svg { position: absolute; inset: 0; width: 100%; height: 100%; overflow: visible; }
 .hi-area { fill: currentColor; stroke: none; opacity: .13; }
 .hi-line { fill: none; stroke: currentColor; stroke-width: 1.5; stroke-linejoin: round; stroke-linecap: round; vector-effect: non-scaling-stroke; }
-.hi-y { position: absolute; left: -36px; top: -7px; font-size: calc(11px * var(--k)); line-height: 14px; color: var(--dim); font-variant-numeric: tabular-nums; }
-.hi-y.half { top: calc(50% - 7px); }
-.hi-cross { position: absolute; top: 0; bottom: 0; width: 1px; background: var(--mute); }
-.hi-tip { position: absolute; top: -3px; margin: 0 7px; padding: 2px 7px; border-radius: 5px; background: var(--pop); box-shadow: 0 0 0 1px var(--line), 0 6px 20px var(--sh); color: var(--fg); font-size: var(--s); line-height: 17px; white-space: nowrap; font-variant-numeric: tabular-nums; pointer-events: none; }
 
 /* 网速 */
 .hi-net { display: inline-flex; gap: 10px; font-size: calc(12.5px * var(--k)); }
@@ -34,42 +28,6 @@
 .hi-proc > span:last-child { width: calc(68px * var(--k)); }
 .hi-proc > .nm { flex: 1; width: auto; min-width: 0; text-align: left; color: var(--fg); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .hi-proc > .on { color: var(--fg); }
-.hi-proc.h { font-size: var(--s); }
-.hi-proc.h > .nm { color: var(--mute); }
-
-/* 概览：两栏的格子，窄了一栏 */
-.hi-tiles { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 10px; }
-.hi-tile { min-width: 0; padding: 11px 16px 12px; border-radius: 14px; background: var(--field); box-shadow: var(--face); }
-.hi-tile.cpu { grid-area: 1 / 1 / span 2 / auto; display: flex; flex-direction: column; }
-.hi-tile.mem { grid-area: 1 / 2; }
-.hi-tile.flow { grid-area: 2 / 2; }
-.hi-tile.disk { grid-area: 3 / 2; }
-.hi-tile.disk.last { align-self: start; }
-.hi-tile.gpu { grid-column: 2; }
-.hi-tile.top { grid-area: 3 / 1 / span 2 / auto; display: flex; flex-direction: column; }
-.hi-tile > header { display: flex; align-items: center; gap: 10px; min-height: 24px; }
-.hi-tile > header > b { flex: none; font-size: calc(14px * var(--k)); font-weight: 500; }
-.hi-tile > header > small { flex: 1; min-width: 0; font-size: var(--s); color: var(--mute); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.hi-tile > header > .hi-net, .hi-tile > header > .seg { margin-left: auto; }
-.hi-tile .ldl { width: var(--lab, 52px); }
-.hi-tile .ldbar { height: 6px; }
-.hi-tile .ldv { min-width: 116px; color: var(--mute); }
-.hi-tile .hi-bar.warn .ldv { color: var(--wait); }
-.hi-tile.top .hi-procs { flex: 1; display: flex; flex-direction: column; }
-.hi-tile.top .hi-proc { flex: 1; min-height: 27px; max-height: 36px; }
-.hi-tile.top .hi-proc.h { flex: none; }
-.hi-big { flex: none; min-width: 52px; text-align: right; font-size: calc(20px * var(--k)); line-height: 24px; font-weight: 600; font-variant-numeric: tabular-nums; }
-.hi-deg { flex: none; font-size: calc(12.5px * var(--k)); font-variant-numeric: tabular-nums; }
-.hi-load { display: flex; align-items: center; justify-content: flex-end; gap: 6px; height: 22px; font-size: calc(12.5px * var(--k)); }
-.hi-load span { flex: 1; color: var(--mute); }
-.hi-load i { width: 42px; font-style: normal; text-align: right; font-variant-numeric: tabular-nums; }
-@media (max-width: 1000px) {
-  .hi-tiles { grid-template-columns: minmax(0, 1fr); }
-  .hi-tiles > .hi-tile { grid-area: auto; }
-}
-@media (max-width: 760px) {
-  .hi-proc { gap: 8px; }
-}
 
 /* SSH 主机的「负载」 */
 .hi-ssh { margin-top: 20px; }

@@ -5,9 +5,10 @@ use std::time::Duration;
 
 use fr_core::system::{Disk, SystemInfo};
 
-use super::Proc;
 use super::gpu::Gpus;
+use super::past::Pulse;
 use super::text::{self, Extra, Reader, Round};
+use super::{Proc, Scan};
 
 pub struct Machine {
     brief: bool,
@@ -79,6 +80,26 @@ pub fn uptime() -> Duration {
         .and_then(|secs| secs.parse().ok())
         .and_then(|secs| Duration::try_from_secs_f64(secs).ok())
         .unwrap_or(Duration::MAX)
+}
+
+pub fn pulse() -> Option<Pulse> {
+    let read = |path: &str| read_to_string(path).unwrap_or_default();
+    Some(Pulse {
+        cpu: text::stat(&read("/proc/stat")).0,
+        mem: text::memory(&read("/proc/meminfo")).0,
+        net: text::traffic(&read("/proc/net/dev"), &text::words(&nics())),
+    })
+}
+
+pub fn scan() -> Option<Scan> {
+    // SAFETY: 只问一个数
+    let page = unsafe { libc::sysconf(libc::_SC_PAGESIZE) };
+    let read = |path: &str| read_to_string(path).unwrap_or_default();
+    Some(Scan {
+        cpu: text::stat(&read("/proc/stat")).0,
+        mem: text::memory(&read("/proc/meminfo")).0,
+        procs: procs(u64::try_from(page).unwrap_or(4096)),
+    })
 }
 
 /// 真的网卡：有设备的（虚拟机里的 virtio 也算），网桥、veth 不算。

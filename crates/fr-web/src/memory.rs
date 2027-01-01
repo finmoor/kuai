@@ -1,4 +1,4 @@
-//! 「管理此主机 › 记忆」、右侧栏点开的同一份给界面的（规则、写的字都在 [`fr_front::memory`]）。`shelf` 是 `memory.list` 回的，
+//! 「设置 › 记忆」、右侧栏点开的同一份给界面的（规则、写的字都在 [`fr_front::memory`]）。`shelf` 是 `memory.list` 回的，
 //! `book` 是 `memory.book` 回的，`place` 是它们里面的一个项目（JSON）；`now` 是现在（毫秒），`offset` 是时区比 UTC 快几分钟。
 
 use fr_front::memory::{self as front, MemDraft, MemSet};

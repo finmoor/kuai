@@ -71,17 +71,26 @@ impl McpPage {
             return self.form_dialog(mcp::draft_new(&entry), true, window, cx);
         }
         self.adding.busy = true;
+        let text = self.typed(cx);
         let ask = self.call(method::SAVE, json!(mcp::save_entry(&entry)), cx);
         cx.spawn_in(window, async move |this, cx| {
             let got = ask.await;
             this.update_in(cx, |this, window, cx| {
                 this.adding.busy = false;
+                let here = this.at == At::Add;
                 match got {
                     Ok(board) => {
                         this.saved(board, "", window, cx);
-                        this.home(cx);
+                        if here {
+                            this.home(cx);
+                        }
                     }
-                    Err(why) => drop(this.adding.failed.insert(0, why)),
+                    Err(why) if here && this.typed(cx) == text => {
+                        this.adding.failed.insert(0, why);
+                    }
+                    Err(why) => {
+                        window.push_notification(fr_ui::failure::from_text(&why), cx);
+                    }
                 }
                 cx.notify();
             })

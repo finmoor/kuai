@@ -1,4 +1,4 @@
-// 管理此主机 → 托管平台（同电脑版 fr-app/src/forges_page.rs）：各主机名是哪种平台，令牌、接口的地址，用到它的仓库、
+// 设置 → 托管平台（同电脑版 fr-app/src/forges_page.rs）：各主机名是哪种平台，令牌、接口的地址，用到它的仓库、
 // 能不能用。添加、修改、指定平台的对话框在合并请求页、「在网页上查看」也开。
 import { useEffect, useMemo, useState } from "preact/hooks";
 import { forge_guess } from "./core/fr_web";

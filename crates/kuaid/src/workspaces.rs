@@ -134,13 +134,16 @@ impl Workspaces {
     pub fn seen(&self, server: &Server, machine: &str, codes: &[String]) -> Result<bool> {
         // 名单里的这台就是自己：编号不记在这条上，免得和自己的重复
         let mine = machine == self.machine();
-        let codes = if mine { &[] } else { codes };
+        let codes = match mine {
+            true => Vec::new(),
+            false => fr_core::session_no::kept(codes),
+        };
         let moved = server.machine.as_deref() != Some(machine);
         if moved || server.codes != codes {
             self.apply(&[Op::SeenServer {
                 id: server.id.clone(),
                 machine: machine.into(),
-                codes: codes.to_vec(),
+                codes,
             }])?;
         }
         Ok(moved)

@@ -160,7 +160,7 @@ async function pass(at: Where, ask: PassAsk): Promise<void> {
     if (!code) return fail(t("尚未收到该主机的设备码"));
     const same = await confirm({
       title: tf("核对 {name} 的设备码", { name }),
-      body: `${tf("在 {name} 上打开「管理此主机 › 同步」，核对底部的设备码。与下面的不一致时，请勿允许。", { name })}\n\n${code}`,
+      body: `${tf("在 {name} 上打开「管理此主机 › 连接」，核对底部的设备码。与下面的不一致时，请勿允许。", { name })}\n\n${code}`,
       action: t("一致，允许"),
     });
     if (same) await pass(at, { ...ask, code });

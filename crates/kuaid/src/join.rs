@@ -225,7 +225,7 @@ fn admit(shared: &Shared, secret: &Secret, hello: &Hello) -> Result<()> {
         bail!("{}", tr("加入码无效或已过期"));
     }
     if hello.machine == shared.workspaces.machine() {
-        let message = tr("两台主机的标识相同，请先在新主机的「同步」页中更换标识");
+        let message = tr("两台主机的标识相同，请先在新主机的「连接」页中更换标识");
         return Err(ApiError::new(ErrorCode::Conflict, message)
             .with_details(serde_json::json!({ "twin": hello.machine }))
             .into());

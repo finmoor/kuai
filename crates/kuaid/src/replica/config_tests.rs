@@ -271,6 +271,82 @@ fn 默认预设各台共用_这台没有的先用别的() {
 }
 
 #[test]
+fn 新来的主机照排好的先后_不盖掉大家的() {
+    let dir = TempDir::new();
+    let (pc, laptop) = pair(&dir);
+    let order = |shared: &Shared| -> Vec<String> {
+        (preset::resolved("", &shared.workspaces.get()).into_iter())
+            .map(|preset| preset.id)
+            .collect()
+    };
+    // 自己加的排在最前，头一个是默认的
+    edit(&pc, |list| {
+        list.insert(0, preset("custom-1", "审查", "a"));
+        list.insert(0, preset("custom-2", "部署", "b"));
+    });
+    let op = Op::SetPresets {
+        presets: pc.workspaces.get().presets,
+        default: "custom-2".into(),
+    };
+    pc.workspaces.apply(&[op]).unwrap();
+    let was = order(&pc);
+    assert_eq!(was[..2], ["custom-2", "custom-1"]);
+    for _ in 0..3 {
+        sync(&laptop, &pc);
+    }
+    assert_eq!(order(&pc), was);
+    assert_eq!(order(&laptop), was);
+    assert_eq!(laptop.workspaces.get().preset_default, "custom-2");
+    // 删掉默认的、另选一个，一次过去
+    edit(&pc, |list| list.retain(|preset| preset.id != "custom-2"));
+    let op = Op::SetPresets {
+        presets: pc.workspaces.get().presets,
+        default: "custom-1".into(),
+    };
+    pc.workspaces.apply(&[op]).unwrap();
+    for _ in 0..2 {
+        sync(&laptop, &pc);
+    }
+    assert_eq!(pc.workspaces.get().preset_default, "custom-1");
+    assert_eq!(laptop.workspaces.get().preset_default, "custom-1");
+    assert_eq!(order(&laptop), order(&pc));
+    settled(&pc);
+    settled(&laptop);
+}
+
+#[test]
+fn 各台恰好同一个编号的_另起一条_用着它的任务跟着() {
+    use fr_core::tasks::{Task, TaskOp};
+    let dir = TempDir::new();
+    let (pc, server) = pair(&dir);
+    edit(&pc, |list| list.push(preset("custom-1", "审查", "pc")));
+    edit(&server, |list| list.push(preset("custom-1", "部署", "srv")));
+    for shared in [&pc, &server] {
+        let task: Task = serde_json::from_value(serde_json::json!({
+            "id": "t1", "name": "t1", "repo": "", "dir": "t1", "prompt": "做事",
+            "schedule": { "kind": "manual" },
+            "preset": { "id": "custom-1", "name": "p", "command": "x" },
+            "launch": { "command": "x", "prompt": "paste" },
+        }))
+        .unwrap();
+        let task = Box::new(task);
+        (shared.tasks.apply(&[TaskOp::Set { task, new: true }])).unwrap();
+    }
+    for _ in 0..3 {
+        sync(&pc, &server);
+    }
+    assert_eq!(presets(&pc), presets(&server));
+    assert_eq!(presets(&pc).len(), 2);
+    // 各台的任务还运行原来那个
+    for (shared, command) in [(&pc, "pc"), (&server, "srv")] {
+        let used = shared.tasks.get().tasks[0].preset.id.clone();
+        let list = preset::resolved("", &shared.workspaces.get());
+        let now = list.iter().find(|preset| preset.id == used).unwrap();
+        assert_eq!(now.command, command, "{used}");
+    }
+}
+
+#[test]
 fn 删了预设_用着它的任务留住运行环境() {
     use fr_core::runners::Picked;
     use fr_core::tasks::{Task, TaskOp};
@@ -434,6 +510,30 @@ fn upgraded(dir: &TempDir, name: &str) -> Arc<Shared> {
     let shared = machine(dir, name);
     refresh(&shared);
     shared
+}
+
+/// 很早的版本没有同步预设的账：照样当成升级，不列的预设不冒出来。
+#[test]
+fn 从没有账的版本升级_不列的照旧不列() {
+    let dir = TempDir::new();
+    let pc = machine(&dir, "pc");
+    edit(&pc, |list| list.push(preset("custom-1", "审查", "a")));
+    refresh(&pc);
+    drop(pc);
+    older(&dir, "pc", &[], &[]);
+    let home = dir.0.join("pc");
+    std::fs::remove_file(home.join("sync.json")).unwrap();
+    let state = home.join("workspaces.json");
+    let mut store: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(&state).unwrap()).unwrap();
+    let list = store["presets"].as_array_mut().unwrap();
+    list.iter_mut().find(|preset| preset["id"] == "pi").unwrap()["shown"] = json!(false);
+    std::fs::write(&state, store.to_string()).unwrap();
+    let pc = upgraded(&dir, "pc");
+    assert!(!shown(&pc).contains(&"pi".into()) && shown(&pc).contains(&"claude".into()));
+    assert_eq!(presets(&pc)["审查"], "a");
+    assert!(home.join("kuai/backup").is_dir());
+    assert!(!home.join("upgrading.json").exists());
 }
 
 /// 电脑上有两个预设，服务器关着预设的同步、改过其中一个的命令，又自己加了一个：升级以后各台能用的和原来一样。

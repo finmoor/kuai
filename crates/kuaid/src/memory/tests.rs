@@ -955,6 +955,87 @@ fn 仅此主机的不同步_别的主机写的说一声() {
     assert!(here.item("port").unwrap().only_here);
 }
 
+/// 别的主机上有同名的：两条都在；那边删了它的，不带走只在这台的。
+#[test]
+fn 仅此主机的和别处同名_让开名称() {
+    let (here, there) = (Bench::new(), Bench::on("m2", Default::default()));
+    for bench in [&here, &there] {
+        bench.remote("https://x.test/me/web");
+        bench.open("none");
+    }
+    let args = json!({
+        "name": "port", "description": "Port", "type": "project", "text": "3000", "only_here": true
+    });
+    here.tool("memory_save", args);
+    there.save("port", "8080");
+    here.takes(&there);
+    let text = |name: &str| here.tool("memory_read", json!({ "name": name })).text;
+    assert!(text("port").contains("8080"), "{}", text("port"));
+    assert!(text("port-2").contains("3000"));
+    assert!(here.item("port-2").unwrap().only_here);
+    assert_eq!(here.memory.read_sync().unwrap().items.len(), 1);
+    // 那边删了
+    let ask = json!({ "key": there.book().place.key, "names": ["port"], "act": "remove" });
+    there.ask(method::CHANGE, ask).unwrap();
+    here.takes(&there);
+    assert!(here.item("port").is_none() && here.item("port-2").is_some());
+}
+
+/// 写 `名称.md`、大写的：认得是已有的那条，原来有的几样不丢。
+#[test]
+fn 名称写得不合规的认得是哪条() {
+    let bench = Bench::new();
+    bench.open("none");
+    let args = json!({
+        "name": "port", "description": "Port", "type": "feedback", "text": "3000",
+        "quote": "use 3000", "only_here": true
+    });
+    bench.tool("memory_save", args);
+    let rev = bench.item("port").unwrap().rev;
+    let args = json!({
+        "name": "Port.md", "description": "Port", "type": "feedback", "text": "4000", "rev": rev
+    });
+    let told = bench.tool("memory_save", args);
+    assert!(!told.error, "{}", told.text);
+    let item = bench.item("port").unwrap();
+    assert!(item.only_here && item.quote == "use 3000");
+    let args = json!({ "name": "port.md", "rev": item.rev });
+    assert!(!bench.tool("memory_archive", args).error);
+}
+
+/// 还没用过记忆的项目直接整理：整理到哪了要记住，出错的说得出来。
+#[test]
+fn 没用过的项目直接整理_记得整理到哪() {
+    use super::tidy::tests::{Fake, talk};
+    let at = fr_core::store::now_ms();
+    let fake = Fake {
+        talks: vec![talk("codex/1", at, "please run the tests first")],
+        answers: Mutex::new(vec!["[]".into()]),
+        ..Fake::default()
+    };
+    let asked = fake.asked.clone();
+    let bench = Bench::with(fake);
+    bench.open("none");
+    let memory = &bench.memory;
+    memory.kept.locked().apply(|kept| kept.projects.clear());
+    let tidy = || {
+        let ask = fr_core::memory::Tidy {
+            dir: bench.app(),
+            scope: Scope::New,
+            ..Default::default()
+        };
+        memory.launch(ask, false, false).unwrap();
+        while memory.tidying.run().is_some() {
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        memory.find("", &bench.app()).unwrap()
+    };
+    let one = tidy();
+    assert!(one.tidied > 0 && one.marks.len() == 1 && one.trouble.is_empty());
+    tidy();
+    assert_eq!(asked.locked().len(), 1, "没有新的不再问");
+}
+
 #[test]
 fn 预览版_4_存的换过来() {
     let home = std::env::temp_dir().join(format!("kuai-memory-old-{}", std::process::id()));

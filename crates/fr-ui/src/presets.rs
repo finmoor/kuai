@@ -3,7 +3,7 @@
 //!
 //! - 预设存在主机上（`fr_core::store::Store::presets`；没改过是 None，用 [`builtins`]）：命令是
 //!   在主机上运行的，连着它的电脑看到、改的是同一份。「新终端」按钮、Ctrl+Shift+` 开哪个看那台主机的
-//!   「默认运行」。界面各处按主机读全局的一份副本（[`sync`]），在「管理此主机 → 预设」里改
+//!   「默认运行」。界面各处按主机读全局的一份副本（[`sync`]），在「设置 → 预设」里改
 //!   （[`host_section`]）。
 //! - 内置的预设始终都在、内容照程序表（[`fr_core::preset::arrange`]）：不能改、不能删，只能开关
 //!   「显示」、挪位置；要改就「复制为新预设」。自己加的可以指定程序和配置目录（`preset_form.rs`）。
@@ -713,7 +713,7 @@ pub(crate) fn run_dialog(
     });
 }
 
-// ---------- 设置里的一行、「管理此主机 → 预设」 ----------
+// ---------- 设置里的一行、「设置 → 预设」 ----------
 
 /// 设置页终端那一页的「新建终端」一组：预设存在各台主机上，这里只留一行，点了到当前窗口那台主机的
 /// 预设页。
@@ -729,7 +729,7 @@ pub fn settings_group() -> SettingGroup {
     SettingGroup::new().title(tr("新建终端")).item(row)
 }
 
-/// 「管理此主机 → 预设」：主机 `machine` 的预设。默认运行、预设表、添加。
+/// 「设置 → 预设」：主机 `machine` 的预设。默认运行、预设表、添加。
 /// 这次运行没读到过它的只写「主机未连接」；断开着的照旧列出来、不能改。
 pub fn host_section(app: &Entity<AppState>, machine: &str, cx: &mut App) -> AnyElement {
     let warning = cx.theme().warning;

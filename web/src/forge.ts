@@ -1,5 +1,5 @@
 // 合并请求和检查（怎么配到分支和提交上、隔多久问、写什么，由核心的 `Forges` 算）：跟着打开的仓库换，该问的问
-// 主机，收到了交回去重画。「管理此主机 › 托管平台」的清单、三处共用的几个对话框也在这里开。
+// 主机，收到了交回去重画。「设置 › 托管平台」的清单、三处共用的几个对话框也在这里开。
 import { computed, effect, signal } from "@preact/signals";
 import { Disconnected } from "./conn";
 import { Forges, forge_sites } from "./core/fr_web";

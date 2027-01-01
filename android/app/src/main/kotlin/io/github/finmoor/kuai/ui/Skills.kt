@@ -430,7 +430,10 @@ private fun SkillOnePage(
     if (menu) {
         // 留在原处的是「停止管理…」
         var cut by remember { mutableStateOf("") }
-        LaunchedEffect(name) { cut = call { desk.core.skillsRemoval(desk.host, desk.shelf.orEmpty(), name) }.getOrNull()?.action.orEmpty() }
+        LaunchedEffect(name) {
+            cut = call { desk.core.skillsRemoval(desk.host, desk.shelf.orEmpty(), name) }.getOrNull()?.action.orEmpty()
+            if (cut.isEmpty()) menu = false
+        }
         if (cut.isNotEmpty()) Sheet({ menu = false }, name) {
             MenuRow(R.drawable.ic_trash, "$cut…", danger = true) {
                 menu = false

@@ -47,7 +47,7 @@ pub enum Class {
     Forges,
     /// MCP 服务的清单（[`crate::mcp`]）
     Mcp,
-    /// 从 git 仓库装的技能（[`crate::skills`]）
+    /// 技能（[`crate::skills`]）
     Skills,
     /// 项目记忆（[`crate::memory`]）
     Memory,
@@ -848,6 +848,10 @@ impl Ledger {
             self.clock = hand.wall.max(self.clock + now.len() as u64 + 1);
             let first = self.clock - now.len() as u64;
             for (index, item) in now.iter().enumerate() {
+                if self.apart.contains(&item.key) {
+                    self.hold(&item.key, Some(item.fields.clone()));
+                    continue;
+                }
                 let listed = first + index as u64;
                 let at = Stamp {
                     at: item.since.map_or(listed, |since| since.clamp(1, listed)),
@@ -1269,12 +1273,13 @@ impl Ledger {
                 });
             }
         }
-        // 先加、后删：并掉的那条删的时候，留下的已经在了
+        // 先加、后删：并掉的那条删的时候，留下的已经在了。同一种里加的在改的前面：撞了编号、另起一条的照原来那条认，
+        // 那时它还没换成别处的
         steps.sort_by_key(|step| {
             let kind = KINDS
                 .iter()
                 .position(|kind| Some(kind) == Kind::of(&step.key));
-            (step.to.is_none(), kind)
+            (step.to.is_none(), kind, step.from.is_some())
         });
         steps
     }

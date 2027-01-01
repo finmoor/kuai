@@ -1069,6 +1069,22 @@ pub(super) fn handle(
         }
         // 一直开着，隔几秒回一份：同上
         m::SYSTEM_WATCH => system_watch(shared, conn, request),
+        m::SYSTEM_USES => system_uses(shared, conn, request),
+        m::SYSTEM_TREND => {
+            let trend = serde_json::from_value::<fr_core::system::TrendAsk>(request.params)
+                .map(|ask| json!(crate::system::past::trend(ask.span)));
+            conn.reply(id, trend.map_err(bad));
+        }
+        // 等它退出
+        m::SYSTEM_END => match serde_json::from_value(request.params) {
+            Ok(ask) => {
+                let conn = conn.clone();
+                spawn(move || {
+                    conn.reply(id, crate::system::uses::end(ask).map(|()| json!({})));
+                });
+            }
+            Err(err) => conn.reply(id, Err(bad(err))),
+        },
         // 要连自己的远程桌面端口看一眼：同上
         m::DESKTOP_INFO => {
             let (shared, conn) = (shared.clone(), conn.clone());

@@ -510,7 +510,7 @@ impl Tasks {
     }
 
     /// 预设从 `before` 改成了 `after`。没了的：用着它的任务接着在它选的运行环境里运行，不会改到主机上；
-    /// 并进了另一个的（`folded`：并掉的、留下的）：任务改指留下的那个。
+    /// 并进了另一个的（`folded`：并掉的、留下的）、撞了编号另起一条的（原来的、新的）：任务改指后一个。
     pub fn follow_presets(
         &self,
         before: &[Preset],
@@ -520,18 +520,15 @@ impl Tasks {
         let mut file = self.file.locked();
         let mut next = file.clone();
         for task in &mut next.tasks {
+            if let Some((_, to)) = folded.filter(|(from, _)| *from == task.preset.id) {
+                task.preset.id = to.to_string();
+                continue;
+            }
             let gone = (before.iter())
                 .find(|preset| preset.id == task.preset.id)
                 .filter(|preset| !after.iter().any(|now| now.id == preset.id));
-            let Some(gone) = gone else {
-                continue;
-            };
-            match folded.filter(|(from, _)| *from == gone.id) {
-                Some((_, to)) => task.preset.id = to.to_string(),
-                None if task.job.is_none() && task.runner.is_none() => {
-                    task.runner = gone.runner.clone();
-                }
-                None => {}
+            if let Some(gone) = gone.filter(|_| task.job.is_none() && task.runner.is_none()) {
+                task.runner = gone.runner.clone();
             }
         }
         if next != *file {
@@ -1335,7 +1332,7 @@ impl Tasks {
             return false;
         };
         going.end = Some(End::Interrupted);
-        going.stopped = true;
+        (going.stopped, going.pending) = (true, false);
         self.close_run(shared, &mut file, run, true);
         file.trim_snaps();
         self.commit(&file);
@@ -1660,7 +1657,8 @@ impl Tasks {
             return;
         };
         run.pending = false;
-        if let Some(reason) = reason {
+        // 还没输完就被用户停下的，不是没送到
+        if let Some(reason) = reason.filter(|_| !run.stopped) {
             add_reason(run, tr(reason));
         }
         if failed {
@@ -2001,7 +1999,8 @@ impl Tasks {
                 .and_then(|()| std::fs::write(screens.join(format!("{id}.bin")), dump));
             run.screen = saved.is_ok();
             (run.cols, run.rows) = (size.cols, size.rows);
-            note_last(run, session.summary(replies), replies);
+            let last = session.summary(replies, run.direct);
+            note_last(run, last, replies);
             if let Some((program, resume)) = shared.resume_of(&session) {
                 // 这会儿认不出会话号的（常驻进程刚换过程序、程序刚清空了对话）留着先前记下的
                 let before = run.resume.take().filter(|_| run.program == program);
@@ -2342,11 +2341,11 @@ impl Tasks {
         // 没跑完就结束的是用户停下的
         let halfway = (shared.terms.get(term).filter(|_| !stale)).is_some_and(|session| {
             (file.runs.iter().find(|run| run.id == id))
-                .is_some_and(|run| self.halfway(shared, run, &session))
+                .is_some_and(|run| run.pending || self.halfway(shared, run, &session))
         });
         if let Some(run) = file.run_mut(&id).filter(|_| halfway) {
             run.end = Some(End::Interrupted);
-            run.stopped = true;
+            (run.stopped, run.pending) = (true, false);
         }
         self.close_run(shared, &mut file, &id, !stale);
         self.commit(&file);
@@ -2467,8 +2466,8 @@ impl Tasks {
                 changed = true;
                 continue;
             }
-            let last = session.summary(replies);
             let run = file.run_mut(&id).expect("上面刚找到");
+            let last = session.summary(replies, run.direct);
             changed |= note_last(run, last, replies);
             // 直接运行命令的用时到它结束为止
             if !run.direct {

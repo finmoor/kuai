@@ -1,0 +1,125 @@
+/* 「管理此主机 › 概览」（Overview.tsx），尺寸同电脑版 overview_page */
+.ov-page { container: ov / inline-size; }
+.ov-page .pf-col { max-width: 1608px; }
+.ov-charts { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 10px; }
+.ov-two { display: grid; grid-template-columns: minmax(0, 1fr) 292px; gap: 10px; margin-top: 10px; align-items: start; }
+.ov-side, .ov-side > div { display: flex; flex-direction: column; gap: 10px; min-width: 0; }
+.ov-tile { min-width: 0; padding: 11px 16px 12px; border-radius: 14px; background: var(--field); box-shadow: var(--face); }
+.ov-tile > header { display: flex; align-items: center; gap: 10px; min-height: 24px; }
+.ov-tile > header > b { flex: none; font-size: calc(14px * var(--k)); font-weight: 500; }
+.ov-tile > header > small { flex: 1; min-width: 0; font-size: var(--s); color: var(--mute); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-variant-numeric: tabular-nums; }
+.ov-tile > header > strong { flex: none; font-size: calc(20px * var(--k)); line-height: 24px; font-weight: 600; font-variant-numeric: tabular-nums; }
+.ov-deg { flex: none; font-size: calc(12.5px * var(--k)); font-variant-numeric: tabular-nums; }
+.ov-net { display: flex; gap: 12px; margin-left: auto; font-size: calc(12.5px * var(--k)); font-variant-numeric: tabular-nums; }
+.ov-net > span { display: inline-flex; align-items: center; gap: 5px; white-space: nowrap; }
+.ov-net svg { width: 12px; height: 12px; color: var(--part); }
+
+/* 走势 */
+.ov-plot { position: relative; height: 104px; margin-top: 12px; border-bottom: 1px solid var(--line); background: linear-gradient(var(--line), var(--line)) 0 0 / 100% 1px no-repeat, linear-gradient(var(--line), var(--line)) 0 50% / 100% 1px no-repeat; }
+.ov-plot svg { position: absolute; inset: 0; width: 100%; height: 100%; overflow: visible; }
+.ov-area { fill: var(--part); stroke: none; opacity: .13; }
+.ov-line { fill: none; stroke: var(--part); stroke-width: 1.5; stroke-linejoin: round; stroke-linecap: round; vector-effect: non-scaling-stroke; }
+.ov-y { position: absolute; left: 0; top: 2px; padding-right: 4px; border-radius: 3px; background: color-mix(in srgb, var(--field) 72%, transparent); font-size: calc(11px * var(--k)); line-height: 14px; color: var(--mute); font-variant-numeric: tabular-nums; pointer-events: none; }
+.ov-y.half { top: calc(50% + 2px); }
+.ov-cross { position: absolute; top: 0; bottom: 0; width: 1px; background: var(--mute); pointer-events: none; }
+.ov-dot { position: absolute; width: 7px; height: 7px; margin: -3.5px; border-radius: 50%; background: var(--part); pointer-events: none; }
+.ov-tile > footer { display: flex; justify-content: space-between; margin-top: 5px; font-size: calc(11px * var(--k)); line-height: 14px; color: var(--dim); font-variant-numeric: tabular-nums; }
+.ov-tile > footer b { font-weight: 400; color: var(--fg); }
+
+/* 谁在占着 */
+.ov-uses { min-height: 420px; }
+.ov-uses > header { min-height: 30px; }
+.ov-uses .seg small { margin-left: 5px; font-size: calc(11.5px * var(--k)); opacity: .7; font-variant-numeric: tabular-nums; }
+.ov-find { flex: 0 1 280px; display: flex; align-items: center; gap: 7px; min-width: 0; height: 30px; margin-left: auto; padding: 0 4px 0 9px; border-radius: 8px; background: var(--field); box-shadow: inset 0 0 0 1px var(--fline, var(--line)); font-size: calc(12.5px * var(--k)); }
+.ov-find:focus-within { box-shadow: inset 0 0 0 1.5px var(--pri); }
+.ov-find > svg { flex: none; width: 14px; height: 14px; color: var(--dim); }
+.ov-find input { flex: 1; min-width: 0; height: 100%; padding: 0; border: 0; background: none; box-shadow: none; outline: none; color: var(--fg); font: inherit; }
+.ov-find input::placeholder { color: var(--dim); }
+.ov-find small { flex: none; font-size: var(--s); color: var(--mute); font-variant-numeric: tabular-nums; }
+.ov-find .ib { width: 22px; height: 22px; }
+.ov-find .ib svg { width: 12px; height: 12px; }
+.ov-split { display: flex; gap: 2px; height: 8px; margin-top: 14px; border-radius: 4px; overflow: hidden; }
+.ov-split > i { transition: width .4s; }
+.ov-uses .s0 { background: var(--pri); }
+.ov-uses .s1 { background: color-mix(in srgb, var(--fg) 34%, transparent); }
+.ov-uses .s2 { background: color-mix(in srgb, var(--fg) 12%, transparent); }
+.ov-legend { display: flex; flex-wrap: wrap; gap: 2px 18px; margin: 9px 0 6px; font-size: var(--s); color: var(--mute); font-variant-numeric: tabular-nums; }
+.ov-legend span { display: inline-flex; align-items: center; gap: 6px; white-space: nowrap; }
+.ov-legend i { width: 8px; height: 8px; border-radius: 2.5px; }
+.ov-tab { margin: 6px -8px 0; }
+.ov-r { display: flex; align-items: center; gap: 12px; height: 32px; padding: 0 8px; border-radius: 8px; font-size: calc(13px * var(--k)); font-variant-numeric: tabular-nums; }
+.ov-r.in { height: 29px; }
+.ov-r:not(.h):hover { background: var(--hov); }
+.ov-r[role="button"] { cursor: pointer; }
+.ov-r.h { height: 28px; font-size: var(--s); color: var(--mute); }
+.ov-r > span:first-child { flex: 1; min-width: 0; }
+.ov-r > em { flex: none; width: calc(58px * var(--k)); text-align: right; font-style: normal; white-space: nowrap; color: var(--mute); }
+.ov-r > em.m { width: calc(68px * var(--k)); }
+.ov-r > em.on { color: var(--fg); }
+.ov-r.h button { display: inline-flex; align-items: center; gap: 2px; font-size: var(--s); color: var(--mute); }
+.ov-r.h button.on { color: var(--fg); }
+.ov-r.h button svg { width: 11px; height: 11px; color: var(--mute); }
+.ov-r > u { flex: none; display: flex; justify-content: flex-end; gap: 2px; width: 56px; text-decoration: none; }
+.ov-act.ib { width: 26px; height: 26px; opacity: 0; }
+.ov-r:hover .ov-act, .ov-act:focus-visible { opacity: 1; }
+@media (hover: none) { .ov-act.ib { opacity: 1; } }
+.ov-act svg { width: 14px; height: 14px; }
+.ov-n { display: flex; align-items: center; gap: 8px; }
+.ov-n svg, .ov-n .agi { flex: none; width: 15px; height: 15px; }
+.ov-n .tw { flex: none; width: 12px; height: 12px; color: var(--mute); transition: transform .12s; }
+.ov-n .tw.open { transform: rotate(90deg); }
+.ov-n b { flex: 0 1 auto; min-width: 40px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font: 400 calc(12.5px * var(--k)) var(--mono); }
+.ov-n.ses b { font: inherit; }
+.ov-n small { flex: none; font-size: var(--s); color: var(--mute); white-space: nowrap; }
+.ov-n small.arg { flex: 0 4 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; color: var(--fg); opacity: .75; }
+.ov-n.ses small.arg { color: var(--mute); opacity: 1; }
+.ov-n small.st { padding: 0 7px; border-radius: 8px; line-height: 17px; background: color-mix(in srgb, var(--fg) 9%, transparent); }
+.ov-n small.ask { color: var(--wait); }
+/* 窄了先截端口，名字最后 */
+.ov-n .port { flex: 0 1000 auto; min-width: 28px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: var(--s); color: var(--act); }
+.ov-n .num { flex: none; min-width: 46px; font-weight: 500; }
+.ov-g.open { margin: 2px 0; border-radius: 9px; background: color-mix(in srgb, var(--fg) 4%, transparent); }
+.ov-r.in .ov-n { padding-left: 45px; }
+.ov-r.sub:not(.in) .ov-n { padding-left: 19px; }
+.ov-c2 { flex: 1; min-width: 0; }
+.ov-c3 { flex: none; width: calc(92px * var(--k)); font-size: calc(12.5px * var(--k)); color: var(--mute); }
+.ov-who { display: inline-flex; align-items: center; gap: 7px; max-width: 100%; font-size: calc(12.5px * var(--k)); color: var(--mute); }
+.ov-who:not(.none):hover { color: var(--act); }
+.ov-who > svg, .ov-who > .agi { flex: none; width: 15px; height: 15px; }
+.ov-who > span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.ov-list { max-height: 432px; margin-top: 0; overflow-y: auto; scrollbar-gutter: stable; }
+.ov-list mark { border-radius: 2px; background: color-mix(in srgb, var(--wdot) 26%, transparent); color: inherit; }
+.ov-none { margin: 0; padding: 56px 0 12px; text-align: center; font-size: calc(13px * var(--k)); color: var(--mute); }
+.ov-none .btn { display: block; margin: 12px auto 0; }
+
+/* 右边 */
+.ov-m { padding: 5px 0; }
+.ov-m > div { display: flex; align-items: baseline; gap: 10px; margin-bottom: 5px; font-size: calc(12.5px * var(--k)); font-variant-numeric: tabular-nums; }
+.ov-m span { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.ov-m em { flex: none; font-style: normal; font-size: var(--s); color: var(--mute); }
+.ov-m b { flex: none; min-width: 34px; text-align: right; font-weight: 400; }
+.ov-m > i { display: block; height: 5px; border-radius: 2.5px; overflow: hidden; background: color-mix(in srgb, var(--fg) 14%, transparent); }
+.ov-m > i > i { display: block; height: 100%; border-radius: 2.5px; background: var(--part); }
+.ov-m.warn em, .ov-m.warn b { color: var(--wait); }
+.ov-m.warn > i > i { background: var(--wdot); }
+.ov-kv { display: flex; gap: 12px; padding: 4px 0; font-size: calc(12.5px * var(--k)); line-height: 19px; }
+.ov-kv > span { flex: none; min-width: 56px; color: var(--mute); }
+.ov-kv > div { flex: 1; min-width: 0; text-align: right; font-variant-numeric: tabular-nums; }
+.ov-kv > div > div { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.ov-kv small { display: block; font-size: var(--s); line-height: 16px; color: var(--mute); }
+.ov-copy { display: block; margin-left: auto; font: calc(12.5px * var(--k)) / 19px var(--mono); }
+.ov-copy:hover { color: var(--act); }
+
+/* 窄了：右边的排到下面；再窄走势排成一列 */
+@container ov (max-width: 849px) {
+  .ov-two { grid-template-columns: minmax(0, 1fr); }
+  .ov-side { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); align-items: start; }
+}
+@container ov (max-width: 559px) {
+  .ov-charts, .ov-side { grid-template-columns: minmax(0, 1fr); }
+  .ov-plot { height: 64px; }
+  .ov-c2, .ov-c3 { display: none; }
+  .ov-tile { padding: 11px 13px; }
+  .ov-uses > header { flex-wrap: wrap; }
+  .ov-find { flex: 1 1 100%; margin-left: 0; }
+}

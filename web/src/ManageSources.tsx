@@ -1,4 +1,4 @@
-// 管理此主机 → 来源（同电脑版 fr-app/src/source_page.rs）：插件、技能、MCP 服务共用的一份名单，加一个地址，里面有什么由主机认。
+// 设置 → 来源（同电脑版 fr-app/src/source_page.rs）：插件、技能、MCP 服务共用的一份名单，加一个地址，里面有什么由主机认。
 // 一行一行、移除时问什么由核心定（`fr_front::sources`），这里只画、只调接口。
 import { signal } from "@preact/signals";
 import { useEffect, useState } from "preact/hooks";

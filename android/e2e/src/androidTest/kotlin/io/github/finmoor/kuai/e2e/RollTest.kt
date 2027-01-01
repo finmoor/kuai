@@ -43,7 +43,7 @@ class RollTest : Flow() {
         holds("默认不允许", 40) { pass() == "none" }
 
         page()
-        see("可连接其他主机")
+        downTo("可连接其他主机")
         reads("仅供其他主机连接")
         tap("可连接其他主机")
         see("允许 study 连接其他主机？")

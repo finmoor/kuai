@@ -1,5 +1,7 @@
 //! 主机的占用：标题栏右边的按钮和弹层，主机菜单，「管理此主机 → 概览」。
 
+use gpui_kit::SharedString;
+
 use super::*;
 use crate::manager::Section;
 
@@ -87,6 +89,117 @@ async fn 标题栏的主机占用_点开看进程和概览_主机菜单列全部
             && window.find_all("overview-cpu").is_empty()
     })
     .await;
+    ui.finish(cx);
+}
+
+/// 「概览」：走势有读数、能换范围；会话点开看它起的进程，进程、端口能搜，结束一个进程，跳到会话。
+#[gpui_kit::test]
+async fn 概览_会话起的进程_搜进程和端口_结束_去会话(cx: &mut TestAppContext) {
+    let ui = Ui::new(cx);
+    let (handle, ws, app) = ui.workspace(Ui::settings(), cx);
+    ui.local_ready(&app, cx).await;
+    let wait = match cfg!(windows) {
+        true => ["ping", "-n", "600", "127.0.0.1"],
+        false => ["sleep", "600", "", ""],
+    };
+    let wait: Vec<&str> = wait.into_iter().filter(|arg| !arg.is_empty()).collect();
+    let args = ["session", "new", "-q", "--name", "waiting", "--"];
+    let args: Vec<&str> = args.into_iter().chain(wait.iter().copied()).collect();
+    let term = ui.kuai(&args).trim().to_string();
+    let name = wait[0];
+    in_window(cx, handle, |window, cx| {
+        ws.update(cx, |ws, cx| {
+            ws.open_host_section(Section::Overview, window, cx)
+        })
+    });
+    cx.wait_for(handle, WAIT, |window, _| measured(window, "overview-cpu"))
+        .await;
+    // 一小时的：走势换了范围还在
+    in_window(cx, handle, |window, cx| {
+        window.click(("overview-span", 1usize), cx)
+    });
+    cx.wait_for(handle, WAIT, |window, _| measured(window, "overview-mem"))
+        .await;
+
+    // 会话点开：里面有它起的那个
+    let session = SharedString::from(format!("overview-session-{term}"));
+    cx.wait_for(handle, WAIT, |window, _| shown(window, session.clone()))
+        .await;
+    in_window(cx, handle, |window, cx| window.click(session.clone(), cx));
+    let row = |window: &gpui_kit::Window| -> Option<SharedString> {
+        let one = (window.elements().iter())
+            // Windows 上叫 PING
+            .filter(|one| {
+                let label = one.label().unwrap_or_default();
+                one.visible() && label.eq_ignore_ascii_case(name)
+            })
+            .find_map(|one| {
+                let path = format!("{:?}", one.path());
+                let pid = path.rsplit_once("overview-row-")?.1;
+                Some(
+                    pid.chars()
+                        .take_while(char::is_ascii_digit)
+                        .collect::<String>(),
+                )
+            })?;
+        Some(format!("overview-row-{one}").into())
+    };
+    cx.wait_for(handle, WAIT, |window, _| row(window).is_some())
+        .await;
+
+    // 进程：搜得到，写着几个里的几个
+    in_window(cx, handle, |window, cx| {
+        window.click("overview-tab-procs", cx)
+    });
+    cx.wait_for(handle, WAIT, |window, _| shown(window, "overview-by-mem"))
+        .await;
+    in_window(cx, handle, |window, cx| window.click("overview-by-mem", cx));
+    in_window(cx, handle, |window, cx| {
+        window.click("overview-find", cx);
+        window.input(&format!("waiting {name}"), cx);
+    });
+    cx.wait_for(handle, WAIT, |window, _| {
+        let found = (window.try_find("overview-found"))
+            .is_some_and(|one| one.label().is_some_and(|label| label.starts_with("1 / ")));
+        found && row(window).is_some()
+    })
+    .await;
+
+    // 结束它：问过才结束
+    let pid = in_window(cx, handle, |window, _| row(window)).unwrap();
+    let end = SharedString::from(pid.replace("overview-row-", "overview-end-"));
+    in_window(cx, handle, |window, cx| {
+        window.hover(pid.clone(), cx);
+        window.click(end, cx)
+    });
+    cx.wait_for(handle, WAIT, |window, _| ready(window, "ok"))
+        .await;
+    in_window(cx, handle, |window, cx| window.click("ok", cx));
+    cx.wait_for(handle, WAIT, |window, _| {
+        row(window).is_none() && shown(window, "overview-clear")
+    })
+    .await;
+
+    // 端口：换一栏接着搜同一个词，没有匹配的；清掉以后去那个会话
+    in_window(cx, handle, |window, cx| {
+        window.click("overview-tab-ports", cx);
+    });
+    cx.wait_for(handle, WAIT, |window, _| ready(window, "overview-clear"))
+        .await;
+    in_window(cx, handle, |window, cx| window.click("overview-clear", cx));
+    in_window(cx, handle, |window, cx| {
+        window.click("overview-tab-sessions", cx)
+    });
+    cx.wait_for(handle, WAIT, |window, _| shown(window, session.clone()))
+        .await;
+    let go = SharedString::from(format!("overview-go-{term}"));
+    in_window(cx, handle, |window, cx| {
+        window.hover(session.clone(), cx);
+        window.click(go, cx)
+    });
+    cx.wait_for(handle, WAIT, |_, cx| ws.read(cx).managing(cx).is_none())
+        .await;
+    ui.kuai(&["session", "close", &term, "-y"]);
     ui.finish(cx);
 }
 

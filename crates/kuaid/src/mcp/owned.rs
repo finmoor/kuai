@@ -5,6 +5,7 @@
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
+use std::sync::Mutex;
 use std::time::Duration;
 
 use anyhow::{Context as _, Result, bail};
@@ -21,6 +22,8 @@ use crate::sync::LockExt as _;
 
 /// 读了到写之间文件变了，最多重来几次
 const TRIES: usize = 5;
+/// 一次只改一个：同步、界面会一起来，旁边的那份是同一个名字
+static WRITING: Mutex<()> = Mutex::new(());
 
 /// 配置里的一条是 Kuai 写进去的。
 pub fn ours(value: &Value) -> bool {
@@ -46,6 +49,7 @@ fn rewrite(path: &Path, change: &dyn Fn(&str) -> Result<Option<String>>) -> Resu
             .with_context(|| tf!("无法读取 {path}", path = path.display())),
     };
     let failed = || tf!("无法写入 {path}", path = path.display());
+    let _one = WRITING.locked();
     for _ in 0..TRIES {
         let old = read()?;
         let Some(new) = change(old.as_deref().unwrap_or_default())? else {
@@ -56,7 +60,7 @@ fn rewrite(path: &Path, change: &dyn Fn(&str) -> Result<Option<String>>) -> Resu
         // 是链接的写到它指的那个文件里
         let target = std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
         let temp = target.with_extension(format!("kuai-{}.tmp", std::process::id()));
-        std::fs::write(&temp, &new).with_context(failed)?;
+        launch::private_file(&temp, &new).with_context(failed)?;
         #[cfg(unix)]
         if let Ok(meta) = target.metadata() {
             let _ = std::fs::set_permissions(&temp, meta.permissions());
@@ -305,7 +309,8 @@ impl Hub {
         std::fs::create_dir_all(&dir)?;
         std::fs::copy(&path, &backup)
             .with_context(|| tf!("无法写入 {path}", path = backup.display()))?;
-        rewrite(&path, &|old| without(old, &path, from))?;
+        let home = &self.around.home;
+        rewrite(&path, &|old| without(old, &path, from, home))?;
         Ok(crate::dirs::shown(&backup.to_string_lossy()))
     }
 }
@@ -344,8 +349,8 @@ fn pinned(old: &str, at: &str, wanted: &BTreeMap<String, Value>) -> Result<Optio
     }
 }
 
-/// 去掉配置里叫 `name` 的那一条。
-fn without(old: &str, path: &Path, name: &str) -> Result<Option<String>> {
+/// 去掉配置里叫 `name` 的那一条：列出来的是真正生效的那条（[`own::everywhere`]）。
+fn without(old: &str, path: &Path, name: &str, home: &str) -> Result<Option<String>> {
     let missing = || tr("配置已变化，请刷新后重试");
     if path.extension().is_some_and(|ext| ext == "toml") {
         let mut doc: toml_edit::DocumentMut = old.parse()?;
@@ -361,11 +366,26 @@ fn without(old: &str, path: &Path, name: &str) -> Result<Option<String>> {
             Some(servers) => servers.shift_remove(name),
             None => mcp.shift_remove(name),
         },
-        None => (map.get_mut("mcpServers").and_then(Value::as_object_mut))
-            .and_then(|servers| servers.shift_remove(name)),
+        None => match of_home(&mut map, home).and_then(|servers| servers.shift_remove(name)) {
+            Some(gone) => Some(gone),
+            None => (map.get_mut("mcpServers").and_then(Value::as_object_mut))
+                .and_then(|servers| servers.shift_remove(name)),
+        },
     };
     gone.with_context(missing)?;
     pretty(map).map(Some)
+}
+
+/// `.claude.json` 里只在主目录里生效的那几个：在主目录里 `claude mcp add` 的，比所有项目的先生效。
+fn of_home<'a>(map: &'a mut Map<String, Value>, home: &str) -> Option<&'a mut Map<String, Value>> {
+    let projects = map.get_mut("projects")?.as_object_mut()?;
+    let key = Path::new(home).ancestors().find_map(|dir| {
+        let dir = fr_core::dir::show(dir);
+        (projects.keys())
+            .find(|path| fr_core::worktree::same_path(path, &dir))
+            .cloned()
+    })?;
+    (projects.get_mut(&key)?.get_mut("mcpServers"))?.as_object_mut()
 }
 
 #[cfg(test)]
@@ -413,20 +433,30 @@ mod tests {
     fn 从各家的配置里去掉一条() {
         let toml =
             "# 注释\nmodel = \"x\"\n[mcp_servers.a]\nurl = \"u\"\n[mcp_servers.b]\nurl = \"v\"\n";
-        let made = without(toml, Path::new("config.toml"), "a")
+        let made = without(toml, Path::new("config.toml"), "a", "/home/a")
             .unwrap()
             .unwrap();
         assert!(made.starts_with("# 注释") && !made.contains(".a]") && made.contains(".b]"));
         let json = r#"{"z": 1, "mcpServers": {"a": {}, "b": {}}, "y": 2}"#;
-        let made = without(json, Path::new("x.json"), "a").unwrap().unwrap();
+        let without = |old: &str, path: &str, name: &str| {
+            super::without(old, Path::new(path), name, "/home/a")
+        };
+        let made = without(json, "x.json", "a").unwrap().unwrap();
         assert!(made.find("\"z\"") < made.find("\"y\"") && !made.contains("\"a\""));
         let open = r#"{"mcp": {"servers": {"a": {}}}}"#;
-        assert!(
-            without(open, Path::new("opencode.json"), "a")
-                .unwrap()
-                .is_some()
-        );
-        assert!(without(json, Path::new("x.json"), "none").is_err());
+        assert!(without(open, "opencode.json", "a").unwrap().is_some());
+        assert!(without(json, "x.json", "none").is_err());
+        // 在主目录里加的先生效：先去掉它，再来一次才是所有项目的那条
+        let claude = r#"{"mcpServers": {"a": {}}, "projects": {"/home/b": {"mcpServers": {"a": {}}},
+            "/home/a": {"mcpServers": {"a": {}, "b": {}}}}}"#;
+        let once = without(claude, ".claude.json", "a").unwrap().unwrap();
+        let read: Value = serde_json::from_str(&once).unwrap();
+        assert!(read["mcpServers"]["a"].is_object());
+        assert!(read["projects"]["/home/b"]["mcpServers"]["a"].is_object());
+        assert_eq!(read["projects"]["/home/a"]["mcpServers"], json!({"b": {}}));
+        let twice = without(&once, ".claude.json", "a").unwrap().unwrap();
+        let read: Value = serde_json::from_str(&twice).unwrap();
+        assert_eq!(read["mcpServers"], json!({}));
     }
 
     #[test]

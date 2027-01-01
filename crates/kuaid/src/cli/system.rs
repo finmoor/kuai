@@ -1,15 +1,18 @@
-//! `kuai system`、`kuai ssh system`：主机信息。
+//! `kuai system`、`kuai ssh system`：主机信息；此主机上的进程、端口。
 
 use anyhow::Result;
 use fr_core::i18n::tr;
-use fr_core::protocol::{CAP_SYSTEM, SshLoadAsk, method as m};
-use fr_core::system::{AskHosts, HostState, HostsInfo, SystemAsk, SystemInfo, Usage};
+use fr_core::protocol::{CAP_SYSTEM, CAP_USES, SshLoadAsk, method as m};
+use fr_core::system::{
+    AskHosts, EndAsk, HostState, HostsInfo, Listening, Running, SystemAsk, SystemInfo, Usage, Uses,
+    UsesAsk,
+};
 use fr_core::tf;
 use serde::Serialize;
 use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
 
-use super::args::SystemArgs;
+use super::args::{SystemArgs, SystemCmd};
 use super::client::Client;
 use super::out::{self, Ctx, Table};
 
@@ -18,6 +21,9 @@ const TOP: usize = 5;
 
 pub fn system(ctx: &Ctx, args: SystemArgs) -> Result<()> {
     let mut client = Client::connect(true)?;
+    if let Some(cmd) = args.cmd {
+        return uses(ctx, &mut client, cmd);
+    }
     client.require(CAP_SYSTEM)?;
     let ask = SystemAsk {
         brief: args.all,
@@ -32,6 +38,179 @@ pub fn system(ctx: &Ctx, args: SystemArgs) -> Result<()> {
             print_all,
         ),
         false => one(ctx, args.watch, &mut client, (m::SYSTEM_WATCH, json!(ask))),
+    }
+}
+
+/// 一行进程，`--json` 也这样写。
+#[derive(Serialize)]
+struct Line {
+    pid: u32,
+    name: String,
+    /// 运行的脚本，没有的是空的
+    script: String,
+    /// 启动它的会话，没有的是空的
+    session: String,
+    cpu: f64,
+    mem: u64,
+    ports: Vec<u16>,
+}
+
+/// 一行端口，`--json` 也这样写。
+#[derive(Serialize)]
+struct PortLine {
+    port: u16,
+    /// 只有这台自己连得上
+    local: bool,
+    /// 0 是看不到是哪个进程
+    pid: u32,
+    name: String,
+    session: String,
+}
+
+impl Line {
+    fn of(one: Running, ports: &[Listening]) -> Self {
+        let mine = ports.iter().filter(|port| port.by.pid == one.pid);
+        Line {
+            ports: mine.map(|port| port.port).collect(),
+            pid: one.pid,
+            name: one.name,
+            script: one.script,
+            session: one.term,
+            cpu: one.cpu,
+            mem: one.mem,
+        }
+    }
+
+    fn shown(&self) -> String {
+        join_with(" ", &[&self.name, &self.script])
+    }
+}
+
+/// `query` 的每个词都找得到（不分大小写）。
+fn hits(query: &str, parts: &[String]) -> bool {
+    let text = parts.join(" ").to_lowercase();
+    (query.to_lowercase().split_whitespace()).all(|word| text.contains(word))
+}
+
+fn uses(ctx: &Ctx, client: &mut Client, cmd: SystemCmd) -> Result<()> {
+    client.require(CAP_USES)?;
+    let all = !matches!(cmd, SystemCmd::Ports { .. });
+    let mut got: Option<Uses> = None;
+    client.stream(m::SYSTEM_USES, json!(UsesAsk { all }), |chunk| {
+        let result = chunk.result.unwrap_or_default();
+        if chunk.last {
+            return Err(out::failed(tr("不支持此系统")));
+        }
+        got = serde_json::from_value(result).ok();
+        Ok(got.is_none())
+    })?;
+    let uses = got.unwrap_or_default();
+    match cmd {
+        SystemCmd::Processes { query, by_memory } => {
+            let mut lines: Vec<Line> = (uses.procs.into_iter())
+                .map(|one| Line::of(one, &uses.ports))
+                .collect();
+            if let Some(query) = query {
+                lines.retain(|one| {
+                    let ports = one.ports.iter().map(|port| format!(":{port}"));
+                    let mut parts = vec![one.shown(), one.pid.to_string(), one.session.clone()];
+                    parts.extend(ports);
+                    hits(&query, &parts)
+                });
+            }
+            lines.sort_by(|a, b| match by_memory {
+                true => b.mem.cmp(&a.mem),
+                false => b.cpu.total_cmp(&a.cpu).then(b.mem.cmp(&a.mem)),
+            });
+            list(ctx, &lines, |lines| {
+                let headers = [tr("进程"), "PID", tr("会话"), "CPU", tr("内存"), tr("端口")];
+                let mut table = Table::new(&headers).cap(0, 40);
+                for one in lines {
+                    let ports: Vec<String> = one.ports.iter().map(u16::to_string).collect();
+                    table.row(vec![
+                        one.shown(),
+                        one.pid.to_string(),
+                        one.session.clone(),
+                        format!("{:.1}%", one.cpu),
+                        out::bytes(one.mem),
+                        ports.join(" "),
+                    ]);
+                }
+                table
+            })
+        }
+        SystemCmd::Ports { query } => {
+            let mut lines: Vec<PortLine> = (uses.ports.into_iter())
+                .map(|one| PortLine {
+                    port: one.port,
+                    local: one.local,
+                    pid: one.by.pid,
+                    name: join_with(" ", &[&one.by.name, &one.by.script]),
+                    session: one.by.term,
+                })
+                .collect();
+            if let Some(query) = query {
+                lines.retain(|one| {
+                    let (port, pid) = (format!(":{}", one.port), one.pid.to_string());
+                    hits(&query, &[port, pid, one.name.clone(), one.session.clone()])
+                });
+            }
+            lines.sort_by_key(|one| (one.port, one.pid));
+            list(ctx, &lines, |lines| {
+                let headers = [tr("端口"), tr("访问范围"), tr("进程"), "PID", tr("会话")];
+                let mut table = Table::new(&headers).cap(2, 40);
+                for one in lines {
+                    table.row(vec![
+                        one.port.to_string(),
+                        match one.local {
+                            true => tr("仅此主机").into(),
+                            false => tr("不限").into(),
+                        },
+                        one.name.clone(),
+                        match one.pid {
+                            0 => "—".into(),
+                            pid => pid.to_string(),
+                        },
+                        one.session.clone(),
+                    ]);
+                }
+                table
+            })
+        }
+        SystemCmd::End { pids } => {
+            let find = |pid: &u32| {
+                let found = uses.procs.iter().find(|one| one.pid == *pid);
+                found.ok_or_else(|| out::failed(&tf!("未找到进程 {pid}", pid = pid)))
+            };
+            let picked = pids.iter().map(find).collect::<Result<Vec<_>>>()?;
+            let shown = |one: &Running| join_with(" ", &[&one.name, &one.script]);
+            let impact: Vec<String> = (picked.iter())
+                .map(|one| {
+                    let pid = one.pid.to_string();
+                    format!("  {}", join_with("  ", &[&pid, &shown(one), &one.term]))
+                })
+                .collect();
+            let question = tf!("结束 {n} 个进程？", n = picked.len());
+            out::confirm(ctx, &impact, &question)?;
+            for one in picked {
+                let ask = EndAsk {
+                    pid: one.pid,
+                    started: one.started,
+                };
+                client.call(m::SYSTEM_END, json!(ask))?;
+                if !ctx.quiet && !ctx.json {
+                    outln!("{}", tf!("已结束 {term}", term = one.pid));
+                }
+            }
+            Ok(())
+        }
+    }
+}
+
+fn list<T: Serialize>(ctx: &Ctx, lines: &[T], table: impl Fn(&[T]) -> Table) -> Result<()> {
+    match ctx.json {
+        true => out::json(&lines),
+        false => table(lines).print(),
     }
 }
 
@@ -107,11 +286,15 @@ fn used(usage: &Usage) -> String {
 
 /// 空的不要，用「 · 」隔开。
 fn join(parts: &[String]) -> String {
+    join_with(" · ", parts)
+}
+
+fn join_with(between: &str, parts: &[impl AsRef<str>]) -> String {
     let parts: Vec<&str> = (parts.iter())
-        .map(String::as_str)
+        .map(AsRef::as_ref)
         .filter(|part| !part.is_empty())
         .collect();
-    parts.join(" · ")
+    parts.join(between)
 }
 
 fn print_one(info: &SystemInfo) -> Result<()> {

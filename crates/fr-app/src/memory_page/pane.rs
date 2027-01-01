@@ -317,6 +317,11 @@ impl Pane {
         }
     }
 
+    /// 主机没连着：什么都改不了。
+    pub(super) fn is_off(&self, cx: &App) -> bool {
+        !self.host.live(cx)
+    }
+
     /// 「新建…」：存好了看它。
     pub(super) fn add(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         dialogs::edit(self.host.clone(), self.key(), None, cx.entity(), window, cx);
@@ -330,10 +335,11 @@ impl Pane {
         }
     }
 
-    fn act(&mut self, act: Act, window: &mut Window, cx: &mut Context<Self>) {
+    /// 对 `name` 这一条做：问过人、开着菜单的时候，看着的可能已经换了。
+    fn act(&mut self, name: &str, act: Act, window: &mut Window, cx: &mut Context<Self>) {
         let change = Change {
             key: self.key(),
-            names: vec![self.on.clone()],
+            names: vec![name.to_string()],
             act,
         };
         self.host
@@ -349,9 +355,9 @@ impl Pane {
             Some(_) => fr_ui::sync::with_also(&self.host.app, &self.host.key, String::new(), cx),
         };
         let ask = memory::removal(about, &also);
-        let pane = cx.entity().downgrade();
+        let (pane, name) = (cx.entity().downgrade(), self.on.clone());
         let run = move |window: &mut Window, cx: &mut App| {
-            pane.update(cx, |pane, cx| pane.act(Act::Remove, window, cx))
+            pane.update(cx, |pane, cx| pane.act(&name, Act::Remove, window, cx))
                 .ok();
         };
         ui::confirm_in(ask.title, ask.body, ask.action, true, window, cx, run);
@@ -723,9 +729,12 @@ impl Pane {
         cx: &mut Context<Self>,
     ) -> Div {
         let button = |id: &'static str, label: &'static str, act: Act, cx: &mut Context<Self>| {
-            prefs::button(id, label)
-                .disabled(off)
-                .on_click(cx.listener(move |this, _, window, cx| this.act(act, window, cx)))
+            prefs::button(id, label).disabled(off).on_click(cx.listener(
+                move |this, _, window, cx| {
+                    let name = this.on.clone();
+                    this.act(&name, act, window, cx)
+                },
+            ))
         };
         let about = note.about.clone();
         let remove = prefs::button("mem-remove", tr("删除"))
@@ -753,13 +762,15 @@ impl Pane {
     ) -> impl IntoElement + use<> {
         let pane = cx.entity().downgrade();
         let (pinned, archived, here) = (item.pinned, item.archived, item.only_here);
+        let name = item.name.clone();
         let menu = lay::more("mem-note-more").disabled(off);
         menu.dropdown_menu_with_anchor(Anchor::TopRight, move |menu, _, _| {
             let entry = |id: &'static str, label: &'static str, act: Act| {
-                let pane = pane.clone();
+                let (pane, name) = (pane.clone(), name.clone());
                 PopupMenuItem::element(move |_, _| div().id(id).test_support().child(label))
                     .on_click(move |_, window, cx| {
-                        pane.update(cx, |pane, cx| pane.act(act, window, cx)).ok();
+                        pane.update(cx, |pane, cx| pane.act(&name, act, window, cx))
+                            .ok();
                     })
             };
             let pin = match pinned {

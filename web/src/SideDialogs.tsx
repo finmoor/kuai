@@ -152,7 +152,7 @@ function RulesDialog(props: { id: string; onClose: () => void }) {
 
 // ---------- 项目记忆 ----------
 
-/** 会话所在项目的记忆：和「管理此主机 › 记忆」里的是同一个部件。 */
+/** 会话所在项目的记忆：和「设置 › 记忆」里的是同一个部件。 */
 function MindDialog(props: { id: string; name: string; title: string; dir: string; onClose: () => void }) {
   const { onClose } = props;
   const at = { dir: props.dir };

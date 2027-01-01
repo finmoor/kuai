@@ -1,4 +1,4 @@
-//! 「管理此主机 → 记忆」、右侧栏点开的同一份：主机给的 [`Shelf`]、[`Book`] 写成界面上的字，三端共用。规则在
+//! 「设置 → 记忆」、右侧栏点开的同一份：主机给的 [`Shelf`]、[`Book`] 写成界面上的字，三端共用。规则在
 //! [`fr_core::memory`]。
 //!
 //! 记忆变了、整理有进展，主机都推一次（`store.sync` 加一），页面重读；这里不记状态。
@@ -597,7 +597,7 @@ fn index_text(place: &Place) -> String {
 
 pub fn book(book: &Book, clock: Clock) -> MemBook {
     let place = &book.place;
-    let project = project(place, true, book.run.as_ref());
+    let project = project(place, book.range == Range::All, book.run.as_ref());
     MemBook {
         note: joined([tf!("{n} 条记忆", n = place.count), index_text(place)]),
         last: match place.tidied {

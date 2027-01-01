@@ -8,7 +8,7 @@ import { Disconnected } from "./conn";
 import { t } from "./i18n";
 import { PickChip } from "./lay";
 import { Btn, List, Nothing, Section } from "./prefs";
-import { account, core, generation, quietOn, via } from "./state";
+import { account, core, generation, loginMachine, quietOn, via } from "./state";
 import { hostsBoard, useSync } from "./sync";
 import { reason } from "./ui";
 
@@ -141,7 +141,8 @@ export function useHosts(method: string, cap: string, mine: Desk): Host[] {
     const one = { id: line.machine || line.server, name: line.name, me: line.me };
     if (line.me) return { ...one, chain: via, live: true, note: "", down: false, desk: mine };
     // 名单里登录的那台，直接回到它，不绕一圈
-    const chain = via && line.name === login ? "" : via ? `${via}>${line.server}` : line.server;
+    const home = loginMachine() ? line.machine === loginMachine() : line.name === login;
+    const chain = via && home ? "" : via ? `${via}>${line.server}` : line.server;
     let peer = peers.get(chain);
     if (!peer) peers.set(chain, (peer = new Peer(chain)));
     const state = peer.state.value;

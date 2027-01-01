@@ -161,10 +161,18 @@ impl Memory {
                 seen.insert(name.clone());
                 next.notes.insert(name, (hash(&text), spare.rev()));
                 whole.notes.push(spare);
-                let text = self.told_far(&mine).write();
-                write(&file, &text)?;
-                next.notes
-                    .insert(mine.name.clone(), (hash(&text), mine.rev()));
+                // 它起的文件名不合规矩的，换成正本的
+                if mine.name != stem {
+                    std::fs::remove_file(&file)?;
+                }
+                if !whole.state.archived.contains(&mine.name) {
+                    let text = self.told_far(&mine).write();
+                    write(&dir.join(format!("{}.md", mine.name)), &text)?;
+                    let known = (hash(&text), mine.rev());
+                    next.notes.insert(mine.name.clone(), known);
+                } else if mine.name == stem {
+                    std::fs::remove_file(&file)?;
+                }
                 taken = true;
                 continue;
             }

@@ -23,7 +23,7 @@ use crate::conn::Shared;
 use crate::private;
 
 /// 要升级的，备份好了还没升级完：放在状态文件旁边。
-const MARK: &str = "upgrading.json";
+pub const MARK: &str = "upgrading.json";
 /// 备份里不放的：密码和密钥、和设置无关的大文件
 const SKIP: [&str; 7] = ["secret", "key", "login", "caps", "models", "names", "terms"];
 /// 大过这个的不是设置
@@ -45,7 +45,10 @@ fn json_of(path: &Path) -> Option<Value> {
 
 /// 状态文件是 `state`、别的设置在 `root`（`~/.kuai`）的这台要不要升级；要的先备份，记下原来没同步的有哪些。
 pub fn prepare(state: &Path, root: &Path) {
-    let Some(sync) = json_of(&state.with_file_name("sync.json")) else {
+    // 很早的版本还没有这份账；状态文件也没有的是新装的
+    let Some(sync) = json_of(&state.with_file_name("sync.json"))
+        .or_else(|| state.exists().then_some(Value::Null))
+    else {
         return;
     };
     let mark = state.with_file_name(MARK);

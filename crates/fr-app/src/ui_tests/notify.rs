@@ -1,4 +1,4 @@
-//! 「管理此主机 → 通知」和任务的触发器。
+//! 「设置 → 通知」和任务的触发器。
 
 use std::io::{Read as _, Write as _};
 use std::net::TcpListener;

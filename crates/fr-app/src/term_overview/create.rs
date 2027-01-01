@@ -91,6 +91,28 @@ impl TermOverview {
         );
     }
 
+    /// 终端没开成：窗口还在主机 `home` 上的，新建会话页带着写好的重开；换走了的放回那台。
+    #[allow(clippy::too_many_arguments)]
+    fn not_started(
+        &mut self,
+        home: &str,
+        err: &str,
+        repo: Option<RepoEntry>,
+        prompt: Option<String>,
+        drafts: Vec<fr_chat::chat::attach::Draft>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let text = tf!("终端启动失败：{err}", err);
+        if self.host != home {
+            return self.left_behind(home, text, prompt.unwrap_or_default(), drafts, window, cx);
+        }
+        window.push_notification(fr_ui::failure::from_text(&text), cx);
+        if let Some(prompt) = prompt {
+            self.restore_composer(repo, prompt, drafts, window, cx);
+        }
+    }
+
     /// 弹一条带「前往」的。
     pub(super) fn note_go(
         &self,
@@ -169,6 +191,7 @@ impl TermOverview {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        let home = self.host.clone();
         let vars = (start.as_ref()).is_some_and(|start| presets::repo_vars_in(&start.command));
         let connecting = self.app.update(cx, |app, cx| match &entry.server {
             Some(server) if !app.knows_server(server) => None,
@@ -241,11 +264,8 @@ impl TermOverview {
                 }
                 Err(err) => {
                     this.raising = None;
-                    let text = tf!("终端启动失败：{err}", err);
-                    window.push_notification(fr_ui::failure::from_text(&text), cx);
-                    if let Some(first) = first {
-                        this.restore_composer(Some(entry), first.prompt, Vec::new(), window, cx);
-                    }
+                    let prompt = first.map(|first| first.prompt);
+                    this.not_started(&home, &err, Some(entry), prompt, Vec::new(), window, cx);
                 }
             })
             .ok();
@@ -282,6 +302,8 @@ impl TermOverview {
             Some(entry) => machine_of(entry).to_string(),
             None => self.host.clone(),
         };
+        // 经这台主机连着的别的主机上的仓库：窗口看的还是这台
+        let home = self.host.clone();
         let local = host == fr_ui::machines::LOCAL;
         let sees = {
             use crate::session_new::Place;
@@ -331,9 +353,9 @@ impl TermOverview {
             }
             .await;
             this.update_in(cx, |this, window, cx| match paths {
-                Ok(_) if this.host != host => {
+                Ok(_) if this.host != home => {
                     let prompt = begin.first.map(|first| first.prompt);
-                    this.host_moved(&host, prompt, begin.drafts, window, cx);
+                    this.host_moved(&home, prompt, begin.drafts, window, cx);
                 }
                 Ok(paths) => {
                     let first = begin.first.map(|mut first| {
@@ -349,10 +371,9 @@ impl TermOverview {
                     }
                 }
                 Err(err) => {
-                    let text = tf!("终端启动失败：{err}", err);
-                    window.push_notification(fr_ui::failure::from_text(&text), cx);
                     let prompt = begin.first.map(|first| first.prompt).unwrap_or_default();
-                    this.restore_composer(begin.repo, prompt, begin.drafts, window, cx);
+                    let (repo, drafts) = (begin.repo, begin.drafts);
+                    this.not_started(&home, &err, repo, Some(prompt), drafts, window, cx);
                 }
             })
             .ok();
@@ -371,6 +392,7 @@ impl TermOverview {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        let home = self.host.clone();
         let connecting = self.app.update(cx, |app, cx| match host.as_str() {
             fr_ui::machines::LOCAL => Some(app.connect_local(cx)),
             host if app.knows_server(host) => Some(app.connect(host, cx)),
@@ -418,11 +440,8 @@ impl TermOverview {
                     this.open(slot, window, cx);
                 }
                 Err(err) => {
-                    let text = tf!("终端启动失败：{err}", err);
-                    window.push_notification(fr_ui::failure::from_text(&text), cx);
-                    if let Some(first) = first {
-                        this.restore_composer(None, first.prompt, Vec::new(), window, cx);
-                    }
+                    let prompt = first.map(|first| first.prompt);
+                    this.not_started(&home, &err, None, prompt, Vec::new(), window, cx);
                 }
             })
             .ok();

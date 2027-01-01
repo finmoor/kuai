@@ -815,8 +815,11 @@ impl Memory {
                 )
             });
         }
+        // 写在里面会把锁拿到整条造完，`place` 又要拿它
+        let range = self.kept.locked().get().range;
         Book {
             main: self.any(),
+            range,
             place: self.place(one, &(self.around.claude)(), &self.around.projects.view()),
             files: crate::dirs::shown(&self.dir(one).join("notes").to_string_lossy()),
             items: (notes.into_iter())

@@ -630,6 +630,9 @@
     <string name="gpu_busy">使用状況</string>
     <string name="used">使用済み</string>
     <string name="load_average">平均負荷</string>
+    <string name="session_usage">セッションごとの使用量</string>
+    <string name="all_count">すべて（%1$d）</string>
+    <string name="no_open_sessions">開いているセッションはありません</string>
     <string name="top_processes">リソース使用量の多いプロセス</string>
     <string name="net_down">受信</string>
     <string name="net_up">送信</string>

@@ -27,11 +27,12 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use sha2::{Digest as _, Sha256};
 
-use crate::native::{source, tree};
+use crate::native::{library, source, tree};
 use crate::private::Stored;
 use crate::sync::LockExt as _;
 
 mod links;
+mod pack;
 mod pull;
 mod sync;
 #[cfg(test)]
@@ -56,6 +57,9 @@ struct Kept {
     /// 自动加入新增的几个来源，各自已经见过哪些：不在里面的才是新增的
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     known: BTreeMap<String, BTreeSet<String>>,
+    /// 移除了、技能还留着的来源：不再查更新
+    #[serde(skip_serializing_if = "BTreeSet::is_empty")]
+    left: BTreeSet<String>,
 }
 
 /// 从外面要的几样。
@@ -87,8 +91,10 @@ pub trait Sources: Send + Sync {
     ) -> Option<Result<(source::Staged, Listed), String>>;
     /// 名单上的文件夹
     fn folders(&self) -> Vec<String>;
-    /// 自动加入新增的几个来源，和里面现在有哪些
-    fn auto(&self) -> Vec<(String, Vec<Listed>)>;
+    /// 名单上的 `url` 怎么登录：git 用的、网站要的请求头；不在名单上的是 None
+    fn login(&self, url: &str) -> Option<(String, library::Header)>;
+    /// 自动加入新增的几个来源，和里面现在有哪些；没读成的是 None
+    fn auto(&self) -> Vec<(String, Option<Vec<Listed>>)>;
     /// 把一个文件夹加进名单，以后新增的自动加入
     fn follow(&self, dir: &Path) -> Result<(), String>;
     /// 这台主机上仓库 `url` 的工作副本
@@ -136,6 +142,10 @@ pub struct Lib {
     stages: Mutex<BTreeMap<String, Stage>>,
     /// 别的主机加的，正在取正文
     taking: Mutex<BTreeMap<String, sync::Taking>>,
+    /// 别的主机给的正文
+    packs: Mutex<pack::Packs>,
+    /// 谁都能改的几个，上次看时的样子（[`tree::stamp`]）：没变的不用重算散列
+    stamps: Mutex<BTreeMap<String, String>>,
     /// 放、收一个一个来
     settling: Mutex<()>,
     /// 上次去各个来源看有没有新的是什么时候
@@ -191,6 +201,43 @@ fn sums(dir: &Path) -> Result<BTreeMap<String, String>, String> {
         found.insert(item.relative, sum(&bytes));
     }
     Ok(found)
+}
+
+/// 库里的正文现在的散列：程序运行时留下的（`.venv` 这些）不算，`known` 里有的照算。
+fn sums_now(
+    dir: &Path,
+    known: &BTreeMap<String, String>,
+) -> Result<BTreeMap<String, String>, String> {
+    let mut found = BTreeMap::new();
+    for item in tree::walk(dir, false)? {
+        if pack::litter(&item.relative) && !known.contains_key(&item.relative) {
+            continue;
+        }
+        if item.kind != tree::Kind::File {
+            return Err(tf!("包含链接：{path}", path = item.relative));
+        }
+        let bytes = std::fs::read(&item.path).map_err(|err| err.to_string())?;
+        found.insert(item.relative, sum(&bytes));
+    }
+    Ok(found)
+}
+
+/// `dir` 里的 `file` 就是 `files` 里记着的那一份。
+fn is_same(files: &BTreeMap<String, String>, dir: &Path, file: &str) -> bool {
+    (files.get(file)).is_some_and(|sum| sum_at(dir, file).as_ref() == Some(sum))
+}
+
+/// 下载来的这些文件用不了的原因：有链接、文件名写不了、太大。
+fn unfit(dir: &Path) -> Result<(), String> {
+    let mut files = Vec::new();
+    for item in tree::walk(dir, false)? {
+        if item.kind != tree::Kind::File {
+            return Err(tf!("包含链接：{path}", path = item.relative));
+        }
+        let size = std::fs::metadata(&item.path).map_or(0, |meta| meta.len());
+        files.push((item.relative, size));
+    }
+    api::unfit(&files).map_or(Ok(()), Err)
 }
 
 /// 一个文件现在的散列；没有、不是普通文件的是 None。
@@ -289,6 +336,8 @@ impl Lib {
             kept: Mutex::new(Stored::open(root.join("skill-lib.json"))),
             stages: Mutex::default(),
             taking: Mutex::default(),
+            packs: Mutex::default(),
+            stamps: Mutex::default(),
             settling: Mutex::default(),
             pulled: Mutex::default(),
             root,
@@ -365,7 +414,7 @@ impl Lib {
         let (_, about) = api::head(&text);
         let home = self.home(api::BUILTIN);
         let files = BTreeMap::from([(FILE.to_string(), sum(text.as_bytes()))]);
-        let same = sums(&home).is_ok_and(|now| now == files);
+        let same = sums_now(&home, &files).is_ok_and(|now| now == files);
         if !same {
             let wrote = std::fs::create_dir_all(&home)
                 .and_then(|()| std::fs::write(home.join(FILE), &text));
@@ -487,7 +536,8 @@ impl Lib {
     }
 
     /// 留在原处的、从文件夹拷来的谁都能改，没有来源可比：照现在的内容记下说明和散列。没了的不动，等用户说。
-    fn renew_loose(&self) {
+    /// 回有没有变了的。
+    fn renew_loose(&self) -> bool {
         let stays: Vec<Skill> = {
             let mut kept = self.kept.locked();
             let all = kept.get().skills.iter();
@@ -496,18 +546,31 @@ impl Lib {
                 .collect()
         };
         let mut fresh = BTreeMap::new();
+        let mut stamps = BTreeMap::new();
         for skill in stays {
             let body = self.body(&skill);
-            let (Ok(text), Ok(files)) = (tree::read(&body, FILE, TEXT), sums(&body)) else {
+            let Ok(stamp) = tree::stamp(&body) else {
+                continue;
+            };
+            let known = format!("{}|{stamp}", skill.digest());
+            let same = self.stamps.locked().get(&skill.name) == Some(&known);
+            if same {
+                stamps.insert(skill.name, known);
+                continue;
+            }
+            let files = sums_now(&body, &skill.files);
+            let (Ok(text), Ok(files)) = (tree::read(&body, FILE, TEXT), files) else {
                 continue;
             };
             let about = api::head(&text).1;
-            if (&about, &files) != (&skill.about, &skill.files) {
-                fresh.insert(skill.name, (about, files));
+            match (&about, &files) == (&skill.about, &skill.files) {
+                true => drop(stamps.insert(skill.name, known)),
+                false => drop(fresh.insert(skill.name, (about, files))),
             }
         }
+        *self.stamps.locked() = stamps;
         if fresh.is_empty() {
-            return;
+            return false;
         }
         self.kept.locked().apply(|kept| {
             for skill in &mut kept.skills {
@@ -516,6 +579,7 @@ impl Lib {
                 }
             }
         });
+        true
     }
 
     /// 以前装的没留原样：没改过的补一份。
@@ -523,7 +587,7 @@ impl Lib {
         let skills = self.kept.locked().get().skills.clone();
         for skill in skills.iter().filter(|one| renews(&one.from)) {
             let (home, base) = (self.home(&skill.name), self.base(&skill.name));
-            if base.is_dir() || sums(&home).as_ref() != Ok(&skill.files) {
+            if base.is_dir() || sums_now(&home, &skill.files).as_ref() != Ok(&skill.files) {
                 continue;
             }
             if let Err(err) = self.place(&home, &skill.files, &base) {
@@ -535,7 +599,8 @@ impl Lib {
     /// 放出去照正文现在的样子：散列换成它的。正文读不了的照记着的。
     fn as_is(&self, skill: &Skill) -> Skill {
         Skill {
-            files: sums(&self.body(skill)).unwrap_or_else(|_| skill.files.clone()),
+            files: (sums_now(&self.body(skill), &skill.files))
+                .unwrap_or_else(|_| skill.files.clone()),
             ..skill.clone()
         }
     }
@@ -545,7 +610,14 @@ impl Lib {
         if !renews(&skill.from) {
             return Vec::new();
         }
-        let now = sums(&self.body(skill)).unwrap_or_default();
+        let body = self.body(skill);
+        let Ok(now) = sums_now(&body, &skill.files) else {
+            let files = skill.files.keys();
+            return files
+                .filter(|file| !is_same(&skill.files, &body, file))
+                .cloned()
+                .collect();
+        };
         let gone = skill.files.keys().filter(|file| !now.contains_key(*file));
         let other = (now.iter()).filter(|(file, sum)| skill.files.get(*file) != Some(*sum));
         gone.chain(other.map(|(file, _)| file)).cloned().collect()
@@ -633,8 +705,11 @@ impl Lib {
         });
     }
 
-    /// 有该放、还没放的（后来才装上的程序），副本旧了的，就放。
+    /// 有该放、还没放的（后来才装上的程序），副本旧了的，就放；正文有人改过的告诉别的主机。
     fn keep_up(&self) {
+        if self.renew_loose() {
+            (self.around.changed)();
+        }
         let known = (self.around.programs)();
         let (readers, paths) = self.readers(&known);
         let kept = self.kept.locked().get().clone();
@@ -712,12 +787,14 @@ impl Lib {
             if !same && !ours && !empty {
                 return (blocked, None);
             }
+            if !same && !empty && !self.back_up(&skill.name, &target, &[FILE.to_string()]) {
+                return (blocked, None);
+            }
             if ours {
                 let _ = std::fs::remove_file(target.join(fr_core::skill::MARKER));
                 (self.around.took)(dir);
             }
             if !same && !empty {
-                self.back_up(&skill.name, &target, &[FILE.to_string()]);
                 let _ = std::fs::remove_file(target.join(FILE));
             }
         }
@@ -769,8 +846,10 @@ impl Lib {
                 changed = true;
                 continue;
             }
-            if !ours && now.is_some() {
-                self.back_up(name, to, std::slice::from_ref(file));
+            if !ours && now.is_some() && !self.back_up(name, to, std::slice::from_ref(file)) {
+                changed = true;
+                error = tr("无法备份原有技能").into();
+                continue;
             }
             if let Err(err) = put(from, to, file)
                 && error.is_empty()
@@ -799,9 +878,8 @@ impl Lib {
             return false;
         };
         let files = old.map_or(&skill.files, |old| &old.files);
-        let same = (items.iter())
-            .all(|item| files.get(&item.relative) == sum_at(&target, &item.relative).as_ref());
-        if !same {
+        let same = (items.iter()).all(|item| is_same(files, &target, &item.relative));
+        if !same || target.join(".git").exists() {
             return false;
         }
         for item in &items {
@@ -817,7 +895,9 @@ impl Lib {
         if look(dir, |_| String::new()).1.is_none() || is_link(&target) {
             return;
         }
-        self.back_up(api::BUILTIN, &target, &[FILE.to_string()]);
+        if !self.back_up(api::BUILTIN, &target, &[FILE.to_string()]) {
+            return;
+        }
         for file in [FILE, fr_core::skill::MARKER] {
             let _ = std::fs::remove_file(target.join(file));
         }
@@ -843,9 +923,8 @@ impl Lib {
         }
         let items = tree::walk(&target, false).unwrap_or_default();
         let own: Vec<String> = (items.iter())
-            .filter(|item| {
-                old.files.get(&item.relative) != sum_at(&target, &item.relative).as_ref()
-            })
+            .filter(|item| !is_same(&old.files, &target, &item.relative))
+            .filter(|item| !pack::litter(&item.relative))
             .map(|item| item.relative.clone())
             .collect();
         if !own.is_empty() && !self.back_up(name, &target, &own) {
@@ -886,7 +965,6 @@ impl Lib {
 
     pub fn shelf(&self) -> Shelf {
         self.keep_up();
-        self.renew_loose();
         let known = (self.around.programs)();
         let (readers, paths) = self.readers(&known);
         let kept = self.kept.locked().get().clone();
@@ -965,7 +1043,13 @@ impl Lib {
                 skill,
             });
         }
+        let far: BTreeSet<String> = (skills.iter())
+            .filter(|row| matches!(row.skill.from, From::Dir { .. }))
+            .map(|row| row.skill.source.clone())
+            .filter(|dir| !dir.is_empty() && !Path::new(&crate::dirs::real(dir)).is_dir())
+            .collect();
         Shelf {
+            far: far.into_iter().collect(),
             auto: (self.around.sources.auto().into_iter())
                 .map(|(url, _)| url)
                 .collect(),
@@ -1674,13 +1758,21 @@ impl Lib {
         }
         let stays = matches!(skill.from, From::Stay { .. });
         let _one = self.settling.locked();
+        // 先备份，没成的不删
+        let home = self.home(name);
+        let there = |file: &String| home.join(file).is_file();
+        let edited: Vec<String> = self.edited(&skill).into_iter().filter(there).collect();
+        let loose = matches!(skill.from, From::Dir { .. }) && home.is_dir();
+        let saved = match edited.is_empty() {
+            // 没有来源可以再装回来
+            true => !loose || self.back_up_all(name, &home),
+            false => self.back_up(name, &home, &edited),
+        };
+        if !saved {
+            return Err(refuse(ErrorCode::Failed, tr("无法备份原有技能")));
+        }
         for old in skill.placed.iter().filter(|_| !(keep && stays)) {
             self.withdraw(&skill, old);
-        }
-        let there = |file: &String| self.home(name).join(file).is_file();
-        let edited: Vec<String> = self.edited(&skill).into_iter().filter(there).collect();
-        if !edited.is_empty() {
-            self.back_up(name, &self.home(name), &edited);
         }
         self.kept
             .locked()

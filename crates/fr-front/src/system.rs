@@ -6,6 +6,7 @@ use fr_core::i18n::tr;
 use fr_core::system::{self, HostInfo, HostState, HostsInfo, SystemInfo};
 use fr_core::task_text;
 use fr_core::tf;
+use fr_core::zone::Zone;
 
 /// 占用最多的进程列几个
 const TOP: usize = 5;
@@ -21,8 +22,25 @@ pub struct Meter {
     pub size: String,
     /// 地方窄时用：「19.2 / 32 GB」
     pub pair: String,
+    /// 「可用 12.8 GB」；读不到的是空的
+    pub free: String,
     /// 快满了，换颜色
     pub high: bool,
+}
+
+/// 「此主机」里的一项。
+#[derive(Debug, Clone, Default, PartialEq, serde::Serialize)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
+pub struct HostFact {
+    pub name: String,
+    /// 一行一个
+    pub values: Vec<String>,
+    /// 下面淡一点的一行；没有的是空的
+    pub note: String,
+    /// 点了复制
+    pub copy: bool,
+    /// 鼠标停上去的提示
+    pub tip: String,
 }
 
 /// 占用多的一个进程。
@@ -78,6 +96,8 @@ pub struct InfoView {
     /// 占 CPU、内存最多的各几个
     pub by_cpu: Vec<ProcessView>,
     pub by_mem: Vec<ProcessView>,
+    /// 处理器、系统、平均负载、交换空间、地址、时区，读不到的没有
+    pub facts: Vec<HostFact>,
     /// 快满了的内存、分区：「内存 已用 92%」「磁盘 /data 已用 95%」
     pub heavy: Vec<String>,
 }
@@ -114,6 +134,17 @@ pub struct HostsView {
 }
 
 fn meter(name: impl Into<String>, percent: Option<u32>, used: u64, total: u64) -> Meter {
+    with_free(name, percent, used, total, total.saturating_sub(used))
+}
+
+/// `free`：还能用的，不一定是剩下的全部（留给 root 的不算）。
+fn with_free(
+    name: impl Into<String>,
+    percent: Option<u32>,
+    used: u64,
+    total: u64,
+    free: u64,
+) -> Meter {
     let known = total > 0;
     Meter {
         name: name.into(),
@@ -126,8 +157,59 @@ fn meter(name: impl Into<String>, percent: Option<u32>, used: u64, total: u64) -
             true => size_pair(used, total),
             false => String::new(),
         },
+        free: match known {
+            true => tf!("可用 {size}", size = human_size(free)),
+            false => String::new(),
+        },
         high: percent.is_some_and(system::high),
     }
+}
+
+fn partition(disk: &system::Disk) -> Meter {
+    with_free(&disk.name, disk.percent(), disk.used, disk.total, disk.free)
+}
+
+/// 「此主机」。
+fn facts(info: &SystemInfo, cores: &str, kernel: &str, swap: Option<&Meter>) -> Vec<HostFact> {
+    let one = |name: &str, value: &str, note: &str| HostFact {
+        name: name.into(),
+        values: vec![value.to_string()],
+        note: note.into(),
+        ..Default::default()
+    };
+    let load = info.load.map(|load| HostFact {
+        tip: tr("最近 1、5、15 分钟").into(),
+        ..one(
+            tr("平均负载"),
+            &load.map(|one| format!("{one:.2}")).join("　"),
+            "",
+        )
+    });
+    let now = (fr_core::store::now_ms() / 1000) as i64;
+    let zone = info.clock.as_ref().map(|clock| {
+        let there = crate::clock::host(&Zone::of_clock(clock), now);
+        let time = match there.off.is_empty() {
+            true => there.time,
+            false => format!("{} {}", there.off, there.time),
+        };
+        one(tr("时区"), &there.place, &time)
+    });
+    let addrs = HostFact {
+        name: tr("地址").into(),
+        values: info.addrs.clone(),
+        copy: true,
+        ..Default::default()
+    };
+    let mut all = vec![
+        one(tr("处理器"), &info.cpu.model, cores),
+        one(tr("系统"), &info.os, kernel),
+    ];
+    all.extend(load);
+    all.extend(swap.map(|swap| one(&swap.name, &swap.pair, "")));
+    all.push(addrs);
+    all.extend(zone);
+    all.retain(|fact| fact.values.iter().any(|value| !value.is_empty()));
+    all
 }
 
 /// 「负载」「概览」要的一份。`name` 是界面上这台主机的名字。
@@ -153,9 +235,14 @@ pub fn view(info: &SystemInfo, name: &str) -> InfoView {
         0 => String::new(),
         n => tf!("{n} 核", n),
     };
-    let disks: Vec<Meter> = (info.disks.iter())
-        .map(|disk| meter(&disk.name, disk.percent(), disk.used, disk.total))
-        .collect();
+    let swap = info.swap.map(|swap| {
+        let name = match windows {
+            true => tr("分页文件"),
+            false => tr("交换空间"),
+        };
+        meter(name, swap.percent(), swap.used, swap.total)
+    });
+    let disks: Vec<Meter> = (info.disks.iter()).map(partition).collect();
     let mem = meter(
         tr("内存"),
         info.mem.percent(),
@@ -184,6 +271,7 @@ pub fn view(info: &SystemInfo, name: &str) -> InfoView {
     };
     InfoView {
         brief: filled(vec![info.os.clone(), uptime.clone()]).join(" · "),
+        facts: facts(info, &cores, &kernel, swap.as_ref()),
         system: filled(vec![
             info.os.clone(),
             kernel,
@@ -197,14 +285,8 @@ pub fn view(info: &SystemInfo, name: &str) -> InfoView {
         load: (info.load.iter().flatten())
             .map(|one| format!("{one:.2}"))
             .collect(),
-        swap: info.swap.map(|swap| {
-            let name = match windows {
-                true => tr("分页文件"),
-                false => tr("交换空间"),
-            };
-            meter(name, swap.percent(), swap.used, swap.total)
-        }),
-        disk: (info.fullest()).map(|disk| meter(&disk.name, disk.percent(), disk.used, disk.total)),
+        swap,
+        disk: info.fullest().map(partition),
         down: info.net.map(|net| rate(net.down)).unwrap_or_default(),
         up: info.net.map(|net| rate(net.up)).unwrap_or_default(),
         gpus: (info.gpus.iter())
@@ -308,6 +390,7 @@ mod tests {
     fn linux() -> SystemInfo {
         SystemInfo {
             clock: None,
+            addrs: vec!["192.0.2.7".into()],
             os: "Ubuntu 24.04.1 LTS".into(),
             kernel: "6.8.0".into(),
             arch: "x86_64".into(),
@@ -376,6 +459,20 @@ mod tests {
         assert_eq!(seen.disk.as_ref().unwrap().name, "/data");
         assert!(seen.disk.unwrap().high && !seen.disks[0].high);
         assert_eq!(seen.gpus[0].temp, "62 ℃");
+        assert_eq!(seen.disks[0].free, "可用 40 GB");
+        let facts: Vec<(&str, String, &str)> = (seen.facts.iter())
+            .map(|fact| (&fact.name[..], fact.values.join("|"), &fact.note[..]))
+            .collect();
+        assert_eq!(
+            facts,
+            [
+                ("处理器", "AMD Ryzen 7".into(), "16 核"),
+                ("系统", "Ubuntu 24.04.1 LTS".into(), "内核 6.8.0"),
+                ("平均负载", "0.80　1.23　1.00".into(), ""),
+                ("交换空间", "0.5 / 8 GB".into(), ""),
+                ("地址", "192.0.2.7".into(), ""),
+            ]
+        );
         assert!(seen.gpus[0].mem.high);
         let names = |list: &[ProcessView]| -> Vec<String> {
             list.iter().map(|one| one.name.clone()).collect()

@@ -1,4 +1,4 @@
-//! 「管理此主机 → MCP」：主机给的 [`Board`] 写成界面上的字，三端共用。数据和粘贴怎么认在 [`fr_core::mcp`]。
+//! 「设置 → MCP」：主机给的 [`Board`] 写成界面上的字，三端共用。数据和粘贴怎么认在 [`fr_core::mcp`]。
 //!
 //! 各个改动（`mcp.*`）都回整份新的 [`Board`]，页面拿到就整个重画，这里不记状态：正在检查哪几个、对话框里选了什么
 //! 由界面交进来。
@@ -1099,7 +1099,9 @@ fn built(board: &Board, draft: &McpDraft) -> Result<Save, String> {
         save.server.vars.push(made);
     }
     let id = draft.client.trim();
-    let had = (old.and_then(|row| row.server.client.as_ref()))
+    // 换了地方的，存着的不再算数
+    let had = (old.filter(|row| row.server.target() == save.server.target()))
+        .and_then(|row| row.server.client.as_ref())
         .is_some_and(|client| client.secret && client.id == id);
     save.server.client = (!draft.cmd && !id.is_empty()).then(|| mcp::Client {
         id: id.into(),
@@ -1136,6 +1138,14 @@ pub fn check(board: &Board, draft: &McpDraft) -> McpCheck {
         let had = old.is_some_and(|row| stored(row, field.name.trim()));
         field.secret && field.value.is_empty() && had && !kept
     });
+    // 事先登记的客户端的密钥也一样
+    let client = |row: &Row| {
+        let client = row.server.client.as_ref();
+        client.is_some_and(|one| one.secret && one.id == draft.client.trim())
+    };
+    let moved = |row: &Row| server.is_some_and(|new| new.target() != row.server.target());
+    let lost =
+        lost || draft.client_secret.is_empty() && old.is_some_and(|row| client(row) && moved(row));
     let named = (board.servers.iter())
         .any(|row| row.server.id != draft.id && alike(&row.server.name, &draft.name));
     let mut notes = Vec::new();
@@ -1170,9 +1180,8 @@ pub fn check(board: &Board, draft: &McpDraft) -> McpCheck {
         );
     }
     let same = |row: &Row| server.is_some_and(|server| server.target() == row.server.target());
-    let client = (old.filter(|row| same(row))).and_then(|row| row.server.client.as_ref());
     McpCheck {
-        client_kept: client.is_some_and(|one| one.secret && one.id == draft.client.trim()),
+        client_kept: old.is_some_and(|row| same(row) && client(row)),
         client_note: tf!(
             "仅在服务要求事先登记客户端时填写，回调地址为 {url}",
             url = oauth::redirect(PORT)
@@ -1539,9 +1548,10 @@ pub fn drop_items(board: &Board, key: &str) -> Adopt {
     }
 }
 
-/// 一行里的几条：内容一样的几家。
+/// 一行里的几条：内容一样的几家。留在原处、由 Kuai 管着的不在里面。
 fn dropped<'a>(board: &'a Board, key: &str) -> Vec<&'a Own> {
-    let first = board.own.iter().find(|own| row_key(own) == key);
+    let own = || board.own.iter().filter(|own| !own.kept);
+    let first = own().find(|own| row_key(own) == key);
     let same = |own: &&Own| {
         first.is_some_and(|first| {
             alike(&first.name, &own.name)
@@ -1549,7 +1559,7 @@ fn dropped<'a>(board: &'a Board, key: &str) -> Vec<&'a Own> {
                 && (first.off, first.shared) == (own.off, own.shared)
         })
     };
-    board.own.iter().filter(same).collect()
+    own().filter(same).collect()
 }
 
 // ---------- 各种确认 ----------

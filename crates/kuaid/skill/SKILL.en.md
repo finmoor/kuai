@@ -304,6 +304,9 @@ kuai programs [--refresh] --json                               # Versions, updat
 kuai notify list | types | kinds                               # Notification channels (webhook, Telegram, etc.), the types you can add, and what they send
 kuai notify add <type> <name>=<value>… --name <name> --on ask,task_failed | set <id> | test <id> | remove <id>
 kuai system [--all] --json                                     # CPU, memory, disks, network, GPUs, and processes of this host; --all: every host in the list
+kuai system processes [<query>] [--by-memory] --json           # All processes: CPU, memory, ports, and the session that started each
+kuai system ports [<query>] --json                             # Listening TCP ports, with their process and session
+kuai system end <PID>… --yes                                   # End processes; only ones you started, or that the user explicitly named
 kuai ssh system <host> --json                                  # The same for an SSH host (Linux only)
 kuai ssh file list <host> [<path>] | stat <host> <path>          # Files on an SSH host; paths are relative to its home directory
 kuai ssh file get <host> <path> [<target>] | put <host> <path> [<target>]   # Download or upload files and directories; add --yes to overwrite
@@ -322,7 +325,7 @@ kuai daemon password status | set [--stdin] | clear         # Windows hosts: the
 
 ## Skills
 
-Install a skill once and Kuai puts it in the directory each program reads. Those installed from Git sync between hosts.
+Install a skill once and Kuai puts it in the directory each program reads. Skills sync between hosts, except those left in a folder that is not in a Git repository.
 
 ```sh
 kuai skill list --json                        # Skills, the programs that use them, those in each program's own directory, and directories used with install
@@ -336,7 +339,7 @@ kuai skill remove <name>                      # Also works for a program's own s
 kuai skill install|uninstall <dir>…           # Put this skill in a directory of another program
 ```
 
-- Add skills only when the user asks. One added from a session started by Kuai stays off until the user allows it; point them to Manage This Host › Skills.
+- Add skills only when the user asks. One added from a session started by Kuai stays off until the user allows it; point them to Settings › Skills.
 - When the output lists lines to look at (downloading and running programs, reading credentials, deleting files), stop and tell the user. Do not add `--anyway` yourself.
 
 ## MCP Servers
@@ -356,7 +359,7 @@ kuai mcp adopt <name>… [--move|--stay]        # Manage servers configured in t
 kuai mcp remove <id>                          # Use the name for one configured in a program; the file is backed up first
 ```
 
-- Add one only when the user asks. A server added from a session started by Kuai takes effect after the user allows it in Kuai: point them to Manage this host › MCP. Only the user can turn servers on or off, or remove them.
+- Add one only when the user asks. A server added from a session started by Kuai takes effect after the user allows it in Kuai: point them to Settings › MCP. Only the user can turn servers on or off, or remove them.
 - For secrets give only the name (`--env API_KEY`, `--header Authorization`); the user runs the command in a terminal and enters the value. Never put it in the command.
 - New sessions get the change; sessions already open need a restart.
 

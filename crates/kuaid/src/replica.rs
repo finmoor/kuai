@@ -16,7 +16,7 @@
 //!   （[`replica::id_ok`]、[`replica::AHEAD`]），换一个标识、说自己是别的主机也不行（[`Op::SeenServer`]）。
 
 use crate::sync::{CondvarExt as _, LockExt as _};
-use std::collections::{BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::sync::{Arc, Condvar, Mutex, Weak};
 use std::time::{Duration, Instant};
 
@@ -30,6 +30,7 @@ use fr_core::sync::{self, Digests, Exchange, Pick, Status};
 
 use crate::conn::Shared;
 use crate::dial::Local;
+use crate::dial::link::{Hold, Link};
 use crate::let_in;
 use crate::twin::{self, Twins};
 
@@ -87,6 +88,8 @@ struct State {
     looked: Option<Instant>,
     /// 各台这次运行的号：标识一样的两台认得出来
     twins: Twins,
+    /// 刚连上、等着交换的链路（[`reach`]）：占着，交换以前不收走
+    holds: HashMap<String, Hold>,
     /// 上次给各端看的是什么、是第几次
     shown: String,
     turn: u64,
@@ -108,11 +111,15 @@ struct Peer {
     checked: Option<Instant>,
     /// 还没放行这台，等过一次了（[`ADMIT`]）
     held: bool,
+    /// 正在另外连（[`reach`]）
+    dialing: bool,
+    /// 另外连上了，轮到它交换
+    reached: bool,
 }
 
 impl State {
     /// 这一轮要交换的：本机改过（等够了）的全部、到了重试时刻的、连着而该比摘要的。`mute` 是不能登录这台的（见
-    /// [`live_check`]）。一台一台来，连着的在前：没连着的可能要等到超时，不耽误它们。
+    /// [`live_check`]）。一台一台来，连着的在前；没连着的另外去连（[`reach`]），正在连的这一轮不算。
     fn due(
         &mut self,
         peers: &[Server],
@@ -124,11 +131,15 @@ impl State {
         if all {
             self.dirty = None;
         }
-        self.peers
-            .retain(|id, _| peers.iter().any(|server| server.id == *id));
+        let listed = |id: &str| peers.iter().any(|server| server.id == id);
+        self.peers.retain(|id, _| listed(id));
+        self.holds.retain(|id, _| listed(id));
         let mut due: Vec<Server> = (peers.iter())
             .filter(|server| {
                 let peer = self.peers.entry(server.id.clone()).or_default();
+                if peer.dialing {
+                    return false;
+                }
                 let up = live.contains(&server.id);
                 let retry = peer.retry.is_some_and(|at| now >= at);
                 let every = live_check(mute(server));
@@ -166,8 +177,10 @@ impl State {
 
     /// 和 `server` 交换过一次。`awaited`：它还没放行这台，被拒绝了也接着试。
     fn tried(&mut self, server: &Server, result: Result<()>, awaited: bool, now: Instant) {
+        self.holds.remove(&server.id);
         let peer = self.peers.entry(server.id.clone()).or_default();
         peer.checked = Some(now);
+        peer.reached = false;
         match result {
             Ok(()) => {
                 peer.ok_at = Some(now_ms());
@@ -459,6 +472,15 @@ fn run(weak: Weak<Shared>) {
                 due.extend(fresh);
                 due.sort_by_key(&waits);
             }
+            // 还没放行这台的要照先后来：先问的那几台替它说好了再去
+            let whole = due.iter().any(&waits);
+            let near = |server: &Server| {
+                let peer = state.peers.get(&server.id);
+                whole || live.contains(&server.id) || peer.is_some_and(|peer| peer.reached)
+            };
+            let (due, far): (Vec<_>, Vec<_>) = due.into_iter().partition(near);
+            drop(state);
+            far.into_iter().for_each(|server| reach(&shared, server));
             due
         };
         for server in &due {
@@ -482,7 +504,7 @@ fn run(weak: Weak<Shared>) {
         if let Some(at) = state.dirty {
             wait = wait.min((at + SETTLE).saturating_duration_since(Instant::now()));
         }
-        for peer in state.peers.values() {
+        for peer in state.peers.values().filter(|peer| !peer.dialing) {
             if let Some(at) = peer.retry {
                 wait = wait.min(at.saturating_duration_since(Instant::now()));
             }
@@ -490,6 +512,51 @@ fn run(weak: Weak<Shared>) {
         let _ =
             (shared.replica.wake).wait_timeout_locked(state, wait.max(Duration::from_millis(50)));
     }
+}
+
+/// 没连着的另开一个线程去连，连上了再轮到它交换：关着机、连上了不说话的要等到超时，这期间别的主机照样同步。
+fn reach(shared: &Arc<Shared>, server: Server) {
+    (shared.replica.state.locked().peers)
+        .entry(server.id.clone())
+        .or_default()
+        .dialing = true;
+    let shared = shared.clone();
+    std::thread::spawn(move || {
+        let linked = link_to(&shared, &server);
+        let awaited = let_in::awaited(&shared, &shared.workspaces.kept(), &server);
+        let linked = linked.map_err(|err| let_in::why(&shared, &server.id, err));
+        let now = Instant::now();
+        let mut state = shared.replica.state.locked();
+        if let Some(peer) = state.peers.get_mut(&server.id) {
+            peer.dialing = false;
+        }
+        match linked {
+            Ok((_, hold)) => {
+                if let Some(peer) = state.peers.get_mut(&server.id) {
+                    (peer.reached, peer.retry) = (true, Some(now));
+                    state.holds.insert(server.id.clone(), hold);
+                }
+                drop(state);
+            }
+            Err(err) => {
+                state.tried(&server, Err(err), awaited, now);
+                drop(state);
+                shared.replica.tell(&shared);
+            }
+        }
+        shared.replica.wake.notify_all();
+    });
+}
+
+/// 到名单里的 `server` 的链路：有就用，没有就不问人地连一条。
+fn link_to(shared: &Arc<Shared>, server: &Server) -> Result<(Arc<Link>, Hold)> {
+    let local = Local {
+        store: shared.workspaces.get(),
+        build: shared.build.clone(),
+        exe: crate::exe()?,
+    };
+    let linked = shared.hosts.quiet_link(&server.id, &local);
+    linked.inspect_err(|err| let_in::refused(shared, err))
 }
 
 /// 本机这一份，交换前补好时间戳，带上密码。
@@ -553,14 +620,11 @@ pub(crate) fn own_member(shared: &Shared) -> Result<Member> {
 
 /// 和名单里的 `server` 交换一次。
 pub(crate) fn exchange(shared: &Arc<Shared>, server: &Server) -> Result<()> {
-    let local = Local {
-        store: shared.workspaces.get(),
-        build: shared.build.clone(),
-        exe: crate::exe()?,
-    };
-    let linked = shared.hosts.quiet_link(&server.id, &local);
-    let (link, _hold) = linked.inspect_err(|err| let_in::refused(shared, err))?;
-    seen(shared, server, &link.machine, &link.codes)?;
+    let (link, _hold) = link_to(shared, server)?;
+    // 链路上的编号是接通那时的，它后来改了就是旧的：认过的听它交换时说的（[`coded`]）
+    let known = server.machine.as_deref() == Some(&link.machine) && !server.codes.is_empty();
+    let codes = if known { &server.codes } else { &link.codes };
+    seen(shared, server, &link.machine, codes)?;
     // 名单里的这台就是自己
     if link.machine == shared.workspaces.machine() {
         return Ok(());
@@ -622,6 +686,18 @@ pub(crate) fn seen(
     let_in::added(shared, &server.id, machine)
 }
 
+/// 交换的那台说了它现在的主机编号：记到名单里它那条上。
+fn coded(shared: &Shared, got: &Exchange) -> Result<()> {
+    let store = shared.workspaces.kept();
+    let told = |server: &&Server| {
+        !got.codes.is_empty() && server.machine.as_deref() == Some(got.from.as_str())
+    };
+    for server in store.servers.iter().filter(told) {
+        shared.workspaces.seen(server, &got.from, &got.codes)?;
+    }
+    Ok(())
+}
+
 /// 和名单里的 `server`（编号）、也就是 `to`（机器标识）交换一次；`call` 把一次 `sync.exchange` 发给对方、等回答。
 fn exchange_with(
     shared: &Shared,
@@ -638,6 +714,7 @@ fn exchange_with(
             let_in::unlisted(shared, server, to)?;
         }
         absorb(shared, &got, Some(server))?;
+        coded(shared, &got)?;
         Ok(got)
     };
     refresh(shared);
@@ -646,7 +723,34 @@ fn exchange_with(
     if !whole.is_empty() || !last.need.is_empty() {
         last = call(say(shared, &whole, &last.need)?)?;
     }
-    agreed(shared, &last)
+    agreed(shared, &last)?;
+    // 别的都说好了：没给成的下次再说
+    if let Some(lib) = crate::skills::lib()
+        && let Err(err) = carry(shared, &lib, last, call)
+    {
+        crate::daemon::log(&format!("Sync: could not transfer skills: {err:#}"));
+    }
+    Ok(())
+}
+
+/// 两边缺的技能正文，一截一截地给（[`crate::skills`] 的 `pack`），给到谁都不缺、给不出来为止。
+fn carry(
+    shared: &Shared,
+    lib: &crate::skills::Lib,
+    mut last: Exchange,
+    call: impl Fn(Exchange) -> Result<Exchange>,
+) -> Result<()> {
+    let mut before = None;
+    loop {
+        let now = (lib.lacks(), last.lacks.clone());
+        if (now.0.is_empty() && now.1.is_empty()) || before.as_ref() == Some(&now) {
+            return Ok(());
+        }
+        let mut ask = say(shared, &BTreeSet::new(), &BTreeSet::new())?;
+        (ask.carry, ask.pieces) = (true, lib.give(&now.1));
+        last = call(ask)?;
+        before = Some(now);
+    }
 }
 
 /// `got` 给的名单里除了它自己没有别的主机：它一直只被别人连。
@@ -669,10 +773,15 @@ pub fn answer(shared: &Shared, ask: Exchange) -> Result<Exchange> {
     let known = replica::id_ok(&ask.from) && ask.from != shared.workspaces.machine();
     anyhow::ensure!(known, tr("主机的机器标识无效，未同步"));
     absorb(shared, &ask, None)?;
+    coded(shared, &ask)?;
     agreed(shared, &ask)?;
     // 不一样就回整份（它推过来合并了还不一样：它缺本机的）
     let whole = differ(shared, &ask.digests);
-    say(shared, &whole, &ask.need)
+    let mut said = say(shared, &whole, &ask.need)?;
+    if let Some(lib) = crate::skills::lib().filter(|_| ask.carry) {
+        said.pieces = lib.give(&ask.lacks);
+    }
+    Ok(said)
 }
 
 /// 说话的（`got`）是独一台，不是和别的主机共用一个标识的两台里的一台（见 [`crate::twin`]）：两台的混在一起，名单里那条
@@ -739,6 +848,7 @@ fn say(shared: &Shared, whole: &BTreeSet<Class>, need: &BTreeSet<String>) -> Res
     let [hosts, ssh] = listed;
     Ok(Exchange {
         run: twin::run().to_string(),
+        codes: shared.workspaces.codes(),
         now: now_ms(),
         key: config.public(shared),
         roll: store.replica.roll(),
@@ -747,6 +857,9 @@ fn say(shared: &Shared, whole: &BTreeSet<Class>, need: &BTreeSet<String>) -> Res
         ssh: whole.contains(&Class::Ssh).then_some(ssh),
         config: config.part(whole, need),
         need: config.need(),
+        lacks: crate::skills::lib().map_or_else(BTreeMap::new, |lib| lib.lacks()),
+        carry: false,
+        pieces: BTreeMap::new(),
         from: me,
     })
 }
@@ -818,6 +931,7 @@ fn absorb(shared: &Shared, got: &Exchange, server: Option<&str>) -> Result<()> {
             }
         }
     }
+    let whole = crate::skills::lib().is_some_and(|lib| lib.take_in(&got.pieces));
     let got = config::Got {
         from: &got.from,
         key: &got.key,
@@ -825,6 +939,10 @@ fn absorb(shared: &Shared, got: &Exchange, server: Option<&str>) -> Result<()> {
         part: got.config.as_ref(),
     };
     settle(shared, Some(&got));
+    // 收齐了一份：别的主机可能也在等
+    if whole {
+        shared.replica.push();
+    }
     let kept = shared.workspaces.kept();
     if let Err(err) = crate::dial::pick::write(&kept) {
         crate::daemon::log(&format!("Could not write known hosts: {err:#}"));
@@ -878,10 +996,20 @@ fn absorb_listed(shared: &Shared, mut theirs: Part) -> Result<()> {
         &store.replica.merged,
     )?;
     shared.ssh_store_changed(&before, &store);
-    let folded: Vec<(String, String)> = (outcome.folded.iter())
+    // 撞了编号、改了的在前：改了以后还可能并进别的
+    let server = |key: &str| {
+        Some(
+            key.strip_prefix(replica::SERVER)?
+                .strip_prefix(':')?
+                .to_string(),
+        )
+    };
+    let renamed = outcome.renamed.iter();
+    let renamed = renamed.filter_map(|(from, to)| Some((server(from)?, server(to)?)));
+    let folded = (outcome.folded.iter())
         .filter(|(kind, ..)| kind == replica::SERVER)
-        .map(|(_, from, to)| (from.clone(), to.clone()))
-        .collect();
+        .map(|(_, from, to)| (from.clone(), to.clone()));
+    let folded: Vec<(String, String)> = renamed.chain(folded).collect();
     shared.follow_merged(&before, &store, &folded);
     Ok(())
 }

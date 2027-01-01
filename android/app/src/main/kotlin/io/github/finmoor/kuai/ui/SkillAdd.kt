@@ -12,6 +12,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.Stable
 import androidx.compose.runtime.getValue
@@ -83,6 +84,13 @@ internal fun SkillAddPage(desk: SkillDesk, adding: SkillAdding, live: Boolean, o
     BackHandler {
         adding.job?.cancel()
         onDone()
+    }
+    // 取的路上去了「来源」：这次不要了，回来能再点
+    DisposableEffect(adding) {
+        onDispose {
+            adding.job?.cancel()
+            adding.fetching = null
+        }
     }
     val scope = rememberCoroutineScope()
     val typed = remember(adding.typed) { skillTyped(adding.typed) }

@@ -63,7 +63,7 @@ fn change(window: &gpui_kit::Window) -> String {
     label(window, ("intro-change", 0usize))
 }
 
-/// 到「管理此主机 → 插件 → 插件库」。
+/// 到「设置 → 插件 → 插件库」。
 async fn open_store(ws: &Entity<Workspace>, handle: AnyWindowHandle, cx: &mut TestAppContext) {
     in_window(cx, handle, |window, cx| {
         ws.update(cx, |ws, cx| {

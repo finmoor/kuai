@@ -576,7 +576,7 @@ pub fn look(board: &Board, draft: &Draft, host: &str, root: bool) -> Look {
     };
     let confirms: Vec<Choice<Confirm>> = std::iter::once(Confirm::Default)
         .chain(Confirm::CHOICES.into_iter().filter(|confirm| {
-            !draft.custom && program.is_some_and(|program| program.confirm_args(*confirm).is_some())
+            !draft.custom && program.is_some_and(|program| program.confirm_usable(*confirm, root))
         }))
         .map(|confirm| choice(confirm, task_text::confirm(confirm)))
         .collect();
@@ -727,7 +727,7 @@ pub fn look(board: &Board, draft: &Draft, host: &str, root: bool) -> Look {
                 usable: program.is_some_and(|program| program.confirm_usable(confirm, root)),
             })
             .collect(),
-        confirm_name: task_text::confirm(draft.confirm).to_string(),
+        confirm_name: task_text::confirm(confirm_used(draft, program, root)).to_string(),
         busy_note,
         stays,
         prompt_arg: launch.prompt == PromptVia::Arg,

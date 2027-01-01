@@ -212,7 +212,7 @@ pub fn method_allowed(method: &str) -> bool {
         "state.get",
         "state.apply",
         "programs.status",
-        // 管理此主机 › MCP：加的是在主机上运行的命令，和能开终端是一回事。`mcp.open`、`mcp.send` 只给
+        // 设置 › MCP：加的是在主机上运行的命令，和能开终端是一回事。`mcp.open`、`mcp.send` 只给
         // `kuai mcp run`
         crate::mcp::method::LIST,
         crate::mcp::method::SAVE,
@@ -293,6 +293,9 @@ pub fn method_allowed(method: &str) -> bool {
         "ssh.open",
         "ssh.load",
         "system.watch",
+        "system.trend",
+        "system.uses",
+        "system.end",
         "sync.status",
         "sync.retry",
         "ssh.secret.list",
@@ -345,9 +348,9 @@ pub fn method_allowed(method: &str) -> bool {
         "operation.",
         "worktree.",
         "sftp.",
-        // 管理此主机 › 插件：装、启用的是在主机上运行的代码，和能开终端是一回事
+        // 设置 › 插件：装、启用的是在主机上运行的代码，和能开终端是一回事
         "plugin.",
-        // 管理此主机 › 通知：配通知渠道
+        // 设置 › 通知：配通知渠道
         "notify.",
         // 写提交说明用哪家程序
         "oneshot.",
@@ -478,6 +481,8 @@ mod tests {
             "fs.read",
             "ssh.open",
             "system.watch",
+            "system.uses",
+            "system.end",
             "ssh.secret.set",
             "ssh.secret.show",
             "ssh.secret.list",

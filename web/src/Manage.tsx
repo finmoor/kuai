@@ -5,7 +5,7 @@ import { useEffect, useState } from "preact/hooks";
 import { host_join } from "./core/fr_web";
 import { DirBrowser } from "./DirBrowser";
 import { NextSteps } from "./NextSteps";
-import { OverviewSection } from "./HostInfo";
+import { OverviewSection } from "./Overview";
 import { CloneDialog, NewProjectDialog } from "./RepoAdd";
 import { WorktreePage } from "./ManageWorktrees";
 import { PresetsSection } from "./ManagePresets";

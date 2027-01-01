@@ -146,7 +146,8 @@ fn over_http(to: &To) -> End {
         401 => return End::Login,
         400 | 404 | 405 => {
             // 只有旧的传输：GET 开着一条 SSE
-            let there = http::old_sse(to, &[], clock.left(), &mut |_| {}, &mut |_| false);
+            let mut hold = |killer| drop(clock.kill.send(killer));
+            let there = http::old_sse(to, &[], clock.left(), &mut hold, &mut |_| false);
             return match there {
                 Ok(200) => End::Sse,
                 _ => failed(format!("HTTP {}", got.status)),
@@ -357,6 +358,14 @@ mod tests {
             panic!("{nobody:?}")
         };
         assert!(why.starts_with("127.0.0.1:"), "{why}");
+    }
+
+    /// 旧的传输不断开：看出来是它就走，不等。
+    #[test]
+    fn 没写明是旧的_sse_也认得出() {
+        let began = Instant::now();
+        assert_eq!(run(&at(&http::tests::old_server(), "")), End::Sse);
+        assert!(began.elapsed() < WAIT / 2, "{:?}", began.elapsed());
     }
 
     #[test]

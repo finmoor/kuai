@@ -106,6 +106,14 @@ pub fn name_of(text: &str) -> String {
     }
 }
 
+/// 别人写的名称：合规的照用，带着 `.md`、有大写的换成合规的。
+pub fn named(text: &str) -> String {
+    match is_name(text) {
+        true => text.to_string(),
+        false => name_of(text),
+    }
+}
+
 /// 一行放得下的：换行变空格。
 fn line(text: &str) -> String {
     let text: String = text
@@ -329,7 +337,9 @@ fn is_secret(line: &str) -> bool {
             ("hf_", 30),
             ("eyJ", 60),
         ];
-        if known.iter().any(|(head, least)| long(word, head, *least)) {
+        // JWT：三段用点连着
+        let token = word.starts_with("eyJ") && word.len() >= 60 && word.matches('.').count() >= 2;
+        if token || known.iter().any(|(head, least)| long(word, head, *least)) {
             return true;
         }
     }
@@ -712,6 +722,8 @@ pub struct Ask {
 pub struct Book {
     /// 总开关
     pub main: bool,
+    /// 在哪些项目里用
+    pub range: Range,
     pub place: Place,
     /// 各条的文件在哪个目录
     pub files: String,
@@ -1208,6 +1220,7 @@ mod tests {
             "-----BEGIN OPENSSH PRIVATE KEY-----",
             "用 ghp_abcdefghijklmnopqrstuvwxyz0123456789 登录",
             "password=Tr0ub4dor3xyz",
+            "令牌 eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxMjM0NTY3ODkwIn0.c2lnbmF0dXJlLW9mLXRoZS10b2tlbg",
             "\"api_key\": \"a1b2c3d4e5f6g7\"",
         ] {
             assert_eq!(secret(&format!("第一行\n{bad}")), Some(2), "{bad}");

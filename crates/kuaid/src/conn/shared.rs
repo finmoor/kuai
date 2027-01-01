@@ -827,7 +827,12 @@ impl crate::skills::Sources for SkillSources {
         shared.map_or_else(Vec::new, |shared| shared.native.plugins().library.folders())
     }
 
-    fn auto(&self) -> Vec<(String, Vec<fr_core::skills::Listed>)> {
+    fn login(&self, url: &str) -> Option<(String, crate::native::library::Header)> {
+        let shared = self.0.upgrade()?;
+        shared.native.plugins().library.login(url)
+    }
+
+    fn auto(&self) -> Vec<(String, Option<Vec<fr_core::skills::Listed>>)> {
         let shared = self.0.upgrade();
         shared.map_or_else(Vec::new, |shared| shared.native.plugins().library.auto())
     }

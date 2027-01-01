@@ -19,18 +19,18 @@
 use std::collections::HashSet;
 
 #[cfg(target_os = "linux")]
-pub use linux::{end_after, mark};
+pub use linux::{end_after, kuaid, look, mark};
 
 /// 认的时候要看的一个进程。
 #[derive(Clone, Debug, PartialEq)]
-struct Look {
+pub struct Look {
     pid: u32,
     /// 起它的；那个退了的，是接手的 init
     ppid: u32,
     /// 它那个会话（`setsid`）的组长
     leader: u32,
     /// 什么时候启动的（开机以来的时钟滴答数）：进程号被别的进程重用时认得出来
-    born: u64,
+    pub born: u64,
     /// 进程名，小写
     name: String,
 }
@@ -168,7 +168,7 @@ mod linux {
     }
 
     /// 查不到、已经结束只等人收的是 None。
-    pub(super) fn look(pid: u32) -> Option<Look> {
+    pub fn look(pid: u32) -> Option<Look> {
         let stat = std::fs::read(format!("/proc/{pid}/stat")).ok()?;
         let stat = String::from_utf8_lossy(&stat);
         let mut rest = stat[stat.rfind(')')? + 1..].split_whitespace();
@@ -258,7 +258,7 @@ mod linux {
     }
 
     /// 常驻进程、终端持有进程：不管是谁起的，都归自己管。
-    fn kuaid(pid: u32) -> bool {
+    pub fn kuaid(pid: u32) -> bool {
         let exe = std::fs::read_link(format!("/proc/{pid}/exe")).ok();
         let name = exe.as_ref().and_then(|exe| exe.file_name()?.to_str());
         // 升级以后旧文件删了，名字后面多 ` (deleted)`

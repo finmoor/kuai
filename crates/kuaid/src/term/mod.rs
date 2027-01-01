@@ -16,7 +16,7 @@ pub mod host;
 pub mod hosted;
 #[cfg(target_os = "linux")]
 pub mod keep;
-mod programs;
+pub(crate) mod programs;
 #[cfg(unix)]
 pub mod pty;
 pub mod screen;
@@ -1468,10 +1468,10 @@ impl Session {
         broke.elapsed().saturating_sub(ended.elapsed()) <= WINDING
     }
 
-    /// 定时任务的运行记录里写的「最后一行」，`replies`：运行的是不是 AI 助手（见
-    /// [`Screen::summary_text`]）。
-    pub fn summary(&self, replies: bool) -> String {
-        self.state.locked().screen.summary_text(replies)
+    /// 定时任务的运行记录里写的「最后一行」，`replies`：运行的是不是 AI 助手，
+    /// `direct`：是不是直接运行的命令（见 [`Screen::summary_text`]）。
+    pub fn summary(&self, replies: bool, direct: bool) -> String {
+        self.state.locked().screen.summary_text(replies, direct)
     }
 
     /// 现在的画面（往回翻的记录加屏幕），在这么大的空白终端里照着输出一遍就是这个样子。
@@ -2862,6 +2862,13 @@ impl Registry {
 
     pub(crate) fn all(&self) -> Vec<Arc<Session>> {
         self.0.sessions.locked().values().cloned().collect()
+    }
+
+    /// 各会话的编号和它的 shell 的进程号；程序已经结束的没有。
+    pub fn shells(&self) -> Vec<(String, u32)> {
+        let all = self.all().into_iter();
+        all.filter_map(|session| Some((session.id.clone(), session.shell_pid()?)))
+            .collect()
     }
 
     /// 会话列表，还没填名字的（见 [`Self::sessions`]）。

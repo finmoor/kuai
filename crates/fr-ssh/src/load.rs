@@ -446,6 +446,29 @@ fn draw_run(run: &[Point<Pixels>], floor: Pixels, color: Hsla, window: &mut Wind
     }
 }
 
+/// 排好的一条线（[`fr_front::uses::Line`]）和它下面的淡底，铺满所在的框。
+pub fn lines(line: &fr_front::uses::Line, color: Hsla) -> impl IntoElement + use<> {
+    let runs = line.clone();
+    canvas(
+        |_, _, _| (),
+        move |bounds, _, window, _| {
+            let at = |(x, y): &(f32, f32)| {
+                point(
+                    bounds.left() + bounds.size.width * *x,
+                    bounds.top() + bounds.size.height * *y,
+                )
+            };
+            for run in &runs {
+                let run: Vec<Point<Pixels>> = run.iter().map(at).collect();
+                draw_run(&run, bounds.bottom(), color, window);
+            }
+        },
+    )
+    .absolute()
+    .inset_0()
+    .size_full()
+}
+
 // ---------- 网速走势 ----------
 
 /// 网速走势，铺在所在的框（要是 `.relative()` 的）的底部。

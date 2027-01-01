@@ -188,6 +188,29 @@ impl Memory {
         Ok(home)
     }
 
+    /// 只在这台的 `note` 换个名称，标上重名。
+    fn give_way(&self, one: &One, whole: &mut super::Whole, note: Note) -> anyhow::Result<()> {
+        let old = note.name.clone();
+        let name = whole.free(&old);
+        let note = Note {
+            name: name.clone(),
+            ..note
+        };
+        self.write_note(one, &note)?;
+        self.drop_note(one, &old)?;
+        let state = &mut whole.state;
+        for set in [&mut state.archived, &mut state.pinned] {
+            if set.remove(&old) {
+                set.insert(name.clone());
+            }
+        }
+        state.clash.insert(name);
+        self.keep_state(one, &whole.state)?;
+        whole.notes.retain(|one| one.name != old);
+        whole.notes.push(note);
+        Ok(())
+    }
+
     pub fn put_sync(&self, swap: &Swap) -> Result<Option<Fields>, Held> {
         let step = swap.step;
         let bad = || Held::Failed(tr("内容无法识别").to_string());
@@ -221,6 +244,14 @@ impl Memory {
         let after = {
             let _work = self.work.locked();
             let mut whole = self.raw(id);
+            // 只在这台的不在账上：别处删的不是它，别处同名的来了它让开
+            if let Some(here) = whole.get(name).filter(|note| note.only_here).cloned() {
+                match (&step.from, &step.to) {
+                    (Some(_), _) => return Err(Held::Moved),
+                    (None, None) => return Ok(None),
+                    (None, Some(_)) => self.give_way(&one, &mut whole, here)?,
+                }
+            }
             let mine = |whole: &super::Whole| {
                 let note = whole.get(name)?;
                 let archived = whole.state.archived.contains(name);

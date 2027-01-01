@@ -1,7 +1,7 @@
 //! 插件读写项目记忆（`host.memory.*`）：清单里要写 `[grant] memory`，只看得到开着记忆的项目。写的标明是哪个插件。
 
 use fr_core::i18n::tr;
-use fr_core::memory::{Kind, Note, is_name, name_of, search};
+use fr_core::memory::{Kind, Note, named, search};
 use fr_core::uses::Access;
 use fr_plugin::proto::{HostMemory, HostNote, HostNotes, HostProject, HostProjects};
 use fr_plugin::rpc::{self, RpcError};
@@ -61,12 +61,16 @@ impl Memory {
                 .collect();
             return rpc::result(HostProjects { projects });
         }
-        let ask: HostMemory = rpc::params(params)?;
+        let mut ask: HostMemory = rpc::params(params)?;
         let one = (self.on(&ask.dir)).ok_or_else(|| {
             RpcError::new(RpcError::MISSING, tr("此项目未使用记忆"))
                 .en("Project memory is not used in this project")
         })?;
         let whole = self.whole(&one);
+        // 写的名称不合规的，照合规的找
+        if let Some(name) = Some(named(&ask.name)).filter(|name| !name.is_empty()) {
+            ask.name = name;
+        }
         let missing = || {
             RpcError::new(RpcError::MISSING, format!("没有这一条：{}", ask.name))
                 .en(format!("No such note: {}", ask.name))
@@ -112,12 +116,8 @@ impl Memory {
         ask: &HostMemory,
     ) -> Result<Note, RpcError> {
         let old = whole.get(&ask.name);
-        let name = match is_name(&ask.name) {
-            true => ask.name.clone(),
-            false => name_of(&ask.name),
-        };
         let note = Note {
-            name,
+            name: named(&ask.name),
             about: ask.about.trim().to_string(),
             kind: Kind::read(&ask.kind),
             by: plugin.to_string(),

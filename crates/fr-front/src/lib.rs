@@ -37,6 +37,7 @@ pub mod task_merge;
 pub mod task_run;
 pub mod tasks;
 pub mod tokens;
+pub mod uses;
 pub mod view;
 
 #[cfg(feature = "uniffi")]

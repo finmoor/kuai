@@ -379,16 +379,29 @@ fn value_of(cell: Node, book: &Book) -> String {
     }
 }
 
-/// 数：整数照写；小数去掉二进制带来的尾巴（`0.30000000000000004`）。
+/// 数：整数照写；小数去掉二进制带来的尾巴（`0.30000000000000004`）；很小、写成小数会少了几位的用科学记数，
+/// 样子同 Excel（`1.2E-11`）。
 pub fn number_text(number: f64) -> String {
+    if number == 0.0 {
+        return "0".to_string();
+    }
     if number.fract() == 0.0 && number.abs() < 1e15 {
         return format!("{number:.0}");
     }
-    let rounded = format!("{number:.10}");
-    rounded
-        .trim_end_matches('0')
-        .trim_end_matches('.')
-        .to_string()
+    fn trimmed(text: &str) -> &str {
+        text.trim_end_matches('0').trim_end_matches('.')
+    }
+    let plain = format!("{number:.10}");
+    let plain = trimmed(&plain);
+    // Excel 存 15 位有效数字
+    let exact = format!("{number:.14e}");
+    if number.abs() < 1e-4
+        && plain.parse::<f64>() != exact.parse::<f64>()
+        && let Some((digits, power)) = exact.split_once("e-")
+    {
+        return format!("{}E-{power:0>2}", trimmed(digits));
+    }
+    plain.to_string()
 }
 
 /// 时长（天数）→ `26:30:00`。
@@ -579,6 +592,21 @@ mod tests {
         }
         assert_eq!(kind_of("[h]:mm"), Kind::Elapsed);
         assert_eq!(elapsed_text(1.104_166_666_7), "26:30:00");
+    }
+
+    #[test]
+    fn 很小的数不写成零() {
+        for (number, text) in [
+            (1.2e-11, "1.2E-11"),
+            (-2.5e-12, "-2.5E-12"),
+            (1.234_567_89e-7, "1.23456789E-07"),
+            (2.5e-7, "0.00000025"),
+            (0.1 + 0.2, "0.3"),
+            (-0.0, "0"),
+            (17.0, "17"),
+        ] {
+            assert_eq!(number_text(number), text);
+        }
     }
 
     #[test]

@@ -92,6 +92,8 @@ pub struct Carried {
 pub struct Launches {
     root: PathBuf,
     made: Mutex<HashMap<String, Made>>,
+    /// 按目录登记过、没有会话用着了的：还没告诉后台服务
+    closed: Mutex<Vec<Made>>,
     /// 一次只对一家后台服务说
     syncing: Mutex<()>,
 }
@@ -110,6 +112,7 @@ impl Launches {
         Launches {
             root,
             made: Mutex::new(made),
+            closed: Mutex::default(),
             syncing: Mutex::default(),
         }
     }
@@ -156,7 +159,7 @@ fn private_dir(dir: &Path) -> std::io::Result<()> {
 }
 
 /// 写一个只有自己能读的文件。
-fn private_file(path: &Path, text: &str) -> std::io::Result<()> {
+pub(super) fn private_file(path: &Path, text: &str) -> std::io::Result<()> {
     use std::io::Write as _;
     let mut options = std::fs::OpenOptions::new();
     options.write(true).create(true).truncate(true);
@@ -327,21 +330,37 @@ impl Hub {
         };
         let syncs = self.native.carry_syncs(program.id);
         let mut made = self.begin(&ctx, syncs)?;
-        let servers = self.wanted(&ctx, &carrier, false, &mut made);
+        let mut servers = self.wanted(&ctx, &carrier, false, &mut made);
         let nothing = servers.is_empty() && made.refused.is_empty();
         // 以前登记过的要去掉；别家没有要带的就不用写什么
         if nothing && !syncs {
+            self.drop_new(&made, term);
             return None;
         }
-        let ask = CarryAsk {
+        let ask = |made: &Made, mcp: Vec<CarryServer>| CarryAsk {
             how: how(&ctx.argv),
-            ctx,
+            ctx: ctx.clone(),
             conversation: None,
             dir: self.launches.dir(&made.key).to_string_lossy().into_owned(),
             runner: None,
-            mcp: servers,
+            mcp,
         };
-        let plan = self.planned(&carrier, &ask, &mut made).and_then(|plan| {
+        let mut asked = ask(&made, servers.clone());
+        let mut plan = self.planned(&carrier, &asked, &mut made);
+        // 按目录登记的是共用后台服务的那些会话的；单独起的、没问成的另记一次，不动它们的
+        if syncs && !plan.as_ref().is_ok_and(|plan| plan.shared) && !nothing {
+            self.drop_new(&made, None);
+            let why = plan.err();
+            made = self.begin(&ctx, false)?;
+            servers = self.wanted(&ctx, &carrier, false, &mut made);
+            asked = ask(&made, servers);
+            plan = match why {
+                Some(why) => Err(why),
+                None => self.planned(&carrier, &asked, &mut made),
+            };
+        }
+        let ask = asked;
+        let plan = plan.and_then(|plan| {
             let edited = words.edited(command, &plan.insert, &plan.drop);
             match edited.len() > LONGEST.max(command.len()) {
                 true => Err(tr("命令过长").to_string()),
@@ -350,9 +369,7 @@ impl Hub {
         });
         // 登记只有共用的后台服务要；单独起的没有要带的，照原来的起
         if nothing && !plan.as_ref().is_ok_and(|(plan, _)| plan.shared) {
-            if !self.launches.made.locked().contains_key(&made.key) {
-                self.launches.drop_one(&made);
-            }
+            self.drop_new(&made, term);
             return None;
         }
         let (command, env) = match plan {
@@ -555,11 +572,6 @@ impl Hub {
                 made.refused.push((title, why));
                 continue;
             }
-            let sse = matches!(one.server.kind, Kind::Url { sse: true, .. });
-            if sse && (!carrier.sse || one.server.guarded()) {
-                made.refused.push((title, tr("不支持 SSE 传输").into()));
-                continue;
-            }
             // 由 Kuai 登录着的由它代发；没登录过的给程序，让它自己登录
             let signed = self.signed(&one.server);
             if signed == Some(api::Signed::Expired) {
@@ -573,6 +585,12 @@ impl Hub {
                 || one.offered.is_some()
                 || one.stay.is_some()
                 || (one.server.is_cmd() && cfg!(windows));
+            // 旧的 SSE 传输 Kuai 不代发
+            let sse = matches!(one.server.kind, Kind::Url { sse: true, .. });
+            if sse && (!carrier.sse || through) {
+                made.refused.push((title, tr("不支持 SSE 传输").into()));
+                continue;
+            }
             if inside && (through || one.server.is_cmd()) {
                 made.refused
                     .push((title, tr("在运行环境中无法使用").into()));
@@ -694,25 +712,61 @@ impl Hub {
             made.terms.insert(term.to_string());
             self.launches.point(term, &key);
         }
-        let mut all = self.launches.made.locked();
-        // 同一个终端里上一次启动的程序已经退出了
+        {
+            let mut all = self.launches.made.locked();
+            self.launches.save(&made);
+            all.insert(key.clone(), made);
+        }
         if let Some(term) = term {
-            let old: Vec<String> = (all.values_mut())
-                .filter(|one| one.key != key)
-                .filter_map(|one| {
-                    let last = one.terms.remove(term) && one.terms.is_empty();
-                    last.then(|| one.key.clone())
-                })
-                .collect();
-            for key in old {
-                if let Some(made) = all.remove(&key) {
-                    self.launches.drop_one(&made);
+            self.quit(term, &key);
+        }
+        key
+    }
+
+    /// 这次什么也不用带：刚起头的收拾掉（早就在用的留着），终端 `term` 里没有带着的了。
+    fn drop_new(&self, made: &Made, term: Option<&str>) {
+        if !self.launches.made.locked().contains_key(&made.key) {
+            self.launches.drop_one(made);
+        }
+        if let Some(term) = term {
+            self.quit(term, "");
+            let _ = std::fs::remove_file(self.launches.root.join("at").join(term));
+        }
+    }
+
+    /// 终端 `term` 里除了 `now` 都是以前启动的，那个程序已经退出了。
+    fn quit(&self, term: &str, now: &str) {
+        let lost = {
+            let mut all = self.launches.made.locked();
+            let mut old = Vec::new();
+            for one in all.values_mut().filter(|one| one.key != now) {
+                match one.terms.remove(term) {
+                    true if one.terms.is_empty() => old.push(one.key.clone()),
+                    true => self.launches.save(one),
+                    false => {}
                 }
             }
+            self.over(&mut all, old)
+        };
+        for program in lost {
+            self.sync(&program);
         }
-        self.launches.save(&made);
-        all.insert(key.clone(), made);
-        key
+    }
+
+    /// 没有终端用着的几个收拾掉；回要重新对一遍的几家后台服务。
+    fn over(&self, all: &mut HashMap<String, Made>, keys: Vec<String>) -> BTreeSet<String> {
+        let mut lost = BTreeSet::new();
+        for key in keys {
+            let Some(made) = all.remove(&key) else {
+                continue;
+            };
+            self.launches.drop_one(&made);
+            if made.shared.is_some() {
+                lost.insert(made.program.clone());
+                self.launches.closed.locked().push(made);
+            }
+        }
+        lost
     }
 
     fn attach(&self, key: &str, term: &str) {
@@ -726,8 +780,7 @@ impl Hub {
 
     /// 终端都关了的收拾掉。
     pub(super) fn tidy_at(&self, now: u64) {
-        let mut lost = BTreeSet::new();
-        {
+        let lost = {
             let mut all = self.launches.made.locked();
             let mut over = Vec::new();
             for made in all.values_mut() {
@@ -740,15 +793,8 @@ impl Hub {
                     self.launches.save(made);
                 }
             }
-            for key in over {
-                if let Some(made) = all.remove(&key) {
-                    self.launches.drop_one(&made);
-                    if made.shared.is_some() {
-                        lost.insert(made.program);
-                    }
-                }
-            }
-        }
+            self.over(&mut all, over)
+        };
         for program in lost {
             self.sync(&program);
         }
@@ -801,16 +847,34 @@ impl Hub {
         let mut groups: BTreeMap<BTreeMap<String, String>, Vec<CarryPlace>> = BTreeMap::new();
         // 默认的那套：最后一个会话关了也要说
         groups.entry(BTreeMap::new()).or_default();
+        let mut used: BTreeSet<(BTreeMap<String, String>, String)> = BTreeSet::new();
         for one in &made {
             let env = one.shared.clone().unwrap_or_default();
+            used.insert((env.clone(), one.cwd.clone()));
             groups.entry(env).or_default().push(CarryPlace {
                 cwd: one.cwd.clone(),
                 mcp: one.wired.clone(),
             });
         }
+        // 没人用了的目录也写上，空着：插件重新启动过，不记得在那里登记过
+        let closed: Vec<Made> = {
+            let mut closed = self.launches.closed.locked();
+            closed
+                .extract_if(.., |one| one.program == program)
+                .collect()
+        };
+        for one in closed {
+            let place = (one.shared.unwrap_or_default(), one.cwd);
+            if used.insert(place.clone()) {
+                groups.entry(place.0).or_default().push(CarryPlace {
+                    cwd: place.1,
+                    mcp: Vec::new(),
+                });
+            }
+        }
         let mut done = true;
         for (env, places) in groups {
-            let used = !places.is_empty();
+            let used = places.iter().any(|one| !one.mcp.is_empty());
             let ask = CarrySync {
                 ctx: Ctx {
                     env,

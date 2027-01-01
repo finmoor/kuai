@@ -395,6 +395,7 @@ fun App(app: Kuai) {
                     hostPage = null
                     pairing = true
                 },
+                onOpen = { openAt(hostPage!!, it) },
             )
             core != null && changesDir != null && changesHost == host.id -> {
                 val dir = changesDir!!

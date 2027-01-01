@@ -496,6 +496,18 @@ impl Workspace {
                     }
                     this.open_host_section(crate::manager::Section::Conn, window, cx)
                 }
+                ManagerEvent::Session(id) => {
+                    let row = this.board.read(cx).row(id);
+                    match row {
+                        // 远程页的会话在远程页
+                        Some(row) if row.ssh.is_some() => this.show_ssh(window, cx),
+                        Some(row) => this.go_to_terminal_anywhere(&row, None, window, cx),
+                        None => window.push_notification(
+                            fr_ui::failure::from_text(tr("会话已结束")),
+                            cx,
+                        ),
+                    }
+                }
                 ManagerEvent::RunCommand(start) => {
                     this.show_terms(window, cx);
                     let start = start.clone();
@@ -1140,6 +1152,11 @@ impl Workspace {
     }
 
     /// 主窗口藏不藏着（同时记到窗口登记表里：找最前面的窗口时要知道）。
+    /// 藏着：别的窗口还开着时关了主窗口。
+    pub(crate) fn is_parked(&self) -> bool {
+        self.parked.get()
+    }
+
     fn set_parked(&self, parked: bool) {
         if self.primary {
             self.parked.set(parked);
@@ -2551,7 +2568,7 @@ impl Workspace {
         self.show_page(Page::Servers, window, cx);
     }
 
-    /// 到「管理此主机 › 记忆」，打开项目 `key`。
+    /// 到「设置 › 记忆」，打开项目 `key`。
     pub(crate) fn open_memory(&mut self, key: &str, window: &mut Window, cx: &mut Context<Self>) {
         self.open_host_section(crate::manager::Section::Memory, window, cx);
         let host = self.host.clone();

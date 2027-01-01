@@ -111,6 +111,12 @@ internal class MemDesk(val core: Core, val host: String, private val scope: Coro
         }, { it.reason() })
     }
 
+    /** 别的页面上改好了：清单和看着的项目都重读。那一页可能马上关掉，不在它那里等。 */
+    fun reload() {
+        turn++
+        scope.launch { load() }
+    }
+
     /** 同上，没做成的写在页面上。 */
     fun change(then: () -> Unit = {}, block: () -> String) {
         error = null

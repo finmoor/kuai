@@ -505,11 +505,12 @@ fn print(ctx: &Ctx, board: &Board) -> Result<()> {
         }
         table.print()?;
     }
-    if !board.own.is_empty() {
+    let own: Vec<_> = board.own.iter().filter(|one| !one.kept).collect();
+    if !own.is_empty() {
         outln!();
         outln!("{}", tr("各程序自行配置："));
         let mut table = Table::new(&[tr("程序"), tr("名称"), tr("文件")]);
-        for one in board.own.iter().filter(|one| !one.kept) {
+        for one in own {
             table.row(vec![
                 one.program.clone(),
                 one.name.clone(),

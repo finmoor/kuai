@@ -304,6 +304,9 @@ kuai programs [--refresh] --json                            # 各 AI 程序的�
 kuai notify list | types | kinds                            # 通知渠道（Webhook、Telegram 等）、能加的种类、发哪几类
 kuai notify add <种类> <名称>=<值>… --name <名称> --on ask,task_failed | set <编号> | test <编号> | remove <编号>
 kuai system [--all] --json                                  # 此主机的 CPU、内存、磁盘、网络、显卡、进程；--all：名单中的全部主机
+kuai system processes [<关键词>] [--by-memory] --json         # 全部进程：CPU、内存、端口和启动它的会话
+kuai system ports [<关键词>] --json                          # 正在监听的 TCP 端口，和监听它的进程、会话
+kuai system end <PID>… --yes                                 # 结束进程；自己启动的，或用户点名的
 kuai ssh system <主机> --json                               # SSH 主机的，仅支持 Linux
 kuai ssh file list <主机> [<路径>] | stat <主机> <路径>        # SSH 主机上的文件；路径从它的主目录算
 kuai ssh file get <主机> <路径> [<目标>] | put <主机> <路径> [<目标>]   # 下载、上传，目录一并；目标已存在时加 --yes 覆盖
@@ -322,7 +325,7 @@ kuai daemon password status | set [--stdin] | clear          # Windows 主机：
 
 ## 技能
 
-安装一次，Kuai 把它放进各程序读取的技能目录；从 Git 安装的在多台主机之间自动同步。
+安装一次，Kuai 把它放进各程序读取的技能目录；多台主机之间自动同步，留在原处、不在 Git 仓库中的除外。
 
 ```sh
 kuai skill list --json                        # 技能、哪些程序在用，各程序目录中自有的，和 install 装到的目录
@@ -336,7 +339,7 @@ kuai skill remove <名称>                      # 各程序自有的也能删，
 kuai skill install|uninstall <目录>…          # 本技能装到上述程序以外的技能目录
 ```
 
-- 用户要求才添加。在由 Kuai 启动的会话里添加的，要等用户在 Kuai 中允许才生效，告诉用户去「管理此主机 › 技能」。
+- 用户要求才添加。在由 Kuai 启动的会话里添加的，要等用户在 Kuai 中允许才生效，告诉用户去「设置 › 技能」。
 - 输出中有「需要留意」的内容（下载并运行程序、读取凭据、删除文件）时停下，告诉用户，不自行加 `--anyway`。
 
 ## MCP 服务
@@ -356,7 +359,7 @@ kuai mcp adopt <名称>… [--move|--stay]        # 各程序自行配置的由 
 kuai mcp remove <编号>                        # 各程序自行配置的写名称，原文件会先备份
 ```
 
-- 用户要求才添加。在由 Kuai 启动的会话里添加的，要等用户在 Kuai 中允许才生效，告诉用户去「管理此主机 › MCP」；开关、删除只能由用户操作。
+- 用户要求才添加。在由 Kuai 启动的会话里添加的，要等用户在 Kuai 中允许才生效，告诉用户去「设置 › MCP」；开关、删除只能由用户操作。
 - 密钥只写名称（`--env API_KEY`、`--header Authorization`），由用户在终端中运行后输入，不写进命令。
 - 新开的会话才带上，已经开着的重新启动后生效。
 

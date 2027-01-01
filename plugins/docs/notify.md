@@ -2,7 +2,7 @@
 
 把发生的事发到外面：一个应用、一个群、一个地址。会话等人确认、一轮做完、定时任务完成或未能运行、别的插件报的事（[通知类型](notice.md)）都从这里出去，没有客户端连着时照发。
 
-用户在「管理此主机」的「通知」里加一个去处：选渠道、填要填的、勾要哪几类。命令行：`kuai notify add`。
+用户在「设置」的「通知」里加一个去处：选渠道、填要填的、勾要哪几类。命令行：`kuai notify add`。
 
 外挂插件：[`ntfy`](https://github.com/finmoor/kuai-plugins-official/tree/main/plugins/ntfy)，发到 ntfy 的服务器。随 Kuai 提供的 Webhook、Telegram 在 [`notify`](../builtin/notify)。
 

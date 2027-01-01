@@ -125,6 +125,36 @@ fn 插件_预设_通知跟着过去_服务器上改的也用上() {
         home.sees("卸载", || plugin(home, "todo").is_none().then_some(()));
     }
 }
+/// 一台登录上以后不说话（休眠的笔记本也差不多）：要等到超时，这期间别的主机照样收到改动。
+#[test]
+fn 一台卡住_别的主机照样同步() {
+    let (Some(mut pc), Some(mut server)) = (Home::new(), Home::new()) else {
+        return;
+    };
+    for home in [&mut pc, &mut server] {
+        home.env.push(("FR_TEST_NO_BUILTIN".into(), "*".into()));
+    }
+    server.kuai(&["preset", "list"]);
+    reaches(&mut pc, &[("server", &server)]);
+    let ssh = pc.dir.join("bin").join("ssh");
+    let list = ssh.with_extension("daemons");
+    let mut daemons = std::fs::read_to_string(&list).unwrap();
+    daemons.push_str("\nops@mute=");
+    std::fs::write(&list, daemons).unwrap();
+    pc.kuai(&["host", "add", "mute", "ops@mute", "-q"]);
+    let add = |name: &str| {
+        pc.kuai(&["preset", "add", "--name", name, "--command", "echo 1"]);
+        server.sees(name, || preset(&server, name));
+    };
+    add("一");
+    // 这时正在连那一台
+    let begun = std::time::Instant::now();
+    add("二");
+    add("三");
+    let used = begun.elapsed();
+    std::fs::write(ssh.with_extension("drop"), "").unwrap();
+    assert!(used.as_secs() < 25, "等了 {used:?}");
+}
 
 /// 换成旧版的常驻进程。
 fn older(home: &mut Home, old: &std::path::Path) {

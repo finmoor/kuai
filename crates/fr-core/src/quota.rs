@@ -145,8 +145,12 @@ pub fn headline(account: &Account) -> u8 {
 /// [`headline`] 写的数是哪一档的：「本周」；没有每周一档的是用得最多的那一档的名字。
 pub fn headline_label(account: &Account) -> String {
     let most = |short: bool| {
+        let kind = |window: &&Window| !short || window.minutes < 1440;
+        // 和 [`span_used`] 一样：有不分模型的只在它们里挑
+        let plain = (account.windows.iter()).any(|window| kind(&window) && window.scope.is_empty());
         (account.windows.iter())
-            .filter(|window| !short || window.minutes < 1440)
+            .filter(kind)
+            .filter(|window| !(short && plain) || window.scope.is_empty())
             .max_by_key(|window| window.used)
             .map(window_label)
             .unwrap_or_default()

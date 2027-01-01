@@ -1,4 +1,4 @@
-//! 「管理此主机 › MCP」给界面的（规则、写的字都在 [`fr_front::mcp`]）。`board` 都是 `mcp.*` 回的那一份（JSON），
+//! 「设置 › MCP」给界面的（规则、写的字都在 [`fr_front::mcp`]）。`board` 都是 `mcp.*` 回的那一份（JSON），
 //! `checking` 是正在检查的几个的编号。
 
 use fr_core::mcp::{Adopted, Board, Entry, Logging};

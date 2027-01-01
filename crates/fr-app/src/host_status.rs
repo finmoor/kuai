@@ -91,6 +91,7 @@ impl HostStatus {
     pub fn set_host(&mut self, host: String, cx: &mut Context<Self>) {
         self.host = host;
         self.pop = None;
+        self.follow(cx);
         cx.notify();
     }
 

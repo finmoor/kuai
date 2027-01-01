@@ -675,22 +675,31 @@ pub fn take_code(code: &Code, login: &str, plugins: &Path) -> Result<Staged, Str
     Ok(staged)
 }
 
-/// 仓库 `url` 的提交 `commit` 里的目录 `path`（空着是整个），放在 `beside` 里的一边。
-pub fn take_dir(url: &str, commit: &str, path: &str, beside: &Path) -> Result<Staged, String> {
+/// 仓库里的相对路径，空着是整个；出得去的不算。
+pub fn inside(path: &str) -> bool {
+    let odd = |part: &str| matches!(part, "" | "." | "..") || part.contains([':', '\\']);
+    path.is_empty() || !path.split('/').any(odd)
+}
+
+/// 仓库 `url` 的提交 `commit` 里的目录 `path`（空着是整个），用 `login` 登录，放在 `beside` 里的一边。
+pub fn take_dir(
+    (url, login): (&str, &str),
+    commit: &str,
+    path: &str,
+    beside: &Path,
+) -> Result<Staged, String> {
     // 这几样是别的主机说的
     let id = commit.len() >= 40 && commit.bytes().all(|byte| byte.is_ascii_hexdigit());
-    let inside = path.is_empty()
-        || !(path.split('/')).any(|part| matches!(part, "" | "." | "..") || part.contains(':'));
     // 测试里从本机的仓库取
     let known = source::is_git(url) || (cfg!(test) && Path::new(url).is_dir());
-    if !(id && inside && known) {
+    if !(id && inside(path) && known) {
         return Err(tr("无法识别此地址").to_string());
     }
     let work = Staged::new(beside);
     let repo = Repo {
         dir: &work.dir().join("git"),
         url,
-        login: "",
+        login,
     };
     let code = Code {
         source: url.to_string(),
@@ -708,15 +717,20 @@ pub fn take_dir(url: &str, commit: &str, path: &str, beside: &Path) -> Result<St
 }
 
 /// 别的主机上从网站 `url` 装的技能 `name`：清单里还是 `digest` 那一份才要。
-pub fn take_site(url: &str, name: &str, digest: &str, beside: &Path) -> Result<Staged, String> {
+pub fn take_site(
+    (url, header): (&str, &Header),
+    name: &str,
+    digest: &str,
+    beside: &Path,
+) -> Result<Staged, String> {
     if !url.starts_with("https://") && !cfg!(test) {
         return Err(tr("无法识别此地址").to_string());
     }
-    let list = finds::site(url, &Header::default())?;
+    let list = finds::site(url, header)?;
     let found = list.into_iter().find(|one| one.name == name);
     let artifact = found.and_then(|one| one.artifact);
     match artifact.filter(|one| one.digest == digest) {
-        Some(one) => finds::take_artifact(&one, &Header::default(), beside),
+        Some(one) => finds::take_artifact(&one, (url, header), beside),
         None => Err(tr("来源中已没有此技能").to_string()),
     }
 }
@@ -1309,10 +1323,20 @@ impl Library {
         let shelf = shelf?;
         let found = shelf.note.skills.iter().find(|skill| skill.name == name)?;
         let staged = match &found.artifact {
-            Some(artifact) => finds::take_artifact(artifact, &one.header(&one.login), beside),
+            Some(artifact) => {
+                let header = one.header(&one.login);
+                finds::take_artifact(artifact, (&one.url, &header), beside)
+            }
             None => shelf.take_path(&found.path, beside),
         };
         Some(staged.map(|staged| (staged, found.clone())))
+    }
+
+    /// 名单上的 `url` 怎么登录：git 用的、网站要的请求头。不在名单上的是 None。
+    pub fn login(&self, url: &str) -> Option<(String, Header)> {
+        let one = self.at(url)?;
+        let login = one.login.locked().clone();
+        Some((login, one.header(&one.login)))
     }
 
     /// 名单上的文件夹。
@@ -1323,11 +1347,15 @@ impl Library {
             .collect()
     }
 
-    /// 开着「自动加入新增的技能」的几个来源里现在有的技能。
-    pub fn auto(&self) -> Vec<(String, Vec<skills::Listed>)> {
+    /// 开着「自动加入新增的技能」的几个来源里现在有的技能；没读成的是 None。
+    pub fn auto(&self) -> Vec<(String, Option<Vec<skills::Listed>>)> {
+        let listed = |one: &Source| {
+            let items = one.items(false);
+            items.error.is_empty().then_some(items.skills)
+        };
         (self.all().into_iter())
             .filter(|one| one.auto())
-            .map(|one| (one.url.clone(), one.items(false).skills))
+            .map(|one| (one.url.clone(), listed(&one)))
             .collect()
     }
 

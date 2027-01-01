@@ -227,7 +227,7 @@ fn elevated(client: &mut Client, elevate: &fr_core::protocol::Elevate) -> Result
             m::DAEMON_LOGON_WAIT,
             json!({ "token": elevate.token, "cancel": true }),
         );
-        bail!("{}", tr("已取消"));
+        return Err(out::cancelled());
     }
     client.call_as(m::DAEMON_LOGON_WAIT, json!({ "token": elevate.token }))
 }

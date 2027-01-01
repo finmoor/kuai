@@ -1,4 +1,4 @@
-//! 「管理此主机 → 技能」：主机给的 [`Shelf`] 写成界面上的字，三端共用。规则在 [`fr_core::skills`]。
+//! 「设置 → 技能」：主机给的 [`Shelf`] 写成界面上的字，三端共用。规则在 [`fr_core::skills`]。
 //!
 //! 同 MCP 页：各个改动都回整份新的 [`Shelf`]，页面拿到就整个重画，这里不记状态。
 
@@ -352,12 +352,13 @@ fn group(shelf: &Shelf, source: &str, list: &[&Row]) -> SkillGroup {
             false => String::new(),
         },
         icon: if folder { "folder" } else { "branch" }.into(),
-        note: match (folder, stays.is_empty()) {
-            (false, _) => String::new(),
-            (true, false) if stays.iter().all(|on| *on) => tr("其他主机使用已推送的版本").into(),
-            (true, _) => tr("仅此主机").into(),
-        },
-        joins: true,
+        note: match stays.as_slice() {
+            _ if !folder || stays.len() < list.len() => "",
+            all if all.iter().all(|pushed| *pushed) => tr("其他主机使用已推送的版本"),
+            _ => tr("仅此主机"),
+        }
+        .into(),
+        joins: !shelf.far.iter().any(|one| one == source),
         auto: shelf.auto.iter().any(|one| one == source),
         seats: seats.collect(),
         rows,
@@ -492,14 +493,11 @@ pub fn page(shelf: &Shelf) -> SkillPage {
     }
 }
 
-/// 另一台主机 `host` 上的，接在窗口这台的后面：只有那台能用的（不在仓库里的文件夹，留在原处、搬进来的都是），和它的程序
-/// 自有的。共用的这边已经列了。
+/// 另一台主机 `host` 上的，接在窗口这台的后面：只有那台能用的（留在原处、不在仓库里的文件夹），和它的程序自有的。共用的
+/// 这边已经列了。
 pub fn there(shelf: &Shelf, host: &str) -> SkillPage {
     let mut shelf = shelf.clone();
-    let alone = |from: &From| match from {
-        From::Stay { url, .. } => url.is_empty(),
-        from => matches!(from, From::Dir { .. }),
-    };
+    let alone = |from: &From| matches!(from, From::Stay { url, .. } if url.is_empty());
     shelf.skills.retain(|row| alone(&row.skill.from));
     let mut page = page(&shelf);
     let only = tf!("仅用于 {host}", host);
@@ -622,7 +620,11 @@ pub fn removal(shelf: &Shelf, name: &str, also: &str) -> Option<SkillAsk> {
             action: tr("停止管理").into(),
         });
     }
-    let mut body = vec![tr("将从各程序的技能目录中移除。此操作无法撤销。").to_string()];
+    let said = match found.skill.from {
+        From::Dir { .. } => tr("将从各程序的技能目录中移除，内容会先备份。"),
+        _ => tr("将从各程序的技能目录中移除。此操作无法撤销。"),
+    };
+    let mut body = vec![said.to_string()];
     if !found.changed.is_empty() {
         body.push(tr("本地修改过的文件会先备份。").into());
     }
@@ -1381,6 +1383,19 @@ mod tests {
             *one = stay(&one.skill.name.clone(), "https://example.com/me/kit");
         }
         assert_eq!(page(&shelf).groups[0].note, "其他主机使用已推送的版本");
+        assert!(page(&shelf).groups[0].joins);
+        // 移来的各台共用；没有那个文件夹的主机上不能设自动加入
+        let mut moved = shelf.clone();
+        for one in &mut moved.skills {
+            one.skill.from = From::Dir {
+                path: format!("/w/kit/{}", one.skill.name),
+            };
+        }
+        moved.far = vec!["/w/kit".into()];
+        let group = page(&moved).groups.remove(0);
+        assert_eq!((&*group.note, group.joins), ("", false));
+        let asked = removal(&moved, "a", "").unwrap();
+        assert!(asked.body.contains("内容会先备份"), "{}", asked.body);
         // 那边也有，不用再列
         assert!(there(&shelf, "dev").groups.is_empty());
         let gone = releasing(&shelf, "/w/kit", "").unwrap();
@@ -1410,7 +1425,11 @@ mod tests {
         }];
         let shown = there(&shelf, "dev");
         let names: Vec<&str> = shown.rows.iter().map(|row| &*row.name).collect();
-        assert_eq!((names, shown.groups.len()), (vec!["c", "d"], 1));
+        assert_eq!(
+            (names, shown.groups.len()),
+            (vec!["c"], 1),
+            "移来的各台都有"
+        );
         assert_eq!(shown.rows[0].tags, ["留在原处", "仅用于 dev"]);
         assert_eq!(shown.groups[0].note, "仅用于 dev");
         assert_eq!((shown.own.len(), &*shown.cost), (1, ""));

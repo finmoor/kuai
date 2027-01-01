@@ -36,7 +36,7 @@ impl Permalink {
         }
     }
 
-    /// 「管理此主机 › 托管平台」里给 `host` 指定的是哪种。没指定、问不到的是 None。
+    /// 「设置 › 托管平台」里给 `host` 指定的是哪种。没指定、问不到的是 None。
     fn listed(&self, host: &str) -> Reply<Option<Flavor>> {
         let how = program::How {
             limit: Duration::from_secs(10),
@@ -79,9 +79,9 @@ impl Permalink {
             None => self.listed(host)?.or_else(|| flavor(host, chosen)),
         };
         let flavor = own.ok_or_else(|| {
-            let zh = format!("无法识别 {host} 的托管平台，请在「管理此主机 › 托管平台」中指定");
+            let zh = format!("无法识别 {host} 的托管平台，请在「设置 › 托管平台」中指定");
             RpcError::other(zh).en(format!(
-                "Cannot tell which platform {host} runs. Choose it in Manage host › Hosting platforms"
+                "Cannot tell which platform {host} runs. Choose it in Settings › Hosting platforms"
             ))
         })?;
         Ok((site.base, flavor))
@@ -300,7 +300,7 @@ mod tests {
             let gitea = format!("{base}/src/commit/{head}");
             assert_eq!(copy(&site(forge), "gitea").unwrap(), gitea);
             let err = copy(&site(forge), "auto").unwrap_err();
-            assert!(err.message.contains("「管理此主机 › 托管平台」"), "{err:?}");
+            assert!(err.message.contains("「设置 › 托管平台」"), "{err:?}");
         }
     }
 

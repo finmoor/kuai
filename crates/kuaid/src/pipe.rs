@@ -39,8 +39,8 @@ use windows_sys::Win32::System::Pipes::{
     PIPE_TYPE_BYTE, PIPE_UNLIMITED_INSTANCES, PIPE_WAIT, WaitNamedPipeW,
 };
 use windows_sys::Win32::System::Threading::{
-    CreateEventW, GetCurrentProcess, INFINITE, OpenProcessToken, SetEvent, WaitForMultipleObjects,
-    WaitForSingleObject,
+    CreateEventW, GetCurrentProcess, INFINITE, OpenProcess, OpenProcessToken,
+    PROCESS_QUERY_LIMITED_INFORMATION, SetEvent, WaitForMultipleObjects, WaitForSingleObject,
 };
 
 /// 每个方向的缓冲（终端一下子输出很多时不用来回等）
@@ -517,7 +517,21 @@ pub fn account_name() -> io::Result<String> {
     }
 }
 
-/// 当前账号的 SID。
+/// 进程 `pid` 是本人的。打不开的（别的账号的、系统的）不是。
+pub fn mine(pid: u32) -> bool {
+    // SAFETY: 句柄交给 Handle 关；两个 SID 都有效
+    unsafe {
+        let process = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid);
+        if process.is_null() {
+            return false;
+        }
+        let process = Handle(process);
+        let (theirs, own) = (Sid::of(process.0), Sid::current());
+        theirs.is_ok_and(|theirs| own.is_ok_and(|own| EqualSid(theirs.psid(), own.psid()) != 0))
+    }
+}
+
+/// 一个账号的 SID。
 struct Sid {
     /// `GetTokenInformation(TokenUser)` 写的那块内存（`TOKEN_USER` 后面跟着 SID 本身），按指针对齐
     buf: Vec<usize>,
@@ -525,9 +539,15 @@ struct Sid {
 
 impl Sid {
     fn current() -> io::Result<Sid> {
+        // SAFETY: 自己的伪句柄，不用关
+        Self::of(unsafe { GetCurrentProcess() })
+    }
+
+    /// 进程的账号的。
+    fn of(process: HANDLE) -> io::Result<Sid> {
         let mut token: HANDLE = null_mut();
         // SAFETY: 传进去的都是有效的指针；拿到的句柄交给 Handle 关
-        if unsafe { OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &mut token) } == 0 {
+        if unsafe { OpenProcessToken(process, TOKEN_QUERY, &mut token) } == 0 {
             return Err(io::Error::last_os_error());
         }
         let token = Handle(token);

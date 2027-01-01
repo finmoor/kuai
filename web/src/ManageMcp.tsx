@@ -1,4 +1,4 @@
-// 管理此主机 → MCP（同电脑版 fr-app/src/mcp_page.rs）：由 Kuai 启动的会话用的 MCP 服务。清单、单个服务、添加三页，
+// 设置 → MCP（同电脑版 fr-app/src/mcp_page.rs）：由 Kuai 启动的会话用的 MCP 服务。清单、单个服务、添加三页，
 // 添加和编辑、接管各程序自己配的、各种确认的对话框。写什么字、点了是什么都由核心定（`fr_front::mcp`），这里只画、只调接口。
 import { signal } from "@preact/signals";
 import type { ComponentChildren } from "preact";
@@ -920,18 +920,17 @@ function OnePage(props: { id: string; off: boolean }) {
 /** 添加页的输入框里写着的：开着对话框、加完一条都还在，离开这一页才清掉 */
 const typed = signal("");
 
-/** 加粘贴的第 `index` 条；有要填的先开对话框，不然直接加。 */
-async function add(index: number, ask: boolean, stay: boolean): Promise<string> {
+/** 加粘贴的 `text` 里第 `index` 条；有要填的先开对话框，不然直接加。回没加成的原因。 */
+async function add(text: string, index: number, ask: boolean, stay: boolean): Promise<string> {
   if (ask) {
-    dialog.value = { kind: "form", draft: read(mcp_draft_new(typed.value, index, "")), add: !stay };
+    dialog.value = { kind: "form", draft: read(mcp_draft_new(text, index, "")), add: !stay };
     return "";
   }
   try {
-    saved(await call("mcp.save", JSON.parse(mcp_save_new(typed.value, index, "")) as object), "");
+    saved(await call("mcp.save", JSON.parse(mcp_save_new(text, index, "")) as object), "");
   } catch (err) {
     return reason(err);
   }
-  if (!stay) go(HOME);
   return "";
 }
 
@@ -953,8 +952,8 @@ function EntryWords(props: { entry: Entry; bad?: string }) {
 }
 
 /** 粘贴的：一条的给「添加」，好几条的能勾，加完没成的留在这里、写着原因。 */
-function Pasted(props: { entries: Entry[]; off: boolean }) {
-  const { entries } = props;
+function Pasted(props: { text: string; entries: Entry[]; off: boolean }) {
+  const { text, entries } = props;
   const many = entries.length > 1;
   const [skipped, setSkipped] = useState<number[]>([]);
   const [failed, setFailed] = useState<Record<number, string>>({});
@@ -962,16 +961,21 @@ function Pasted(props: { entries: Entry[]; off: boolean }) {
   const off = props.off || busy;
   const on = (index: number) => !entries[index].has && !skipped.includes(index);
   const picked = entries.map((_, index) => index).filter(on);
+  // 加的时候改了框里的字、离开了：加的还是点的时候那几条，加完不跳走
+  const here = useRef(true);
+  useEffect(() => () => void (here.current = false), []);
   const run = async (list: number[], stay: boolean) => {
     setBusy(true);
-    let bad = false;
+    const ask = !many && entries[list[0]].ask;
+    let bad = "";
     for (const index of list) {
-      const why = await add(index, !many && entries[index].ask, stay);
-      if (why) bad = true;
+      const why = await add(text, index, ask, stay);
+      bad ||= why;
       setFailed((all) => ({ ...all, [index]: why }));
     }
     setBusy(false);
-    if (many && !bad) go(HOME);
+    if (bad && !here.current) fail(bad);
+    if (!bad && !ask && here.current) go(HOME);
   };
   return (
     <Section
@@ -1002,7 +1006,7 @@ function Pasted(props: { entries: Entry[]; off: boolean }) {
               <Cell>{t("已添加")}</Cell>
             ) : many ? (
               entry.blank && (
-                <Btn disabled={off} onClick={() => void add(index, true, true)}>
+                <Btn disabled={off} onClick={() => void add(text, index, true, true)}>
                   {t("填写…")}
                 </Btn>
               )
@@ -1097,7 +1101,7 @@ function AddPage(props: { off: boolean }) {
           <span>{view.bad}</span>
         </Strip>
       )}
-      {view && view.entries.length > 0 && <Pasted key={typed.value} entries={view.entries} off={off} />}
+      {view && view.entries.length > 0 && <Pasted key={typed.value} text={typed.value} entries={view.entries} off={off} />}
       {view && !view.bad && view.entries.length === 0 && (
         <Shelf mcp text={view.query} have={raw.value}>
           {(section, now) => <ShelfRows section={section} now={now} off={off} />}

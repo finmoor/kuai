@@ -124,6 +124,45 @@ fn 两台交换_主机和密码都过去_删了也跟着删() {
     assert_eq!(password(&a, "h1"), None);
 }
 
+/// 改了编号以后，开着的链路上记的还是接通那时的：听它交换时说的，不然两种写法来回改，一直在同步。
+#[test]
+fn 改了主机编号_交换时说现在的_名单就定下来() {
+    let dir = TempDir::new();
+    let (a, b) = (machine(&dir, "a"), machine(&dir, "b"));
+    let codes = |shared: &Shared, of: &Shared| {
+        let of = of.workspaces.machine();
+        let servers = shared.workspaces.get().servers;
+        let found = servers
+            .into_iter()
+            .find(|one| one.machine.as_deref() == Some(of));
+        found.map(|one| one.codes).unwrap_or_default()
+    };
+    sync(&a, &b);
+    let first = b.workspaces.codes();
+    assert_eq!(codes(&a, &b), first);
+
+    let code = "desk".to_string();
+    b.workspaces.apply(&[Op::SetCode { code }]).unwrap();
+    sync(&a, &b);
+    assert_eq!(codes(&a, &b), ["desk", &first[0]]);
+    // 对方来交换的也记
+    let code = "den".to_string();
+    a.workspaces.apply(&[Op::SetCode { code }]).unwrap();
+    listed(&b, a.workspaces.machine());
+    sync(&a, &b);
+    assert_eq!(codes(&b, &a)[0], "den");
+
+    sync(&a, &b);
+    let digests = |shared: &Shared| digests_of(shared);
+    let was = (digests(&a), digests(&b));
+    for _ in 0..3 {
+        sync(&a, &b);
+        sync(&b, &a);
+    }
+    assert!(was == (digests(&a), digests(&b)));
+    assert_eq!(was.0, was.1);
+}
+
 /// 命令行、网页删主机：密码由常驻进程整理掉，不留墓碑。对方还没收到删除，给来的密码不能又存回来。
 #[test]
 fn 发起的那台删了主机_密码不从别处回来() {
@@ -430,6 +469,16 @@ fn 登录被拒绝的不一直试() {
     state.dirty = Some(now);
     let up = ["b".to_string()];
     assert_eq!(ids(state.due(&peers, &up, |_| false, soon(5))), ["b", "a"]);
+    // 正在另外连的不算，这期间的改动照样先给连着的；连上了再轮到它
+    state.peers.get_mut("a").unwrap().dialing = true;
+    state.tried(&peers[1], Ok(()), false, soon(6));
+    state.dirty = Some(soon(7));
+    assert_eq!(ids(state.due(&peers, &up, |_| false, soon(10))), ["b"]);
+    let peer = state.peers.get_mut("a").unwrap();
+    (peer.dialing, peer.reached, peer.retry) = (false, true, Some(soon(11)));
+    assert_eq!(ids(state.due(&peers, &[], |_| false, soon(11))), ["a"]);
+    state.tried(&peers[0], Ok(()), false, soon(11));
+    assert!(!state.peers["a"].reached);
 }
 
 /// `from` 说的，还没带内容。
@@ -607,6 +656,37 @@ fn 对方给的密钥编号指到别处_不碰外面的文件() {
 }
 
 /// 三端看到的名单里没有自己：另放一格。没起名字的写它自己报的名称，改别的设置不把它当成起的名字。
+/// 两台各自加过编号一样的主机：后加的改编号，存着的密码跟着它走。
+#[test]
+fn 主机名单_编号撞了的改编号_密码跟着() {
+    let dir = TempDir::new();
+    let (a, b) = (machine(&dir, "a"), machine(&dir, "b"));
+    let server = |to: &str| Server {
+        id: "s1".into(),
+        name: to.into(),
+        destination: format!("root@{to}"),
+        ..Default::default()
+    };
+    for (shared, to) in [(&a, "one.test"), (&b, "two.test")] {
+        let server = server(to);
+        (shared.workspaces)
+            .apply(&[Op::AddServer {
+                server: server.clone(),
+            }])
+            .unwrap();
+        shared.secrets.set(&server, to).unwrap();
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+    sync(&a, &b);
+    sync(&a, &b);
+    for (shared, to) in [(&a, "one.test"), (&b, "two.test")] {
+        let store = shared.workspaces.get();
+        let servers = &store.servers;
+        let one = servers.iter().find(|one| one.name == to).unwrap();
+        assert_eq!(shared.secrets.get(one).as_deref(), Some(to), "{}", one.id);
+    }
+}
+
 #[test]
 fn 主机名单_给各端的样子_自己另放_没起名的写它报的() {
     let dir = TempDir::new();

@@ -408,6 +408,12 @@ export function machine(): string {
   return hello?.machine ?? "";
 }
 
+/** 登录的那台的机器标识；这一页还没直接连过它的是空的。 */
+let loginAt = "";
+export function loginMachine(): string {
+  return loginAt;
+}
+
 /** 会话的「⋯」里有什么。 */
 export interface SessionActions {
   /** 「不自动休眠」：列的话勾没勾着 */
@@ -426,6 +432,14 @@ export function sessionActions(id: string): SessionActions | null {
   const text = host?.session_actions(id, hello?.capabilities ?? []);
   return text ? (JSON.parse(text) as SessionActions) : null;
 }
+
+/** 「概览」里谁在占着，见核心的 `Host.uses_view`；还没连上是 null。 */
+export function usesView(uses: string, look: string): string | null {
+  return host?.uses_view(uses, look, hello?.capabilities ?? []) ?? null;
+}
+
+/** 这台主机的 Kuai 版本；还没连上是空的。 */
+export const hostVersion = () => hello?.version ?? "";
 
 /** 主机现在所有会话的名字（开新会话排序号用）。 */
 export async function listedKeys(): Promise<string> {
@@ -789,6 +803,8 @@ export function see(id: string): void {
 
 /** 这一次连上以后会话列表到了没有：到以前是空的，不能当会话都没了。 */
 export const arrived = signal(false);
+/** 这次连接收到过主机存着的那份（名单、共用的设置）没有；重连后没收到以前，手上的是旧的。 */
+export const stated = signal(false);
 
 /** 这一次连上用了多久（毫秒）。 */
 export let connectMs = 0;
@@ -837,19 +853,23 @@ async function connect(attempt: number, redial = false): Promise<void> {
     // 重连的还是那台：接着用原来的，列表到了整份换掉；页面不先空一下，打开着的会话留在原处
     const same = hello?.machine === shook.machine && hello.os === shook.os && hello.root === shook.root ? host : null;
     hello = shook;
+    if (!via) loginAt = shook.machine;
     hostClock(shook.clock);
     host_programs(shook.machine, JSON.stringify(shook.programs ?? {}), !via);
     pluginsTurn.value = plugins_turn();
     same?.set_online(true);
     host = same ?? new Host(shook.os, shook.machine, shook.home, shook.root, !via);
     arrived.value = false;
+    stated.value = false;
     conn = next;
     const topics = ["state", "sessions", "archives", "tasks"];
     let renewed = -Infinity;
     const follow = () => {
       const feed = next.stream("events.subscribe", { topics }, (head) => {
         try {
-          if (host?.event(JSON.stringify(head.result)) === "sessions") {
+          const topic = host?.event(JSON.stringify(head.result));
+          if (topic === "state") stated.value = true;
+          if (topic === "sessions") {
             arrived.value = true;
             pluginsTurn.value = plugins_turn();
           }

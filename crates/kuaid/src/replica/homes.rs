@@ -241,6 +241,12 @@ pub fn wanted(shared: &Shared, steps: &[Step]) {
         .filter(|step| Kind::of(&step.key).is_some_and(|kind| kind.id == ledger::PLUGIN))
         .map(|step| ledger::id_of(&step.key));
     (shared.native.plugins().fetches).keep(&plugins.collect());
+    if let Some(lib) = crate::skills::lib() {
+        let trees = (steps.iter())
+            .filter(|step| Kind::of(&step.key).is_some_and(|kind| kind.id == ledger::SKILL))
+            .filter_map(|step| step.to.as_ref()?.get("tree")?.as_str());
+        lib.lack_only(&trees.map(str::to_string).collect());
+    }
 }
 
 /// 取一个等着取的插件；没有是 false。取好了要叫 [`super::Replicator::changed`]。

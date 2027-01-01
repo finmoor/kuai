@@ -21,7 +21,7 @@ pub mod records;
 pub mod search;
 pub mod service;
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
 use std::time::{Duration, Instant};
@@ -99,6 +99,8 @@ struct Known {
     parents: HashMap<String, String>,
     /// 替 Kuai 登记的 MCP 服务：（目录，名称）→ 内容
     carried: HashMap<(String, String), Value>,
+    /// 说到过的目录
+    met: HashSet<String>,
 }
 
 impl Served {
@@ -882,7 +884,14 @@ impl Agent for OpenCode {
             old < run || old == run && told
         });
         if newer {
-            sessions.insert(kept.open.at.session.clone(), kept);
+            let session = kept.open.at.session.clone();
+            let old = sessions.insert(session.clone(), kept);
+            drop(sessions);
+            // 同一个终端里换了一次运行：上一次的样子不算
+            if old.is_some_and(|old| old.open.at.run < run) {
+                let mut views = self.views.lock().unwrap_or_else(|e| e.into_inner());
+                views.remove(&session);
+            }
         }
         Ok(())
     }
@@ -1032,6 +1041,7 @@ impl Agent for OpenCode {
             cold |= matches!(&found, Err(Failed::Said(_, text)) if text.starts_with(NO_MODEL));
             // 到了上限、没有这个地址（不带说明）的，再问也一样
             let over = match &found {
+                _ if cancelled() => true,
                 Ok(_) | Err(Failed::Said(429, _)) => true,
                 Err(Failed::Said(_, text)) => text == "null",
                 Err(_) => false,

@@ -1,4 +1,4 @@
-//! 「管理此主机 › 来源」，和添加技能、添加 MCP 两页里按来源分的段（规则、写的字都在 [`fr_front::sources`]）。
+//! 「设置 › 来源」，和添加技能、添加 MCP 两页里按来源分的段（规则、写的字都在 [`fr_front::sources`]）。
 //! `sources` 都是 `source.list` 回的（JSON），`got` 是 [`Got`] 的数组：一个来源一份，没问成的写上 `items.error`。
 
 use fr_core::source::{Source, What};
