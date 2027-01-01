@@ -203,6 +203,7 @@ pub fn apply(shared: &Shared, swap: &Swap) -> Result<Option<Fields>, Held> {
             }
             done
         }
+        Some(ledger::PLACE) => shared.native.plugins().put_place(swap),
         Some(ledger::SHARE) => shared.native.plugins().put_shared(swap),
         Some(ledger::PRESET) => put_preset(shared, swap),
         Some(ledger::DEFAULT) => put_default(shared, swap),

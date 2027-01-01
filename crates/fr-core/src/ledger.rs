@@ -98,6 +98,8 @@ pub const SOURCE: &str = "src";
 pub const PLUGIN: &str = "plg";
 /// 插件的共用数据（`host.share.*`），编号是「插件名/它自己起的编号」。
 pub const SHARE: &str = "shr";
+/// 插件的设置里各台各填各的几格（路径、命令），编号是「插件名/机器标识」。
+pub const PLACE: &str = "plc";
 /// 自己加的预设。
 pub const PRESET: &str = "pre";
 /// 默认预设，只有一条。
@@ -141,7 +143,7 @@ pub struct Kind {
 ///
 /// 各台的这张表要一样：加了种类、字段，改了分组，`sync.exchange` 的名字跟着换（加上版本号），两边不一样的不
 /// 互相同步，等另一台也更新。
-const KINDS: [Kind; 14] = [
+const KINDS: [Kind; 15] = [
     Kind {
         id: SOURCE,
         class: Class::Plugins,
@@ -161,6 +163,11 @@ const KINDS: [Kind; 14] = [
     },
     Kind {
         id: SHARE,
+        class: Class::Plugins,
+        groups: &[],
+    },
+    Kind {
+        id: PLACE,
         class: Class::Plugins,
         groups: &[],
     },
@@ -253,7 +260,9 @@ impl Kind {
             DEFAULT => rest == "default",
             MEMORY_SET | MCP_SET => rest == "all",
             LOOK => crate::look::Part::find(rest).is_some(),
-            SHARE => (rest.split_once('/')).is_some_and(|(a, b)| !a.is_empty() && !b.is_empty()),
+            SHARE | PLACE => {
+                (rest.split_once('/')).is_some_and(|(a, b)| !a.is_empty() && !b.is_empty())
+            }
             _ => !rest.is_empty(),
         };
         KINDS.iter().find(|kind| known && kind.id == id)
@@ -612,7 +621,7 @@ fn clash(kind: &Kind, a: &Fields, b: &Fields) -> bool {
     if kind.id == LOOK {
         return (a.iter()).any(|(name, value)| b.get(name).is_some_and(|other| other != value));
     }
-    if [MCP_SET, SHARE].contains(&kind.id) {
+    if [MCP_SET, SHARE, PLACE].contains(&kind.id) {
         return false;
     }
     if kind.id == MEMORY_SET {
@@ -662,8 +671,8 @@ fn identity(kind: &Kind, key: &str, fields: &Fields) -> Option<String> {
 pub fn called(key: &str, name: &str) -> String {
     match key.split_once(':') {
         Some((PLUGIN | FORGE | LOOK, id)) => id.to_string(),
-        // 它的编号给人看没有意思，写是哪个插件的
-        Some((SHARE, id)) => id.split('/').next().unwrap_or_default().to_string(),
+        // 它们的编号给人看没有意思，写是哪个插件的
+        Some((SHARE | PLACE, id)) => id.split('/').next().unwrap_or_default().to_string(),
         Some((DEFAULT, _)) => String::new(),
         Some((_, id)) if name.is_empty() => id.to_string(),
         _ => name.to_string(),

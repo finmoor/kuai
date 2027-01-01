@@ -1,5 +1,6 @@
 //! 插件的更新、对话页的「更换提供方」。
 
+use super::mcp::label;
 use super::*;
 use crate::testkit::{click_top, cut, until};
 
@@ -202,5 +203,63 @@ async fn 插件的设置_没填对说明是哪一项_存下后密码不回显(
     assert_eq!(plugin_of(&ui, "claude-alt").unwrap().set, ["token"]);
     let list = ui.kuai(&["plugin", "list", "--json"]);
     assert!(!list.contains("s3cret"), "密码不给各端");
+    ui.finish(cx);
+}
+
+#[gpui_kit::test]
+async fn 插件里的路径_一台主机一行_在这台上填那台的(cx: &mut TestAppContext) {
+    let mut ui = Ui::new(cx);
+    ui.own_home();
+    let server = ui.server();
+    let (handle, ws, app) = ui.workspace(Ui::settings(), cx);
+    ui.local_ready(&app, cx).await;
+    ui.kuai(&["host", "add", "server", "ops@server", "-q"]);
+    let source = alt_plugin(&ui);
+    let manifest = source.join("plugin.toml");
+    let fields = "\n[[setting]]\nid = \"dir\"\nlabel = \"目录\"\nlocal = true\n\
+                  \n[[setting]]\nid = \"list\"\nlabel = \"清单\"\n";
+    std::fs::write(&manifest, read(&manifest) + fields).unwrap();
+    ui.kuai(&["plugin", "add", &source.to_string_lossy(), "-y"]);
+    let row = plugin_row(&ui, "claude-alt");
+    // 认识了那台才有它的一行
+    let known = || plugin_of(&ui, "claude-alt").is_some_and(|one| one.settings.len() == 3);
+    cx.wait_for(handle, WAIT, |_, _| known()).await;
+    in_window(cx, handle, |window, cx| {
+        ws.update(cx, |ws, cx| {
+            ws.open_host_section(crate::manager::Section::Plugins, window, cx)
+        })
+    });
+    cx.wait_for(handle, WAIT, |window, _| {
+        ready(window, ("plugin-settings", row))
+    })
+    .await;
+    in_window(cx, handle, |window, cx| {
+        window.click(("plugin-settings", row), cx)
+    });
+    cx.wait_for(handle, WAIT, settled("ok")).await;
+    in_window(cx, handle, |window, cx| {
+        let host = |at: usize| label(window, ("plugin-field-host", at));
+        assert_eq!(host(1), "server");
+        assert!(!host(0).is_empty() && !shown(window, ("plugin-field-host", 2usize)));
+        window.input("C:/here", cx);
+        window.click(("plugin-field", 1usize), cx);
+        window.input("/srv/there", cx);
+        window.click("ok", cx);
+    });
+    until(cx, handle, "存下了，框关了", |window, _| {
+        !shown(window, "ok")
+    })
+    .await;
+    let values = plugin_of(&ui, "claude-alt").unwrap().values;
+    let mut kept: Vec<_> = values
+        .iter()
+        .map(|(id, value)| (id.contains('@'), value.clone()))
+        .collect();
+    kept.sort_by_key(|(far, _)| *far);
+    assert_eq!(
+        kept,
+        [(false, "C:/here".into()), (true, "/srv/there".into())]
+    );
+    drop(server);
     ui.finish(cx);
 }

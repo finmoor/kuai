@@ -110,7 +110,7 @@ internal fun PluginForm(
         val error = errors[cell.id]
         when {
             cell.kind == "bool" -> Column(Modifier.padding(top = 14.dp)) {
-                Box(Modifier.outdent()) { SwitchRow(cell.label, value == "true", sub = cell.hint.ifEmpty { null }, beside = if (cell.local && shared) ({ OnlyHere() }) else null) { put(cell, it.toString()) } }
+                Box(Modifier.outdent()) { SwitchRow(cell.label, value == "true", sub = cell.hint.ifEmpty { null }, beside = if (cell.host.isNotEmpty()) ({ Beside(cell.host) }) else if (cell.local && shared) ({ Beside(stringResource(R.string.only_here)) }) else null) { put(cell, it.toString()) } }
                 if (error != null) FieldError(error)
             }
             cell.kind == "secret" -> SecretField(cell, value, error, side, sources, { put(cell, it) }) {
@@ -229,7 +229,9 @@ private fun FieldBox(
     val p = kuai
     var writing by remember { mutableStateOf(false) }
     Column(Modifier.padding(top = 14.dp)) {
-        FieldName(if (cell.required) cell.label + " *" else cell.label, if (cell.local && LocalShared.current) stringResource(R.string.only_here) else "")
+        // 各台各填一格的写哪台
+        val at = cell.host.ifEmpty { if (cell.local && LocalShared.current) stringResource(R.string.only_here) else "" }
+        FieldName(if (cell.required) cell.label + " *" else cell.label, at)
         Box(
             Modifier
                 .fillMaxWidth()
@@ -245,8 +247,8 @@ private fun FieldBox(
 }
 
 @Composable
-private fun OnlyHere() {
-    Text(stringResource(R.string.only_here), color = kuai.dim, fontSize = 13.sp, maxLines = 1, modifier = Modifier.padding(start = 8.dp))
+private fun Beside(text: String) {
+    Text(text, color = kuai.dim, fontSize = 13.sp, maxLines = 1, modifier = Modifier.padding(start = 8.dp))
 }
 
 @Composable

@@ -126,6 +126,17 @@ impl Shared {
             // 还没有主机编号的挑一个
             shared.workspaces.codes();
             let machine = shared.workspaces.machine();
+            let weak = Arc::downgrade(&shared);
+            (shared.native.plugins().places).set_roster(Box::new(move || {
+                let Some(shared) = weak.upgrade() else {
+                    return Vec::new();
+                };
+                let (store, me) = (shared.workspaces.get(), shared.workspaces.machine());
+                let tags = fr_core::sync_view::tags(&store, me, "", &fr_core::span::Span::every());
+                tags.into_iter()
+                    .map(|tag| (tag.machine, tag.name))
+                    .collect()
+            }));
             (shared.native).load_plugins(crate::dirs::kuai_root(), machine);
             let weak = Arc::downgrade(&shared);
             (shared.native.plugins().share).on_change(Box::new(move || {

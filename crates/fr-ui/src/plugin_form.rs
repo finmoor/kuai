@@ -42,6 +42,8 @@ pub struct Entered;
 pub const LABEL: f32 = 146.;
 /// 窗口宽过这么多才两格一行（[`PluginForm::paired`]，同网页）
 const PAIRED: f32 = 760.;
+/// 各台各填一格的，框左边写主机的那一列多宽
+const HOST: f32 = 74.;
 /// 打字停了这么久才去问选项
 const TYPING: Duration = Duration::from_millis(250);
 
@@ -1551,8 +1553,31 @@ impl PluginForm {
 
     /// `says`：下面的话也写。
     fn render_cell(&self, index: usize, says: bool, cx: &mut Context<Self>) -> Div {
-        let (control, right) = self.render_parts(index, says, cx);
+        let (mut control, right) = self.render_parts(index, says, cx);
         let cell = &self.cells[index].0;
+        if !cell.host.is_empty() {
+            let host = ui::clipped(("plugin-field-host", index), cell.host.clone())
+                .aria_label(cell.host.clone())
+                .test_support()
+                .flex_none()
+                .w(px(HOST))
+                .line_height(px(32.))
+                .text_size(ui::text_px(12.5))
+                .text_color(cx.theme().muted_foreground);
+            control = h_flex()
+                .items_start()
+                .gap(px(10.))
+                .child(host)
+                .child(control.flex_1().min_w_0().min_h(px(32.)).justify_center());
+        }
+        // 同一项换了一台：名字不再写，挨近一些
+        if cell.again {
+            return match self.layout {
+                Layout::Beside => row_in(self.fit.label, h_flex(), control).mt(px(-4.)),
+                Layout::Page => crate::lay::form_row(Empty, control, cx).mt(px(-8.)),
+                Layout::Above | Layout::Stack => control.mt(px(-4.)),
+            };
+        }
         // 勾选的，名字就在它右边
         if self.layout == Layout::Page && cell.kind == "bool" {
             return crate::lay::form_row(Empty, control.pt(px(6.)), cx);

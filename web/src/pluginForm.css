@@ -7,6 +7,11 @@
 .pfm-c { flex: 1; min-width: 0; min-height: 32px; display: flex; flex-direction: column; justify-content: center; align-items: flex-start; gap: 4px; }
 .pfm-c > small { font-size: var(--s); color: var(--mute); }
 .pfm-c .field { width: 100%; min-width: 0; }
+/* 各台各填一格的：左边写哪台，名字只写一次 */
+.pfm-h { display: flex; align-items: flex-start; gap: 10px; width: 100%; }
+.pfm-h > small { flex: none; width: 74px; line-height: 32px; font-size: calc(12.5px * var(--k)); color: var(--mute); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.pfm-h > span { flex: 1; min-width: 0; min-height: 32px; display: flex; align-items: center; }
+.pfm .pfm-r.again { margin-top: -4px; }
 .pfm-c .btn.pickb { height: 32px; padding: 0 10px; font-size: var(--t); }
 .pfm .pfm-c textarea.field { height: auto; min-height: 96px; max-height: 40vh; line-height: 1.5; resize: vertical; field-sizing: content; }
 .pfm.above .pfm-c textarea.field { min-height: 72px; }

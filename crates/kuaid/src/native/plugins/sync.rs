@@ -293,6 +293,7 @@ impl Plugins {
                 });
             }
         }
+        self.read_places(ledger, &mut home)?;
         Ok(home)
     }
 

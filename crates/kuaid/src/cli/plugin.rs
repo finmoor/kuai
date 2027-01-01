@@ -306,9 +306,16 @@ pub fn plugin(ctx: &Ctx, cmd: PluginCmd) -> Result<()> {
         }
         PluginCmd::Config { name, values } => {
             let list: Plugins = client.call_as(m::LIST, json!({}))?;
-            let one = (list.plugins.iter())
+            let mut one = (list.plugins.iter())
                 .find(|one| one.name == name)
+                .cloned()
                 .ok_or_else(|| out::not_found(tr("插件"), &name))?;
+            // 别的主机的几格用 `--host` 在那台上填
+            one.settings.retain(|field| !field.id.contains('@'));
+            one.values.retain(|id, _| !id.contains('@'));
+            for field in &mut one.settings {
+                field.host.clear();
+            }
             if one.settings.is_empty() {
                 return Err(out::failed(tf!(
                     "插件「{name}」没有设置",

@@ -444,6 +444,8 @@ internal fun RemoteFormScreen(
                         source = false,
                         multiline = false,
                         local = false,
+                        host = "",
+                        again = false,
                     )
                     val side = remember(at) { FormSide(core, host.id, refs = true, saved = at) { id, text -> seen = seen + (id to text) } }
                     PluginForm(listOf(cell), mapOf("secret" to secret), side = side) {

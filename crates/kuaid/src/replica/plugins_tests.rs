@@ -854,3 +854,109 @@ fn 源的登录跟着过去_换了的也用新的() {
     assert_eq!(give("me:one"), b"me:one");
     assert_eq!(give("me:two"), b"me:two");
 }
+
+/// 名单里有哪几台，这台在前。
+fn meets(shared: &Shared, others: &[(&Shared, &str)]) {
+    let all = [(shared, "这台")].into_iter().chain(others.iter().copied());
+    let all: Vec<(String, String)> = all
+        .map(|(one, name)| (one.workspaces.machine().to_string(), name.to_string()))
+        .collect();
+    shared.native.plugins().meet(shared.workspaces.machine());
+    let places = &shared.native.plugins().places;
+    places.set_roster(Box::new(move || all.clone()));
+}
+
+/// 表单上各格：编号、哪台的、填的。
+fn cells(shared: &Shared, name: &str) -> Vec<(String, String, String)> {
+    let one = found(shared, name).unwrap();
+    (fr_core::form::cells(&one.settings, &one.values, &one.set).into_iter())
+        .map(|cell| (cell.id, cell.host, cell.text))
+        .collect()
+}
+
+#[test]
+fn 路径各台各填各的_在哪台上都填得了_没装着的等装上() {
+    let dir = TempDir::new();
+    let hub = Hub::new(&dir, "official");
+    hub.shelve("todo", "1.0.0");
+    let (pc, server) = (with_hub(&dir, "pc", &hub), with_hub(&dir, "server", &hub));
+    meets(&pc, &[(&server, "study")]);
+    meets(&server, &[(&pc, "desk")]);
+    let far = server.workspaces.machine().to_string();
+    let theirs = format!("dir@{far}");
+    install(&pc, "todo");
+    let text = |one: &str| one.to_string();
+    let empty = (text(&theirs), text("study"), text(""));
+    assert_eq!(
+        cells(&pc, "todo"),
+        [
+            (text("list"), text(""), text("")),
+            (text("token"), text(""), text("")),
+            (text("dir"), text("这台"), text("")),
+            empty.clone(),
+        ]
+    );
+
+    // 那台还没装上就填好了
+    configure(&pc, "todo", json!({ "dir": "C:/a", &theirs: "/srv/a" }));
+    sync(&pc, &server);
+    assert!(found(&server, "todo").is_none());
+    fetched(&server);
+    assert_eq!(settings(&server, "todo")["dir"], "/srv/a");
+    let seen = cells(&server, "todo");
+    assert_eq!(seen[2], (text("dir"), text("这台"), text("/srv/a")));
+    assert_eq!((seen[3].1.as_str(), seen[3].2.as_str()), ("desk", "C:/a"));
+
+    // 那台自己改的，这台看得到；别的格子不受影响
+    configure(&server, "todo", json!({ "list": "x", "dir": "/srv/b" }));
+    sync(&pc, &server);
+    assert_eq!(cells(&pc, "todo")[3].2, "/srv/b");
+    let own = settings(&pc, "todo");
+    assert_eq!((&own["dir"], &own["list"]), (&json!("C:/a"), &json!("x")));
+
+    // 在这台上清掉
+    configure(
+        &pc,
+        "todo",
+        json!({ "list": "x", "dir": "C:/a", &theirs: "" }),
+    );
+    sync(&pc, &server);
+    assert_eq!(settings(&server, "todo").get("dir"), None);
+    assert_eq!(cells(&pc, "todo")[3], empty);
+
+    // 只用在这台的不分行
+    let me = pc.workspaces.machine().to_string();
+    (pc.native.plugins())
+        .spread("todo", Span::only([me]))
+        .unwrap();
+    assert_eq!(cells(&pc, "todo").len(), 3);
+}
+
+#[test]
+fn 接替了那台的_填过的跟着过来() {
+    let dir = TempDir::new();
+    let hub = Hub::new(&dir, "official");
+    hub.shelve("todo", "1.0.0");
+    let (pc, old, new) = (
+        with_hub(&dir, "pc", &hub),
+        with_hub(&dir, "old", &hub),
+        with_hub(&dir, "new", &hub),
+    );
+    let (gone, heir) = (old.workspaces.machine(), new.workspaces.machine());
+    install(&pc, "todo");
+    configure(
+        &pc,
+        "todo",
+        json!({ format!("dir@{gone}"): "/srv/a", format!("dir@{heir}-b"): "/x" }),
+    );
+    follow(&pc, &new);
+    let removed = [(gone.to_string(), heir.to_string())].into();
+    for one in [&pc, &new] {
+        one.native.plugins().hand_on(&removed);
+        one.replica.changed();
+    }
+    assert_eq!(settings(&new, "todo")["dir"], "/srv/a");
+    sync(&pc, &new);
+    meets(&pc, &[(&new, "study")]);
+    assert_eq!(cells(&pc, "todo")[3].2, "/srv/a");
+}

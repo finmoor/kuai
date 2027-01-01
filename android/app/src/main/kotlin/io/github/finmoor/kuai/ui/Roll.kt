@@ -177,6 +177,8 @@ private fun cell(id: String, label: String, hint: String = "", kind: String = "t
     source = false,
     multiline = false,
     local = false,
+    host = "",
+    again = false,
 )
 
 /** 添加主机：生成加入码，在新主机上输入；或者填 SSH 地址由电脑去连。`onAdded` 收新加的那台在名单里的编号。 */

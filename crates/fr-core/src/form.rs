@@ -79,6 +79,9 @@ pub struct Field {
     /// 只对填它的这台主机作数（路径、会运行的命令）：不同步到其他主机。只用在插件的设置上
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub local: bool,
+    /// 这一格填的是哪台主机的：[`Self::local`] 的一台一格，kuaid 写上，同一项的几格挨着。清单里不写
+    #[serde(default, rename = "@host", skip_serializing_if = "String::is_empty")]
+    pub host: String,
 }
 
 impl Field {
@@ -180,6 +183,15 @@ pub struct Cell {
     pub multiline: bool,
     /// 各台分别填写的（[`Field::local`]）：开着同步的，名字后面写「仅此主机」
     pub local: bool,
+    /// 填的是哪台主机的（[`Field::host`]），写在框的左边
+    pub host: String,
+    /// 和上一格是同一项，换了一台主机：名字不再写
+    pub again: bool,
+}
+
+/// 编号里的格子：各台各填的几格，后面接着机器标识。
+fn base(id: &str) -> &str {
+    id.split('@').next().unwrap_or(id)
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
@@ -193,8 +205,9 @@ pub const CLEARED: &str = "\0";
 
 /// 照字段和存着的值（`set`：已经填了的密码类，见 [`public`]）列出表单上的各格。
 pub fn cells(fields: &[Field], values: &Values, set: &[String]) -> Vec<Cell> {
-    (fields.iter())
-        .map(|field| {
+    (fields.iter().enumerate())
+        .map(|(at, field)| {
+            let before = at.checked_sub(1).map(|at| &fields[at]);
             let kept = values.get(&field.id).filter(|value| field.fits(value));
             let default = field.default.as_ref();
             let picks = matches!(field.kind, Kind::Bool | Kind::Choice);
@@ -244,7 +257,11 @@ pub fn cells(fields: &[Field], values: &Values, set: &[String]) -> Vec<Cell> {
                 advanced: field.advanced,
                 source: field.source,
                 multiline: field.multiline,
-                local: field.local,
+                // 写着是哪台的就不用再说
+                local: field.local && field.host.is_empty(),
+                host: field.host.clone(),
+                again: !field.host.is_empty()
+                    && before.is_some_and(|one| base(&one.id) == base(&field.id)),
             }
         })
         .collect()
@@ -265,7 +282,8 @@ pub fn submit(
             if field.required && (cleared || !set.contains(&field.id)) {
                 return Err(tf!("请填写「{name}」", name = field.shown()));
             }
-            if cleared {
+            // 别的主机的那几格空着也带上：不带的是没列出来
+            if cleared || !field.host.is_empty() {
                 values.insert(field.id.clone(), "".into());
             }
             continue;
@@ -350,7 +368,7 @@ pub fn check_fields(fields: &[Field]) -> Result<(), String> {
 }
 
 /// 值是空的（没填）。
-pub(crate) fn blank(value: Option<&Value>) -> bool {
+pub fn blank(value: Option<&Value>) -> bool {
     match value {
         None | Some(Value::Null) => true,
         Some(Value::String(text)) => text.trim().is_empty(),
@@ -829,5 +847,47 @@ mod tests {
         assert!(check_fields(&[one.clone()]).is_ok());
         one.option_names = vec!["甲".into()];
         assert!(check_fields(&[one]).is_err());
+    }
+
+    #[test]
+    fn 各台各填一格的_名字只写一次_空着也交() {
+        let one = |id: &str, host: &str| Field {
+            id: id.into(),
+            label: "目录".into(),
+            local: true,
+            host: host.into(),
+            ..Field::default()
+        };
+        let fields = [
+            one("dir", "desk"),
+            one("dir@m2", "study"),
+            one("log", "desk"),
+            one("only", ""),
+        ];
+        let values = Values::from([("dir@m2".to_string(), json!("/srv"))]);
+        let cells = cells(&fields, &values, &[]);
+        let seen: Vec<_> = (cells.iter())
+            .map(|cell| {
+                (
+                    cell.host.as_str(),
+                    cell.again,
+                    cell.local,
+                    cell.text.as_str(),
+                )
+            })
+            .collect();
+        let wanted = [
+            ("desk", false, false, ""),
+            ("study", true, false, "/srv"),
+            ("desk", false, false, ""),
+            ("", false, true, ""),
+        ];
+        assert_eq!(seen, wanted);
+        let typed = BTreeMap::from([("log".to_string(), "x".to_string())]);
+        let filled = submit(&fields, &typed, &[]).unwrap();
+        assert_eq!(
+            json!(filled),
+            json!({ "dir": "", "dir@m2": "", "log": "x" })
+        );
     }
 }

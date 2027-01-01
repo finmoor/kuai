@@ -67,6 +67,10 @@ export interface FormCell {
   multiline?: boolean;
   /** 各台分别填写的：开着同步的，名字后面写「仅此主机」 */
   local?: boolean;
+  /** 填的是哪台主机的，写在框的左边 */
+  host?: string;
+  /** 和上一格是同一项，换了一台主机：名字不再写 */
+  again?: boolean;
 }
 
 /** 字段和存着的值列成各格；`set` 是已经填了的密码类。 */
@@ -96,17 +100,28 @@ export function FormRow(props: {
   aside?: ComponentChildren;
   /** 各台分别填写的 */
   own?: boolean;
+  /** 填的是哪台主机的 */
+  host?: string;
+  /** 和上一行是同一项 */
+  again?: boolean;
   children: ComponentChildren;
 }) {
   return (
-    <div class="pfm-r">
+    <div class={`pfm-r ${props.again ? "again" : ""}`}>
       <span class="pfm-l">
-        {props.label}
-        {props.required && <i>*</i>}
+        {!props.again && props.label}
+        {!props.again && props.required && <i>*</i>}
         {props.own && <small>{t("仅此主机")}</small>}
       </span>
       <div class="pfm-c">
-        {props.children}
+        {props.host ? (
+          <span class="pfm-h">
+            <small title={props.host}>{props.host}</small>
+            <span>{props.children}</span>
+          </span>
+        ) : (
+          props.children
+        )}
         {props.aside && <span class="pfm-x">{props.aside}</span>}
         {props.error && (
           <small class="pfm-e" role="alert">
@@ -625,8 +640,8 @@ export function PluginForm(props: {
         return found.options ?? [];
       });
     return (
-      <FormRow key={cell.id} label={cell.label} required={cell.required} own={apart && cell.local} hint={under ? "" : cell.hint} error={under ? "" : errors[cell.id]}>
-        <Control cell={cell} value={value} page={page} ask={ask} onChange={change} />
+      <FormRow key={cell.id} label={cell.label} required={cell.required} own={apart && cell.local} host={cell.host} again={cell.again} hint={under ? "" : cell.hint} error={under ? "" : errors[cell.id]}>
+        <Control cell={cell.host ? { ...cell, label: `${cell.host} · ${cell.label}` } : cell} value={value} page={page} ask={ask} onChange={change} />
       </FormRow>
     );
   };

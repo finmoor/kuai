@@ -44,6 +44,7 @@ use crate::private::Stored;
 use crate::sync::LockExt as _;
 use fr_core::source as sources;
 
+pub mod places;
 mod sync;
 
 /// 编进来的，一个包一份。
@@ -401,6 +402,8 @@ pub struct Plugins {
     pub forges: Forges,
     /// 各个插件在各台主机之间共用的数据
     pub share: Share,
+    /// 各台各填各的设置
+    pub places: places::Places,
     /// 编进来的在前，另装的照装的先后
     known: RwLock<Vec<Arc<Known>>>,
     /// 各家程序指定了谁（程序的编号 → 整家的、各组的）
@@ -459,6 +462,7 @@ impl Plugins {
             library: Library::default(),
             forges: Forges::default(),
             share: Share::default(),
+            places: places::Places::default(),
             picks: RwLock::default(),
             running: Mutex::new(HashMap::new()),
             starting: Mutex::default(),
@@ -485,6 +489,7 @@ impl Plugins {
     /// 移除了几台（机器标识 → 接替它的那台）：用在哪几台里跟着换。
     pub fn hand_on(&self, removed: &BTreeMap<String, String>) {
         let _changing = self.changing.locked();
+        self.hand_places_on(removed);
         let changed = self.store.hand_on(removed);
         if changed.is_empty() {
             return;
@@ -506,6 +511,7 @@ impl Plugins {
         (self.library).load(&root, &|url| login(url).ok().flatten().unwrap_or_default());
         self.forges.load(&root);
         self.share.load(&root);
+        self.places.load(&root);
         self.store.load(root);
         self.take_over();
         for (owner, login) in self.store.take_logins() {
@@ -647,6 +653,7 @@ impl Plugins {
         if fields.is_empty() {
             return Err(tf!("插件「{name}」没有设置", name = name));
         }
+        let others = Self::of_others(fields, values)?;
         let before = self.settings_of(&known);
         let merged = form::merge(fields, &before, values)?;
         form::check(fields, &merged)?;
@@ -672,7 +679,8 @@ impl Plugins {
         self.halt(name);
         self.retry(name);
         self.announce();
-        Ok(())
+        self.put_others(name, others)
+            .map_err(|err| format!("{err:#}"))
     }
 
     /// 改过设置、换了一份、重新启用：之前起不来的不算了，下次用到就试。
@@ -1492,7 +1500,7 @@ impl Plugins {
                 resident: one.manifest.resident,
                 uses: one.manifest.uses.clone(),
                 grant: one.manifest.grant.clone(),
-                ..self.settings_shown(one)
+                ..self.settings_listed(one)
             })
             .collect();
         for found in self.store.all() {
@@ -1501,7 +1509,7 @@ impl Plugins {
                 one.manifest.name == found.name && matches!(one.origin, Origin::Installed { .. })
             });
             let manifest = installed.map(|one| one.manifest.as_ref());
-            let shown = (installed.map(|one| self.settings_shown(one))).unwrap_or_default();
+            let shown = (installed.map(|one| self.settings_listed(one))).unwrap_or_default();
             let taken = self.fixed(&found.name);
             plugins.push(api::Plugin {
                 name: found.name.clone(),
@@ -1619,6 +1627,13 @@ impl Plugins {
         (self.known().iter().filter(|one| one.usable))
             .filter_map(|one| Some((one.manifest.name.clone(), lack(one)?)))
             .collect()
+    }
+
+    /// 同 [`Self::settings_shown`]，各台各填的一台一格。
+    fn settings_listed(&self, known: &Known) -> api::Plugin {
+        let mut shown = self.settings_shown(known);
+        self.per_host(known, &mut shown);
+        shown
     }
 
     /// 一个插件的设置给各端看的那几样（别的字段空着）。
@@ -1867,6 +1882,7 @@ impl Plugins {
             super::tree::remove(&dir);
         }
         self.forges.dropped(name);
+        self.places.clear(name);
         Ok(())
     }
 
@@ -1901,6 +1917,7 @@ impl Plugins {
         let done = self.halted(name, || self.store.remove(name, data, rest));
         if data && done.is_ok() {
             self.forges.dropped(name);
+            self.places.clear(name);
             if let Err(err) = self.share.clear(name) {
                 crate::daemon::log(&format!("Plugin {name}: {err:#}"));
             }
