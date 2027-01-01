@@ -13,6 +13,7 @@ use fr_ui::{failure, hooks, port_forward, shell, ui};
 use gpui_kit::assets::IconName;
 use gpui_kit::component::button::Button;
 use gpui_kit::component::input::Input;
+use gpui_kit::component::scroll::ScrollableElement as _;
 use gpui_kit::component::{ActiveTheme as _, Icon, Sizable as _, WindowExt as _, h_flex, v_flex};
 use gpui_kit::prelude::*;
 use gpui_kit::*;
@@ -43,7 +44,6 @@ impl OverviewPage {
         let Some((sample, _)) = &self.uses else {
             return;
         };
-        let mem = self.latest.as_ref().map(|info| info.mem);
         let board = self.board.read(cx);
         let conn = board.conn(&self.key);
         let can = |cap: &str| conn.as_ref().is_some_and(|conn| conn.can(cap));
@@ -59,7 +59,7 @@ impl OverviewPage {
             let title = term_look::term_name(&row, cx).to_string();
             Some(SessionTag::of(info, title, place, can))
         };
-        self.seen = uses::view(sample, mem, &self.look, tag);
+        self.seen = uses::view(sample, &self.look, tag);
         cx.notify();
     }
 
@@ -70,10 +70,13 @@ impl OverviewPage {
         }
     }
 
-    fn show_tab(&mut self, tab: Tab, cx: &mut Context<Self>) {
+    fn show_tab(&mut self, tab: Tab, window: &mut Window, cx: &mut Context<Self>) {
         let whole = |tab: Tab| tab == Tab::Procs;
         let other = whole(self.tab) != whole(tab);
         self.tab = tab;
+        self.rolled = UniformListScrollHandle::new();
+        let hint = hint(tab);
+        (self.search).update(cx, |search, cx| search.set_placeholder(hint, window, cx));
         if other {
             self.read_uses(cx);
         }
@@ -175,17 +178,31 @@ impl OverviewPage {
                         )
                     })
                     .when(!on, |seg| {
-                        seg.on_click(cx.listener(move |this, _, _, cx| this.show_tab(tab, cx)))
+                        seg.on_click(cx.listener(move |this, _, window, cx| {
+                            this.show_tab(tab, window, cx);
+                        }))
                     })
             })
             .collect();
         let found = match self.tab {
             Tab::Sessions => None,
-            Tab::Procs => Some((&self.seen.procs, tr("搜索名称、PID、端口、会话"))),
-            Tab::Ports => Some((&self.seen.ports, tr("搜索端口、程序、会话"))),
+            Tab::Procs => Some(&self.seen.procs),
+            Tab::Ports => Some(&self.seen.ports),
         };
-        let search = found.map(|(found, hint)| {
+        let search = found.map(|found| {
             let count = found.count.clone();
+            let clear = (!self.look.query.is_empty()).then(|| {
+                ui::icon_button(
+                    "overview-find-clear",
+                    IconName::Close,
+                    false,
+                    (20., 12.),
+                    cx,
+                )
+                .test_support()
+                .aria_label(tr("清除"))
+                .on_click(cx.listener(|this, _, window, cx| this.clear(window, cx)))
+            });
             div()
                 .id("overview-find")
                 .test_support()
@@ -203,21 +220,25 @@ impl OverviewPage {
                             Input::new(&self.search)
                                 .appearance(false)
                                 .small()
-                                .cleanable(true)
-                                .aria_label(hint)
+                                .aria_label(hint(self.tab))
                                 .prefix(
                                     Icon::new(IconName::Search)
                                         .size(px(14.))
                                         .text_color(ui::tones(cx).dim),
                                 )
                                 .suffix(
-                                    div()
-                                        .id("overview-found")
-                                        .test_support()
-                                        .aria_label(count.clone())
-                                        .text_size(ui::text_px(12.))
-                                        .text_color(muted)
-                                        .child(count),
+                                    h_flex()
+                                        .gap(px(4.))
+                                        .child(
+                                            div()
+                                                .id("overview-found")
+                                                .test_support()
+                                                .aria_label(count.clone())
+                                                .text_size(ui::text_px(12.))
+                                                .text_color(muted)
+                                                .child(count),
+                                        )
+                                        .children(clear),
                                 ),
                         )
                         .child(ui::FieldLine::new(self.search.focus_handle(cx), 8.)),
@@ -249,35 +270,37 @@ impl OverviewPage {
         let theme = cx.theme();
         let (fg, muted, primary) = (theme.foreground, theme.muted_foreground, theme.primary);
         let colors = [primary, fg.opacity(0.34), fg.opacity(0.12)];
-        let split = (!self.seen.split.is_empty()).then(|| {
-            let parts = self.seen.split.iter().zip(colors);
-            let bar = h_flex()
-                .mt(px(14.))
-                .h(px(8.))
-                .gap(px(2.))
-                .rounded(px(4.))
-                .overflow_hidden()
-                .children(
-                    parts
-                        .clone()
-                        .map(|(share, color)| div().h_full().w(relative(share.part)).bg(color)),
+        let split =
+            (!self.seen.split.is_empty()).then(|| {
+                let parts = self.seen.split.iter().zip(colors);
+                let bar = h_flex().mt(px(14.)).h(px(8.)).gap(px(2.)).children(
+                    parts.clone().enumerate().map(|(index, (share, color))| {
+                        div()
+                            .h_full()
+                            .w(relative(share.part))
+                            .bg(color)
+                            .when(index == 0, |el| el.rounded_l(px(4.)))
+                            .when(index + 1 == self.seen.split.len(), |el| {
+                                el.rounded_r(px(4.))
+                            })
+                    }),
                 );
-            let words = h_flex()
-                .flex_wrap()
-                .gap(px(18.))
-                .mt(px(9.))
-                .mb(px(6.))
-                .text_size(ui::text_px(12.))
-                .text_color(muted)
-                .children(parts.map(|(share, color)| {
-                    h_flex()
-                        .gap(px(6.))
-                        .whitespace_nowrap()
-                        .child(div().size(px(8.)).rounded(px(2.5)).bg(color))
-                        .child(format!("{} {}", share.name, share.size))
-                }));
-            v_flex().child(bar).child(words)
-        });
+                let words = h_flex()
+                    .flex_wrap()
+                    .gap(px(18.))
+                    .mt(px(9.))
+                    .mb(px(6.))
+                    .text_size(ui::text_px(12.))
+                    .text_color(muted)
+                    .children(parts.map(|(share, color)| {
+                        h_flex()
+                            .gap(px(6.))
+                            .whitespace_nowrap()
+                            .child(div().size(px(8.)).rounded(px(2.5)).bg(color))
+                            .child(format!("{} {}", share.name, share.size))
+                    }));
+                v_flex().child(bar).child(words)
+            });
         let body = v_flex().children(split);
         if self.seen.sessions.is_empty() {
             return body.child(nothing(tr("没有打开的会话"), cx));
@@ -350,7 +373,7 @@ impl OverviewPage {
             .aria_label(tag.title.clone())
             .aria_expanded(open)
             .h(px(34.))
-            .mx(px(-8.))
+            .when(!open, |el| el.mx(px(-8.)))
             .px(px(8.))
             .gap(px(12.))
             .rounded(px(8.))
@@ -391,7 +414,6 @@ impl OverviewPage {
             .collect();
         v_flex()
             .mx(px(-8.))
-            .px(px(8.))
             .rounded(px(9.))
             .bg(fg.opacity(0.04))
             .child(row)
@@ -441,6 +463,7 @@ impl OverviewPage {
                         })
                         .on_click(cx.listener(move |this, _, _, cx| {
                             this.look.by_mem = by_mem;
+                            this.rolled = UniformListScrollHandle::new();
                             this.arrange(cx);
                         }))
                 };
@@ -487,8 +510,15 @@ impl OverviewPage {
                     .collect::<Vec<_>>()
             }),
         )
-        .h(px((count as f32 * ROW).min(TALLEST)));
-        v_flex().child(head).child(rows)
+        .track_scroll(&self.rolled)
+        .size_full();
+        let list = div()
+            .relative()
+            .mx(px(-8.))
+            .h(px((count as f32 * ROW).min(TALLEST)))
+            .child(rows)
+            .vertical_scrollbar(&self.rolled);
+        v_flex().child(head).child(list)
     }
 
     /// 一行。`indent`：往里缩多少；`who`：写哪个会话起的；`inside`：在会话点开的下面。
@@ -512,12 +542,14 @@ impl OverviewPage {
         let group = SharedString::from(format!("overview-row-{}", row.key));
         let mono = fr_ui::fonts::mono();
         let port = (!row.port.is_empty()).then(|| {
-            let text = div().flex_none().whitespace_nowrap();
+            let text = div().child(marked(&row.port, cx));
             match ports {
-                true => (text.min_w(px(46.)).font_weight(FontWeight::MEDIUM))
-                    .child(marked(&row.port, cx)),
-                false => (text.text_size(ui::text_px(12.)).text_color(act_color))
-                    .child(marked(&row.port, cx)),
+                true => (text.flex_none().whitespace_nowrap().min_w(px(46.)))
+                    .font_weight(FontWeight::MEDIUM),
+                // 窄了先截端口，名字最后
+                false => (text.flex_shrink(1000.).min_w(px(28.)).truncate())
+                    .text_size(ui::text_px(12.))
+                    .text_color(act_color),
             }
         });
         let note = div()
@@ -614,9 +646,9 @@ impl OverviewPage {
             .group(group)
             .test_support()
             .aria_label(row.name.whole())
+            .w_full()
             .h(px(ROW))
             .when(inside, |el| el.h(px(29.)))
-            .mx(px(-8.))
             .px(px(8.))
             .gap(px(12.))
             .rounded(px(8.))
@@ -736,6 +768,14 @@ fn marked(text: &Text, cx: &App) -> StyledText {
 
 fn id_of(what: &str, key: &str) -> SharedString {
     format!("{what}-{key}").into()
+}
+
+/// 搜索框里没写字时的提示。
+pub(super) fn hint(tab: Tab) -> &'static str {
+    match tab {
+        Tab::Ports => tr("搜索端口、程序、会话"),
+        _ => tr("搜索名称、PID、端口、会话"),
+    }
 }
 
 fn nothing(text: &'static str, cx: &App) -> Div {

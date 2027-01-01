@@ -75,7 +75,8 @@
 .ov-n.ses small.arg { color: var(--mute); opacity: 1; }
 .ov-n small.st { padding: 0 7px; border-radius: 8px; line-height: 17px; background: color-mix(in srgb, var(--fg) 9%, transparent); }
 .ov-n small.ask { color: var(--wait); }
-.ov-n .port { flex: none; font-size: var(--s); color: var(--act); }
+/* 窄了先截端口，名字最后 */
+.ov-n .port { flex: 0 1000 auto; min-width: 28px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: var(--s); color: var(--act); }
 .ov-n .num { flex: none; min-width: 46px; font-weight: 500; }
 .ov-g.open { margin: 2px 0; border-radius: 9px; background: color-mix(in srgb, var(--fg) 4%, transparent); }
 .ov-r.in .ov-n { padding-left: 45px; }

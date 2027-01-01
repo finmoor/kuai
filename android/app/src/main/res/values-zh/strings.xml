@@ -610,6 +610,9 @@
     <string name="gpu_busy">占用</string>
     <string name="used">已用</string>
     <string name="load_average">平均负载</string>
+    <string name="session_usage">会话占用</string>
+    <string name="all_count">全部（%1$d）</string>
+    <string name="no_open_sessions">没有打开的会话</string>
     <string name="top_processes">占用最多的进程</string>
     <string name="net_down">下行</string>
     <string name="net_up">上行</string>

@@ -832,11 +832,35 @@ pub enum QuotaCmd {
 }
 
 #[derive(Args)]
+#[command(args_conflicts_with_subcommands = true)]
 pub struct SystemArgs {
+    #[command(subcommand)]
+    pub cmd: Option<SystemCmd>,
     #[arg(short, long, help = tr("持续更新"))]
     pub watch: bool,
     #[arg(long, help = tr("列出主机菜单中的全部主机"))]
     pub all: bool,
+}
+
+#[derive(Subcommand)]
+pub enum SystemCmd {
+    #[command(about = tr("全部进程，和启动它的会话"))]
+    Processes {
+        #[arg(value_name = trc("参数名", "关键词"), help = tr("名称、PID、端口或会话编号"))]
+        query: Option<String>,
+        #[arg(long, help = tr("按内存排序；默认按 CPU"))]
+        by_memory: bool,
+    },
+    #[command(about = tr("正在监听的 TCP 端口，和监听它的进程"))]
+    Ports {
+        #[arg(value_name = trc("参数名", "关键词"), help = tr("名称、PID、端口或会话编号"))]
+        query: Option<String>,
+    },
+    #[command(about = tr("结束进程"))]
+    End {
+        #[arg(value_name = "PID", required = true)]
+        pids: Vec<u32>,
+    },
 }
 
 #[derive(Args)]

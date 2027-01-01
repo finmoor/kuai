@@ -4,13 +4,17 @@ import android.os.SystemClock
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -18,11 +22,15 @@ import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.StrokeCap
@@ -42,8 +50,11 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.repeatOnLifecycle
 import io.github.finmoor.kuai.R
+import io.github.finmoor.kuai.core.Core
+import io.github.finmoor.kuai.core.HostUses
 import io.github.finmoor.kuai.core.LoadListener
 import io.github.finmoor.kuai.core.LoadWatch
+import io.github.finmoor.kuai.core.UsesListener
 import io.github.finmoor.kuai.front.InfoView
 import io.github.finmoor.kuai.front.Meter
 import io.github.finmoor.kuai.front.ProcessView
@@ -51,9 +62,10 @@ import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.launch
 
-// 主机信息：主机页的一组占用、「概览」，SSH 主机详情里的「负载」。写成什么字、哪里换颜色由核心定
-// （crates/fr-front 的 system）。
+// 主机信息：主机页的一组占用、会话占用、「概览」，SSH 主机详情里的「负载」。写成什么字、哪里换颜色由核心定
+// （crates/fr-front 的 system、uses）。
 
 /** CPU 曲线画多久的 */
 private const val SPAN_MS = 5 * 60_000L
@@ -90,10 +102,33 @@ internal class LoadFeed : LoadListener {
     }
 }
 
+/** 核心推来的各个会话的占用（在 Rust 的线程上写）。 */
+internal class UsesFeed : UsesListener {
+    val uses = MutableStateFlow<HostUses?>(null)
+
+    override fun changed(uses: HostUses) {
+        this.uses.value = uses
+    }
+}
+
 /** 读一台主机的占用：[on] 且 App 在前台时读着，离开就停。[more] 变了重新读，读到的留着。 */
 @Composable
 internal fun rememberLoad(host: String, on: Boolean, more: Boolean = false, start: (LoadFeed) -> LoadWatch): LoadFeed {
     val feed = remember(host) { LoadFeed() }
+    Watching(feed, on, more, start)
+    return feed
+}
+
+/** 读各个会话的占用，同 [rememberLoad]。 */
+@Composable
+internal fun rememberUses(host: String, on: Boolean, start: (UsesFeed) -> LoadWatch): UsesFeed {
+    val feed = remember(host) { UsesFeed() }
+    Watching(feed, on, false, start)
+    return feed
+}
+
+@Composable
+private fun <T> Watching(feed: T, on: Boolean, more: Boolean, start: (T) -> LoadWatch) {
     val owner = LocalLifecycleOwner.current
     LaunchedEffect(feed, on, more) {
         if (!on) return@LaunchedEffect
@@ -106,7 +141,6 @@ internal fun rememberLoad(host: String, on: Boolean, more: Boolean = false, star
             }
         }
     }
-    return feed
 }
 
 private fun per(part: UInt?) = if (part == null) "—" else "$part%"
@@ -145,9 +179,9 @@ private fun LoadCell(label: String, part: UInt?, high: Boolean, color: Color, mo
     }
 }
 
-/** 主机页上的占用：各项一项一行，点了看全部；网速、平均负载、占用最多的进程。 */
+/** 主机页上的占用：各项一项一行，点了看全部；网速、平均负载、会话占用（[uses]，旧版主机没有）、占用最多的进程。 */
 @Composable
-internal fun HostLoads(feed: LoadFeed, onMore: () -> Unit) {
+internal fun HostLoads(feed: LoadFeed, uses: (@Composable () -> Unit)?, onMore: () -> Unit) {
     val p = kuai
     val latest by feed.info.collectAsState()
     val info = latest
@@ -163,12 +197,13 @@ internal fun HostLoads(feed: LoadFeed, onMore: () -> Unit) {
             Text(info.load.joinToString("   "), color = p.mute, fontSize = 14.sp, lineHeight = 20.sp, maxLines = 1, style = TABULAR)
         }
     }
+    uses?.invoke()
     Processes(info, byMemory) { byMemory = it }
 }
 
 /** 「概览」（SSH 主机是「负载」）：[feed] 的全部。 */
 @Composable
-internal fun LoadScreen(title: String, host: String, connected: Boolean, feed: LoadFeed, onBack: () -> Unit) {
+internal fun LoadScreen(title: String, host: String, connected: Boolean, feed: LoadFeed, uses: (@Composable () -> Unit)? = null, onBack: () -> Unit) {
     BackHandler(onBack = onBack)
     val p = kuai
     val latest by feed.info.collectAsState()
@@ -196,6 +231,7 @@ internal fun LoadScreen(title: String, host: String, connected: Boolean, feed: L
                 SectionLabel(stringResource(R.string.memory))
                 MeterRow(stringResource(R.string.used), info?.mem, kuai.mem)
                 info?.swap?.let { MeterRow(it.name, it, kuai.mem) }
+                uses?.invoke()
                 if (info == null || info.disks.isNotEmpty()) {
                     SectionLabel(stringResource(R.string.disk))
                     if (info == null) MeterRow("", null, kuai.disk)
@@ -208,13 +244,75 @@ internal fun LoadScreen(title: String, host: String, connected: Boolean, feed: L
                 }
                 info?.gpus?.forEach { gpu ->
                     SectionLabel(stringResource(R.string.gpu), listOf(gpu.name, gpu.temp).filter { it.isNotEmpty() }.joinToString(" · "))
-                    MeterRow(stringResource(R.string.gpu_busy), Meter("", gpu.percent, "", "", false), kuai.gpu)
+                    MeterRow(stringResource(R.string.gpu_busy), Meter("", gpu.percent, "", "", "", false), kuai.gpu)
                     MeterRow(gpu.mem.name, gpu.mem, kuai.gpu)
                 }
                 Processes(info, byMemory) { byMemory = it }
             }
         }
     }
+}
+
+/**
+ * 会话占用：内存条、占内存多的会话在前，最多 [most] 个，多的点「全部」（[onMore]）去看。点了打开会话，闲着的能马上休眠。
+ */
+@Composable
+internal fun SessionUses(core: Core, host: String, feed: UsesFeed, most: Int, onMore: () -> Unit, onOpen: (String) -> Unit) {
+    val p = kuai
+    val scope = rememberCoroutineScope()
+    var error by remember { mutableStateOf<String?>(null) }
+    val latest by feed.uses.collectAsState()
+    val sessions = latest?.sessions.orEmpty()
+    SectionLabel(stringResource(R.string.session_usage)) {
+        if (sessions.size > most) TextLink(stringResource(R.string.all_count, sessions.size), onClick = onMore)
+    }
+    val colors = listOf(p.pri, p.fg.copy(alpha = 0.34f), p.rail)
+    Column(Modifier.padding(start = EDGE, end = EDGE, top = 8.dp, bottom = 8.dp)) {
+        val split = latest?.split.orEmpty()
+        Canvas(Modifier.fillMaxWidth().height(8.dp).clip(RoundedCornerShape(4.dp))) {
+            if (split.isEmpty()) drawRect(p.rail)
+            var x = 0f
+            split.zip(colors).forEach { (one, color) ->
+                drawRect(color, Offset(x, 0f), Size(size.width * one.part, size.height))
+                x += size.width * one.part
+            }
+        }
+        FlowRow(Modifier.padding(top = 8.dp).heightIn(min = 20.dp), horizontalArrangement = Arrangement.spacedBy(16.dp)) {
+            split.zip(colors).forEach { (one, color) ->
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Canvas(Modifier.size(8.dp)) { drawRoundRect(color, cornerRadius = CornerRadius(2.5.dp.toPx())) }
+                    Text("${one.name} ${one.size}", color = p.mute, fontSize = 13.5.sp, lineHeight = 20.sp, maxLines = 1, style = TABULAR)
+                }
+            }
+        }
+    }
+    if (latest != null && sessions.isEmpty()) {
+        Text(stringResource(R.string.no_open_sessions), color = p.mute, fontSize = 14.5.sp, modifier = Modifier.padding(horizontal = EDGE, vertical = 8.dp))
+    }
+    val shown = sessions.take(most)
+    shown.forEach { row ->
+        val tag = row.one.tag
+        RowItem(
+            tag.title,
+            sub = listOf(tag.state, tag.place).filter { it.isNotEmpty() }.joinToString(" · "),
+            subColor = if (tag.ask) p.wait else null,
+            lead = { ToolIco(row.tool, 20.dp) },
+            onClick = { onOpen(tag.term) },
+        ) {
+            Column(horizontalAlignment = Alignment.End) {
+                Text(row.one.mem, color = p.fg, fontSize = 15.sp, lineHeight = 21.sp, maxLines = 1, style = TABULAR)
+                Text("CPU ${row.one.cpu}", color = p.mute, fontSize = 13.sp, lineHeight = 18.sp, maxLines = 1, style = TABULAR)
+            }
+            // 有一行能休眠，别的行也空着这么宽：数字对齐
+            if (shown.any { it.one.tag.sleep }) Box(Modifier.size(36.dp, 40.dp), contentAlignment = Alignment.CenterEnd) {
+                if (tag.sleep) BarButton(R.drawable.ic_moon, stringResource(R.string.sleep_now)) {
+                    error = null
+                    scope.launch { call { core.sleepSession(host, tag.term) }.onFailure { error = it.reason() } }
+                }
+            }
+        }
+    }
+    ErrorLine(error)
 }
 
 /** CPU 一块：型号、占用、最近 5 分钟的曲线、平均负载（Windows 上没有）。 */

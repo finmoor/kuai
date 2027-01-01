@@ -85,7 +85,7 @@ impl Looker {
         self.known.retain(|key, _| alive.contains(key));
         let listening = self.listeners(&scan.procs);
         let heard: HashSet<u32> = listening.iter().map(|(_, _, pid)| *pid).collect();
-        let count = scan.procs.len() as u32;
+        let (count, mem) = (scan.procs.len() as u32, scan.mem);
         let mut by_pid: HashMap<u32, Running> = HashMap::new();
         let mut procs = Vec::new();
         for (one, cpu) in scan.procs.into_iter().zip(shares) {
@@ -125,6 +125,7 @@ impl Looker {
             .collect();
         Some(Uses {
             count,
+            mem,
             procs,
             ports,
         })

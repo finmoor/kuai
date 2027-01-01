@@ -630,6 +630,9 @@
     <string name="gpu_busy">사용량</string>
     <string name="used">사용 중</string>
     <string name="load_average">평균 부하</string>
+    <string name="session_usage">세션별 사용량</string>
+    <string name="all_count">전체(%1$d)</string>
+    <string name="no_open_sessions">열린 세션이 없습니다</string>
     <string name="top_processes">리소스 사용량 상위 프로세스</string>
     <string name="net_down">수신</string>
     <string name="net_up">송신</string>

@@ -82,6 +82,9 @@
 - Android: Fixed a new confirmation being shown as minutes old in notifications.
 - Android: Fixed keyboards capitalizing or correcting addresses, commands and names as you type them.
 - Usage and time in the title bar are now one button: usage bars and the time in your time zone. Click it to see the time and usage of every host, and the selected host's usage, network latency and speed, and top processes. Click your time zone to change it.
+- New Overview page for each host: CPU, memory and network over the last 5 minutes, hour or day, the sessions using the most memory, every process with the session that started it, and listening ports. Search processes and ports, end a process, open a port in the browser, or put an idle session to sleep to free memory. Also available in the web app.
+- New commands: `kuai system processes`, `kuai system ports` and `kuai system end`.
+- Android: The host page shows how much memory and CPU each session uses. Tap one to open it, or put an idle one to sleep.
 - Tabs and buttons in the title bar no longer overlap in narrow windows. Labels shrink to icons one step at a time.
 - A scheduled task run now has a back button next to its title, and Back in the title bar returns to the task first.
 - Session lists show when each AI session last finished working, next to its icon, with a blue dot for a reply you haven't seen. The bar and marks for new output from while you were away are gone.
@@ -92,6 +95,7 @@
 - Notifications are now off by default, including on devices where they were on only because that was the default. Turn on "Notify when a session needs attention" in Settings to get them.
 - The web app now uses the shared appearance, terminal, chat, shortcut, language and time zone settings instead of keeping its own in the browser.
 - Starting Kuai at sign-in is now shared too: turning it on or off applies to all your computers.
+- Fixed hosts syncing without a pause, and using CPU all the time, after you changed a host's code.
 - Fixed the file editor overwriting another program's change when that change kept the file's length and modification time.
 - Fixed the Linux app leaving behind an ended process each time it failed to connect to a host, which could use up the system's process limit after days of retrying.
 - Fixed an error when saving a public address for this computer on its Connection page.

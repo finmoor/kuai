@@ -111,6 +111,7 @@ pub fn pulse() -> Option<Pulse> {
 pub fn scan() -> Option<Scan> {
     Some(Scan {
         cpu: cpu_times(),
+        mem: memory(),
         procs: procs(),
     })
 }

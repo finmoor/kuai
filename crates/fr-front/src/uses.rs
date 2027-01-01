@@ -391,13 +391,8 @@ impl Query {
     }
 }
 
-/// 一份占用排成三栏。`mem`：此主机的内存；`tag_of`：会话叫什么，不认识的是 None（刚结束）。
-pub fn view(
-    uses: &Uses,
-    mem: Option<Usage>,
-    look: &Look,
-    tag_of: impl Fn(&str) -> Option<SessionTag>,
-) -> UsesView {
+/// 一份占用排成三栏。`tag_of`：会话叫什么，不认识的是 None（刚结束）。
+pub fn view(uses: &Uses, look: &Look, tag_of: impl Fn(&str) -> Option<SessionTag>) -> UsesView {
     let terms: HashSet<&str> = (uses
         .procs
         .iter()
@@ -423,7 +418,7 @@ pub fn view(
         .map(|one| one.mem)
         .sum();
     UsesView {
-        split: mem.map(|mem| split(own, mem)).unwrap_or_default(),
+        split: split(own, uses.mem),
         sessions,
         procs: draw.procs(uses, look),
         ports: draw.listening(&uses.ports),
@@ -731,6 +726,10 @@ mod tests {
         ];
         Uses {
             count: 8,
+            mem: Usage {
+                used: 2000 * MB,
+                total: 4000 * MB,
+            },
             procs,
             ports,
         }
@@ -751,11 +750,7 @@ mod tests {
     }
 
     fn seen(look: &Look) -> UsesView {
-        let mem = Usage {
-            used: 2000 * MB,
-            total: 4000 * MB,
-        };
-        view(&uses(), Some(mem), look, tag)
+        view(&uses(), look, tag)
     }
 
     fn names(found: &Found) -> Vec<String> {

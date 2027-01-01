@@ -247,6 +247,9 @@ pub struct UsesAsk {
 pub struct Uses {
     /// 一共多少个进程
     pub count: u32,
+    /// 整台的内存
+    #[serde(default)]
+    pub mem: Usage,
     /// 会话里的，[`UsesAsk::all`] 时是全部
     #[serde(default)]
     pub procs: Vec<Running>,

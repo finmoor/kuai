@@ -1,17 +1,19 @@
-//! 主机信息：主机列表里各台的占用，主机页的一组占用、「概览」，SSH 主机详情里的「负载」。写成什么字、哪里换颜色
-//! 在 [`fr_front::system`]（和网页端同一套）。
+//! 主机信息：主机列表里各台的占用，主机页的一组占用、会话占用、「概览」，SSH 主机详情里的「负载」。写成什么字、
+//! 哪里换颜色在 [`fr_front::system`]、[`fr_front::uses`]（和网页端同一套）。
 
 use std::sync::Arc;
 use std::time::Duration;
 
 use fr_channel::{Connection, Samples, Unsupported};
-use fr_core::protocol::CAP_SYSTEM;
+use fr_core::protocol::{CAP_SYSTEM, CAP_USES};
 use fr_core::system::{AskHosts, HostsInfo, SystemInfo};
 pub use fr_front::system::*;
+use fr_front::uses::{self, Look, SessionUse, Share};
 use futures::StreamExt as _;
 use tokio::task::AbortHandle;
 
 use crate::app::{Core, HUB};
+use crate::board::Tool;
 use crate::ssh::runtime;
 
 /// 断了、出错以后隔多久再读
@@ -38,6 +40,26 @@ pub struct HostLoad {
 pub trait LoadsListener: Send + Sync {
     /// 量得到的各台；连不上的、对面太旧的不在里面
     fn changed(&self, loads: Vec<HostLoad>);
+}
+
+/// 会话占用：各个会话占了多少，占内存多的在前。
+#[derive(Debug, Clone, PartialEq, uniffi::Record)]
+pub struct HostUses {
+    /// 内存条：会话、其他程序、可用
+    pub split: Vec<Share>,
+    pub sessions: Vec<HostUse>,
+}
+
+#[derive(Debug, Clone, PartialEq, uniffi::Record)]
+pub struct HostUse {
+    pub tool: Tool,
+    pub one: SessionUse,
+}
+
+/// 收一台主机的会话占用。
+#[uniffi::export(with_foreign)]
+pub trait UsesListener: Send + Sync {
+    fn changed(&self, uses: HostUses);
 }
 
 /// 正在读的一台：停下、丢掉为止。
@@ -68,6 +90,40 @@ impl Core {
         listener: Arc<dyn LoadListener>,
     ) -> Arc<LoadWatch> {
         self.watch_load(host, name, listener, |conn| conn.system_watch())
+    }
+
+    /// 读主机 `host` 上各个会话的占用，约 2 秒一份；[`Core::host_extras`] 里有 `uses` 的才读得到。
+    pub fn watch_uses(&self, host: String, listener: Arc<dyn UsesListener>) -> Arc<LoadWatch> {
+        let inner = Arc::downgrade(&self.inner);
+        let task = runtime().spawn(async move {
+            loop {
+                let conn = inner.upgrade().and_then(|inner| inner.conn_of(&host));
+                if let Some(conn) = conn.filter(|conn| conn.can(CAP_USES)) {
+                    let mut samples = conn.system_uses(false);
+                    while let Some(Ok(sample)) = samples.next().await {
+                        let seen = inner.upgrade().and_then(|inner| {
+                            inner.read_board(&host, |board| {
+                                let tag = |term: &str| board.tag(term, |cap| conn.can(cap));
+                                let seen = uses::view(&sample, &Look::default(), tag);
+                                let row = |one: SessionUse| {
+                                    let tool = board.tool(&one.tag.term)?;
+                                    Some(HostUse { tool, one })
+                                };
+                                HostUses {
+                                    split: seen.split,
+                                    sessions: seen.sessions.into_iter().filter_map(row).collect(),
+                                }
+                            })
+                        });
+                        if let Some(seen) = seen {
+                            listener.changed(seen);
+                        }
+                    }
+                }
+                tokio::time::sleep(RETRY).await;
+            }
+        });
+        Arc::new(LoadWatch(task.abort_handle()))
     }
 
     /// 读主机列表里各台的占用（只有 CPU、内存、磁盘），由电脑去量：没连着的安静地连上再问。哪台变了来一份新的。

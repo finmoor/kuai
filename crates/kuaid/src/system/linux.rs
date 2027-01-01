@@ -85,9 +85,10 @@ pub fn pulse() -> Option<Pulse> {
 pub fn scan() -> Option<Scan> {
     // SAFETY: 只问一个数
     let page = unsafe { libc::sysconf(libc::_SC_PAGESIZE) };
-    let stat = read_to_string("/proc/stat").unwrap_or_default();
+    let read = |path: &str| read_to_string(path).unwrap_or_default();
     Some(Scan {
-        cpu: text::stat(&stat).0,
+        cpu: text::stat(&read("/proc/stat")).0,
+        mem: text::memory(&read("/proc/meminfo")).0,
         procs: procs(u64::try_from(page).unwrap_or(4096)),
     })
 }

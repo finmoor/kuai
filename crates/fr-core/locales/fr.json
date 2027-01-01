@@ -7281,5 +7281,13 @@
   "该进程已退出": "Le processus est déjà terminé",
   "该进程未能结束": "Le processus n’a pas pu être arrêté",
   "进程|分栏": "Processus",
-  "端口|分栏": "Ports"
+  "端口|分栏": "Ports",
+  "参数名|关键词": "terme",
+  "全部进程，和启动它的会话": "Tous les processus et la session qui les a lancés",
+  "名称、PID、端口或会话编号": "Nom, PID, port ou identifiant de session",
+  "按内存排序；默认按 CPU": "Trier par mémoire ; par CPU par défaut",
+  "正在监听的 TCP 端口，和监听它的进程": "Ports TCP en écoute et leur processus",
+  "结束进程": "Arrêter des processus",
+  "未找到进程 {pid}": "Processus {pid} introuvable",
+  "结束 {n} 个进程？": "Arrêter {n} processus ?"
 }

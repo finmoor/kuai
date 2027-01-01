@@ -1848,23 +1848,12 @@ impl Host {
 
     /// 「概览」里谁在占着（[`fr_front::uses::UsesView`]）：`uses` 是 `system.uses` 的一份，`info` 是最近一份
     /// `system.watch`（没有是空的），`look` 是搜的、点开的（[`fr_front::uses::Look`]）。
-    pub fn uses_view(
-        &self,
-        uses: &str,
-        info: &str,
-        look: &str,
-        caps: Vec<String>,
-    ) -> Result<String, JsError> {
+    pub fn uses_view(&self, uses: &str, look: &str, caps: Vec<String>) -> Result<String, JsError> {
         let uses = serde_json::from_str(uses).map_err(bad)?;
         let look = serde_json::from_str(look).map_err(bad)?;
-        let info: Option<fr_core::system::SystemInfo> = match info {
-            "" => None,
-            info => Some(serde_json::from_str(info).map_err(bad)?),
-        };
         let can = |cap: &str| caps.iter().any(|one| one == cap);
         let tag = |term: &str| self.board.tag(term, can);
-        let mem = info.map(|info| info.mem);
-        Ok(json(&fr_front::uses::view(&uses, mem, &look, tag)))
+        Ok(json(&fr_front::uses::view(&uses, &look, tag)))
     }
 
     /// 新建页的选项：预设、仓库、工作区。

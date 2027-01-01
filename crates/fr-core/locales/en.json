@@ -7281,5 +7281,13 @@
   "该进程已退出": "The process has already exited",
   "该进程未能结束": "The process could not be ended",
   "进程|分栏": "Processes",
-  "端口|分栏": "Ports"
+  "端口|分栏": "Ports",
+  "参数名|关键词": "query",
+  "全部进程，和启动它的会话": "All processes, and the session that started each",
+  "名称、PID、端口或会话编号": "Name, PID, port, or session ID",
+  "按内存排序；默认按 CPU": "Sort by memory; by CPU by default",
+  "正在监听的 TCP 端口，和监听它的进程": "Listening TCP ports, and the process behind each",
+  "结束进程": "End processes",
+  "未找到进程 {pid}": "Process {pid} not found",
+  "结束 {n} 个进程？": "End {n} {n|process|processes}?"
 }

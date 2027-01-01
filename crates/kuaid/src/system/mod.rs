@@ -22,7 +22,7 @@ pub mod uses;
 use std::collections::HashMap;
 use std::time::{Duration, Instant};
 
-use fr_core::system::{Net, Process, SystemInfo};
+use fr_core::system::{Net, Process, SystemInfo, Usage};
 
 /// 隔多久一份
 const EVERY: Duration = Duration::from_secs(2);
@@ -82,6 +82,7 @@ struct Meter {
 /// 一次读到的：CPU 忙的、闲的，和各个进程。
 pub struct Scan {
     cpu: Option<(u64, u64)>,
+    mem: Usage,
     procs: Vec<Proc>,
 }
 

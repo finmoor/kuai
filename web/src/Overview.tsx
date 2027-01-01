@@ -289,7 +289,7 @@ function Row(props: { row: UseRow; ports?: boolean; inside?: boolean; onTurn: (k
   const { row, ports, inside } = props;
   const url = portUrl(row);
   const port = whole(row.port) && (
-    <span class={ports ? "num" : "port"}>
+    <span class={ports ? "num" : "port"} title={whole(row.port)}>
       <Mark text={row.port} />
     </span>
   );
@@ -467,14 +467,14 @@ function useUses(on: boolean, all: boolean): { raw: string; all: boolean } | nul
 
 const START: Look = { query: "", by_mem: false, open: [] };
 
-function Who(props: { on: boolean; sample: string | null }) {
+function Who(props: { on: boolean }) {
   const [tab, setTab] = useState<Tab>("sessions");
   const [look, setLook] = useState<Look>(START);
   const uses = useUses(props.on, tab === "procs");
   const seen = useMemo<UsesView | null>(() => {
-    const text = uses && usesView(uses.raw, props.sample ?? "", JSON.stringify(look));
+    const text = uses && usesView(uses.raw, JSON.stringify(look));
     return text ? (JSON.parse(text) as UsesView) : null;
-  }, [uses, look, lang.value, !props.sample]);
+  }, [uses, look, lang.value]);
   const count = uses ? (JSON.parse(uses.raw) as { count: number }).count : 0;
   const change = (part: Partial<Look>) => setLook((old) => ({ ...old, ...part }));
   const turn = (key: string) => setLook((old) => ({ ...old, open: old.open.includes(key) ? old.open.filter((one) => one !== key) : [...old.open, key] }));
@@ -648,7 +648,7 @@ export function OverviewSection() {
         <>
           {more ? <Charts info={info} lines={lines} /> : <Lead>{t("更新此主机的 Kuai 后可查看走势、进程和端口")}</Lead>}
           <div class="ov-two">
-            {more && <Who on={on} sample={sample} />}
+            {more && <Who on={on} />}
             <Side info={info} lag={lag} />
           </div>
         </>

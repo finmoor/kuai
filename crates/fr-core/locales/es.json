@@ -7281,5 +7281,13 @@
   "该进程已退出": "El proceso ya ha terminado",
   "该进程未能结束": "No se pudo finalizar el proceso",
   "进程|分栏": "Procesos",
-  "端口|分栏": "Puertos"
+  "端口|分栏": "Puertos",
+  "参数名|关键词": "término",
+  "全部进程，和启动它的会话": "Todos los procesos y la sesión que inició cada uno",
+  "名称、PID、端口或会话编号": "Nombre, PID, puerto o ID de sesión",
+  "按内存排序；默认按 CPU": "Ordenar por memoria; de forma predeterminada, por CPU",
+  "正在监听的 TCP 端口，和监听它的进程": "Puertos TCP a la escucha y el proceso de cada uno",
+  "结束进程": "Finalizar procesos",
+  "未找到进程 {pid}": "No se encontró el proceso {pid}",
+  "结束 {n} 个进程？": "¿Finalizar {n} {n|proceso|procesos}?"
 }

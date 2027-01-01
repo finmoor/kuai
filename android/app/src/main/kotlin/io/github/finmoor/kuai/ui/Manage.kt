@@ -211,7 +211,10 @@ internal fun Field(label: String, value: String, mono: Boolean = false, note: St
 /** 「重新连接」最多转多久（毫秒） */
 private const val REDIAL = 15_000L
 
-/** 主机页：占用、网速、占用最多的进程（点占用进「概览」，见 HostInfo.kt），地址、账户、连接方式；下面是「AI 程序」和主机编号，
+/** 主机页上列几个会话的占用，全部的在「概览」 */
+private const val USES = 5
+
+/** 主机页：占用、网速、会话占用、占用最多的进程（点占用进「概览」，见 HostInfo.kt），地址、账户、连接方式；下面是「AI 程序」和主机编号，
  * 主机有这几项功能才有；插件、技能这些各台主机共用的在设置里（Hosts.kt）。没连着的写原因，底下是去连接、去处理的按钮。
  * 电脑另有主机密钥；经它连接的主机由电脑核对主机密钥。「移除主机…」：电脑是从手机上移除，别的从各台的名单里移除。
  * `hub` 是电脑，`others` 是经它连接的主机有几台，`roll` 是电脑的主机名单。 */
@@ -225,6 +228,7 @@ fun HostScreen(
     onBack: () -> Unit,
     onRemoved: () -> Unit,
     onScan: () -> Unit,
+    onOpen: (String) -> Unit,
 ) {
     BackHandler(onBack = onBack)
     val p = kuai
@@ -249,10 +253,12 @@ fun HostScreen(
     val load = rememberLoad(host.id, on = connected && "system" in extras && (sub == null || sub == "overview")) {
         core.watchHost(host.id, host.name, it)
     }
+    val using = rememberUses(host.id, on = connected && "uses" in extras && (sub == null || sub == "overview")) { core.watchUses(host.id, it) }
+    val uses = @Composable { most: Int -> SessionUses(core, host.id, using, most, onMore = { sub = "overview" }, onOpen = onOpen) }
     // 从下面几页回来还在原处
     val scroll = rememberScrollState()
     when (sub) {
-        "overview" -> return LoadScreen(stringResource(R.string.overview), host.name, connected, load) { sub = null }
+        "overview" -> return LoadScreen(stringResource(R.string.overview), host.name, connected, load, if ("uses" in extras) ({ uses(Int.MAX_VALUE) }) else null) { sub = null }
         "programs" -> return ProgramsScreen(core, host.id) { sub = null }
     }
     // 点了「重新连接」：换上新的连接以前转着，等太久不再转
@@ -316,7 +322,7 @@ fun HostScreen(
                 Empty(icon, fix?.text ?: said, body = why, bad = status is HostStatus.KeyChanged || status is HostStatus.Revoked)
             }
             HostTime(core, host.id)
-            if ("system" in extras) HostLoads(load) { sub = "overview" }
+            if ("system" in extras) HostLoads(load, if ("uses" in extras) ({ uses(USES) }) else null) { sub = "overview" }
             if (d == null) return@Rolling
             val route = when {
                 !d.hub -> stringResource(R.string.route_hub, d.via)

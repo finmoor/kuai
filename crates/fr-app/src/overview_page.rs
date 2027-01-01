@@ -69,6 +69,8 @@ pub struct OverviewPage {
     /// 照 `uses`、`look` 排好的
     seen: UsesView,
     search: Entity<InputState>,
+    /// 进程、端口两栏滚到哪
+    rolled: UniformListScrollHandle,
     screen: OnScreen,
     /// 正在读；前面是从哪条连接读
     reading: Option<(usize, Reading)>,
@@ -102,6 +104,7 @@ impl OverviewPage {
         let typed = cx.subscribe(&search, |this, input, event: &InputEvent, cx| {
             if matches!(event, InputEvent::Change) {
                 this.look.query = input.read(cx).value().to_string();
+                this.rolled = UniformListScrollHandle::new();
                 this.arrange(cx);
             }
         });
@@ -120,6 +123,7 @@ impl OverviewPage {
             uses: None,
             seen: UsesView::default(),
             search,
+            rolled: UniformListScrollHandle::new(),
             screen: OnScreen::default(),
             reading: None,
             _subs: [observe, typed],

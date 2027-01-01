@@ -644,6 +644,9 @@
     <string name="gpu_busy">Uso</string>
     <string name="used">En uso</string>
     <string name="load_average">Carga media</string>
+    <string name="session_usage">Uso por sesión</string>
+    <string name="all_count">Todas (%1$d)</string>
+    <string name="no_open_sessions">No hay sesiones abiertas</string>
     <string name="top_processes">Procesos que más recursos consumen</string>
     <string name="net_down">Descarga</string>
     <string name="net_up">Subida</string>

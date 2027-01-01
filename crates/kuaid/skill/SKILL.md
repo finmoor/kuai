@@ -304,6 +304,9 @@ kuai programs [--refresh] --json                            # 各 AI 程序的�
 kuai notify list | types | kinds                            # 通知渠道（Webhook、Telegram 等）、能加的种类、发哪几类
 kuai notify add <种类> <名称>=<值>… --name <名称> --on ask,task_failed | set <编号> | test <编号> | remove <编号>
 kuai system [--all] --json                                  # 此主机的 CPU、内存、磁盘、网络、显卡、进程；--all：名单中的全部主机
+kuai system processes [<关键词>] [--by-memory] --json         # 全部进程：CPU、内存、端口和启动它的会话
+kuai system ports [<关键词>] --json                          # 正在监听的 TCP 端口，和监听它的进程、会话
+kuai system end <PID>… --yes                                 # 结束进程；自己启动的，或用户点名的
 kuai ssh system <主机> --json                               # SSH 主机的，仅支持 Linux
 kuai ssh file list <主机> [<路径>] | stat <主机> <路径>        # SSH 主机上的文件；路径从它的主目录算
 kuai ssh file get <主机> <路径> [<目标>] | put <主机> <路径> [<目标>]   # 下载、上传，目录一并；目标已存在时加 --yes 覆盖

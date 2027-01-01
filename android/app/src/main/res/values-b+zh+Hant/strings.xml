@@ -630,6 +630,9 @@
     <string name="gpu_busy">佔用</string>
     <string name="used">已用</string>
     <string name="load_average">平均負載</string>
+    <string name="session_usage">工作階段佔用</string>
+    <string name="all_count">全部（%1$d）</string>
+    <string name="no_open_sessions">沒有開啟的工作階段</string>
     <string name="top_processes">佔用最多的程序</string>
     <string name="net_down">下行</string>
     <string name="net_up">上行</string>

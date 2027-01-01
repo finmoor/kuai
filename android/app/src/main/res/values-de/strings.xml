@@ -644,6 +644,9 @@
     <string name="gpu_busy">Auslastung</string>
     <string name="used">Belegt</string>
     <string name="load_average">Durchschnittslast</string>
+    <string name="session_usage">Auslastung nach Sitzung</string>
+    <string name="all_count">Alle (%1$d)</string>
+    <string name="no_open_sessions">Keine geöffneten Sitzungen</string>
     <string name="top_processes">Prozesse mit dem höchsten Ressourcenverbrauch</string>
     <string name="net_down">Download</string>
     <string name="net_up">Upload</string>

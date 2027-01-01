@@ -446,6 +446,12 @@ impl Board {
         })
     }
 
+    /// 这个会话里是哪个程序；不在列表里是 None。
+    pub fn tool(&self, id: &str) -> Option<Tool> {
+        let info = self.info(id)?;
+        Some(tool_of(info, kind_of_info(info)))
+    }
+
     /// 列表里的这个会话。
     pub fn info(&self, id: &str) -> Option<&TermInfo> {
         self.listed
