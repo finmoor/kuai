@@ -12,6 +12,11 @@ use crate::cli::client::Client;
 
 /// 标准输入输出上说 MCP；`ticket` 是凭条。没有凭条的当一个没有工具的服务。
 pub fn run(ticket: &str) -> i32 {
+    talk(WIRE, INSTRUCTIONS, &tools(), ticket)
+}
+
+/// 一个工具由常驻进程做（[`method::TOOL`]）的服务。
+pub fn talk(name: &str, instructions: &str, tools: &Value, ticket: &str) -> i32 {
     let mut client: Option<Client> = None;
     for message in crate::mcp::run::heard() {
         let id = &message["id"];
@@ -22,10 +27,10 @@ pub fn run(ticket: &str) -> i32 {
             "initialize" => json!({
                 "protocolVersion": message["params"]["protocolVersion"].as_str().unwrap_or("2025-06-18"),
                 "capabilities": { "tools": {} },
-                "serverInfo": { "name": WIRE, "version": env!("CARGO_PKG_VERSION") },
-                "instructions": INSTRUCTIONS,
+                "serverInfo": { "name": name, "version": env!("CARGO_PKG_VERSION") },
+                "instructions": instructions,
             }),
-            "tools/list" => json!({ "tools": tools() }),
+            "tools/list" => json!({ "tools": tools }),
             "ping" => json!({}),
             "tools/call" => {
                 let told = call(&mut client, ticket, &message["params"]);
@@ -75,7 +80,7 @@ fn call(client: &mut Option<Client>, ticket: &str, params: &Value) -> Told {
         }
     }
     Told {
-        text: format!("Project memory is unavailable: {why}"),
+        text: format!("Kuai is unavailable: {why}"),
         error: true,
     }
 }
@@ -167,6 +172,7 @@ impl Memory {
                         (None, Some(old)) => old.only.clone(),
                         _ => String::new(),
                     },
+                    past: Vec::new(),
                 };
                 // 只用于别的主机的那条占着这个名称：它看不到，换一个
                 if old.is_none()

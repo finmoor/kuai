@@ -18,6 +18,12 @@ pub(super) fn until(proxy: &Server, line: &str) {
 
 /// 装上、启用一个现写的插件。
 fn install(home: &Home, name: &str, more: &str, code: &str) {
+    put(home, name, more, code);
+    home.kuai(&["plugin", "enable", name, "--yes"]);
+}
+
+/// 装上一个现写的插件，还没启用。
+pub(super) fn put(home: &Home, name: &str, more: &str, code: &str) {
     let head = format!(
         "protocol = 4\nname = \"{name}\"\nversion = \"0.1.0\"\nrun = [\"node\", \"main.js\"]\n"
     );
@@ -26,7 +32,6 @@ fn install(home: &Home, name: &str, more: &str, code: &str) {
     let kit = home.dir.join(name).join("kuai.js");
     std::fs::copy(repo("plugins/sdk/kuai.js"), kit).unwrap();
     home.kuai(&["plugin", "add", &format!("./{name}"), "-q"]);
-    home.kuai(&["plugin", "enable", name, "--yes"]);
 }
 
 #[test]

@@ -206,7 +206,7 @@ const KINDS: [Kind; 15] = [
         class: Class::Mcp,
         // 都要核对：别的主机放宽了带给谁，和换了命令一样。各算各的：一台改名、一台关掉一家，两样都留下
         groups: &[
-            ("run", &["run", "vars", "client", "hid.*"]),
+            ("run", &["run", "vars", "client", "from", "hid.*"]),
             (NAME, &["name"]),
             ("off", &["off"]),
             ("only", &["only"]),
@@ -237,11 +237,12 @@ const KINDS: [Kind; 15] = [
     Kind {
         id: MEMORY,
         class: Class::Memory,
-        // 一条算一个改动
+        // 一条算一个改动；被盖掉的几份（`other.*`）一份一份算
         groups: &[(
             "note",
             &[
-                "about", "kind", "text", "at", "by", "quote", "title", "host", "archived", "pinned",
+                "about", "kind", "text", "at", "by", "quote", "title", "host", "past", "archived",
+                "pinned",
             ],
         )],
     },

@@ -8,6 +8,7 @@ pub mod chat;
 pub mod clock;
 pub mod deck;
 pub mod find;
+pub mod find_setting;
 pub mod forge;
 pub mod form;
 pub mod interlink;

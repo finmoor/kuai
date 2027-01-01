@@ -34,6 +34,7 @@ fn main() {
                 Body::Plan { .. } => "plan",
                 Body::Sent { .. } => "sent",
                 Body::Notice { .. } => "notice",
+                Body::Noted { .. } => "noted",
                 Body::Error { .. } => "error",
                 Body::Turn { .. } => "turn",
                 Body::Unknown => "unknown",

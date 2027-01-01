@@ -964,7 +964,7 @@ impl Form {
             if over {
                 return form.save(Some(note.rev()), window, cx);
             }
-            let first = draft_of(memory::note(&note, None, clock()));
+            let first = draft_of(memory::note(&note.into(), None, clock()));
             form.about.update(cx, |about, cx| {
                 about.set_value(first.about.clone(), window, cx)
             });
@@ -1060,11 +1060,44 @@ pub(crate) fn from_session(
     window: &mut Window,
     cx: &mut App,
 ) {
-    let name = tf!("{name} 的记忆", name = place.name);
-    let pane = {
-        let (host, name) = (host, place.name.clone());
-        cx.new(|cx| Pane::new(host, pane::At::Dir(dir), name, window, cx).of_session(term, title))
+    let name = place.name.clone();
+    let pane =
+        cx.new(|cx| Pane::new(host, pane::At::Dir(dir), name, window, cx).of_session(term, title));
+    show(pane, place, window, cx);
+}
+
+/// 对话里写的那一条 `name`：在主机 `key` 上、会话开在 `dir`。项目不用记忆了的说一声。
+pub(crate) fn note_of(key: &str, dir: &str, name: &str, window: &mut Window, cx: &mut App) {
+    let Some(app) = fr_ui::hooks::app(cx) else {
+        return;
     };
+    let host = Host::new(app, key);
+    let at = pane::At::Dir(dir.to_string());
+    let ask = host.call::<Book>(method::BOOK, at.ask("", ""), cx);
+    let name = name.to_string();
+    window
+        .spawn(cx, async move |cx| {
+            let got = ask.await;
+            cx.update(|window, cx| match got {
+                Ok(book) => {
+                    let title = book.place.name.clone();
+                    let pane = cx.new(|cx| {
+                        let mut pane = Pane::new(host, at, title, window, cx);
+                        pane.go(&name, window, cx);
+                        pane
+                    });
+                    show(pane, &book.place, window, cx);
+                }
+                Err(err) => window.push_notification(fr_ui::failure::from_text(&err.message), cx),
+            })
+            .ok();
+        })
+        .detach();
+}
+
+/// 项目 `place` 的记忆，放在对话框里。
+fn show(pane: Entity<Pane>, place: &Place, window: &mut Window, cx: &mut App) {
+    let name = tf!("{name} 的记忆", name = place.name);
     let key = place.key.clone();
     let title = SharedString::from(name);
     ui::cancel_pending_tip(window, cx);

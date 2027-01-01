@@ -3,6 +3,9 @@
 //!
 //! 这台自己的和别的设置存在一起，别的主机的另存在 `plugin-places.json`。表单上一台一格，编号是 `格子@机器标识`，
 //! 这台的没有 `@`。密码类的不在内：只存在填它的那台上，在那台上填。
+//!
+//! 别的主机先装了新版、替这台填了新版才有的格子：也存在 `plugin-places.json`（记在这台名下），这台装上新版再换进
+//! 自己的设置。直接存进去的话，旧版不认得它是各台各填的，会当成各台共用的发出去。
 
 use fr_core::form::{Field, Kind, Values};
 use fr_core::ledger::{self, Fields, Item, Ledger};
@@ -36,9 +39,12 @@ impl Places {
         kept.get().get(plugin).cloned().unwrap_or_default()
     }
 
-    /// 插件 `plugin` 连数据一起删了。
-    pub fn clear(&self, plugin: &str) {
-        (self.kept.locked()).apply(|all| drop(all.remove(plugin)));
+    /// 插件 `plugin` 连数据一起删了。有没有东西可删。
+    pub fn clear(&self, plugin: &str) -> bool {
+        let mut kept = self.kept.locked();
+        let had = kept.get().contains_key(plugin);
+        kept.apply(|all| drop(all.remove(plugin)));
+        had
     }
 }
 
@@ -81,6 +87,39 @@ impl Plugins {
             .get(&known.manifest.name)
             .cloned();
         own_of(known, &kept.unwrap_or_default())
+    }
+
+    /// 这台填的，和先存着的。
+    fn mine(&self, known: &Known) -> Values {
+        let waiting = self.places.of(&known.manifest.name).remove(self.store.me());
+        let mut all = waiting.unwrap_or_default();
+        all.extend(self.own_values(known));
+        all
+    }
+
+    /// 先存着的里，装上新版以后认得的：换进这台的设置。
+    fn take_waiting(&self) {
+        let me = self.store.me();
+        let due: Vec<(String, Values, Values)> = (self.known().iter())
+            .filter_map(|known| {
+                let name = &known.manifest.name;
+                let mut rest = self.places.of(name).remove(me)?;
+                let own = own_of(known, &rest);
+                rest.retain(|cell, _| !own.contains_key(cell));
+                (!own.is_empty()).then(|| (name.clone(), own, rest))
+            })
+            .collect();
+        for (name, own, rest) in due {
+            (self.settings.locked()).apply(|all| {
+                let now = all.entry(name.clone()).or_default();
+                for (cell, value) in own {
+                    now.entry(cell).or_insert(value);
+                }
+            });
+            (self.places.kept.locked()).apply(|all| put(all, &name, me, rest));
+            self.halt(&name);
+            self.retry(&name);
+        }
     }
 
     /// 给各端看的设置里，各台各填的几格一台一格。用不上它的主机不列；只有这台的照原样。
@@ -170,8 +209,6 @@ impl Plugins {
 
     /// 移除了几台（机器标识 → 接替它的那台）：填的跟着换。
     pub(super) fn hand_places_on(&self, removed: &BTreeMap<String, String>) {
-        let me = self.store.me();
-        let mut mine: Vec<(String, Values)> = Vec::new();
         (self.places.kept.locked()).apply(|all| {
             for name in all.keys().cloned().collect::<Vec<_>>() {
                 for (machine, heir) in removed {
@@ -179,31 +216,22 @@ impl Plugins {
                     let Some(was) = was.filter(|_| !heir.is_empty()) else {
                         continue;
                     };
-                    match heir == me {
-                        true => mine.push((name.clone(), was)),
-                        false => drop(
-                            all.entry(name.clone())
-                                .or_default()
-                                .entry(heir.clone())
-                                .or_insert(was),
-                        ),
+                    let hosts = all.entry(name.clone()).or_default();
+                    let now = hosts.entry(heir.clone()).or_default();
+                    for (cell, value) in was {
+                        now.entry(cell).or_insert(value);
                     }
                 }
             }
             all.retain(|_, hosts| !hosts.is_empty());
         });
-        (self.settings.locked()).apply(|all| {
-            for (name, was) in mine {
-                let now = all.entry(name).or_default();
-                for (cell, value) in was {
-                    now.entry(cell).or_insert(value);
-                }
-            }
-        });
+        // 接替的是这台：认得的换进自己的设置
+        self.take_waiting();
     }
 
     /// 各台填的，给同步记账用。
     pub(super) fn read_places(&self, ledger: &Ledger, home: &mut Home) -> Result<(), String> {
+        self.take_waiting();
         let me = self.store.me();
         let item = |name: &str, machine: &str, values: &Values| {
             Some(Item {
@@ -216,7 +244,7 @@ impl Plugins {
         (home.items).extend(
             known
                 .iter()
-                .filter_map(|known| item(&known.manifest.name, me, &self.own_values(known))),
+                .filter_map(|known| item(&known.manifest.name, me, &self.mine(known))),
         );
         let mut kept = self.places.kept.locked();
         kept.ready().map_err(|err| format!("{err:#}"))?;
@@ -252,23 +280,21 @@ impl Plugins {
         }
         let _changing = self.changing.locked();
         let known = self.find(name).ok_or(Held::Moved)?;
-        if fields_of(&self.own_values(&known)) != step.from {
+        if fields_of(&self.mine(&known)) != step.from {
             return Err(Held::Moved);
         }
+        let fields = &known.manifest.settings;
+        let own = |cell: &str| fields.iter().any(|one| is_own(one) && one.id == cell);
+        let (to, rest): (Values, Values) = to.into_iter().partition(|(cell, _)| own(cell));
         (self.settings.locked()).change(|all| {
             let now = all.entry(name.to_string()).or_default();
-            now.retain(|cell, _| {
-                !known
-                    .manifest
-                    .settings
-                    .iter()
-                    .any(|one| is_own(one) && one.id == *cell)
-            });
+            now.retain(|cell, _| !own(cell));
             now.extend(to);
         })?;
+        (self.places.kept.locked()).change(|all| put(all, name, machine, rest))?;
         self.halt(name);
         self.retry(name);
         self.announce();
-        Ok(fields_of(&self.own_values(&known)))
+        Ok(fields_of(&self.mine(&known)))
     }
 }

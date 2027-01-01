@@ -22,6 +22,7 @@
 - Prompts saved with the Prompts plugin are shared by all your hosts. Plugins can share their own data the same way.
 - Allowing Kuai to write Antigravity's MCP settings file now applies to all your hosts.
 - The default shell for Windows hosts can also be chosen in the browser, and Settings says which hosts do not have it installed.
+- Searching in Settings finds the individual setting, including those under Manage This Host, and takes you to its row. Quick Open finds them too.
 - Presets can appear only in right-click menus, without being listed under New Terminal.
 - `kuai sync` now only has `status` and `now`. Use `--hosts` with `kuai preset add`, `kuai preset set` and `kuai plugin enable` to choose hosts.
 - Open a host's desktop, terminal or files without switching the window to it. Click the icon next to a host in the host menu: Windows hosts open their desktop, other hosts a terminal, in a tab in the title bar. Switching pages or hosts keeps the connection; closing the tab ends it.
@@ -32,6 +33,7 @@
 - Add an MCP server by pasting a URL, a command or a JSON configuration from its documentation, or pick a common one from the list. Kuai checks the connection and shows how many tools it offers.
 - Sign in to an MCP server once in Kuai, and all five AI programs can use it. Kuai renews the sign-in by itself, shows when it has expired, and signs out on the server too. If the browser cannot return to Kuai, paste the URL from its address bar.
 - Browse the official MCP registry while adding a server. Values to fill in come with the publisher's description.
+- MCP servers added from the official registry show when a new version is out. Update in one click after viewing the new command; your arguments and keys are kept. Also available as `kuai mcp update`.
 - Choose which AI programs use each MCP server, and limit it to selected projects. Changes apply to sessions started afterwards.
 - Let Kuai manage MCP servers already set up in your AI programs. Leave them where they are, so the program or another app keeps maintaining them, or move them to Kuai to edit, turn off and sync them. The original file is backed up before anything is removed from it.
 - Antigravity reads MCP servers only from its own settings file, so Kuai asks before adding any to it.
@@ -53,21 +55,27 @@
 - Read, search, add, edit, pin, archive and delete what is remembered, and see which program wrote each entry. Entries that appear to contain a password or key are left out.
 - Tidy up memory from recent sessions, by hand or automatically: duplicates are merged, outdated entries are archived and the index stays short. Every change is listed with its reason and can be undone.
 - The details of a session show how much is remembered about its project, and open it from there.
+- When an AI saves something to the project's memory, the chat shows it in one line. Click it to view the entry.
 - The Memory page tells you when Antigravity cannot use memory yet, and asks before writing to its settings file.
 - Every host keeps the memory of all your projects, so you can read and edit it from any of them, even while the host a project is on is offline. The same repository on different hosts shares memory by itself, and you can share or separate any projects, whatever their names and folders.
 - Set a memory entry to apply to one host only, such as a local path or address. Other hosts list it without giving it to their AI programs.
+- When two hosts change the same entry before they sync, the newer one is used and the other is kept, to view or restore on any host.
 - Choose which AI programs use memory.
+- The model used to tidy up memory shows which hosts it is available on, if not all of them.
 - New command: `kuai memory`.
 - Plugins can read and write project memory once you allow it. The new Remember plugin saves a message from a chat.
+- Plugins can list your team's skills and MCP servers to search and add, give AI sessions background such as team guidelines when they start, and be told when a session starts, a project's memory changes or an MCP server requires sign-in. View the background with `kuai plugin context`.
 - Android: View and edit project memory from the host page or a session's details, tidy it up and undo changes.
 - Android: Install, update, turn on or off and delete skills from the host page, and read their files.
 - Android: Add, edit and check MCP servers from the host page, sign in to them in the phone's browser, let Kuai manage ones already set up, and browse sources.
 - Choose the AI program, model, thinking level and speed in one place, wherever Kuai asks: starting a session, in a chat, scheduled tasks, commit messages and tidying memory. Presets slide sideways when there are many, and each remembers what you last chose.
 - Choose another AI program in a chat to hand the conversation over to it with the model you want.
 - Commit messages and memory can be written with any preset, such as a second account, and with the thinking level you choose.
+- Commit messages and memory tidy-up can also use Antigravity.
 - Choose projects by workspace, and select or clear everything shown at once.
 - AI programs, MCP servers and skills appear with their own logos and colors.
 - Sessions in a run environment can no longer be opened in a directory that contains Kuai's own data, such as your home directory, because programs inside could reach it. Choose a subdirectory instead.
+- On Linux hosts, sessions in run environments such as containers can use project memory and MCP servers that need keys or a sign-in. Your keys stay outside for servers reached by URL.
 - Fixed a Claude Code chat still asking about folder trust, and never sending your first message, after you had declined, restarted and accepted.
 - Fixed a Claude Code chat occasionally going blank for a few seconds while the host is busy.
 - Fixed the web Git and Files pages switching to a different repository with the same name after you add or remove one, so staging or committing could go to the wrong place.

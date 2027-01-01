@@ -813,7 +813,6 @@
     <string name="mem_auto_each">Cada host ordena sus propias sesiones; no se ejecuta sin sesiones nuevas</string>
     <string name="mem_fors">Se aplica a</string>
     <string name="mem_model">Modelo</string>
-    <string name="mem_model_note">También se usa al ordenar manualmente</string>
     <string name="mem_new">Crear…</string>
     <string name="mem_off_note">La memoria está desactivada. Solo se puede ver.</string>
     <string name="mem_use">Usar la memoria</string>
@@ -862,4 +861,12 @@
     <string name="skill_own_none">No hay otras skills en este host</string>
     <string name="mcp_own_none">No hay servidores MCP configurados en este host</string>
     <string name="mem_elsewhere">El repositorio ya no está en ningún host</string>
+    <string name="mem_back">Versión actual</string>
+    <string name="mem_take">Restaurar esta versión</string>
+    <string name="mem_drop">Eliminar esta versión</string>
+    <string name="mem_drop_ask">¿Eliminar esta versión?</string>
+    <string name="mem_drop_note">La versión actual no se ve afectada.</string>
+    <string name="mem_drop_do">Eliminar</string>
+    <string name="mem_noted">Guardado en la memoria</string>
+    <string name="mcp_update">Actualizar…</string>
 </resources>

@@ -285,6 +285,25 @@ pub fn plugin(ctx: &Ctx, cmd: PluginCmd) -> Result<()> {
             }
             table.print()
         }
+        PluginCmd::Context { cwd, program } => {
+            let ask = api::BackgroundAsk {
+                cwd: absolute(&cwd.unwrap_or_else(|| ".".into())),
+                program,
+                how: String::new(),
+            };
+            let found: api::Background = client.call_as(m::CONTEXT, json!(ask))?;
+            if ctx.json {
+                return out::json(&found);
+            }
+            for (key, reason) in &found.left {
+                errln!("{key}{}{reason}", tr("："));
+            }
+            match found.parts.is_empty() {
+                true => errln!("{}", tr("没有插件提供背景资料")),
+                false => outln!("{}", found.write()),
+            }
+            Ok(())
+        }
         PluginCmd::Links {
             text,
             program,

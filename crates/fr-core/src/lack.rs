@@ -83,6 +83,14 @@ impl Lack {
         }
     }
 
+    /// 写在这一行的开关旁边的。没填设置的不写：插件的名称旁边已经写着。
+    pub fn aside(&self) -> String {
+        match self.why {
+            Why::Setting => String::new(),
+            _ => self.full(),
+        }
+    }
+
     /// 在「AI 程序」页能补上：安装、登录。
     pub fn in_programs(&self, key: &str) -> bool {
         matches!(self.why, Why::Program | Why::Login) && key.starts_with("pre:")
@@ -102,6 +110,8 @@ mod tests {
     fn 不认识的原因写不可用() {
         let lack: Lack = serde_json::from_str(r#"{"why":"license","what":"x"}"#).unwrap();
         assert_eq!((lack.why, lack.full()), (Why::Other, tr("不可用").into()));
+        let unset = Lack::new(Why::Setting, "目录");
+        assert!(!unset.full().is_empty() && unset.aside().is_empty());
         let lack = Lack::new(Why::Login, "~/.claude-work");
         assert_eq!(
             serde_json::to_string(&lack).unwrap(),

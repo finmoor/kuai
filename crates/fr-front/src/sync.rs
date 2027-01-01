@@ -82,7 +82,7 @@ pub struct HostTags {
     pub shows: Vec<HostTag>,
     /// 悬停写的：各台缺什么，一台一行；都不缺是空的
     pub tip: String,
-    /// 连着的这台缺什么，写全；选了它才写
+    /// 连着的这台缺什么，写在开关旁边（[`Lack::aside`]）；选了它才写
     pub lack: String,
     /// [`Self::lack`] 在「AI 程序」页能补上：点它过去
     pub fix: bool,
@@ -186,7 +186,7 @@ pub fn host_tags(store: &Store, me: &str, key: &str, span: &Span) -> HostTags {
         },
         tip: sync_view::lacking(&tags, span).join("\n"),
         fix: lack.as_ref().is_some_and(|lack| lack.in_programs(key)),
-        lack: lack.as_ref().map(Lack::full).unwrap_or_default(),
+        lack: lack.as_ref().map(Lack::aside).unwrap_or_default(),
         tags: tags.into_iter().map(one).collect(),
     }
 }

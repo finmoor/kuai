@@ -215,6 +215,14 @@ fn is_edit(item: &Item) -> bool {
     matches!(item.body, Body::Edit { .. })
 }
 
+/// 一轮结束以后不收起来的：计划、发来的文件、写了的记忆。
+pub fn is_kept(item: &Item) -> bool {
+    matches!(
+        item.body,
+        Body::Plan { .. } | Body::Sent { .. } | Body::Noted { .. }
+    )
+}
+
 /// 结束了的一轮里，排在最后的这些算回答。
 fn answer_like(item: &Item) -> bool {
     matches!(
@@ -266,9 +274,8 @@ pub fn blocks(items: &[Item], live: bool) -> Vec<Block> {
                 .rposition(|&at| !answer_like(&items[at]))
                 .map_or(0, |at| at + 1);
             let (process, answer) = open.body.split_at(split);
-            let (kept, process): (Vec<usize>, Vec<usize>) = process
-                .iter()
-                .partition(|&&at| matches!(items[at].body, Body::Plan { .. } | Body::Sent { .. }));
+            let (kept, process): (Vec<usize>, Vec<usize>) =
+                process.iter().partition(|&&at| is_kept(&items[at]));
             out.push(Block::Turn(Turn {
                 head: open.head,
                 steps: group(items, &process),
@@ -484,6 +491,7 @@ pub fn sig(item: &Item) -> u64 {
             }
         }
         Body::Plan { text } => (6u8, text.len()).hash(&mut h),
+        Body::Noted { name, about } => (13u8, name, about).hash(&mut h),
         Body::Sent { text, files } => {
             (12u8, text.len()).hash(&mut h);
             for file in files {

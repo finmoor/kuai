@@ -110,7 +110,8 @@ impl Share {
                     .en("Too long, 256 KB at most for one record"),
             );
         }
-        let full = (was.is_none() && all.len() >= COUNT) || sized(all) + more > WHOLE;
+        let others = sized(all) - was.map_or(0, sized);
+        let full = (was.is_none() && all.len() >= COUNT) || others + more > WHOLE;
         if full && !now.is_empty() {
             return Err(
                 RpcError::new(RpcError::TOO_BIG, "共用的数据已满：最多 1000 条、4 MB")
@@ -230,6 +231,18 @@ mod tests {
         set(&share, "more", json!({ "n": 1 })).unwrap();
         assert!(share.clear("a").unwrap() && !share.clear("a").unwrap());
         assert_eq!(all(&share, "a"), json!({}));
+    }
+
+    #[test]
+    fn 满了的_已有的还能改() {
+        let share = Share::default();
+        let text = |c: &str| json!({ "text": c.repeat(ONE - 100) });
+        let count = WHOLE / ONE;
+        for at in 0..count {
+            set(&share, &format!("n{at}"), text("a")).unwrap();
+        }
+        assert!(set(&share, "more", text("a")).is_err());
+        set(&share, "n0", text("b")).unwrap();
     }
 
     #[test]

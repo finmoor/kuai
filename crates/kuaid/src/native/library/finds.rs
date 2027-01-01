@@ -196,6 +196,9 @@ pub fn registry(url: &str, header: &Header, query: &str, next: &str) -> Result<I
             .collect()
     });
     let mut pages = got?;
+    for (list, _) in &mut pages {
+        mcp_market::stamp(list, url);
+    }
     // 搜的时候问了几遍，接不下去
     let next = match pages.as_mut_slice() {
         [(_, next)] if query.is_empty() => std::mem::take(next),
@@ -208,9 +211,15 @@ pub fn registry(url: &str, header: &Header, query: &str, next: &str) -> Result<I
     })
 }
 
-/// skills.sh：不搜不列，它没有「全部」。
+/// 目录里 `id` 最新的一版。
+pub fn latest(url: &str, header: &Header, id: &str) -> Option<Vec<Server>> {
+    let got = get(&mcp_market::latest(url, id), header, PAGE_MAX).ok()?;
+    mcp_market::read_latest(&got.body)
+}
+
+/// skills.sh：不搜不列，它没有「全部」；要搜的至少两个字。
 fn market(query: &str) -> Result<Items, String> {
-    if query.is_empty() {
+    if query.chars().count() < 2 {
         return Ok(Items::default());
     }
     let got = get(&skills::search(query), &Header::default(), 2 << 20)?;

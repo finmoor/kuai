@@ -313,7 +313,7 @@ impl Native {
                 "此目录包含 Kuai 的数据，无法在运行环境中打开。请选择其中的子目录",
             )));
         }
-        // MCP 服务：里面连不上常驻进程，只有网址型、没有密钥的带得进去
+        // MCP 服务：要经 Kuai 的走它专用的套接字（[`crate::mcp::boxed`]）
         let mut carried = String::new();
         if let (Some(hub), Some(program)) = (crate::mcp::hub(), program)
             && let Some((edited, given, dir)) = hub.carry_boxed(

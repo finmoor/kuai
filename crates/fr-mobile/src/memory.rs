@@ -5,7 +5,9 @@
 
 use anyhow::anyhow;
 use fr_core::agent::{CapsAsk, CapsReply};
-use fr_core::memory::{Act, Ask, Book, Change, Note, On, Peers, Place, Shelf, Tidied, method};
+use fr_core::memory::{
+    Act, Ask, Book, Change, Note, On, Opened, Peers, Place, Settle, Shelf, Tidied, method,
+};
 use fr_core::oneshot::Setting;
 use fr_core::program::Program;
 use fr_core::protocol::{ApiError, CAP_MEMORY, ErrorCode};
@@ -91,6 +93,13 @@ pub fn mem_place_of(book: String) -> String {
 pub fn mem_setup(shelf: String, setting: String) -> MemSetup {
     let setting: Option<Setting> = serde_json::from_str(&setting).ok();
     front::setup(&read::<Shelf>(&shelf).setup, setting.as_ref())
+}
+
+/// 「使用的模型」下面那句。
+#[uniffi::export]
+pub fn mem_model_note(shelf: String, setting: String) -> String {
+    let setting: Option<Setting> = serde_json::from_str(&setting).ok();
+    front::model_note(&read(&shelf), setting.as_ref())
 }
 
 /// 一个项目：`book` 是 [`Core::memory_book`] 回的。
@@ -231,7 +240,7 @@ impl Core {
         offset: i32,
     ) -> Result<MemNote, CoreError> {
         let ask = json!({ "key": key, "name": name });
-        let note: Note = self.memory_ask(&host, method::READ, ask)?;
+        let note: Opened = self.memory_ask(&host, method::READ, ask)?;
         let book: Option<Book> = serde_json::from_str(&book).ok();
         Ok(front::note(&note, book.as_ref(), clock(offset)))
     }
@@ -365,6 +374,25 @@ impl Core {
             host: only,
         };
         self.memory(&host, method::CHANGE, json!(ask))
+    }
+
+    /// 被别的主机较新的取代了的那一份（[`fr_front::memory::MemOther::id`]）：换回来，或者不要了。
+    pub fn memory_settle(
+        &self,
+        host: String,
+        key: String,
+        name: String,
+        id: String,
+        take: bool,
+    ) -> Result<String, CoreError> {
+        let ask = Settle {
+            key,
+            name,
+            id,
+            take,
+        };
+        let _: Opened = self.memory_ask(&host, method::SETTLE, json!(ask))?;
+        self.memory_list(host, String::new())
     }
 
     /// 删除的确认，别的主机跟着删的也写上。`sync` 是 [`MemItem::sync`]。

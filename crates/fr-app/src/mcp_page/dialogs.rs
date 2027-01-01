@@ -624,11 +624,25 @@ impl McpPage {
 
     /// 确认会话里加的、改的：写出全部内容，「移除」「允许」。
     pub(super) fn allow_dialog(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) {
-        let board = self.board.as_ref();
-        // 看到的是打开时的那一版：之后又变了的，主机不认，重新来过
-        let Some(view) = board.and_then(|board| mcp::allow(board, id)) else {
+        let view = self.board.as_ref().and_then(|board| mcp::allow(board, id));
+        self.confirm(view, window, cx);
+    }
+
+    /// 换成目录里的新版：写出新的整条命令，「更新」。
+    pub(super) fn renew_dialog(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) {
+        let view = self.board.as_ref().and_then(|board| mcp::renew(board, id));
+        self.confirm(view, window, cx);
+    }
+
+    /// 看到的是打开时的那一版：之后又变了的，主机不认，重新来过。
+    fn confirm(&mut self, view: Option<McpAllow>, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(view) = view else {
             return;
         };
+        let (renew, action) = (
+            !view.renew.is_empty(),
+            SharedString::from(view.action.clone()),
+        );
         let page = cx.entity();
         let title = SharedString::from(view.title.clone());
         let form = cx.new(|_| AllowDialog {
@@ -656,7 +670,7 @@ impl McpPage {
                 .child(rolling("mcp-allow-form", room, form.clone()))
                 .footer(
                     DialogFooter::new()
-                        .child(
+                        .children((!renew).then(|| {
                             Button::new("mcp-allow-remove")
                                 .ghost()
                                 .danger()
@@ -664,14 +678,14 @@ impl McpPage {
                                 .disabled(waiting)
                                 .on_click(move |_, window, cx| {
                                     remove.update(cx, |form, cx| form.answer(false, window, cx))
-                                }),
-                        )
+                                })
+                        }))
                         .child(div().flex_1())
                         .child(leave.button("cancel", cx))
                         .child(
                             Button::new("mcp-allow")
                                 .primary()
-                                .label(tr("允许"))
+                                .label(action.clone())
                                 .disabled(waiting)
                                 .on_click(move |_, window, cx| {
                                     allow.update(cx, |form, cx| form.answer(true, window, cx))
@@ -1079,15 +1093,19 @@ impl AllowDialog {
         self.waiting = true;
         cx.notify();
         let id = self.view.id.clone();
+        let more = !self.view.renew.is_empty() && !self.view.vars.is_empty();
         let (method, ask) = match allow {
-            true => (method::ALLOW, json!(mcp::allowed(&self.view))),
+            true => mcp::allowed(&self.view),
             false => (method::REMOVE, json!({ "id": id })),
         };
         self.page.update(cx, |page, cx| {
             page.change(method, ask, window, cx, move |page, done, window, cx| {
                 window.close_dialog(cx);
-                if done && allow {
-                    page.check(vec![id], window, cx);
+                match done && allow {
+                    // 新版多出来的变量接着填
+                    true if more => page.edit(&id, window, cx),
+                    true => page.check(vec![id], window, cx),
+                    false => {}
                 }
             })
         });

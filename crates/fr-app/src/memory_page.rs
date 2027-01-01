@@ -43,7 +43,7 @@ mod dialogs;
 mod pane;
 mod writer;
 
-pub(crate) use dialogs::{from_session, put_to_use};
+pub(crate) use dialogs::{from_session, note_of, put_to_use};
 use pane::Pane;
 use writer::Writer;
 
@@ -185,6 +185,7 @@ pub struct MemoryPage {
     going: Option<String>,
     /// 同上，在别的主机上的：主机、项目
     going_on: Option<(String, String)>,
+    scroll: ScrollHandle,
     _watch: Subscription,
 }
 
@@ -218,6 +219,7 @@ impl MemoryPage {
             open: None,
             going: None,
             going_on: None,
+            scroll: ScrollHandle::new(),
             _watch: watch,
         };
         page.follow(cx);
@@ -753,7 +755,7 @@ impl MemoryPage {
             };
             let said = prefs::list([prefs::nothing(text, cx)], cx);
             let parts = vec![prefs::section(None, said, cx).into_any_element()];
-            return prefs::page("host-memory", head, prefs::WIDE, None, parts);
+            return prefs::page("host-memory", head, prefs::WIDE, Some(&self.scroll), parts);
         };
         let mut parts: Vec<AnyElement> = Vec::new();
         parts.extend((self.error.iter()).map(|why| prefs::nothing(why.clone(), cx)));
@@ -776,7 +778,7 @@ impl MemoryPage {
             let note = tr("会话开始时只加载索引，正文在用到时读取。");
             parts.push(prefs::lead(note, cx).into_any_element());
         }
-        prefs::page("host-memory", head, prefs::WIDE, None, parts)
+        prefs::page("host-memory", head, prefs::WIDE, Some(&self.scroll), parts)
     }
 
     /// 还用不上记忆的程序：说清要写哪个文件，点了先确认（同 MCP 页）。
@@ -904,6 +906,7 @@ impl MemoryPage {
             cx.new(|cx| Writer::new(("mem-writer", "mem-model"), host, Some(now), window, cx))
         }))
         .clone();
+        let told = writer.read(cx).note(shelf).into();
         let view = memory::setup(&now, None::<&Setting>);
         let auto = view.auto;
         let switch = Switch::new("mem-auto")
@@ -950,8 +953,7 @@ impl MemoryPage {
             );
             rows.push(prefs::line(tr("额度低于此值时跳过"), None, floor, cx).into_any_element());
         }
-        let note = tr("手动整理也使用此模型").into();
-        rows.push(prefs::line(tr("使用的模型"), Some(note), writer, cx).into_any_element());
+        rows.push(prefs::line(tr("使用的模型"), Some(told), writer, cx).into_any_element());
         prefs::card(rows, cx)
     }
 

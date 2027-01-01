@@ -36,8 +36,15 @@ pub fn run(id: &str, given: Option<&Path>) -> i32 {
         // SAFETY: 还没有别的线程
         unsafe { std::env::set_var("FR_KUAID_HOME", &ticket.home) };
     }
+    if !ticket.sock.is_empty() {
+        // SAFETY: 同上
+        unsafe { std::env::set_var(crate::cli::client::SOCK, &ticket.sock) };
+    }
     if id == fr_core::memory::SERVICE {
         return crate::memory::serve::run(&ticket.key);
+    }
+    if id == crate::context::SERVICE {
+        return crate::context::run(&ticket.key);
     }
     let opened = connect().and_then(|mut client| {
         let ask = Open {

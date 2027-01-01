@@ -12,6 +12,7 @@ import {
   mem_found,
   mem_home,
   mem_kinds,
+  mem_model_note,
   mem_note,
   mem_peers,
   mem_ready,
@@ -41,7 +42,7 @@ import { Aside, Btn, Card, Drop, Free, Line, List, ListRow, Nothing, PrefPage, S
 import { ItemDialog, ItemNames, ItemPick, type PickItem, type PickOffer } from "./repoPick";
 import { call, can, core, generation, go, link, narrow, route, tick } from "./state";
 import { useSync, withAlso } from "./sync";
-import { autofocus, Cancel, Check, confirm, Dialog, fail, type MenuEntry, reason, say, Switch } from "./ui";
+import { attempt, autofocus, Cancel, Check, confirm, Dialog, fail, type MenuEntry, reason, say, Switch } from "./ui";
 import { offsetAt } from "./zone";
 import "./manageMemory.css";
 
@@ -154,6 +155,9 @@ interface Note {
   tied: string;
   tie: string;
   tie_to: string;
+  /** 「dev 上的修改已被较新版本取代」；没有的空着 */
+  replaced: string;
+  others: { id: string; title: string; about: string; quote: string; text: string }[];
 }
 interface Draft {
   name: string;
@@ -653,7 +657,7 @@ function SetupSection(props: { off: boolean }) {
             <Drop label={t("额度低于此值时跳过")} text={view.floor} disabled={off} items={picks(view.floors, (floor) => ({ floor }))} />
           </Line>
         )}
-        <Line title={t("使用的模型")} note={t("手动整理也使用此模型")}>
+        <Line title={t("使用的模型")} note={mem_model_note(raw.value, oneshot.value)}>
           <Writer off={off} />
         </Line>
       </Card>
@@ -745,11 +749,14 @@ export function moreItems(book: string, close?: () => void): MenuEntry[] {
 export const tidyBook = (book: string, from?: From) => (dialog.value = { kind: "tidy", place: bookPlace(book), from });
 
 /** 左边一列，右边是看着的那一条，上面是要留意的几句；管理页和会话里点开的共用。`onAdd`：「新建…」怎么开。 */
-export function Pane(props: { at: At; book: Book; from?: From; adding?: { current: () => void } }) {
+export function Pane(props: { at: At; book: Book; from?: From; adding?: { current: () => void }; note?: string }) {
   const { at, book } = props;
   const [kept, setKept] = useState(false);
   const [query, setQuery] = useState("");
-  const [on, setOn] = useState("");
+  const [on, setOn] = useState(props.note ?? "");
+  // 先看的那一条归档了：在另一边
+  const first = !!props.note && !!book.raw && (read<RawBook>(book.raw).items.find((one) => one.name === props.note)?.archived ?? false);
+  useEffect(() => void (first && setKept(true)), [first]);
   const [holds, setHolds] = useState(false);
   const found = useFound(at, query.trim(), book.raw);
   const off = link.value.phase !== "live";
@@ -901,6 +908,19 @@ function NoteView(props: { book: string; place: Place; fors: BookView["fors"]; i
     return () => void (mine = false);
   }, [place.key, item.name, props.rev, live]);
   const note = got?.note ? read<Note>(mem_note(got.note, props.book, ...now())) : null;
+  /** 看着被取代了的哪一份 */
+  const [at, setAt] = useState("");
+  const other = note?.others.find((one) => one.id === at);
+  const shown = other ?? note;
+  const settle = (take: boolean) =>
+    attempt(async () => {
+      const after = await call("memory.settle", { key: place.key, name: item.name, id: at, take });
+      setGot({ note: JSON.stringify(after) });
+      setAt("");
+    });
+  const drop = async () => {
+    if (await confirm({ title: t("删除此版本？"), body: t("当前版本不受影响。"), action: t("删除"), danger: true })) await settle(false);
+  };
   const act = (name: string, host = "") => () => void send("memory.change", { key: place.key, names: [item.name], act: name, host });
   const fit = props.fors.find((one) => one.machine === item.only);
   const remove = async () => {
@@ -923,7 +943,7 @@ function NoteView(props: { book: string; place: Place; fors: BookView["fors"]; i
             <Icon name="left" />
           </button>
         )}
-        <span>{item.about}</span>
+        <span>{shown?.about ?? item.about}</span>
       </h4>
       {note && (
         <p class="mem-meta">
@@ -940,7 +960,7 @@ function NoteView(props: { book: string; place: Place; fors: BookView["fors"]; i
           )}
         </p>
       )}
-      <div class="mem-acts">
+      <div class="mem-acts" hidden={!!other}>
         {props.edit && (
           <Btn disabled={off || !note} onClick={() => note && (dialog.value = { kind: "edit", key: place.key, note, done: props.onShow })}>
             {t("编辑")}
@@ -956,7 +976,27 @@ function NoteView(props: { book: string; place: Place; fors: BookView["fors"]; i
         </Btn>
         {props.edit && !item.archived && <MoreButton disabled={off} items={() => [{ text: item.pinned ? t("取消置顶") : t("置顶"), run: act(item.pinned ? "unpin" : "pin") }]} />}
       </div>
-      {note?.tied && (
+      {note && note.others.length > 0 && !other && (
+        <Strip icon="warn" tone="warn">
+          <span>{note.replaced}</span>
+          <Btn onClick={() => setAt(note.others[0].id)}>{t("查看")}</Btn>
+        </Strip>
+      )}
+      {other && (
+        <Strip icon="info">
+          <span>{other.title}</span>
+          {props.edit && (
+            <Btn disabled={off} onClick={() => void settle(true)}>
+              {t("恢复此版本")}
+            </Btn>
+          )}
+          <Btn disabled={off} onClick={() => void drop()}>
+            {t("删除")}
+          </Btn>
+          <Btn onClick={() => setAt("")}>{t("返回当前版本")}</Btn>
+        </Strip>
+      )}
+      {note?.tied && !other && (
         <Strip icon="info">
           <span>{note.tied}</span>
           {props.edit && (
@@ -968,15 +1008,15 @@ function NoteView(props: { book: string; place: Place; fors: BookView["fors"]; i
       )}
       {got?.error && <p class="mem-said bad">{got.error}</p>}
       {!got && <p class="mem-said">{live ? t("正在读取…") : t("主机未连接")}</p>}
-      {note?.quote && (
+      {shown?.quote && (
         <blockquote>
           <small>{t("原话")}</small>
-          {note.quote}
+          {shown.quote}
         </blockquote>
       )}
-      {note && (
+      {shown && (
         <div class="mem-text" onClick={follow}>
-          <Markdown text={note.text} class="sm" />
+          <Markdown text={shown.text} class="sm" />
         </div>
       )}
     </div>

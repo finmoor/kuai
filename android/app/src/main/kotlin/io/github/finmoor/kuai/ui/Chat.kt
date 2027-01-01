@@ -56,6 +56,7 @@ import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.MutableState
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.compositionLocalOf
 import androidx.compose.runtime.derivedStateOf
@@ -288,6 +289,7 @@ private val ChatRow.key: String
         is ChatRow.Run -> key
         is ChatRow.Shots -> key
         is ChatRow.Sent -> key
+        is ChatRow.Noted -> key
         is ChatRow.Answer -> key
         is ChatRow.Plan -> key
         is ChatRow.End -> key
@@ -377,6 +379,7 @@ private class RowEntry(val row: ChatRow, override val top: Int) : Entry {
             is ChatRow.Limit -> 13
             is ChatRow.Shots -> 14
             is ChatRow.Sent -> 15
+            is ChatRow.Noted -> 17
             is ChatRow.Mail -> 16
         }
 }
@@ -421,7 +424,7 @@ private fun space(row: ChatRow, before: ChatRow?): Int {
             is StepView.Line, is StepView.Run -> if (said) SAID else 0
         }
         is ChatRow.Run -> if (said) SAID else 0
-        is ChatRow.Answer, is ChatRow.Sent -> SAID
+        is ChatRow.Answer, is ChatRow.Sent, is ChatRow.Noted -> SAID
         is ChatRow.End -> 2
         is ChatRow.Shots -> 10
         is ChatRow.Changes -> 14
@@ -720,13 +723,23 @@ fun ChatBody(
         details?.ready = live
         onDispose { details?.ready = false }
     }
+    val noting = rememberCoroutineScope()
+    SideEffect {
+        details?.seeNote = { name ->
+            noting.launch {
+                val place = details.place ?: call { core.sessionPlace(host, id) }.getOrNull() ?: return@launch
+                details.place = place
+                details.page = DetailPage.Mind(place.dir, name)
+            }
+        }
+    }
     if (details != null) when (val page = details.page) {
         DetailPage.Rules -> return RulesScreen(core, host, details.about?.rules.orEmpty(), live) { details.page = null }
         DetailPage.Memories -> return MemoriesScreen(core, host, id, details.mind, live) { details.page = null }
         is DetailPage.Mind -> {
             val board = (LocalContext.current.applicationContext as Kuai).board
             val from = remember(id) { MemFrom(id, board.titleOf(host, id).orEmpty()) }
-            return MindScreen(core, host, from, page.dir, live) { details.page = null }
+            return MindScreen(core, host, from, page.dir, live, page.note) { details.page = null }
         }
         is DetailPage.Diff -> return DiffScreen(core, host, page.dir, page.file) { details.page = null }
         null -> {}
@@ -1411,6 +1424,7 @@ private fun ChatRowView(row: ChatRow, open: MutableMap<String, Boolean>, says: S
             if (row.images.isNotEmpty()) SentShots(row.images)
             row.files.forEach { SentCard(it) }
         }
+        is ChatRow.Noted -> NotedLine(row)
         is ChatRow.Answer -> Markdown(row.md)
         is ChatRow.Plan -> Face(radius = 26.dp) {
             Text(

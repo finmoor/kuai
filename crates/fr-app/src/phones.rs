@@ -852,14 +852,18 @@ impl Render for PhonesPage {
             ))
             .child(prefs::section(None, prefs::card(phones, cx), cx))
             .child(
-                prefs::acts().child(
-                    Button::new("phone-add")
-                        .primary()
-                        .small()
-                        .icon(IconName::Plus)
-                        .label(tr("添加手机…"))
-                        .on_click(cx.listener(|this, _, window, cx| this.add_phone(window, cx))),
-                ),
+                prefs::acts()
+                    .children(fr_ui::lit::on(tr("添加手机…"), cx))
+                    .child(
+                        Button::new("phone-add")
+                            .primary()
+                            .small()
+                            .icon(IconName::Plus)
+                            .label(tr("添加手机…"))
+                            .on_click(
+                                cx.listener(|this, _, window, cx| this.add_phone(window, cx)),
+                            ),
+                    ),
             )
             .child(prefs::section(None, prefs::card(name, cx), cx))
             .child(prefs::section(

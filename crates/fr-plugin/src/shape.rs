@@ -186,6 +186,8 @@ pub const FROM_KUAID: &[Method] = methods! {
     "command.run" CommandRun => Outcome;
     "link.open" LinkOpen => Outcome;
     "mention.list" MentionList => MentionsListed;
+    "catalog.search" CatalogSearch => CatalogFound;
+    "context.open" ContextOpen => ContextText;
     "forge.requests" ForgeRequests => RequestsListed;
     "forge.checks" ForgeChecks => ChecksListed;
     "forge.test" ForgeTest => Tested;
@@ -206,6 +208,8 @@ pub const FROM_KUAID: &[Method] = methods! {
 pub const FROM_PLUGIN: &[Method] = methods! {
     "pong" Value;
     "host.sessions" Nothing => HostSessions;
+    "host.mcp.list" Nothing => HostServers;
+    "host.skill.list" Nothing => HostSkills;
     "host.notice" HostNotice => HostNoticed;
     "host.memory.projects" Nothing => HostProjects;
     "host.memory.search" HostMemory => HostNotes;

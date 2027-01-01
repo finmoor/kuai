@@ -8,12 +8,14 @@
 //! - 各家自己配的只看（[`own`]），导入时才动；要写程序自己配置文件的（Antigravity）先问人（[`owned`]）。
 //! - 会话里的 AI 能加（`kuai mcp add`），但要人允许才生效；改、删、开关只能人来（[`Hub::asker`]）。
 
+pub mod boxed;
 mod check;
 mod http;
 pub mod launch;
 mod login;
 mod own;
 mod owned;
+mod renew;
 pub mod run;
 mod sync;
 
@@ -109,6 +111,10 @@ pub struct Around {
     pub alive: Box<dyn Fn(&str) -> bool + Send + Sync>,
     /// 清单变了：同步给别的主机
     pub changed: Box<dyn Fn() + Send + Sync>,
+    /// 给运行环境里的听着一个套接字（[`boxed::listen`]）：启动的目录、凭条
+    pub boxed: Box<dyn Fn(&std::path::Path, String) -> std::io::Result<()> + Send + Sync>,
+    /// 一个服务要登录、要重新登录（编号、名称）：说给订阅的插件
+    pub login: Box<dyn Fn(&str, &str) + Send + Sync>,
     /// 这个目录的项目开没开记忆（[`crate::memory`]）；不给目录是有没有哪个项目开着
     pub memory: Box<dyn Fn(Option<&str>, &str) -> bool + Send + Sync>,
 }
@@ -123,6 +129,7 @@ pub struct Hub {
     launches: launch::Launches,
     projects: Arc<Projects>,
     logins: login::Logins,
+    latest: renew::Latest,
 }
 
 /// 谁发来的请求。
@@ -179,7 +186,11 @@ pub fn answer(method: &str, params: Value, from: From) -> Result<Value> {
         }
         return Ok(serde_json::to_value(opened)?);
     }
-    hub.request(method, params, from)
+    let said = hub.request(method, params, from);
+    if matches!(method, m::LIST | m::CHECK) {
+        renew::look(hub);
+    }
+    said
 }
 
 /// `mcp.send`：替凭条说的那次启动发一条，收到的一条条交给 `each`；`hold` 拿到断开它的把手。
@@ -242,6 +253,7 @@ pub fn send(
 pub fn install(hub: Arc<Hub>) {
     if HUB.set(hub.clone()).is_ok() {
         hub.start();
+        renew::look(&hub);
     }
 }
 
@@ -280,6 +292,7 @@ impl Hub {
             launches: launch::Launches::load(&root),
             projects,
             logins: Default::default(),
+            latest: Default::default(),
             root,
             native,
             around,
@@ -327,6 +340,10 @@ impl Hub {
             m::REMOVE => {
                 person()?;
                 self.remove(params["id"].as_str().unwrap_or_default())?;
+            }
+            m::RENEW => {
+                person()?;
+                self.renew(&read(params)?)?;
             }
             m::AGREE => {
                 person()?;
@@ -411,6 +428,7 @@ impl Hub {
                     client: None,
                     off: choice.off,
                     only: choice.only,
+                    from: None,
                 },
                 asked: None,
                 missing: offered.missing.clone(),
@@ -531,6 +549,7 @@ impl Hub {
                     shadowed: shadowed.into_iter().collect(),
                     checked,
                     back,
+                    fresh: self.fresh(&one.server).map(|(_, fresh)| fresh),
                     stay: one.stay.map(|(at, _)| at),
                     server: one.server,
                 }
@@ -863,7 +882,7 @@ impl Hub {
             .filter(Ready::usable)
             .filter(|one| ids.is_empty() || ids.contains(&one.server.id))
             .collect();
-        let done: Vec<(String, String, Checked)> = std::thread::scope(|scope| {
+        let done: Vec<(&Server, Checked)> = std::thread::scope(|scope| {
             let jobs: Vec<_> = (wanted.iter())
                 .map(|one| {
                     scope.spawn(move || {
@@ -875,18 +894,31 @@ impl Hub {
                             Err(why) => End::Failed { why },
                         };
                         let at = fr_core::store::now_ms() / 1000;
-                        let checked = Checked { at, end };
-                        (one.server.id.clone(), digest_of_run(&one.server), checked)
+                        (&one.server, Checked { at, end })
                     })
                 })
                 .collect();
             jobs.into_iter().filter_map(|job| job.join().ok()).collect()
         });
+        self.note(done);
+    }
+
+    /// 记下连得怎么样；要登录的告诉订阅的插件，上次就说过的不再说。
+    fn note(&self, done: Vec<(&Server, Checked)>) {
+        let mut wants = Vec::new();
         self.kept.locked().apply(|kept| {
-            for (id, digest, checked) in done {
-                kept.checked.insert(id, (digest, checked));
+            for (server, checked) in done {
+                let login = checked.end == End::Login;
+                let made = (digest_of_run(server), checked);
+                let before = kept.checked.insert(server.id.clone(), made);
+                if login && before.is_none_or(|(_, was)| was.end != End::Login) {
+                    wants.push(server);
+                }
             }
         });
+        for server in wants {
+            (self.around.login)(&server.id, &server.name);
+        }
     }
 
     // ---------- 谁在改 ----------
@@ -905,6 +937,7 @@ fn digest_of_run(server: &Server) -> String {
         name: String::new(),
         off: BTreeSet::new(),
         only: None,
+        from: None,
         ..server.clone()
     };
     bare.digest()

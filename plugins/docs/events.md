@@ -2,7 +2,7 @@
 
 发生了什么，马上告诉插件：会话等人确认、一轮做完、定时任务完成或未能运行，和别的插件报的事。也能一直知道[各个会话在做什么](#会话的状态)。
 
-用来自己做点什么：记账、点灯、触发下一步。只是要把消息发出去的，写成[通知渠道](notify.md)更合适：去处、要哪几类由用户选。
+用来自己做点什么：记账、点灯、触发下一步。要告诉 AI 程序一段话的用[背景资料](context.md)。只是要把消息发出去的，写成[通知渠道](notify.md)更合适：去处、要哪几类由用户选。
 
 外挂插件：[`disk-watch`](https://github.com/finmoor/kuai-plugins-official/tree/main/plugins/disk-watch)，有任务未能运行时马上看一次磁盘，不等下一轮；[`worklog`](https://github.com/finmoor/kuai-plugins-official/tree/main/plugins/worklog)，照会话的状态统计各仓库每天 AI 工作和等待了多久；[`http-api`](https://github.com/finmoor/kuai-plugins-official/tree/main/plugins/http-api)，把会话的状态给灯、按键和脚本。
 
@@ -21,8 +21,11 @@ subscribe = ["ask", "task_failed", "backup/failed"]
 | `task_failed` | 定时任务运行不了（终端开不了、工作树建不了） |
 | `插件名/编号` | 别的插件的[通知类型](notice.md)。自己报的不能自己订 |
 | `session` | [会话的状态](#会话的状态)变了 |
+| `session.start` | 会话里[起了 AI 程序](#会话登录和记忆) |
+| `mcp_login` | 一个 MCP 服务要登录，或者登录过期了 |
+| `memory` | 项目记忆有改动。清单里要写 [`[grant] memory`](memory.md) |
 
-`kuai notify kinds` 列出这台主机上现有的（`session` 只给插件，不经通知渠道发，不在里面）。启用插件之前会写明它能看到什么。
+`kuai notify kinds` 列出这台主机上现有的（后四类只给插件，不经通知渠道发，不在里面）。启用插件之前会写明它能看到什么。
 
 ## 代码
 
@@ -150,6 +153,52 @@ serve({
 - 是现在的状态，不是一件件的事：不攒着。一秒看一次，中间变了几次的只有最后一次；没收下的，同一个会话只有最新一条。
 - 插件每次起来（启用、kuaid 重启、自己退出后）先给一遍开着的会话，`first` 是 `true`，`at` 是什么时候变成这样的。不在里面的已经结束了。
 - 电脑睡着时不会来一条「停了」。算时长的自己定一个心跳，两次隔得太久的那段不算，同 `worklog`。
+
+### 会话、登录和记忆
+
+另外三类各带自己的几样：
+
+```json
+{"jsonrpc": "2.0", "id": 4, "method": "events.push", "params": {"events": [
+  {
+    "seq": 61,
+    "kind": "session.start",
+    "at": 1797870190856,
+    "host": "dev-server",
+    "session": {"id": "t12", "name": "修登录", "program": "claude", "cwd": "/home/me/app"},
+    "title": "会话「修登录」已启动",
+    "text": "团队文档",
+    "project": "app",
+    "mcp": ["团队文档"]
+  },
+  {
+    "seq": 62,
+    "kind": "mcp_login",
+    "at": 1797870243517,
+    "host": "dev-server",
+    "title": "工单 需要登录",
+    "mcp": "m8k2",
+    "name": "工单"
+  },
+  {
+    "seq": 63,
+    "kind": "memory",
+    "at": 1797870251002,
+    "host": "dev-server",
+    "title": "项目记忆有改动：release-steps",
+    "project": "app",
+    "dir": "/home/me/app",
+    "note": "release-steps",
+    "did": "save"
+  }
+]}}
+{"jsonrpc": "2.0", "id": 4, "result": {}}
+```
+
+- `session.start`：新开、恢复、在终端里自己起的都算；`mcp` 是带上的服务的名称。不在仓库里的没有 `project`。
+- `mcp_login`：`mcp` 是服务的编号，`name` 是名称。登录由用户在 Kuai 里做。
+- `memory`：`note` 是改了的那条的名称，`did` 是 `save`、`archive`、`restore`、`remove`。不带内容，要看的用 [`host.memory.read`](memory.md)。从别的主机同步来的不算。
+- 刚订上、插件刚起来时不补以前的。
 
 ## 时限和出错
 

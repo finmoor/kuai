@@ -963,6 +963,23 @@ impl Lib {
 
     // ---------- 清单 ----------
 
+    /// 给插件看的清单（`host.skill.list`）。
+    pub fn told(&self) -> Vec<fr_plugin::proto::HostOwned> {
+        let skills = self.kept.locked().get().skills.clone();
+        (skills.into_iter().filter(|one| one.asked.is_none()))
+            .map(|one| fr_plugin::proto::HostOwned {
+                id: one.name.clone(),
+                name: one.name,
+                about: one.about,
+                plugin: match one.from {
+                    From::Plugin { plugin, .. } => plugin,
+                    _ => String::new(),
+                },
+                off: one.off.into_iter().collect(),
+            })
+            .collect()
+    }
+
     pub fn shelf(&self) -> Shelf {
         self.keep_up();
         let known = (self.around.programs)();

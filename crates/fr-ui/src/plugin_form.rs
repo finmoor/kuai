@@ -43,7 +43,7 @@ pub const LABEL: f32 = 146.;
 /// 窗口宽过这么多才两格一行（[`PluginForm::paired`]，同网页）
 const PAIRED: f32 = 760.;
 /// 各台各填一格的，框左边写主机的那一列多宽
-const HOST: f32 = 74.;
+const HOST: f32 = 112.;
 /// 打字停了这么久才去问选项
 const TYPING: Duration = Duration::from_millis(250);
 

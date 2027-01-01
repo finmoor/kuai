@@ -514,6 +514,16 @@ pub(super) fn handle(
                 }
             });
         }
+        fr_core::plugins::method::CONTEXT => {
+            let called = Called::new(conn, id, &request.params);
+            let (conn, shared, params) = (conn.clone(), shared.clone(), request.params);
+            called.spawn(move || {
+                let done = serde_json::from_value::<fr_core::plugins::BackgroundAsk>(params)
+                    .map_err(bad)
+                    .and_then(|ask| Ok(serde_json::to_value(shared.native.background(&ask))?));
+                conn.reply(id, done);
+            });
+        }
         // 要跑 git
         fr_core::plugins::method::LINK_WEB => {
             let (conn, shared, params) = (conn.clone(), shared.clone(), request.params);

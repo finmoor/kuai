@@ -783,7 +783,6 @@
     <string name="mem_auto_each">Each host tidies its own sessions; doesn\'t run without new ones</string>
     <string name="mem_fors">Applies to</string>
     <string name="mem_model">Model</string>
-    <string name="mem_model_note">Also used when you tidy manually</string>
     <string name="mem_new">New…</string>
     <string name="mem_off_note">Memory is off. You can only view it.</string>
     <string name="mem_use">Use memory</string>
@@ -832,4 +831,12 @@
     <string name="skill_own_none">No other skills on this host</string>
     <string name="mcp_own_none">No MCP servers set up on this host</string>
     <string name="mem_elsewhere">Repository no longer on any host</string>
+    <string name="mem_back">Current version</string>
+    <string name="mem_take">Restore this version</string>
+    <string name="mem_drop">Delete this version</string>
+    <string name="mem_drop_ask">Delete this version?</string>
+    <string name="mem_drop_note">The current version is not affected.</string>
+    <string name="mem_drop_do">Delete</string>
+    <string name="mem_noted">Saved to memory</string>
+    <string name="mcp_update">Update…</string>
 </resources>

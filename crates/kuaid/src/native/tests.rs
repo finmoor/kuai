@@ -1930,6 +1930,7 @@ fn 发话_打断_回答_照屏幕上的判断往终端里写() {
         (4, "没贴全".into())
     );
     program.draft.clear();
+    stage.show(&mut program);
 
     // 权限模式：按轮换的键，按到是要的那个为止；转一圈没有的不再按
     stage

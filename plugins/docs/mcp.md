@@ -4,6 +4,8 @@
 
 想让一家 AI 程序带上清单里的服务，见 [带上 MCP 服务](carry.md)。
 
+让用户自己搜、自己加的，做成[目录](catalog.md)。想知道用户加了哪些，问 [`host.mcp.list`](protocol.md#hostmcplisthostskilllist)。
+
 外挂插件：[`team-kit`](https://github.com/finmoor/kuai-plugins-official/tree/main/plugins/team-kit)，团队用的一组 MCP 服务。
 
 ## 清单

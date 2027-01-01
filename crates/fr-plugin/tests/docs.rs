@@ -545,7 +545,9 @@ fn 字段都写到了() {
     let mut missing = Vec::new();
     for (source, kinds) in &wanted {
         for kind in kinds {
-            for name in names_in(source, kind) {
+            // `@` 开头的由 kuaid 写上，清单里不写
+            let names = names_in(source, kind).into_iter();
+            for name in names.filter(|name| !name.starts_with('@')) {
                 let shown = [
                     format!("\"{name}\""),
                     format!("`{name}`"),

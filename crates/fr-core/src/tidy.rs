@@ -382,6 +382,7 @@ pub fn judge(op: &Op, notes: &[Note], batch: &Batch, auto: bool, now: u64) -> Op
             ("", Some(old)) => old.only.clone(),
             (only, _) => only.to_string(),
         },
+        past: Vec::new(),
     };
     if note.kind.personal() {
         let quote = plain(&note.quote);

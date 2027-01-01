@@ -195,6 +195,80 @@ fn 运行环境_会话_预设_休眠_归档后继续() {
     all_done(home, 4);
 }
 
+/// 里面连不上常驻进程：要经 Kuai 的走这次启动专用的套接字，那里只答 MCP 那几样。
+#[cfg(target_os = "linux")]
+#[test]
+fn 运行环境_经专用的套接字用_mcp_服务_别的做不了() {
+    let Some(mut home) = Home::new() else { return };
+    mcp::script(&home, "node");
+    bin_first(&mut home);
+    let one = starts::Starts::at(home);
+    let home = &one.home;
+    add_box(home);
+    home.add("team-kit");
+    let answer = r#"{"jsonrpc":"2.0","id":2,"result":{"tools":[{"name":"inside","inputSchema":{"type":"object"}}]}}"#;
+    let server = format!("cat >/dev/null & echo '{answer}'; echo \"$DB_TOKEN\" >&2; wait");
+    let add = ["mcp", "add", "--name", "db", "--env", "DB_TOKEN=s3cret"];
+    home.kuai(&[&add[..], &["sh", "-c", &server]].concat());
+
+    let claude = mcp::script(home, &one.command);
+    let new = ["session", "new", "--cwd", &one.code, "-q"];
+    let boxed = ["--runner", "box image=one", "--", &claude];
+    let term = home.kuai(&[&new[..], &boxed].concat());
+    home.talking(&term, "idle");
+    let made = mcp::config(home, &term);
+    assert!(!made.to_string().contains("s3cret"), "{made}");
+    let servers = made["mcpServers"].as_object().unwrap();
+    assert_eq!(
+        servers.keys().collect::<Vec<_>>(),
+        ["db"],
+        "插件目录里的命令在里面起不来：{made}"
+    );
+    let kuai = servers["db"]["command"].as_str().unwrap();
+    let dir = Path::new(kuai).parent().unwrap();
+    assert!(dir.join("kuai.sock").exists(), "{made}");
+
+    // 里面什么都没有，只有带进去的目录
+    let inside = |args: &[&str], sock: bool| {
+        let mut command = Command::new(kuai);
+        command.args(args).env_clear().env("KUAI_LANG", "zh-CN");
+        command.env("PATH", std::env::var_os("PATH").unwrap());
+        command.env("FR_KUAID_HOME", home.dir.join("empty"));
+        if sock {
+            command.env("KUAI_SOCK", dir.join("kuai.sock"));
+        }
+        let out = command.stdin(Stdio::null()).output().unwrap();
+        let text = |bytes: &[u8]| String::from_utf8_lossy(bytes).into_owned();
+        (text(&out.stdout), text(&out.stderr))
+    };
+    let run: Vec<&str> = (servers["db"]["args"].as_array().unwrap().iter())
+        .map(|arg| arg.as_str().unwrap())
+        .collect();
+    let (out, err) = inside(&run, false);
+    assert!(
+        out.contains("inside") && err.contains("s3cret"),
+        "{out}\n{err}"
+    );
+    for other in [
+        &["session", "list"][..],
+        &["mcp", "list"],
+        &["--host", "x", "session", "list"],
+    ] {
+        let (out, err) = inside(other, true);
+        assert!(
+            err.contains("运行环境中无法执行此操作"),
+            "{other:?}：{out}\n{err}"
+        );
+    }
+
+    // 重启以后在原处接着听；结束了收掉
+    home.kuai(&["daemon", "restart"]);
+    let again = || inside(&run, false).0.contains("inside").then_some(());
+    home.wait("重启后接着听", again);
+    home.kuai(&["session", "close", &term, "--yes"]);
+    home.wait("目录收掉", || (!dir.exists()).then_some(()));
+}
+
 #[test]
 fn 运行环境_预设选的_收拾不成的再来_常驻进程没了重启后补上() {
     let Some(pi) = Pi::new() else { return };

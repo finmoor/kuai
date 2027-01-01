@@ -44,6 +44,9 @@ fn fields_of(server: &Server, own: &Own) -> Fields {
     if let Some(client) = &server.client {
         fields.insert("client".into(), json!(client));
     }
+    if let Some(from) = &server.from {
+        fields.insert("from".into(), json!(from));
+    }
     if !server.off.is_empty() {
         fields.insert("off".into(), json!(server.off));
     }
@@ -78,6 +81,7 @@ fn server_of(id: &str, fields: &Fields, now: Option<&Server>, own: &Own) -> Opti
         client: read(fields, "client"),
         off: read(fields, "off").unwrap_or_default(),
         only,
+        from: read(fields, "from"),
     };
     server.wrong().is_none().then_some(server)
 }
@@ -128,9 +132,10 @@ impl Hub {
 
     /// 清单变没变：开着的页面据此重读。
     pub fn mark(&self) -> String {
+        let fresh = self.latest.mark();
         let mut kept = self.kept.locked();
         let now = kept.get();
-        fr_core::mcp::digest_of(&json!([now.servers, now.agreed]).to_string())
+        fr_core::mcp::digest_of(&json!([now.servers, now.agreed, fresh]).to_string())
     }
 
     pub fn read_sync(&self, ledger: &Ledger, others: bool) -> Result<Home, String> {

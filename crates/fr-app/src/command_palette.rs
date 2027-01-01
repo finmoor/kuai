@@ -56,6 +56,8 @@ pub struct CommandRow {
     pub why_not: Option<SharedString>,
     /// 插件的：它的图标（SVG，没给的是空的）；Kuai 自己的是 None
     pub mark: Option<SharedString>,
+    /// 没输入字时不列，用过的除外
+    pub quiet: bool,
 }
 
 /// 只看哪一组；None 是全部。
@@ -284,6 +286,7 @@ impl Palette {
                 group,
                 off: command.why_not.is_some(),
                 recent: self.recent.iter().position(|recent| *recent == command.id),
+                quiet: command.quiet,
             })
             .collect();
         (palette::rank_commands(&keys, tokens).into_iter())

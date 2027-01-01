@@ -606,7 +606,8 @@ export function PluginForm(props: {
         />
       );
     }
-    if (page && cell.kind === "bool") {
+    // 按主机各填的那几格走下面：要写明是哪台
+    if (page && cell.kind === "bool" && !cell.host) {
       return (
         <div key={cell.id} class="pfm-chk">
           <label class="chk">

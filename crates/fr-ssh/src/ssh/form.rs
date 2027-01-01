@@ -550,6 +550,6 @@ impl Render for FormPage {
                 .on_click(cx.listener(|this, _, _, cx| this.back(cx)))
         });
         let buttons = h_flex().gap(px(6.)).children(close).children(buttons);
-        lay::form_page("ssh-host-form", heading, buttons, left, card, cx)
+        lay::form_page("ssh-host-form", heading, buttons, left, card, None, cx)
     }
 }

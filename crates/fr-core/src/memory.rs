@@ -80,7 +80,12 @@ pub struct Note {
     /// 空着是各台都用
     #[serde(skip_serializing_if = "String::is_empty")]
     pub only: String,
+    /// 是从哪几版（[`Self::rev`]）改来的，近的在前，最多 [`PAST_MOST`] 个：别处来的不是从这一版改的，就是两台各改了一份
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub past: Vec<String>,
 }
+
+pub const PAST_MOST: usize = 12;
 
 /// 指着答话的那台主机，不知道、不必写它的机器标识时用。
 pub const HERE: &str = "here";
@@ -174,7 +179,35 @@ fn unquote(value: &str) -> String {
 }
 
 impl Note {
-    /// 写成文件。
+    /// 照着 `old` 改成的：记下是从它改来的。
+    pub fn after(mut self, old: &Note) -> Note {
+        let rev = old.rev();
+        if rev == self.rev() {
+            self.past = old.past.clone();
+            return self;
+        }
+        self.past = std::iter::once(&rev)
+            .chain(old.past.iter().filter(|one| **one != rev))
+            .take(PAST_MOST)
+            .cloned()
+            .collect();
+        self
+    }
+
+    /// 写成正本的文件：比 [`Self::write`] 多一行从哪几版改来的。
+    pub fn file(&self) -> String {
+        let made = self.write();
+        match self.past.is_empty() {
+            true => made,
+            false => made.replacen(
+                "metadata:\n",
+                &format!("metadata:\n  past: {}\n", self.past.join(" ")),
+                1,
+            ),
+        }
+    }
+
+    /// 写成文件，给 AI 看的。
     pub fn write(&self) -> String {
         let mut made = format!(
             "---\nname: {}\ndescription: {}\n",
@@ -243,6 +276,10 @@ impl Note {
                 // 3.6.0-preview.10 以前
                 (true, "only_here") if value == "true" => note.only = HERE.into(),
                 (true, "at") => note.at = value.parse().unwrap_or(0),
+                (true, "past") => {
+                    let past = value.split_whitespace().take(PAST_MOST);
+                    note.past = past.map(str::to_string).collect();
+                }
                 _ => {}
             }
         }
@@ -569,7 +606,7 @@ pub mod method {
     pub const LIST: &str = "memory.list";
     /// 一个项目的各条（[`super::Ask`] → [`super::Book`]）
     pub const BOOK: &str = "memory.book";
-    /// 一条的正文（[`super::Pick`] → [`super::Note`]）
+    /// 一条的正文（[`super::Pick`] → [`super::Opened`]）
     pub const READ: &str = "memory.read";
     /// 总开关、使用范围（[`super::Switch`]）。以下几个都回新的 [`super::Shelf`]
     pub const SWITCH: &str = "memory.switch";
@@ -583,6 +620,8 @@ pub mod method {
     pub const SHARE: &str = "memory.share";
     /// 把 Claude Code 自己目录里新增的导进来（[`super::Ask`]）
     pub const IMPORT: &str = "memory.import";
+    /// 两台各改了一份、被盖掉的那一份：换回来，或者不要了（[`super::Settle`] → [`super::Opened`]）
+    pub const SETTLE: &str = "memory.settle";
     /// 改整理的设置（[`super::Setup`]）
     pub const SETUP: &str = "memory.setup";
     /// 开始整理（[`super::Tidy`]）：先回，进度看 [`super::Shelf::run`]
@@ -668,6 +707,9 @@ pub struct Host {
     pub own: usize,
     /// 现在连得上
     pub live: bool,
+    /// 见 [`Report::can`]
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub can: Option<Vec<String>>,
 }
 
 /// 看哪台主机上的：机器标识，空着是答话的这台。别的主机的照同步来的答，它没连着也看得到。
@@ -704,6 +746,9 @@ pub struct Report {
     /// 项目的编号 → 有几个会话没整理
     #[serde(skip_serializing_if = "std::collections::BTreeMap::is_empty")]
     pub talks: std::collections::BTreeMap<String, usize>,
+    /// 那台上能用来整理的程序（编号）；没报过的是 None
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub can: Option<Vec<String>>,
 }
 
 fn is_zero(n: &usize) -> bool {
@@ -838,6 +883,10 @@ pub struct Book {
     pub run: Option<Run>,
 }
 
+fn none_left(count: &usize) -> bool {
+    *count == 0
+}
+
 /// 一条，不带正文。
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
@@ -855,6 +904,9 @@ pub struct Item {
     pub out: bool,
     /// 两边都改了、另存的一份
     pub clash: bool,
+    /// 在这台上改的、被别的主机较新的盖掉的有几份
+    #[serde(skip_serializing_if = "none_left")]
+    pub others: usize,
     /// 哪台主机上写的，它叫什么；不知道的是空的
     #[serde(skip_serializing_if = "String::is_empty")]
     pub host: String,
@@ -873,6 +925,50 @@ pub struct Item {
 pub struct Pick {
     pub key: String,
     pub name: String,
+}
+
+/// 打开的一条。
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Opened {
+    #[serde(flatten)]
+    pub note: Note,
+    /// 在这台上改的、被别的主机较新的盖掉的，新的在前
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub others: Vec<Other>,
+    /// 现在这一份是哪台写的，它叫什么；不知道的是空的
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub writer: String,
+}
+
+impl From<Note> for Opened {
+    fn from(note: Note) -> Opened {
+        Opened {
+            note,
+            ..Opened::default()
+        }
+    }
+}
+
+/// 被盖掉的一份。
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Other {
+    pub id: String,
+    pub note: Note,
+    /// 在哪台上改的，写名称；不认得是空的
+    pub writer: String,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Settle {
+    pub key: String,
+    pub name: String,
+    /// [`Other::id`]
+    pub id: String,
+    /// 换回它；不是的话是不要它了
+    pub take: bool,
 }
 
 /// 开总开关时怎么对待 Claude Code 已有的。

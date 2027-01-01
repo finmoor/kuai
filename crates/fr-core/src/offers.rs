@@ -203,6 +203,13 @@ pub enum What {
         #[serde(default)]
         at: String,
     },
+    /// 技能、MCP 服务的目录（[`crate::source::Kind::Plugin`]）
+    Catalog {
+        #[serde(default)]
+        has: Vec<crate::source::What>,
+    },
+    /// AI 会话开头多带的一段（[`crate::plugins::Background`]）
+    Context {},
     /// 这一版不认得的
     #[default]
     #[serde(other)]
@@ -235,6 +242,8 @@ impl What {
             What::Forge(_) => "forge",
             What::Mcp { .. } => "mcp",
             What::Skill {} => "skill",
+            What::Catalog { .. } => "catalog",
+            What::Context {} => "context",
             What::Unknown => "",
         }
     }
@@ -304,6 +313,8 @@ pub fn label(kind: &str) -> &str {
         "step" => tr("任务步骤"),
         "mcp" => tr("MCP 服务"),
         "skill" => tr("技能"),
+        "catalog" => tr("技能和 MCP 目录"),
+        "context" => tr("背景资料"),
         other => other,
     }
 }
@@ -317,8 +328,8 @@ pub const PLACES: [&str; 7] = [
 pub fn place(kind: &str) -> &'static str {
     match kind {
         "connect" | "hosts" | "reach" | "secret" => "remote",
-        "agent" | "mcp" | "skill" | "runner" | "shell" | "link" | "mention" | "panel"
-        | "export" => "session",
+        "agent" | "mcp" | "skill" | "catalog" | "context" | "runner" | "shell" | "link"
+        | "mention" | "panel" | "export" => "session",
         "forge" | "command" => "git",
         "preview" | "files" => "files",
         "job" | "step" | "trigger" => "task",
@@ -365,6 +376,8 @@ pub fn icon(kind: &str) -> &'static str {
         "step" => "list",
         "mcp" => "wrench",
         "skill" => "bookmark",
+        "catalog" => "search",
+        "context" => "book-open",
         _ => "package",
     }
 }
@@ -393,6 +406,8 @@ pub fn does(kind: &str) -> &'static str {
         "step" => tr("可在任务运行前后修改仓库、运行命令。"),
         "mcp" => tr("由 Kuai 启动的 AI 会话可调用其工具。"),
         "skill" => tr("AI 程序会按其中的说明工作。"),
+        "catalog" => tr("可读取搜索词，并决定添加的技能和服务的来源。"),
+        "context" => tr("在 AI 会话开头加入其提供的内容，可读取会话的目录。"),
         _ => "",
     }
 }

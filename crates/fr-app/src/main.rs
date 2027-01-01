@@ -279,6 +279,7 @@ pub(crate) fn wire(app: &Entity<AppState>, cx: &mut App) {
         plugin_open: workspace::plugin_open,
         plugin_place: workspace::plugin_place,
         plugin_insert: workspace::plugin_insert,
+        memory_note: memory_page::note_of,
     });
 }
 

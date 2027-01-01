@@ -223,7 +223,13 @@ fn 待确认的在前_不检查_不画程序() {
         (ask.at.as_str(), ask.range.as_str()),
         ("npx -y sentry@1", "所有项目")
     );
-    assert_eq!(allowed(&ask).digest, "d-sentry");
+    assert_eq!(
+        allowed(&ask),
+        (
+            fr_core::mcp::method::ALLOW,
+            serde_json::json!({ "id": "sentry", "digest": "d-sentry" })
+        )
+    );
     assert_eq!(allow(&board, "linear"), None);
 }
 

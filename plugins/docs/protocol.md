@@ -91,8 +91,9 @@ kuaid 每 10 秒发一次，照抄 `n` 回去。连着 3 次没回算卡死了�
 | | |
 |---|---|
 | `view` | 1 秒 |
-| `mention.list` | 2 秒 |
+| `mention.list`、`context.open` | 2 秒 |
 | `carry.apply`、`carry.own`、`carry.sync`、`locate`、`session.open`、`records.read`（`mode` 不是 `open` 的）、`files.list`、`files.stat`、`field.options`、`view.select` | 10 秒 |
+| `catalog.search` | 20 秒 |
 | `notify.send`、`events.push`、`trigger.watch`、`trigger.unwatch`、`view.open` | 30 秒 |
 | `caps`、`quota`、`quota.reset` | 100 秒 |
 | `secret.get`、`secret.list` | 120 秒 |
@@ -234,6 +235,25 @@ SDK 里是处理函数的第二个参数里的 `signal`（`AbortSignal`），直
 ```
 
 `program` 空的是里面没跑 AI 程序。`status`：`starting`、`idle`、`running`、`waiting`（在等人回答）、`stopped`、`failed`、`unsent`（程序起来了，第一句话没发出去）；没连着对话的是 `null`。
+
+### `host.mcp.list`、`host.skill.list`
+
+用户在 Kuai 里加的 MCP 服务、技能，只读。要加的写进清单（[`[[mcp]]`](mcp.md)、[`[[skill]]`](skill.md)）。
+
+```json
+{"jsonrpc": "2.0", "id": 10, "method": "host.mcp.list", "params": {}}
+{"jsonrpc": "2.0", "id": 10, "result": {"servers": [
+  {"id": "m8k2", "name": "数据库", "off": ["codex"]},
+  {"id": "team-kit/team-docs", "name": "团队文档", "plugin": "team-kit"}
+]}}
+{"jsonrpc": "2.0", "id": 11, "method": "host.skill.list", "params": {}}
+{"jsonrpc": "2.0", "id": 11, "result": {"skills": [
+  {"id": "release", "name": "release", "about": "发布新版本。用户说「发版」「发布」时使用"}
+]}}
+```
+
+- `plugin` 是带来它的插件，用户自己加的没有。`off` 是用户关掉的程序。
+- 命令、网址、密钥都不给。
 
 ### `host.memory.*`
 

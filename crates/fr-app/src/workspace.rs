@@ -71,7 +71,7 @@ pub(crate) use self::plugin_tabs::{
 use crate::host_status::{HostStatus, StatusEvent};
 use crate::manager::{ManagerEvent, ManagerView};
 use crate::prompt::{self, Prompts};
-use crate::settings_page::{Page as SettingsAt, SettingsPage};
+use crate::settings_page::{GoHost, Page as SettingsAt, SettingsPage};
 use crate::term_overview::{Go, TermOverview};
 use crate::update::{UpdateEvent, Updater};
 
@@ -428,6 +428,14 @@ impl Workspace {
             let manager = manager.clone();
             cx.new(|cx| SettingsPage::new(app.clone(), updater.clone(), manager, cx))
         };
+        // 搜到的是这台主机自己的
+        let found_there = cx.subscribe_in(
+            &settings_page,
+            window,
+            |this, _, GoHost(section): &GoHost, window, cx| {
+                this.open_host_section(*section, window, cx)
+            },
+        );
         // 主窗口：上次看的那台主机；再开的窗口：要它看的那台。已经移除了就是本机
         let host = {
             let app = app.read(cx);
@@ -977,7 +985,7 @@ impl Workspace {
                 None => Task::ready(()),
             },
         };
-        this._subscriptions.push(scan_watch);
+        this._subscriptions.extend([scan_watch, found_there]);
         cx.defer_in(window, |this, window, cx| this.sync_title(window, cx));
         // 再开的窗口：记下位置（下次启动还原），从会话页开始
         if !primary {
@@ -2394,6 +2402,11 @@ impl Workspace {
 
     /// 会话页右边显示着的终端接上的 kuaid 终端编号（界面测试核对用）。
     #[cfg(test)]
+    pub(crate) fn setting_scope(&self, cx: &App) -> fr_front::find_setting::Scope<'static> {
+        self.settings_page.read(cx).scope(cx)
+    }
+
+    #[cfg(test)]
     pub(crate) fn shown_term_id(&self, cx: &App) -> Option<String> {
         self.overview.read(cx).shown_term_id(cx)
     }
@@ -3448,6 +3461,7 @@ impl Workspace {
                 keys: keys.into(),
                 why_not: why_not.map(Into::into),
                 mark: None,
+                quiet: false,
             });
             runners.insert(entry.id.clone(), PaletteRun::Action(action));
         }
@@ -3461,10 +3475,11 @@ impl Workspace {
                 keys: SharedString::default(),
                 why_not: command.why_not,
                 mark: None,
+                quiet: false,
             });
             runners.insert(command.id.to_string(), PaletteRun::Repo(command.run));
         }
-        let app_commands: [(&str, &'static str, &'static str, PaletteAppRun); 12] = [
+        let app_commands: [(&str, &'static str, &'static str, PaletteAppRun); 3] = [
             (
                 "app.open_local",
                 tr("添加本机仓库…"),
@@ -3491,60 +3506,6 @@ impl Workspace {
                 tr("页面"),
                 |this, window, cx| this.manage_hosts(window, cx),
             ),
-            (
-                "settings.general",
-                tr("常规"),
-                tr("设置"),
-                |this, window, cx| this.open_settings_at(SettingsAt::General, window, cx),
-            ),
-            (
-                "settings.appearance",
-                tr("外观"),
-                tr("设置"),
-                |this, window, cx| this.open_settings_at(SettingsAt::Look, window, cx),
-            ),
-            (
-                "settings.terminal",
-                tr("终端"),
-                tr("设置"),
-                |this, window, cx| this.open_settings_at(SettingsAt::Terminal, window, cx),
-            ),
-            (
-                "settings.alerts",
-                tr("通知"),
-                tr("设置"),
-                |this, window, cx| this.open_settings_at(SettingsAt::Alerts, window, cx),
-            ),
-            (
-                "settings.chat",
-                tr("对话"),
-                tr("设置"),
-                |this, window, cx| this.open_settings_at(SettingsAt::Chat, window, cx),
-            ),
-            (
-                "settings.power",
-                tr("额度和休眠"),
-                tr("设置"),
-                |this, window, cx| this.open_settings_at(SettingsAt::Power, window, cx),
-            ),
-            (
-                "settings.keys",
-                tr("快捷键"),
-                tr("设置"),
-                |this, window, cx| this.open_settings_at(SettingsAt::Keys, window, cx),
-            ),
-            (
-                "settings.phone",
-                tr("手机"),
-                tr("设置"),
-                |this, window, cx| this.open_settings_at(SettingsAt::Phones, window, cx),
-            ),
-            (
-                "settings.about",
-                tr("关于"),
-                tr("设置"),
-                |this, window, cx| this.open_settings_at(SettingsAt::About, window, cx),
-            ),
         ];
         for (id, name, group, run) in app_commands {
             rows.push(CommandRow {
@@ -3555,8 +3516,34 @@ impl Workspace {
                 keys: SharedString::default(),
                 why_not: None,
                 mark: None,
+                quiet: false,
             });
             runners.insert(id.to_string(), PaletteRun::App(run));
+        }
+        // 设置的各页、各项：和设置里搜到的是同一份
+        let scope = self.settings_page.read(cx).scope(cx);
+        for one in fr_front::find_setting::every(&scope) {
+            let id = match one.at {
+                "" => format!("settings.{}", one.page),
+                _ => format!("settings.{}.{}", one.page, one.mark),
+            };
+            let group = match (one.host, one.at) {
+                (false, "") => tr("设置").to_string(),
+                (false, at) => format!("{} › {at}", tr("设置")),
+                (true, "") => tr("管理此主机").to_string(),
+                (true, at) => format!("{} › {at}", tr("管理此主机")),
+            };
+            rows.push(CommandRow {
+                id: id.clone(),
+                name: one.name.clone().into(),
+                group: group.into(),
+                also: one.words,
+                keys: SharedString::default(),
+                why_not: None,
+                mark: None,
+                quiet: !one.at.is_empty(),
+            });
+            runners.insert(id, PaletteRun::Setting(one));
         }
         // 插件的：页面，放在这里的命令
         let mut plugged = |key: String, name: String, group: String, icon: String, run| {
@@ -3569,6 +3556,7 @@ impl Workspace {
                 keys: SharedString::default(),
                 why_not: None,
                 mark: Some(icon.into()),
+                quiet: false,
             });
             runners.insert(id, run);
         };
@@ -3600,6 +3588,20 @@ impl Workspace {
         if !self.showing_settings {
             self.toggle_settings(window, cx);
         }
+    }
+
+    /// 到设置的那一项（快速打开里选的）：「管理此主机」里的由设置页发过来（[`GoHost`]）。
+    pub(crate) fn open_setting(
+        &mut self,
+        one: &fr_front::find_setting::Found,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if !one.host && !self.showing_settings {
+            self.toggle_settings(window, cx);
+        }
+        self.settings_page
+            .update(cx, |page, cx| page.open_found(one, cx));
     }
 
     /// 命令面板里选了一项：做它。面板已经关了。
@@ -3642,6 +3644,7 @@ impl Workspace {
                         }
                     }
                     Some(PaletteRun::App(run)) => run(self, window, cx),
+                    Some(PaletteRun::Setting(one)) => self.open_setting(one, window, cx),
                     Some(PaletteRun::Plugin(key)) => self.show_plugin(key, None, window, cx),
                     Some(PaletteRun::Command(command)) => {
                         let target = fr_core::plugins::Target {
@@ -4262,6 +4265,8 @@ enum PaletteRun {
     Repo(fn(&mut RepoView, &mut Window, &mut Context<RepoView>)),
     /// 主窗口的
     App(PaletteAppRun),
+    /// 设置的一页、一项
+    Setting(fr_front::find_setting::Found),
     /// 插件的页面（`插件/编号`）
     Plugin(String),
     /// 插件放在快速打开里的命令

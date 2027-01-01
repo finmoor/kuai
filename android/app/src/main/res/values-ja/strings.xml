@@ -798,7 +798,6 @@
     <string name="mem_auto_each">各ホストが自分のセッションを整理します。新しいセッションがないときは実行しません</string>
     <string name="mem_fors">適用ホスト</string>
     <string name="mem_model">使用するモデル</string>
-    <string name="mem_model_note">手動の整理でもこのモデルを使います</string>
     <string name="mem_new">新規作成…</string>
     <string name="mem_off_note">メモリがオフです。表示のみ可能です。</string>
     <string name="mem_use">メモリを使用</string>
@@ -847,4 +846,12 @@
     <string name="skill_own_none">このホストにプログラム独自のスキルはありません</string>
     <string name="mcp_own_none">このホストに独自設定のサーバーはありません</string>
     <string name="mem_elsewhere">どのホストにもリポジトリがないもの</string>
+    <string name="mem_back">現在のバージョン</string>
+    <string name="mem_take">このバージョンに戻す</string>
+    <string name="mem_drop">このバージョンを削除</string>
+    <string name="mem_drop_ask">このバージョンを削除しますか？</string>
+    <string name="mem_drop_note">現在のバージョンには影響しません。</string>
+    <string name="mem_drop_do">削除</string>
+    <string name="mem_noted">メモリに保存</string>
+    <string name="mcp_update">更新…</string>
 </resources>

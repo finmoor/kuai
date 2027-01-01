@@ -327,14 +327,15 @@ pub fn host_cell(
                 .on_click(|_, _, cx| crate::hooks::host_page(crate::hooks::HostPage::Programs, cx))
                 .into_any_element();
         }
-        let why = lack.map(|lack| {
+        let why = lack.map(Lack::aside).filter(|why| !why.is_empty());
+        let why = why.map(|why| {
             div()
                 .flex_none()
                 .max_w(px(220.))
                 .truncate()
                 .text_size(ui::text_px(12.5))
                 .text_color(Look::of(cx).muted)
-                .child(lack.full())
+                .child(why)
         });
         if lack.is_some_and(Lack::never) {
             return div().children(why).into_any_element();

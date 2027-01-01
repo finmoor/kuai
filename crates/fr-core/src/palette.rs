@@ -65,18 +65,21 @@ pub fn parse(raw: &str, picked: Option<Group>) -> (Option<Group>, String) {
     (scope, chars.as_str().trim().to_string())
 }
 
-/// 排命令用的：名字、分组名、现在用不了、在「最近用过」里排第几（没用过是 None）。
+/// 排命令用的：名字、分组名、现在用不了、在「最近用过」里排第几（没用过是 None）、没输入字时不列（各项设置，用过的除外）。
+#[derive(Default)]
 pub struct CommandKey<'a> {
     pub name: &'a str,
     pub group: &'a str,
     pub off: bool,
     pub recent: Option<usize>,
+    pub quiet: bool,
 }
 
 /// 对得上的命令（下标）。能用的在前；没输入字时最近用过的在前；名字里对上的排在只有分组名对上的前面，
 /// 再按对得多准排。
 pub fn rank_commands(commands: &[CommandKey], tokens: &[String]) -> Vec<usize> {
     let mut found: Vec<(usize, usize)> = (commands.iter().enumerate())
+        .filter(|(_, command)| !command.quiet || !tokens.is_empty() || command.recent.is_some())
         .filter_map(|(ix, command)| {
             let text = format!("{} {}", command.name, command.group);
             Some((ix, score(&text, tokens)?))
@@ -228,6 +231,7 @@ mod tests {
             group: "Git",
             off,
             recent,
+            quiet: false,
         };
         let commands = [
             key("获取", false, None),

@@ -1,7 +1,7 @@
 # Antigravity CLI（命令 agy，https://antigravity.google）的 agent 实现（官方的，编进 kuaid，没有 run）。程序在程序表里。
 protocol = 4
 name = "antigravity-agent"
-version = "1.1.0"
+version = "1.2.0"
 about = "在对话中使用 Antigravity CLI"
 about_en = "Use Antigravity CLI in chats"
 
@@ -34,6 +34,8 @@ features = [
   { id = "handoff.path" },
   # 模型经 `kuai api models.list` 问：kuaid 用一套空的配置跑 `agy models`，不会带起用户的 MCP 服务
   { id = "caps" },
+  # 另给一个配置目录：不留会话、不带起用户的 MCP 服务。在 1.6.7 上核对过
+  { id = "oneshot" },
 ]
 
 [[agent.group]]

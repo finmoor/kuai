@@ -1757,9 +1757,68 @@ impl ManagerView {
         }
     }
 
+    /// 共用的这一页，窗口看着的主机认得没有。
+    fn knows(&self, section: Section, cx: &App) -> bool {
+        use fr_core::protocol as p;
+        let conn = self.app.read(cx).live_conn(&self.host_key(cx));
+        let cap = match section {
+            Section::Presets => return true,
+            Section::Sources => return crate::source_page::has(conn.as_deref()),
+            Section::Mcp => p::CAP_MCP,
+            Section::Skills => p::CAP_SKILL_LIB,
+            Section::Memory => p::CAP_MEMORY,
+            Section::Plugins => p::CAP_PLUGINS,
+            Section::Forges => p::CAP_FORGES,
+            _ => p::CAP_SYNC,
+        };
+        conn.is_some_and(|conn| conn.can(cap))
+    }
+
+    /// 现在有的各页：共用的，和窗口看着的主机自己的。
+    pub fn sections(&self, cx: &App) -> Vec<Section> {
+        let shared = SHARED.into_iter().filter(|one| self.knows(*one, cx));
+        let own = self.own_rows(cx).into_iter().map(|(section, ..)| section);
+        shared.chain(own).collect()
+    }
+
+    /// 窗口看着的主机自己的几页：图标和名称。
+    pub fn own_rows(&self, cx: &App) -> Vec<(Section, IconName, &'static str)> {
+        use fr_core::protocol as p;
+        let host = self.host_key(cx);
+        let app = self.app.read(cx);
+        let conn = app.live_conn(&host);
+        let can = |cap: &str| conn.as_ref().is_some_and(|conn| conn.can(cap));
+        let all = [
+            (
+                self.has_overview(&host, cx),
+                (Section::Overview, IconName::Activity, tr("概览")),
+            ),
+            (
+                true,
+                (Section::Repos, IconName::FolderGit2, trc("列表", "仓库")),
+            ),
+            (
+                can(p::CAP_PROGRAMS),
+                (Section::Programs, IconName::Bot, tr("AI 程序")),
+            ),
+            (
+                host != LOCAL || can(p::CAP_SYNC),
+                (Section::Conn, IconName::Network, trc("标题", "连接")),
+            ),
+            (true, (Section::Daemon, IconName::Cpu, tr("常驻进程"))),
+            (can(p::CAP_WEB), (Section::Web, IconName::Globe, tr("网页"))),
+            (
+                app.server(&host).is_some(),
+                (Section::Maps, IconName::Link, tr("目录映射")),
+            ),
+        ];
+        (all.into_iter())
+            .filter_map(|(on, row)| on.then_some(row))
+            .collect()
+    }
+
     /// 设置左栏里由这边画的几页，照 [`SHARED`] 的先后；主机不认得的没有。
     pub fn shared_rows(&mut self, cx: &mut Context<Self>) -> Vec<SharedRow> {
-        use fr_core::protocol as p;
         let host = self.host_key(cx);
         // 要写有几个等着确认、几个服务、几个主机名
         let mcp = (self.mcp_page(&host, cx)).and_then(|page| page.read(cx).side());
@@ -1769,9 +1828,6 @@ impl ManagerView {
         let plugins = self.plugins_page(&host, cx);
         let waiting = plugins.map_or(0, |page| page.read(cx).waiting(cx));
         let forges = (self.forges_page(&host, cx)).and_then(|page| page.read(cx).count());
-        let conn = self.app.read(cx).live_conn(&host);
-        let sources = crate::source_page::has(conn.as_deref());
-        let can = |cap: &str| conn.as_ref().is_some_and(|conn| conn.can(cap));
         let row = |section: Section| SharedRow {
             section,
             icon: IconName::Rocket,
@@ -1782,17 +1838,15 @@ impl ManagerView {
         };
         (SHARED.into_iter())
             .filter_map(|section| {
-                let (on, icon, label) = match section {
-                    Section::Presets => (true, IconName::Rocket, tr("预设")),
-                    Section::Mcp => (can(p::CAP_MCP), IconName::Wrench, "MCP"),
-                    Section::Skills => (can(p::CAP_SKILL_LIB), IconName::Layers, tr("技能")),
-                    Section::Memory => (can(p::CAP_MEMORY), IconName::Brain, tr("记忆")),
-                    Section::Plugins => (can(p::CAP_PLUGINS), IconName::Plug, trc("列表", "插件")),
-                    Section::Sources => (sources, IconName::Library, trc("列表", "来源")),
-                    Section::Forges => {
-                        (can(p::CAP_FORGES), IconName::GitPullRequest, tr("托管平台"))
-                    }
-                    _ => (can(p::CAP_SYNC), IconName::Monitor, tr("主机")),
+                let (icon, label) = match section {
+                    Section::Presets => (IconName::Rocket, tr("预设")),
+                    Section::Mcp => (IconName::Wrench, "MCP"),
+                    Section::Skills => (IconName::Layers, tr("技能")),
+                    Section::Memory => (IconName::Brain, tr("记忆")),
+                    Section::Plugins => (IconName::Plug, trc("列表", "插件")),
+                    Section::Sources => (IconName::Library, trc("列表", "来源")),
+                    Section::Forges => (IconName::GitPullRequest, tr("托管平台")),
+                    _ => (IconName::Monitor, tr("主机")),
                 };
                 let seen = |count: u32| (count > 0).then_some(count as usize);
                 let row = SharedRow {
@@ -1800,7 +1854,7 @@ impl ManagerView {
                     label,
                     ..row(section)
                 };
-                on.then(|| match section {
+                self.knows(section, cx).then(|| match section {
                     Section::Presets => SharedRow {
                         count: Some(fr_ui::presets::all(&host, cx).len()),
                         ..row
@@ -1865,12 +1919,6 @@ impl ManagerView {
         let server = app.server(&host).cloned();
         let map_count = server.as_ref().map(|server| server.mappings.len());
         let relays = self.relay_groups(cx);
-        // 主机认得 `programs` 才有「AI 程序」
-        let programs =
-            (app.live_conn(&host)).is_some_and(|conn| conn.can(fr_core::protocol::CAP_PROGRAMS));
-        let web = (app.live_conn(&host)).is_some_and(|conn| conn.can(fr_core::protocol::CAP_WEB));
-        let syncs =
-            (app.live_conn(&host)).is_some_and(|conn| conn.can(fr_core::protocol::CAP_SYNC));
         let shown = self.shown_section(&host, cx);
         let item = |section: Section, icon: IconName, label: &'static str, count: Option<usize>| {
             side_row::nav_row_at(label, icon, label, on_host && shown == section, cx)
@@ -1880,47 +1928,16 @@ impl ManagerView {
                     this.want_scan(cx);
                 }))
         };
-        let mut rows: Vec<AnyElement> = Vec::new();
-        if self.has_overview(&host, cx) {
-            rows.push(
-                item(Section::Overview, IconName::Activity, tr("概览"), None).into_any_element(),
-            );
-        }
-        rows.push(
-            item(
-                Section::Repos,
-                IconName::FolderGit2,
-                trc("列表", "仓库"),
-                repo_count,
-            )
-            .into_any_element(),
-        );
-        if programs {
-            rows.push(
-                item(Section::Programs, IconName::Bot, tr("AI 程序"), None).into_any_element(),
-            );
-        }
-        if !local || syncs {
-            rows.push(
-                item(Section::Conn, IconName::Network, trc("标题", "连接"), None)
-                    .into_any_element(),
-            );
-        }
-        rows.push(item(Section::Daemon, IconName::Cpu, tr("常驻进程"), None).into_any_element());
-        if web {
-            rows.push(item(Section::Web, IconName::Globe, tr("网页"), None).into_any_element());
-        }
-        if server.is_some() {
-            rows.push(
-                item(
-                    Section::Maps,
-                    IconName::Link,
-                    tr("目录映射"),
-                    map_count.filter(|n| *n > 0),
-                )
-                .into_any_element(),
-            );
-        }
+        let mut rows: Vec<AnyElement> = (self.own_rows(cx).into_iter())
+            .map(|(section, icon, label)| {
+                let count = match section {
+                    Section::Repos => repo_count,
+                    Section::Maps => map_count.filter(|n| *n > 0),
+                    _ => None,
+                };
+                item(section, icon, label, count).into_any_element()
+            })
+            .collect();
         for group in relays {
             let title = match group.id.is_empty() {
                 true => tr("经此主机连接").into(),
@@ -3039,7 +3056,9 @@ impl ManagerView {
                 let card = self.render_conn_card(host, cx);
                 let code = self.host_code(host, cx);
                 let form = v_flex().gap(px(14.)).children(form).child(code);
-                lay::form_page("server-main", trc("标题", "连接"), none(), form, card, cx)
+                let title = trc("标题", "连接");
+                let scroll = Some(&self.scroll);
+                lay::form_page("server-main", title, none(), form, card, scroll, cx)
                     .into_any_element()
             }
             Section::Daemon => {

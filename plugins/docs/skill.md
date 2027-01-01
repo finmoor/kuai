@@ -2,6 +2,8 @@
 
 插件自带的技能：启用插件后进 Kuai 的技能库，放进各家 AI 程序读取的技能目录。用户照样按程序开关；停用、卸载插件时收回。只要声明，不用另外写消息。
 
+让用户自己搜、自己加的，做成[目录](catalog.md)。
+
 外挂插件：[`team-kit`](https://github.com/finmoor/kuai-plugins-official/tree/main/plugins/team-kit)，一个检索团队文档的 [MCP 服务](mcp.md)，和教 AI 程序使用它的技能。
 
 ## 清单

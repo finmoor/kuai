@@ -26,12 +26,13 @@ use fr_core::tf;
 use fr_plugin::manifest::{CarryMcp, McpFormat};
 use fr_plugin::proto::{
     CarryAsk, CarryFile, CarryHow, CarryKind, CarryPlace, CarryPlan, CarryServer, CarrySync, Ctx,
-    Inside,
+    HostOwned, Inside,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 
 use super::{Hub, Ready, gone, hub, own, refuse};
+use crate::context;
 use crate::native::carry::{Carrier, CarryBy};
 use crate::sync::LockExt as _;
 
@@ -64,6 +65,9 @@ pub struct Made {
     had: BTreeMap<String, String>,
     /// 目录外面写的文件
     files: Vec<String>,
+    /// 在运行环境里：给它听着一个套接字（[`super::boxed`]）
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    boxed: bool,
     /// 按目录登记的：哪一套配置（环境变量）、登记什么
     shared: Option<BTreeMap<String, String>>,
     wired: Vec<CarryServer>,
@@ -76,6 +80,9 @@ pub(super) struct Ticket {
     /// 测试实例的主目录（`FR_KUAID_HOME`）：有的程序不把环境变量给 MCP 服务
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub home: String,
+    /// 在运行环境里：连哪个套接字（[`super::boxed`]）
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub sock: String,
 }
 
 /// 命令改成什么样。
@@ -304,16 +311,60 @@ impl Hub {
     pub fn start(self: &Arc<Self>) {
         let hub = Arc::downgrade(self);
         self.write_files();
+        let boxed: Vec<(String, String)> = (self.launches.made.locked().values())
+            .filter(|made| made.boxed)
+            .map(|made| (made.key.clone(), made.ticket.clone()))
+            .collect();
+        for (key, ticket) in boxed {
+            if let Err(err) = (self.around.boxed)(&self.launches.dir(&key), ticket) {
+                crate::daemon::log(&format!("Could not listen for {key}: {err}"));
+            }
+        }
+        let mut offers = self.offered();
         std::thread::spawn(move || {
             loop {
                 std::thread::sleep(TICK);
                 let Some(hub) = hub.upgrade() else { return };
+                // 装了、停用了插件：只认自己配置文件的那几家跟着改
+                let now = hub.offered();
+                if now != offers {
+                    offers = now;
+                    hub.write_files();
+                }
                 for program in hub.native.take_carry_lost() {
                     hub.sync(&program);
                 }
                 hub.tidy_at(fr_core::store::now_ms() / 1000);
             }
         });
+    }
+
+    /// 插件现在给哪几个服务、有没有背景资料。
+    fn offered(&self) -> (Vec<String>, bool) {
+        let offers = self.native.mcp_offers().into_iter();
+        let ids = offers.map(|one| format!("{}/{}", one.plugin, one.id));
+        (ids.collect(), self.native.has_background())
+    }
+
+    /// 终端 `term` 里的程序带着哪几个服务（给程序看的名字）。
+    pub fn carried(&self, term: &str) -> Vec<String> {
+        let made = self.launches.made.locked();
+        let mine = made.values().filter(|made| made.terms.contains(term));
+        let names = mine.flat_map(|made| made.servers.iter().map(|(_, name)| name.clone()));
+        names.collect()
+    }
+
+    /// 给插件看的清单（`host.mcp.list`）：能用的，没有地址和密钥。
+    pub fn told(&self) -> Vec<HostOwned> {
+        (self.all().into_iter().filter(Ready::usable))
+            .map(|one| HostOwned {
+                id: one.server.id,
+                name: one.server.name,
+                about: String::new(),
+                plugin: one.offered.map_or(String::new(), |offered| offered.plugin),
+                off: one.server.off.into_iter().collect(),
+            })
+            .collect()
     }
 
     /// 要在 `cwd` 里起的命令 `command`：带上该带的，改成什么样。不带、带不上的是 None，照原来的起。
@@ -330,7 +381,7 @@ impl Hub {
         };
         let syncs = self.native.carry_syncs(program.id);
         let mut made = self.begin(&ctx, syncs)?;
-        let mut servers = self.wanted(&ctx, &carrier, false, &mut made);
+        let mut servers = self.wanted(&ctx, &carrier, None, &mut made);
         let nothing = servers.is_empty() && made.refused.is_empty();
         // 以前登记过的要去掉；别家没有要带的就不用写什么
         if nothing && !syncs {
@@ -352,7 +403,7 @@ impl Hub {
             self.drop_new(&made, None);
             let why = plan.err();
             made = self.begin(&ctx, false)?;
-            servers = self.wanted(&ctx, &carrier, false, &mut made);
+            servers = self.wanted(&ctx, &carrier, None, &mut made);
             asked = ask(&made, servers);
             plan = match why {
                 Some(why) => Err(why),
@@ -404,8 +455,8 @@ impl Hub {
         Some(Carried { command, env, key })
     }
 
-    /// 运行环境里的：参数表 `ctx.argv` 改成什么样，另外设的变量、要带进去的目录。里面连不上常驻进程，只带网址型、
-    /// 没有密钥的。
+    /// 运行环境里的：参数表 `ctx.argv` 改成什么样，另外设的变量、要带进去的目录。里面连不上常驻进程，要经 Kuai 的走
+    /// 专用的套接字（[`super::boxed`]）；听不了的（Windows）不带。
     pub fn carry_boxed(&self, ctx: Ctx, key: &str) -> Option<(Vec<String>, Carried, String)> {
         let program = ctx.program.clone();
         let carrier = self.native.carrier(&program);
@@ -413,8 +464,13 @@ impl Hub {
             return None;
         }
         let mut made = self.begin(&ctx, false)?;
-        let servers = self.wanted(&ctx, &carrier, true, &mut made);
+        let way = match self.meant(&program, &ctx.cwd).is_empty() {
+            true => None,
+            false => self.box_in(&mut made),
+        };
+        let servers = self.wanted(&ctx, &carrier, Some(way.as_deref()), &mut made);
         if servers.is_empty() && made.refused.is_empty() {
+            self.launches.drop_one(&made);
             return None;
         }
         let dir = self.launches.dir(&made.key).to_string_lossy().into_owned();
@@ -454,6 +510,33 @@ impl Hub {
             key,
         };
         Some((argv, carried, dir))
+    }
+
+    /// 里面的程序怎么经 Kuai：放好 `kuai`、听着套接字，回 `kuai` 在哪。做不到的是 None。
+    fn box_in(&self, made: &mut Made) -> Option<String> {
+        let dir = self.launches.dir(&made.key);
+        let ticket = Ticket {
+            key: made.ticket.clone(),
+            home: String::new(),
+            sock: slashed(&dir.join(super::boxed::SOCK)),
+        };
+        let done = super::boxed::place(&dir)
+            .and_then(|()| {
+                let text = serde_json::to_string(&ticket)?;
+                private_file(&dir.join("ticket"), &text)
+            })
+            .and_then(|()| (self.around.boxed)(&dir, made.ticket.clone()));
+        match done {
+            Ok(()) => {
+                made.boxed = true;
+                Some(slashed(&dir.join(super::boxed::KUAI)))
+            }
+            Err(err) if err.kind() == std::io::ErrorKind::Unsupported => None,
+            Err(err) => {
+                crate::daemon::log(&format!("Could not serve {}: {err}", dir.display()));
+                None
+            }
+        }
     }
 
     /// 起 `program` 时给插件看的：在哪、哪套配置目录。
@@ -497,6 +580,7 @@ impl Hub {
         let ticket = Ticket {
             key: made.ticket.clone(),
             home: std::env::var("FR_KUAID_HOME").unwrap_or_default(),
+            sock: String::new(),
         };
         let text = serde_json::to_string(&ticket).ok()?;
         let wrote = private_dir(&dir).and_then(|()| private_file(&dir.join("ticket"), &text));
@@ -514,12 +598,11 @@ impl Hub {
             .filter(Ready::usable)
             .filter(|one| one.server.applies(program, keys.as_deref()))
             .collect();
-        // Claude Code 自己会读写记忆的目录（[`crate::memory`]），别家用工具
-        if program != "claude" && (self.around.memory)(Some(cwd), program) {
+        let mut own = |id: &str, name: &str| {
             all.push(Ready {
                 server: api::Server {
-                    id: memory::SERVICE.into(),
-                    name: memory::WIRE.into(),
+                    id: id.into(),
+                    name: name.into(),
                     kind: Kind::Cmd {
                         command: entry(),
                         args: Vec::new(),
@@ -528,6 +611,14 @@ impl Hub {
                 },
                 ..Ready::default()
             });
+        };
+        // Claude Code 自己会读写记忆的目录（[`crate::memory`]），别家用工具
+        if program != "claude" && (self.around.memory)(Some(cwd), program) {
+            own(memory::SERVICE, memory::WIRE);
+        }
+        // 背景资料由它的钩子给（[`crate::context`]）
+        if program != "claude" && self.native.has_background() {
+            own(context::SERVICE, context::WIRE);
         }
         all
     }
@@ -544,12 +635,12 @@ impl Hub {
             .collect()
     }
 
-    /// 给程序 `ctx.program` 在 `ctx.cwd` 里带哪些。`inside`：在运行环境里。
+    /// 给程序 `ctx.program` 在 `ctx.cwd` 里带哪些。`inside`：在运行环境里，里面的 `kuai` 在哪（没有的是 None）。
     fn wanted(
         &self,
         ctx: &Ctx,
         carrier: &Carrier,
-        inside: bool,
+        inside: Option<Option<&str>>,
         made: &mut Made,
     ) -> Vec<CarryServer> {
         let all = self.meant(&ctx.program, &ctx.cwd);
@@ -580,7 +671,7 @@ impl Hub {
             }
             // Windows 上 `npx` 这些是 `.cmd`，有的程序起不了；设了代理的，有的程序不把代理变量传给它（Codex）
             let proxied = crate::proxy::current().is_some();
-            let through = one.server.id == memory::SERVICE
+            let through = [memory::SERVICE, context::SERVICE].contains(&&*one.server.id)
                 || signed.is_some()
                 || one.server.guarded()
                 || one.offered.is_some()
@@ -592,7 +683,13 @@ impl Hub {
                 made.refused.push((title, tr("不支持 SSE 传输").into()));
                 continue;
             }
-            if inside && (through || one.server.is_cmd()) {
+            let kuai = match inside {
+                None => Some(entry()),
+                Some(kuai) => kuai.map(str::to_string),
+            };
+            // 里面没有插件的目录
+            let absent = inside.is_some() && one.offered.is_some() && one.server.is_cmd();
+            if absent || (through && kuai.is_none()) {
                 made.refused
                     .push((title, tr("在运行环境中无法使用").into()));
                 continue;
@@ -600,7 +697,7 @@ impl Hub {
             let wired = match through {
                 true => CarryServer {
                     name: name.clone(),
-                    command: entry(),
+                    command: kuai.unwrap_or_default(),
                     args: ["mcp", "run", &one.server.id, "--ticket", &slashed(&ticket)]
                         .map(str::to_string)
                         .to_vec(),
@@ -696,6 +793,9 @@ impl Hub {
     fn title(&self, made: &Made, name: &str) -> String {
         if name == memory::WIRE {
             return tr("项目记忆").to_string();
+        }
+        if name == context::WIRE {
+            return tr("背景资料").to_string();
         }
         let id = (made.servers.iter()).find(|(_, wired)| wired == name);
         let title = id.and_then(|(id, _)| {
@@ -978,6 +1078,9 @@ impl Hub {
             .find(|made| !made.ticket.is_empty() && made.ticket == ask.ticket)
             .map(|made| (made.program.clone(), made.cwd.clone()));
         let (program, cwd) = made.ok_or_else(gone)?;
+        if let Some(told) = context::told(&self.native, &program, &cwd, ask) {
+            return Ok(told);
+        }
         let here = crate::memory::here().ok_or_else(gone)?;
         Ok(here.tool(&program, &cwd, &ask.name, &ask.args))
     }

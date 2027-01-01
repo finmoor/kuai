@@ -135,6 +135,7 @@ impl Memory {
             text: ask.text.trim().to_string(),
             host: self.around.projects.machine().to_string(),
             only: old.map(|old| old.only.clone()).unwrap_or_default(),
+            past: Vec::new(),
         };
         if let Some(why) = note.wrong() {
             return Err(wrong(why.tell()));

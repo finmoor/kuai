@@ -10,7 +10,8 @@ import { languageOptions } from "./languages";
 import { ZoneDrop } from "./HostClock";
 import { lang, langChoice, setLangChoice, t, tf, tk } from "./i18n";
 import { autoFetchMinutes, setAutoFetch } from "./gitFetch";
-import { FilterField, Nt } from "./lay";
+import { findSettings, openSetting, type Found } from "./findSetting";
+import { FilterField } from "./lay";
 import { Mark } from "./marks";
 import { canNotify, notifying, setNotifying } from "./notify";
 import { KeysPage } from "./KeysPage";
@@ -22,7 +23,7 @@ import { NotifyChannels } from "./ManageNotify";
 import { loadSkills } from "./ManageSkills";
 import { loadForges } from "./forge";
 import { loadPlugins } from "./plugins";
-import { SHARED } from "./sections";
+import { OWN, SHARED } from "./sections";
 import { hostsBoard, useSync } from "./sync";
 import { Aside, Btn, Card, Choice, Drop, Free, Line, PrefPage, Section, Stepper } from "./prefs";
 import { call, can, core, generation, go, handshake, hostName, link, narrow, route, tick } from "./state";
@@ -57,8 +58,6 @@ interface SleepView {
 interface Item {
   label: string;
   note?: string;
-  /** 搜得到、不写出来的 */
-  words?: string;
   control?: () => ComponentChildren;
   /** 整行自己画的（预览） */
   whole?: () => ComponentChildren;
@@ -79,7 +78,7 @@ interface Page {
   /** 页头标题后面的一句 */
   note?: string;
   groups: Group[];
-  /** 整页自己画（快捷键、手机）：搜索时只看页名 */
+  /** 整页自己画（快捷键、手机） */
   custom?: () => ComponentChildren;
 }
 
@@ -322,7 +321,7 @@ function pages(me: Me): Page[] {
             },
           ],
         },
-        ...(can("notify") ? [{ title: t("Kuai 未打开时也发送"), plain: true, items: [{ label: "", words: t("通知渠道"), whole: () => <NotifyChannels /> }] }] : []),
+        ...(can("notify") ? [{ title: t("Kuai 未打开时也发送"), plain: true, items: [{ label: "", whole: () => <NotifyChannels /> }] }] : []),
       ],
     },
     {
@@ -563,23 +562,48 @@ function cursorLabel(cursor: TermCursor): string {
   return cursor === "block" ? t("方块") : cursor === "bar" ? t("竖线") : t("下划线");
 }
 
-/** 只留下名称、说明里有 `needle` 的；页名、组名对上的整个留着。一项也没有时是 null。 */
-function found(page: Page, needle: string): Page | null {
-  const has = (text?: string) => Boolean(text?.toLowerCase().includes(needle));
-  if (!needle || has(page.title)) return page;
-  const groups = page.groups.map((group) => (has(group.title) ? group : { ...group, items: group.items.filter((item) => has(item.label) || has(item.note) || has(item.words)) })).filter((group) => group.items.length > 0);
-  return groups.length > 0 ? { ...page, groups } : null;
-}
-
-/** 设置自己的几页，看着的那一页：搜索时正看着的没有匹配的，看头一个有的。 */
-function shown(me: Me): { all: Page[]; now?: Page } {
-  const all = pages(me).flatMap((page) => found(page, needleOf()) ?? []);
+/** 设置自己的几页，看着的那一页。 */
+function shown(me: Me): { all: Page[]; now: Page } {
+  const all = pages(me);
   const at = route.value;
   const key = (at.page === "settings" ? at.section : undefined) ?? "general";
   return { all, now: all.find((page) => page.key === key) ?? all[0] };
 }
 
-const needleOf = () => query.value.trim().toLowerCase();
+/** 搜索时点开的那一条 */
+const picked = signal("");
+const keyOf = (one: Found) => `${one.page} ${one.name}`;
+
+function openFound(one: Found): void {
+  picked.value = keyOf(one);
+  openSetting(one);
+}
+
+/** 搜到的各项：共用的在上，这台主机自己的在它的名字下面。 */
+function FoundList(props: { found: Found[]; all: Page[] }) {
+  const { found, all } = props;
+  if (found.length === 0) return <div class="st-nohit">{t("没有匹配的设置")}</div>;
+  const icon = (page: string) => all.find((one) => one.key === page)?.icon ?? [...SHARED.flat(), ...OWN].find((one) => one.key === page)?.icon ?? "gear";
+  const row = (one: Found) => (
+    <button key={keyOf(one)} class={`nr ${picked.value === keyOf(one) ? "on" : ""}`} onClick={() => openFound(one)}>
+      <Icon name={icon(one.page)} />
+      <span class="nt">{one.name}</span>
+      {one.at && <span class="n">{one.at}</span>}
+    </button>
+  );
+  const own = found.filter((one) => one.host);
+  return (
+    <>
+      <div class="st-group">{found.filter((one) => !one.host).map(row)}</div>
+      {own.length > 0 && (
+        <div class="st-group">
+          <div class="st-host">{hostName()}</div>
+          {own.map(row)}
+        </div>
+      )}
+    </>
+  );
+}
 
 /** 左栏从上到下的几组；共用的几页（sections.ts）接在自己的几页后面。 */
 const GROUPS = [["general", "appearance", "terminal", "chat", "keys", "alerts"], ["power"], [], ["phones"], ["about"]];
@@ -603,12 +627,13 @@ export function SettingsSide(props: { me: Me }) {
   const board = hostsBoard();
   const own = (key: string) => {
     const page = all.find((one) => one.key === key);
-    return page ? [<PageButton key={key} page={page} on={!listing && at.page === "settings" && key === now?.key} />] : [];
+    return page ? [<PageButton key={key} page={page} on={!listing && at.page === "settings" && key === now.key} />] : [];
   };
   const groups = GROUPS.map((keys, index) => {
-    const rows = (SHARED[index - 1] ?? []).filter((row) => (row.when?.() ?? true) && row.text().toLowerCase().includes(needleOf()));
+    const rows = (SHARED[index - 1] ?? []).filter((row) => row.when?.() ?? true);
     return [...rows.map((row) => <SectionButton key={row.key} section={row} on={at.page === "manage" && at.section === row.key} />), ...keys.flatMap(own)];
   }).filter((rows) => rows.length > 0);
+  const found = query.value.trim() ? findSettings(query.value) : null;
   return (
     <div class="side">
       {board?.shared && (
@@ -621,20 +646,23 @@ export function SettingsSide(props: { me: Me }) {
           search
           placeholder={t("搜索设置")}
           value={query.value}
-          onInput={(text) => (query.value = text)}
-          onKeyDown={(event) => event.key === "Escape" && query.value && (event.stopPropagation(), (query.value = ""))}
+          onInput={(text) => ((query.value = text), (picked.value = ""))}
+          onKeyDown={(event) => {
+            if (event.isComposing) return;
+            if (event.key === "Enter" && found?.[0]) openFound(found[0]);
+            if (event.key === "Escape" && query.value) event.stopPropagation(), (query.value = "");
+          }}
         />
       </div>
       <div class="sbody">
-        {groups.map((rows, index) => (
-          <div key={index} class="st-group">
-            {rows}
-          </div>
-        ))}
-        {groups.length === 0 && narrow.value && (
-          <div class="st-none">
-            <Nt>{t("没有匹配的设置")}</Nt>
-          </div>
+        {found ? (
+          <FoundList found={found} all={all} />
+        ) : (
+          groups.map((rows, index) => (
+            <div key={index} class="st-group">
+              {rows}
+            </div>
+          ))
         )}
       </div>
     </div>
@@ -654,13 +682,6 @@ function PageButton(props: { page: Page; on: boolean }) {
 export function SettingsPage(props: { me: Me }) {
   void lang.value;
   const { now } = shown(props.me);
-  if (!now) {
-    return (
-      <div class="st-none">
-        <Nt>{t("没有匹配的设置")}</Nt>
-      </div>
-    );
-  }
   if (now.custom) return <>{now.custom()}</>;
   const changed = now.groups.flatMap((group) => group.items).flatMap((item) => item.reset ?? []);
   return (

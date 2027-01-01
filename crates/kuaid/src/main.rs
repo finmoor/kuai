@@ -34,6 +34,7 @@ mod cli;
 mod clock;
 mod closed;
 mod conn;
+mod context;
 #[cfg(unix)]
 mod daemon;
 #[cfg(windows)]

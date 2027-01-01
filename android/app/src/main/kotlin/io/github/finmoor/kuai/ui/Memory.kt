@@ -2,7 +2,9 @@ package io.github.finmoor.kuai.ui
 
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.ScrollState
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -37,6 +39,7 @@ import io.github.finmoor.kuai.core.memFound
 import io.github.finmoor.kuai.core.memHome
 import io.github.finmoor.kuai.core.memHosts
 import io.github.finmoor.kuai.core.memMain
+import io.github.finmoor.kuai.core.memModelNote
 import io.github.finmoor.kuai.core.memPlaceOf
 import io.github.finmoor.kuai.core.memSetup
 import io.github.finmoor.kuai.core.memTidyLabel
@@ -174,6 +177,13 @@ internal class MemDesk(val core: Core, val host: String, private val scope: Coro
     /** 换成只用于哪台（机器标识），空着是各台都用。 */
     fun only(key: String, name: String, machine: String) = change { core.memoryOnly(host, key, name, machine) }
 
+    /** 被别的主机较新的取代了的那一份：换回来，或者不要了。 */
+    fun settle(key: String, name: String, id: String, take: Boolean) = change { core.memorySettle(host, key, name, id, take) }
+
+    fun drop(key: String, name: String, id: String, ask: MemAsk) {
+        asked = MemAsked(ask, danger = true) { settle(key, name, id, false) }
+    }
+
     /** 删除一条：先确认，别的主机跟着删的也写上。 */
     fun remove(key: String, one: MemItem, then: () -> Unit) {
         scope.launch {
@@ -247,12 +257,12 @@ private fun rememberMemDesks(core: Core, hub: String, scope: CoroutineScope): Li
     return desks
 }
 
-/** 对话「详情」里点开的：会话 [from] 所在的目录 [dir] 是哪个项目。 */
+/** 对话「详情」里点开的：会话 [from] 所在的目录 [dir] 是哪个项目。[note]：从对话里写记忆的那一行来的，先看它。 */
 @Composable
-internal fun MindScreen(core: Core, host: String, from: MemFrom, dir: String, live: Boolean, onBack: () -> Unit) {
+internal fun MindScreen(core: Core, host: String, from: MemFrom, dir: String, live: Boolean, note: String = "", onBack: () -> Unit) {
     val scope = rememberCoroutineScope()
     val desk = remember(core, host) { MemDesk(core, host, scope, from) }
-    val view = remember(dir) { MemView() }
+    val view = remember(dir, note) { MemView().apply { open = note } }
     MemFrame(desk, live) { MemProjectPage(desk, view, "", dir, live, onBack) }
 }
 
@@ -386,7 +396,7 @@ private fun MemSetupRows(desk: MemDesk, shelf: String, live: Boolean, many: Bool
         ValueRow(every, setup.every, onClick = if (live) ({ picking = Picking(every, setup.everys) { memSet(every = it) } }) else null)
         ValueRow(floor, setup.floor, onClick = if (live) ({ picking = Picking(floor, setup.floors) { memSet(floor = it) } }) else null)
     }
-    ValueRow(stringResource(R.string.mem_model), setup.model, sub = stringResource(R.string.mem_model_note), onClick = if (live) ({ writer = true }) else null)
+    ValueRow(stringResource(R.string.mem_model), setup.model, sub = remember(shelf, desk.setting) { memModelNote(shelf, desk.setting) }, onClick = if (live) ({ writer = true }) else null)
     picking?.let { one ->
         PickSheet(one.title, { picking = null }) {
             one.list.forEach { pick ->
@@ -589,6 +599,8 @@ private fun MemNotePage(desk: MemDesk, view: MemView, book: MemBook, raw: String
     var error by remember(one.name) { mutableStateOf<String?>(null) }
     var menu by remember { mutableStateOf(false) }
     var fitting by remember { mutableStateOf(false) }
+    // 看着被取代了的哪一份
+    var at by remember(one.name) { mutableStateOf<String?>(null) }
     val scroll = rememberScrollState()
     LaunchedEffect(one.name, raw, live) {
         if (live) call { desk.core.memoryRead(desk.host, key, one.name, raw, zoneMinutes()) }.fold({
@@ -598,6 +610,8 @@ private fun MemNotePage(desk: MemDesk, view: MemView, book: MemBook, raw: String
     }
     LaunchedEffect(desk.error) { if (desk.error != null) scroll.animateScrollTo(0) }
     val read = note
+    val other = read?.others?.firstOrNull { it.id == at }
+    BackHandler(other != null) { at = null }
     Page(head = {
         TopBar(read?.kind ?: stringResource(R.string.memories), onBack, trail = if (!live) null else ({
             BarButton(R.drawable.ic_ellipsis, stringResource(R.string.more)) { menu = true }
@@ -605,7 +619,7 @@ private fun MemNotePage(desk: MemDesk, view: MemView, book: MemBook, raw: String
     }) { pad ->
         Rolling(pad, scroll) {
             ErrorLine(desk.error ?: error)
-            Text(one.about, color = p.fg, fontSize = 18.sp, lineHeight = 27.sp, fontWeight = FontWeight.SemiBold, modifier = Modifier.padding(start = EDGE, end = EDGE, top = 4.dp))
+            Text(other?.about ?: one.about, color = p.fg, fontSize = 18.sp, lineHeight = 27.sp, fontWeight = FontWeight.SemiBold, modifier = Modifier.padding(start = EDGE, end = EDGE, top = 4.dp))
             RowItem(
                 listOf(one.by.text, one.host, one.`when`, one.mark).filter { it.isNotEmpty() }.joinToString(" · "),
                 size = 14.5.sp,
@@ -620,16 +634,27 @@ private fun MemNotePage(desk: MemDesk, view: MemView, book: MemBook, raw: String
             book.fors.firstOrNull { it.machine == one.only }?.let { now ->
                 ValueRow(stringResource(R.string.mem_fors), now.label, onClick = if (live && book.edit) ({ fitting = true }) else null)
             }
-            if (read.tied.isNotEmpty()) {
+            if (other != null) {
+                Notice(R.drawable.ic_info, other.title, p.mute) { TextLink(stringResource(R.string.mem_back)) { at = null } }
+                Row(Modifier.padding(horizontal = EDGE), horizontalArrangement = Arrangement.spacedBy(18.dp)) {
+                    if (book.edit) TextLink(stringResource(R.string.mem_take), enabled = live) { desk.settle(key, one.name, other.id, true) }
+                    val ask = MemAsk(stringResource(R.string.mem_drop_ask), stringResource(R.string.mem_drop_note), stringResource(R.string.mem_drop_do))
+                    TextLink(stringResource(R.string.mem_drop), enabled = live) { desk.drop(key, one.name, other.id, ask) }
+                }
+            } else if (read.others.isNotEmpty()) {
+                Notice(R.drawable.ic_triangle_alert, read.replaced) { TextLink(stringResource(R.string.mem_see)) { at = read.others.first().id } }
+            }
+            if (read.tied.isNotEmpty() && other == null) {
                 Notice(R.drawable.ic_info, read.tied, p.mute) {
                     if (book.edit) TextLink(read.tie, enabled = live) { desk.only(key, one.name, read.tieTo) }
                 }
             }
-            if (read.quote.isNotEmpty()) {
+            val quote = other?.quote ?: read.quote
+            if (quote.isNotEmpty()) {
                 SectionLabel(stringResource(R.string.mem_quote))
-                Lead(read.quote, color = p.fg)
+                Lead(quote, color = p.fg)
             }
-            Column(Modifier.padding(horizontal = EDGE, vertical = 6.dp)) { Markdown(read.text) }
+            Column(Modifier.padding(horizontal = EDGE, vertical = 6.dp)) { Markdown(other?.text ?: read.text) }
             Text(read.file, color = p.dim, fontSize = 13.sp, fontFamily = FontFamily.Monospace, modifier = Modifier.padding(horizontal = EDGE, vertical = 10.dp))
             Spacer(Modifier.height(18.dp))
         }

@@ -12,7 +12,7 @@ use std::time::{Duration, Instant};
 
 use anyhow::Result;
 use fr_core::i18n::tr;
-use fr_core::mcp::{self as api, Kind, Server};
+use fr_core::mcp::{self as api, Checked, End, Kind, Server};
 use fr_core::oauth::{self, Issuer, Resource, Tokens};
 use fr_core::protocol::ErrorCode;
 use fr_core::tf;
@@ -599,6 +599,14 @@ impl Hub {
             Err(Bad::Over(_)) => {
                 login.expired = true;
                 let _ = self.put_login(server, &login);
+                let at = fr_core::store::now_ms() / 1000;
+                self.note(vec![(
+                    server,
+                    Checked {
+                        at,
+                        end: End::Login,
+                    },
+                )]);
                 over()
             }
             // 续不上，手上的还没到期就接着用

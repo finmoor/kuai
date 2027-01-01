@@ -15,6 +15,8 @@ struct Bench {
     home: PathBuf,
     others: Others,
     links: Links,
+    /// 说给插件听的：做了什么、是哪几条
+    told: Arc<Mutex<Vec<String>>>,
 }
 
 impl Drop for Bench {
@@ -41,6 +43,7 @@ impl Bench {
         std::fs::create_dir_all(home.join("app/.git")).unwrap();
         let (repo, config) = (home.join("app"), home.join("claude"));
         let (others, links) = (Others::default(), Links::default());
+        let told: Arc<Mutex<Vec<String>>> = Arc::default();
         let cell: Arc<OnceLock<std::sync::Weak<Memory>>> = Arc::default();
         let memory = |cell: &Arc<OnceLock<std::sync::Weak<Memory>>>| cell.get()?.upgrade();
         let around = crate::projects::Around {
@@ -91,6 +94,7 @@ impl Bench {
                                 live: machine == me || far.is_some(),
                                 own: 0,
                                 machine,
+                                can: None,
                             };
                             (host, far.map(|far| far.report()).unwrap_or_default())
                         })
@@ -106,6 +110,10 @@ impl Bench {
             }),
             claude: Box::new(move || vec![config.clone(), config.join("..").join("claude")]),
             changed: Box::new(|| {}),
+            happened: Box::new({
+                let told = told.clone();
+                move |one| (told.locked()).push(format!("{} {}", one.did, one.notes.join(",")))
+            }),
             talks: Box::new(talks),
             seats: Box::new(Vec::new),
         };
@@ -116,6 +124,7 @@ impl Bench {
             home,
             others,
             links,
+            told,
         }
     }
 
@@ -125,6 +134,11 @@ impl Bench {
         let machine = to.memory.machine().to_string();
         let weak = Arc::downgrade(&to.memory);
         self.links.locked().insert(machine, weak);
+    }
+
+    /// 到现在为止说给插件听的。
+    fn heard(&self) -> Vec<String> {
+        std::mem::take(&mut self.told.locked())
     }
 
     /// 在主机 `on` 上看。
@@ -195,7 +209,9 @@ impl Bench {
                 secrets: &BTreeMap::new(),
                 folded: &|_| None,
             };
-            assert!(self.memory.put_sync(&swap).is_ok(), "{key}");
+            // 和账上的一样：不一样的会报「更新后仍与其他主机不同」
+            let now = self.memory.put_sync(&swap).ok();
+            assert_eq!(now, Some(step.to.clone()), "{key}");
         }
     }
 
@@ -467,9 +483,12 @@ fn 和_claude_code_那份对齐() {
             .iter()
             .any(|item| item.about == "Tests need Node 22")
     );
+    let heard = bench.heard();
+    assert!(heard[0] == "save one" && heard[1].starts_with("save two-x,note-") && heard.len() == 2);
     let count = bench.book().items.len();
     bench.align();
     assert_eq!(bench.book().items.len(), count, "再对齐一次不多不少");
+    assert!(bench.heard().is_empty());
 
     // 这边改了，它那份跟着改；它改了，正本跟着改，它的文件不重写
     save("one", "First, changed");
@@ -500,6 +519,10 @@ fn 和_claude_code_那份对齐() {
     std::fs::write(dir.join("key.md"), "token: abcdef123456789").unwrap();
     bench.align();
     assert!(bench.item("one-2").unwrap().archived && bench.item("key").is_none());
+    assert_eq!(
+        bench.heard(),
+        ["save one", "save one", "save one-2", "archive one-2"]
+    );
     assert_eq!(bench.book().held, [("key.md".to_string(), 1)]);
     assert!(dir.join("key.md").exists());
     // 归档的从它那份里去掉
@@ -601,6 +624,7 @@ fn 整理的撤销和采用_又改过的不动() {
         assert!(!bench.tool("memory_save", args).error);
     };
     save("old", "Old text");
+    assert_eq!(bench.heard(), ["save old"]);
     let one = bench.memory.find(&key, "").unwrap();
     let stop = std::sync::atomic::AtomicBool::new(false);
     // 自动的：用户的要求只建议
@@ -609,6 +633,7 @@ fn 整理的撤销和采用_又改过的不动() {
         .work_out(&one, &Scope::New, true, &stop)
         .unwrap();
     assert!(bench.item("tests").is_none() && bench.item("facts").is_some());
+    assert_eq!(bench.heard(), ["archive old", "save facts"]);
     let undo = |steps: Vec<usize>, accept: bool| {
         let ask = json!({ "key": key, "steps": steps, "accept": accept });
         let made: Tidied = serde_json::from_value(bench.ask(method::UNDO, ask).unwrap()).unwrap();
@@ -624,7 +649,9 @@ fn 整理的撤销和采用_又改过的不动() {
     assert_eq!(undo(vec![0], true), [Done, Done, Done]);
     assert!(bench.item("tests").is_some());
     save("facts", "Changed since");
+    assert_eq!(bench.heard(), ["save tests", "save facts"]);
     assert_eq!(undo(Vec::new(), false), [Undone, Moved, Undone]);
+    assert_eq!(bench.heard(), ["remove tests", "restore old"]);
     assert!(bench.item("tests").is_none() && bench.item("facts").is_some());
     assert!(!bench.item("old").unwrap().archived);
 }
@@ -994,6 +1021,110 @@ fn 别的主机写的说一声() {
     assert_eq!(here.item("port").unwrap().only, "m1");
 }
 
+/// 两台各改了一份：后改的留下，被盖掉的那台标出来，看得到、能换回；一台接着另一台改的不算。
+#[test]
+fn 两台各改了一份_被盖掉的能看_能恢复() {
+    let (here, there) = (Bench::new(), Bench::on("m2", Default::default()));
+    for bench in [&here, &there] {
+        bench.remote("https://x.test/me/web");
+        bench.open("none");
+    }
+    here.save("deploy", "Run make deploy");
+    there.takes(&here);
+    // 接着改的，改了两次才收到
+    there.save("deploy", "Run make ship");
+    there.save("deploy", "Run make ship, then check the page");
+    here.takes(&there);
+    assert_eq!(here.item("deploy").unwrap().others, 0);
+
+    here.save("deploy", "Run just deploy");
+    there.save("deploy", "Run the deploy workflow");
+    here.takes(&there);
+    let item = here.item("deploy").unwrap();
+    assert_eq!(item.others, 1);
+    assert_eq!(there.item("deploy").unwrap().others, 0);
+    let key = here.book().place.key;
+    let pick = json!({ "key": key, "name": "deploy" });
+    let read = || -> Opened {
+        serde_json::from_value(here.ask(method::READ, pick.clone()).unwrap()).unwrap()
+    };
+    let opened = read();
+    assert_eq!(opened.note.text, "Run the deploy workflow");
+    assert_eq!(
+        (&*opened.others[0].note.text, &*opened.writer),
+        ("Run just deploy", "host-m2")
+    );
+    // 给 AI 看的、Claude Code 那份里没有版本的来历
+    assert!(
+        !here
+            .tool("memory_read", json!({ "name": "deploy" }))
+            .text
+            .contains("past:")
+    );
+    assert!(
+        !std::fs::read_to_string(here.theirs().join("deploy.md"))
+            .unwrap()
+            .contains("past:")
+    );
+
+    // 在另一台上也看得到；在哪台上恢复、不要都一样
+    there.takes(&here);
+    assert_eq!(there.item("deploy").unwrap().others, 1);
+    let same = json!({ "key": there.book().place.key, "name": "deploy" });
+    let seen: Opened =
+        serde_json::from_value(there.ask(method::READ, same.clone()).unwrap()).unwrap();
+    assert_eq!(
+        (&*seen.others[0].note.text, seen.others[0].writer.is_empty()),
+        ("Run just deploy", false)
+    );
+
+    let settle = |id: &str, take: bool| {
+        let mut ask = pick.clone();
+        (ask["id"], ask["take"]) = (json!(id), json!(take));
+        here.memory.request(method::SETTLE, ask, None)
+    };
+    settle(&opened.others[0].id, true).unwrap();
+    let now = read();
+    assert_eq!((&*now.note.text, now.others.len()), ("Run just deploy", 0));
+    assert!(settle(&opened.others[0].id, false).is_err());
+    // 换回来的是从那台的改来的：那台收到不算各改了一份
+    there.takes(&here);
+    assert_eq!(there.item("deploy").unwrap().others, 0);
+    assert_eq!(there.item("deploy").unwrap().rev, now.note.rev());
+
+    // 不要了；整条删掉的，几份一起没了
+    here.save("deploy", "A");
+    there.save("deploy", "B");
+    here.takes(&there);
+    there.takes(&here);
+    let mut drop = same.clone();
+    (drop["id"], drop["take"]) = (json!(read().others[0].id), json!(false));
+    there.memory.request(method::SETTLE, drop, None).unwrap();
+    here.takes(&there);
+    assert_eq!((&*read().note.text, read().others.len()), ("B", 0));
+    here.save("deploy", "C");
+    there.save("deploy", "D");
+    here.takes(&there);
+    // 内容一样的几份一起了结
+    there.takes(&here);
+    here.save("deploy", "C");
+    there.save("deploy", "F");
+    here.takes(&there);
+    assert_eq!(read().others.len(), 2);
+    settle(&read().others[0].id, true).unwrap();
+    assert_eq!((&*read().note.text, read().others.len()), ("C", 0));
+    there.takes(&here);
+    assert_eq!(there.item("deploy").unwrap().others, 0);
+    here.save("deploy", "H");
+    there.save("deploy", "G");
+    here.takes(&there);
+    assert_eq!(read().others.len(), 1);
+    let remove = json!({ "key": key, "names": ["deploy"], "act": "remove" });
+    here.ask(method::CHANGE, remove).unwrap();
+    here.save("deploy", "E");
+    assert_eq!(here.item("deploy").unwrap().others, 0);
+}
+
 /// 只用于一台的也同步：别的主机列得出来、改得了，给 AI 看的里面没有；它要用那个名称时换一个。
 #[test]
 fn 只用于一台的_别的主机列得出来_不给_ai_看() {
@@ -1255,4 +1386,106 @@ fn 预览版_4_存的换过来() {
     let text = serde_json::to_string(&kept).unwrap();
     assert!(!text.contains("remote:") && !text.contains("\"key\""));
     let _ = std::fs::remove_dir_all(&home);
+}
+
+#[test]
+fn 对话里写了记忆的那一步_换成一行() {
+    use fr_core::agent::{Body, EditOp, FileEdit, Hunk, Item, ItemStatus, ToolClass};
+    let bench = Bench::new();
+    let place = bench.open("none");
+    let noted = |body: Body, status: ItemStatus| {
+        let mut item = Item {
+            id: "1".into(),
+            turn: 1,
+            at: 0,
+            end: None,
+            status,
+            body,
+        };
+        bench.memory.noted(&mut item);
+        match item.body {
+            Body::Noted { name, about } => Some((name, about)),
+            _ => None,
+        }
+    };
+    let some = |name: &str, about: &str| Some((name.to_string(), about.to_string()));
+
+    // 别家用工具写：名称照写成的那个
+    let args = json!({
+        "name": "build", "description": "Build with make", "type": "project", "text": "Run make.",
+    });
+    let told = bench.tool("memory_save", args.clone());
+    let called = |name: &str, input: String, output: &str| Body::Tool {
+        class: ToolClass::Other,
+        name: name.into(),
+        target: String::new(),
+        detail: String::new(),
+        input,
+        output: output.into(),
+        images: Vec::new(),
+        sub: None,
+    };
+    let save = "mcp__kuai_memory__memory_save";
+    let item = |output: &str| called(save, args.to_string(), output);
+    assert_eq!(
+        noted(item(&told.text), ItemStatus::Done),
+        some("build", "Build with make")
+    );
+    assert_eq!(noted(item(&told.text), ItemStatus::Running), None);
+    assert_eq!(noted(item("The note changed"), ItemStatus::Done), None);
+    // 参数在外面多包了一层
+    let wrapped = json!({ "arguments": args.to_string() }).to_string();
+    assert_eq!(
+        noted(called(save, wrapped, &told.text), ItemStatus::Done),
+        some("build", "Build with make")
+    );
+    let other = called("mcp__notes__memory_save", args.to_string(), &told.text);
+    assert_eq!(noted(other, ItemStatus::Done), None, "别的服务的");
+
+    // Claude Code 往它那份目录里写
+    let root = bench.home.join(".kuai/memory").join(&place.key);
+    let wrote = |file: &str, lines: &[&str]| {
+        let hunk = Hunk {
+            lines: lines.iter().map(|line| line.to_string()).collect(),
+            ..Hunk::default()
+        };
+        let path = root.join("claude").join(file);
+        let edit = FileEdit::new(path.to_string_lossy(), EditOp::Add, vec![hunk]);
+        let body = Body::Edit {
+            files: vec![edit],
+            output: String::new(),
+        };
+        noted(body, ItemStatus::Done)
+    };
+    let head = [
+        "+---",
+        "+name: deploy",
+        "+description: \"Tag first\"",
+        "+---",
+    ];
+    assert_eq!(wrote("deploy.md", &head), some("deploy", "Tag first"));
+    // 只改了正文的找正本；都没有的写名称
+    assert_eq!(
+        wrote("build.md", &["-Run make.", "+Run ninja."]),
+        some("build", "Build with make")
+    );
+    assert_eq!(wrote("new.md", &["+x"]), some("new", "new"));
+    assert_eq!(wrote("MEMORY.md", &["+- [a](a.md)"]), None, "索引");
+    assert_eq!(wrote("../notes/build.md", &["+x"]), None);
+    // 删了的、在对话里搜到这句话的不算
+    let path = root.join("claude/build.md");
+    let gone = Body::Edit {
+        files: vec![FileEdit::new(
+            path.to_string_lossy(),
+            EditOp::Delete,
+            Vec::new(),
+        )],
+        output: String::new(),
+    };
+    assert_eq!(noted(gone, ItemStatus::Done), None);
+    let mut search = called(save, args.to_string(), &told.text);
+    if let Body::Tool { class, .. } = &mut search {
+        *class = ToolClass::Search;
+    }
+    assert_eq!(noted(search, ItemStatus::Done), None);
 }

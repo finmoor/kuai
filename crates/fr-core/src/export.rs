@@ -353,6 +353,10 @@ pub fn markdown(items: &[Item], meta: &Meta) -> String {
                 push(&mut out, false, &lines.join("\n"), false);
             }
             Body::Plan { text } => push(&mut out, false, text, false),
+            Body::Noted { about, .. } => {
+                let text = tf!("已写入记忆：{about}", about = about.as_str());
+                push(&mut out, false, &format!("> {text}"), false);
+            }
             Body::Sent { text, files } => {
                 let list = files.iter().map(|file| format!("- {}", code(&file.path)));
                 let list = list.collect::<Vec<_>>().join("\n");

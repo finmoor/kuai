@@ -329,6 +329,7 @@ fn 快到期的先续_同时要的只续一次_续不了的要重新登录() {
     assert_eq!(token(None).unwrap().unwrap(), next);
     assert!(token(Some(&next)).is_err());
     assert_eq!(bench.row("fake").signed, Some(Signed::In));
+    assert!(bench.asked.locked().is_empty());
     // 那边撤销了
     fake.state.locked().down = false;
     fake.state.locked().refresh.clear();
@@ -337,8 +338,11 @@ fn 快到期的先续_同时要的只续一次_续不了的要重新登录() {
         "登录已过期，请在 Kuai 中重新登录"
     );
     assert_eq!(bench.row("fake").signed, Some(Signed::Expired));
+    // 马上就看得出要登录，只说一次
+    assert_eq!(bench.row("fake").checked.unwrap().end, End::Login);
     bench.hub.check(&[]);
     assert_eq!(bench.row("fake").checked.unwrap().end, End::Login);
+    assert_eq!(*bench.asked.locked(), ["fake"]);
     let made = bench.carry("claude").unwrap();
     assert_eq!(made.command, "claude");
     let shown = bench.hub.carried_in("t1").unwrap();

@@ -124,6 +124,10 @@ impl Hub {
                     use fr_core::memory::{SERVICE, WIRE};
                     wanted.insert(WIRE.to_string(), launch::pinned(SERVICE));
                 }
+                if self.native.has_background() {
+                    use crate::context::{SERVICE, WIRE};
+                    wanted.insert(WIRE.to_string(), launch::pinned(SERVICE));
+                }
             }
             let at = match def.at.is_empty() {
                 true => "mcpServers",

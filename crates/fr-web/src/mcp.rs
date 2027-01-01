@@ -237,13 +237,16 @@ pub fn mcp_removal(board: &str, id: &str, also: &str) -> Result<String, JsError>
     told(board, |board| front::removal(board, id, also))
 }
 
-/// 确认 AI 加的（[`McpAllow`]），多一个 `ask`：交给 `mcp.allow` 的参数。
+/// 确认 AI 加的，`renew` 是换成新版（[`McpAllow`]）；`method`、`ask` 是点了按钮要调的。
 #[wasm_bindgen]
-pub fn mcp_allow(board: &str, id: &str) -> Result<String, JsError> {
+pub fn mcp_allow(board: &str, id: &str, renew: bool) -> Result<String, JsError> {
     told(board, |board| {
-        let view: McpAllow = front::allow(board, id)?;
-        let ask = front::allowed(&view);
-        Some(value!({ "view": view, "ask": ask }))
+        let view: McpAllow = match renew {
+            true => front::renew(board, id)?,
+            false => front::allow(board, id)?,
+        };
+        let (method, ask) = front::allowed(&view);
+        Some(value!({ "view": view, "method": method, "ask": ask }))
     })
 }
 

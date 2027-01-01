@@ -2416,6 +2416,9 @@ impl Printer {
                 outln!("{}", tf!("已修改 {files}", files = names.join(tr("、"))));
             }
             Body::Tool { name, target, .. } => outln!("· {name} {target}"),
+            Body::Noted { about, .. } => {
+                outln!("· {}", tf!("已写入记忆：{about}", about = about.as_str()));
+            }
             Body::Sent { text, files } => {
                 if !text.is_empty() {
                     outln!("{text}");

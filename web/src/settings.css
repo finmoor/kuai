@@ -4,7 +4,9 @@
 .st-scope:hover { color: var(--fg); }
 .st-group + .st-group { margin-top: 12px; }
 .st-head { flex: none; padding: 8px 11px 8px 8px; }
-.st-none { flex: 1; display: grid; place-items: center; padding: 24px; }
+/* 搜到的：这台主机的名字；一条也没有 */
+.st-host { padding: 2px 9px 4px; font-size: var(--s); color: var(--mute); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.st-nohit { padding: 6px 9px; font-size: calc(13px * var(--k)); color: var(--mute); }
 /* 对话视图的预览 */
 .st-chat { display: flex; flex-direction: column; gap: 10px; font-family: var(--chat-ui); font-size: calc(14px * var(--ck)); line-height: 1.65; }
 .st-chat p { margin: 0; overflow-wrap: anywhere; }

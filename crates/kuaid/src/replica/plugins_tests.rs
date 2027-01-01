@@ -960,3 +960,51 @@ fn 接替了那台的_填过的跟着过来() {
     meets(&pc, &[(&new, "study")]);
     assert_eq!(cells(&pc, "todo")[3].2, "/srv/a");
 }
+
+#[test]
+fn 新版才有的格子_那台还是旧版_先存着不混进共用的() {
+    let dir = TempDir::new();
+    let hub = Hub::new(&dir, "official");
+    hub.shelve("todo", "1.0.0");
+    let (pc, server) = (with_hub(&dir, "pc", &hub), with_hub(&dir, "server", &hub));
+    meets(&pc, &[(&server, "study")]);
+    meets(&server, &[(&pc, "desk")]);
+    let far = server.workspaces.machine().to_string();
+    install(&pc, "todo");
+    follow(&pc, &server);
+
+    hub.shelve("todo", "2.0.0");
+    let manifest = hub.0.join("plugins/todo/plugin.toml");
+    let more = "\n[[setting]]\nid = \"cache\"\nlabel = \"缓存\"\nlocal = true\n";
+    let text = std::fs::read_to_string(&manifest).unwrap() + more;
+    std::fs::write(&manifest, text).unwrap();
+    hub.git(&["commit", "--quiet", "--all", "-m", "cache"]);
+    update(&pc, "todo");
+    let values = json!({
+        "list": "x", format!("dir@{far}"): "/srv/a", format!("cache@{far}"): "/srv/c",
+    });
+    configure(&pc, "todo", values);
+    sync(&pc, &server);
+    assert_eq!(seen(&server, "todo").0, "1.0.0");
+    let waiting = || ["dir", "cache"].map(|cell| settings(&server, "todo").get(cell).cloned());
+    assert_eq!(waiting(), [Some(json!("/srv/a")), None]);
+    let shared = ledger_of(&server, "todo").unwrap();
+    assert!(
+        !serde_json::to_string(&shared).unwrap().contains("/srv/c"),
+        "{shared:?}"
+    );
+    // 旧版那台接着记账：填好的不丢
+    sync(&pc, &server);
+    let cache = || {
+        cells(&pc, "todo")
+            .into_iter()
+            .find(|cell| cell.0 == format!("cache@{far}"))
+    };
+    assert_eq!(cache().unwrap().2, "/srv/c");
+
+    fetched(&server);
+    sync(&pc, &server);
+    assert_eq!(seen(&server, "todo").0, "2.0.0");
+    assert_eq!(waiting(), [Some(json!("/srv/a")), Some(json!("/srv/c"))]);
+    assert_eq!(cache().unwrap().2, "/srv/c");
+}

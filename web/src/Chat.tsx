@@ -25,7 +25,8 @@ import { t, tf } from "./i18n";
 import { askLinks, linkEvent } from "./chatLinks";
 import { chatFill, removeNotes } from "./gitNotes";
 import { ModBand, ModScreen } from "./ModView";
-import { sideDialog, tellSide } from "./chatSide";
+import { minds, sideDialog, tellSide } from "./chatSide";
+import { bookPlace } from "./ManageMemory";
 import { AddButton, ContextChip, ModeChip, ModelChip, Trigger, typeMark } from "./chatPick";
 import { useKey } from "./keys";
 import { chatAttach, chatFinds } from "./sessionMenu";
@@ -125,7 +126,7 @@ export function Opening(props: { name: string; text: string; images: ImageRef[];
   );
 }
 
-const IDLE: RowActions = { of: {}, open: new Set(), toggle: () => {}, zoom: () => {}, sub: () => {} };
+const IDLE: RowActions = { of: {}, open: new Set(), toggle: () => {}, zoom: () => {}, sub: () => {}, note: () => {} };
 
 /** 先画着上次看到的，过了这么久最新的还没到才标「正在同步」：网络快的不闪 */
 const SYNC_AFTER = 300;
@@ -529,6 +530,12 @@ function Pane(props: { source: ChatSource; onSub: OnSub; over: { current: (() =>
     pushing,
     goOn: (on) => void call("chat.go_on", { id, on }).catch((err) => fail(tf("设置失败：{err}", { err: reason(err) }))),
     sub: props.onSub,
+    note: (name) => {
+      const at = source.kind === "live" ? source.id : "";
+      const book = minds.value[at];
+      const title = rowOf(at)?.title ?? "";
+      sideDialog.value = { kind: "mind", id: at, name: book ? bookPlace(book).name : "", title, dir: source.cwd, note: name };
+    },
     more: plugged ? (item) => commandItems({ kind: "message", session: at!, item }).slice(1) : undefined,
   };
 

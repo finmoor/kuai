@@ -1137,6 +1137,125 @@ pub struct MentionEntry {
     pub detail: String,
 }
 
+/// `catalog.search`：目录里有哪些。回 [`CatalogFound`]。
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct CatalogSearch {
+    /// 清单里的编号
+    pub catalog: String,
+    /// 要哪一样：`skill`、`mcp`
+    pub kind: fr_core::source::What,
+    /// 空着是从头列
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub query: String,
+    /// 接着上一页：上一页给的 `next`
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub next: String,
+    /// 最多要几个
+    pub limit: usize,
+    #[serde(default)]
+    pub by: By,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct CatalogFound {
+    pub items: Vec<CatalogEntry>,
+    /// 还有：接着要时带回来
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub next: String,
+}
+
+/// 目录里的一个。技能写 `git`、`path`，MCP 服务写 `server`。
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct CatalogEntry {
+    pub name: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub about: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub version: String,
+    /// 项目的网页
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub site: String,
+    /// 技能所在的仓库，和在它的哪个目录（空着照名称找）
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub git: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub path: String,
+    /// 一个服务，写法同 `.mcp.json` 里的一条；版本写死
+    #[serde(default, skip_serializing_if = "Value::is_null")]
+    pub server: Value,
+    /// 添加时要用户填的变量，在 `server` 里写成 `${名称}`
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub vars: Vec<CatalogVar>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CatalogVar {
+    pub name: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub about: String,
+    /// 填好的默认值；密钥的不给
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub value: String,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub secret: bool,
+}
+
+/// `context.open`：一个 AI 会话要开始了，给它加哪一段。回 [`ContextText`]。
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct ContextOpen {
+    /// 清单里的编号
+    pub context: String,
+    /// 会话的目录
+    pub cwd: String,
+    /// 项目的名称，和主仓库在哪；不在仓库里的没有
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub project: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub dir: String,
+    /// 哪家程序（程序表里的编号）
+    pub program: String,
+    /// 怎么开的：`start`、`clear`、`compact`
+    pub how: String,
+    /// 最多多少 token，超过的不带
+    pub limit: usize,
+    #[serde(default)]
+    pub by: By,
+}
+
+/// 空的不加。
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ContextText {
+    #[serde(default)]
+    pub text: String,
+}
+
+/// 请求 `host.mcp.list`（插件问 kuaid）的回答：清单里的 MCP 服务，没有密钥。
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct HostServers {
+    pub servers: Vec<HostOwned>,
+}
+
+/// 请求 `host.skill.list`（插件问 kuaid）的回答：装着的技能。
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct HostSkills {
+    pub skills: Vec<HostOwned>,
+}
+
+/// 一个服务、技能：只读，要加就写进清单（`[[mcp]]`、`[[skill]]`）。
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct HostOwned {
+    pub id: String,
+    pub name: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub about: String,
+    /// 由哪个插件提供；用户自己加的没有
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub plugin: String,
+    /// 不给哪几家程序用
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub off: Vec<String>,
+}
+
 /// `secret.list`：来源里有哪些，给他挑一条。不给密码本身。回 [`fr_core::plugins::Secrets`]。
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct SecretList {

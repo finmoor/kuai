@@ -9,7 +9,7 @@
 .pfm-c .field { width: 100%; min-width: 0; }
 /* 各台各填一格的：左边写哪台，名字只写一次 */
 .pfm-h { display: flex; align-items: flex-start; gap: 10px; width: 100%; }
-.pfm-h > small { flex: none; width: 74px; line-height: 32px; font-size: calc(12.5px * var(--k)); color: var(--mute); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.pfm-h > small { flex: none; width: 112px; line-height: 32px; font-size: calc(12.5px * var(--k)); color: var(--mute); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .pfm-h > span { flex: 1; min-width: 0; min-height: 32px; display: flex; align-items: center; }
 .pfm .pfm-r.again { margin-top: -4px; }
 .pfm-c .btn.pickb { height: 32px; padding: 0 10px; font-size: var(--t); }

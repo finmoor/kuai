@@ -11,7 +11,7 @@ use fr_core::library::{Given, Item};
 use fr_core::link_rule::opens;
 use fr_core::offers::{Client, Offer, What};
 use fr_core::tf;
-use fr_core::uses::{Grant, Uses};
+use fr_core::uses::{Access, Grant, Uses};
 use serde::{Deserialize, Serialize};
 
 use crate::version::{self, Range, Version};
@@ -215,6 +215,12 @@ pub struct Manifest {
     /// 自带的 MCP 服务（`[[mcp]]`）
     #[serde(default)]
     pub mcp: Vec<McpDef>,
+    /// 技能、MCP 服务的目录，列在添加页里（`[[catalog]]`）
+    #[serde(default)]
+    pub catalog: Vec<CatalogDef>,
+    /// AI 会话开头多带的一段（`[[context]]`）
+    #[serde(default)]
+    pub context: Vec<ContextDef>,
     /// 终端里开的 shell 怎么写（`[[shell]]`）
     #[serde(default)]
     pub shell: Vec<ShellDef>,
@@ -247,10 +253,10 @@ struct Shelved {
 }
 
 /// 清单最上面认得的 `[[…]]`。
-const KINDS: [&str; 23] = [
+const KINDS: [&str; 25] = [
     "setting", "notify", "notice", "trigger", "job", "step", "runner", "export", "command",
     "preview", "files", "hosts", "reach", "connect", "link", "mention", "secret", "shell", "page",
-    "panel", "forge", "mcp", "skill",
+    "panel", "forge", "mcp", "skill", "catalog", "context",
 ];
 
 /// 插件库的目录里的一种，这一版认不认得。
@@ -732,6 +738,32 @@ pub struct SkillDef {
     pub dir: String,
 }
 
+/// 一个目录（`catalog.search`）：公司内部的技能、MCP 服务，搜的时候才问。
+#[derive(Debug, Clone, Default, PartialEq, Deserialize)]
+#[serde(default)]
+pub struct CatalogDef {
+    pub id: String,
+    pub name: String,
+    pub name_en: String,
+    pub os: Vec<Os>,
+    pub clients: Vec<Client>,
+    pub icon: String,
+    /// 里面有什么：`skill`、`mcp`
+    pub kinds: Vec<fr_core::source::What>,
+}
+
+/// AI 会话开头多带的一段（`context.open`）：团队规范、别的系统里查来的。
+#[derive(Debug, Clone, Default, PartialEq, Deserialize)]
+#[serde(default)]
+pub struct ContextDef {
+    pub id: String,
+    pub name: String,
+    pub name_en: String,
+    pub os: Vec<Os>,
+    pub clients: Vec<Client>,
+    pub icon: String,
+}
+
 /// 一个密钥来源（`secret.list`、`secret.get`）。
 #[derive(Debug, Clone, Default, PartialEq, Deserialize)]
 #[serde(default)]
@@ -875,7 +907,7 @@ macro_rules! headed {
 
 headed!(
     Notify NoticeDef CommandDef Export Preview FilesDef HostsDef ReachDef ConnectDef LinkDef MentionDef
-    SecretDef ShellDef PageDef PanelDef ForgeDef StepDef McpDef SkillDef
+    SecretDef ShellDef PageDef PanelDef ForgeDef StepDef McpDef SkillDef CatalogDef ContextDef
 );
 
 /// 后缀的写法归一：小写、不带点，去掉空的。
@@ -1000,6 +1032,8 @@ impl Manifest {
             .chain(each("forge", &self.forge, ForgeDef::head))
             .chain(each("mcp", &self.mcp, McpDef::head))
             .chain(each("skill", &self.skill, SkillDef::head))
+            .chain(each("catalog", &self.catalog, CatalogDef::head))
+            .chain(each("context", &self.context, ContextDef::head))
             .collect()
     }
 
@@ -1068,6 +1102,12 @@ impl Manifest {
                     id = skill.id
                 ));
             }
+        }
+        if let Some(one) = manifest.catalog.iter().find(|one| one.kinds.is_empty()) {
+            return Err(tf!(
+                "[[catalog]] {id} 的 kinds 须填写 skill、mcp 中的至少一项",
+                id = one.id
+            ));
         }
         manifest.uses.as_ref().map_or(Ok(()), Uses::check)?;
         for hosts in &manifest.hosts {
@@ -1175,11 +1215,15 @@ impl Manifest {
                     valid_name(plugin) && valid_name(id) && plugin != manifest.name
                 }
                 None => {
-                    kind == fr_core::notice::SESSION || fr_core::notice::Kind::by_id(kind).is_some()
+                    fr_core::notice::TOLD.contains(&kind.as_str())
+                        || fr_core::notice::Kind::by_id(kind).is_some()
                 }
             };
             if !known {
                 return Err(tf!("无法订阅 {kind}：没有此类事件，或由插件自己发出", kind));
+            }
+            if kind == fr_core::notice::MEMORY && manifest.grant.memory == Access::None {
+                return Err(tr("订阅 memory 须在 [grant] 中填写 memory").to_string());
             }
         }
         if let Some(agent) = &manifest.agent {
@@ -1466,6 +1510,13 @@ impl Manifest {
         for one in &self.skill {
             add(one.head(), &[], What::Skill {});
         }
+        for one in &self.catalog {
+            let has = one.kinds.clone();
+            add(one.head(), &[], What::Catalog { has });
+        }
+        for one in &self.context {
+            add(one.head(), &[], What::Context {});
+        }
         all
     }
 
@@ -1492,6 +1543,8 @@ impl Manifest {
                 "connect" => &["connect.open"],
                 "mention" => &["mention.list"],
                 "secret" => &["secret.get"],
+                "catalog" => &["catalog.search"],
+                "context" => &["context.open"],
                 "page" | "panel" => &["view.open"],
                 _ => &[],
             };
@@ -1856,6 +1909,8 @@ features = [
             ("link", "pattern = 'x'"),
             ("mention", ""),
             ("secret", ""),
+            ("catalog", "kinds = ['mcp']"),
+            ("context", ""),
             ("shell", "bins = ['x']"),
             ("page", ""),
             ("panel", "where = \"session\""),
@@ -2064,5 +2119,10 @@ id = "x"
         assert!(with("[events]\nsubscribe = [\"ask\", \"session\", \"disk-watch/low\"]").is_ok());
         assert!(with("[events]\nsubscribe = [\"pi-screen-fix/low\"]").is_err());
         assert!(with("[events]\nsubscribe = [\"plugin\"]").is_err());
+        assert!(with("[events]\nsubscribe = [\"session.start\", \"mcp_login\"]").is_ok());
+        // 看得到记忆的才订得了
+        assert!(with("[events]\nsubscribe = [\"memory\"]").is_err());
+        assert!(with("[events]\nsubscribe = [\"memory\"]\n[grant]\nmemory = \"read\"").is_ok());
+        assert!(with("[[catalog]]\nid = \"a\"").is_err());
     }
 }

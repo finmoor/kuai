@@ -76,6 +76,11 @@ impl Writer {
         .detach();
     }
 
+    /// 「使用的模型」下面那句。
+    pub(super) fn note(&self, shelf: &Shelf) -> String {
+        memory::model_note(shelf, self.setting.as_ref())
+    }
+
     fn view(&self) -> MemSetup {
         let now = self.now.clone().unwrap_or_default();
         memory::setup(&now, self.setting.as_ref())

@@ -33,6 +33,7 @@ import { PluginMark } from "./pluginMark";
 import { viewTabs } from "./pluginOpen";
 import { askAdd } from "./RepoAdd";
 import { otherGroups } from "./RepoTabs";
+import { everySetting, openSetting } from "./findSetting";
 import { can, connection, go, keyed, pluginUrl, route, toggleSide } from "./state";
 import { copyText, Dialog, type MenuEntry, reason } from "./ui";
 import "./palette.css";
@@ -57,6 +58,8 @@ interface Cmd {
   /** 插件给的图标（SVG）；自己的命令没有 */
   mark?: string;
   keys?: string;
+  /** 没输入字时不列，用过的除外 */
+  quiet?: boolean;
   /** 现在用不了的原因 */
   off?: string;
   run: () => void;
@@ -148,7 +151,6 @@ function commands(): Cmd[] {
   /** 当前分支能创建合并请求；没推送、又只能在网页上创建的是空的 */
   const request = repo && now?.branch ? createWay(now.branch) : "";
   const page = t("页面");
-  const settings = t("设置");
   const list: Cmd[] = [
     { id: "page.sessions", name: t("会话"), group: page, run: () => go("/") },
     { id: "page.git", name: "Git", group: page, run: () => go("/git") },
@@ -162,15 +164,19 @@ function commands(): Cmd[] {
     { id: "app.open", name: t("打开仓库…"), group: t("仓库"), off: connection() ? undefined : t("主机未连接"), run: () => addRepo("open") },
     { id: "app.clone", name: t("克隆…"), group: t("仓库"), off: connection() ? undefined : t("主机未连接"), run: () => addRepo("clone") },
     { id: "app.new_project", name: t("新建项目…"), group: t("仓库"), off: connection() ? undefined : t("主机未连接"), run: () => addRepo("new") },
-    { id: "settings.general", name: t("常规"), group: settings, keys: hint("settings"), run: () => go("/settings/general") },
-    { id: "settings.appearance", name: t("外观"), group: settings, run: () => go("/settings/appearance") },
-    { id: "settings.terminal", name: t("终端"), group: settings, run: () => go("/settings/terminal") },
-    { id: "settings.alerts", name: t("通知"), group: settings, run: () => go("/settings/alerts") },
-    { id: "settings.chat", name: t("对话"), group: settings, run: () => go("/settings/chat") },
-    { id: "settings.power", name: t("额度和休眠"), group: settings, run: () => go("/settings/power") },
-    { id: "settings.keys", name: t("快捷键"), group: settings, run: () => go("/settings/keys") },
-    ...(can("pair") ? [{ id: "settings.phones", name: t("手机"), group: settings, run: () => go("/settings/phones") }] : []),
-    { id: "settings.about", name: t("关于"), group: settings, run: () => go("/settings/about") },
+    // 设置的各页、各项：和设置里搜到的是同一份
+    ...everySetting().map((one) => {
+      const top = one.host ? t("管理此主机") : t("设置");
+      return {
+        id: `settings.${one.page}${one.at && `.${one.mark}`}`,
+        name: one.name,
+        group: one.at ? `${top} › ${one.at}` : top,
+        also: one.words,
+        quiet: !!one.at,
+        keys: one.page === "general" && !one.at ? hint("settings") : undefined,
+        run: () => openSetting(one),
+      };
+    }),
     // Git（同电脑版 fr-git/src/repo/palette.rs，网页有的那些）
     { id: "git.curate", name: t("整理待推送的提交…"), group: "Git", off: ready ?? need((now?.ahead ?? 0) > 0, t("没有待推送的提交")), run: () => openCurate() },
     { id: "git.fixup", name: t("并入之前的提交…"), group: "Git", off: ready ?? need(staged, t("没有已暂存的改动")), run: () => void openFixup() },
@@ -349,7 +355,7 @@ function CommandPalette(props: { onClose: () => void }) {
   const palette = useMemo(() => {
     const done = recent();
     return new Palette(
-      JSON.stringify(cmds.map((cmd) => ({ name: cmd.name, group: `${cmd.group} ${cmd.also ?? ""}`, off: !!cmd.off, recent: done.indexOf(cmd.id) >= 0 ? done.indexOf(cmd.id) : undefined }))),
+      JSON.stringify(cmds.map((cmd) => ({ name: cmd.name, group: `${cmd.group} ${cmd.also ?? ""}`, off: !!cmd.off, quiet: !!cmd.quiet, recent: done.indexOf(cmd.id) >= 0 ? done.indexOf(cmd.id) : undefined }))),
       JSON.stringify(rows.map((row) => row.name)),
       JSON.stringify(repoList.map((one) => `${one.name} ${one.path}`)),
     );

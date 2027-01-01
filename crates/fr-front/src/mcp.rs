@@ -7,8 +7,8 @@ use std::collections::BTreeMap;
 
 use fr_core::i18n::{sentences, tr};
 use fr_core::mcp::{
-    self, Adopt, Adopted, Allow, Board, End, Entry, Kind, Own, Pasted, Pick, Row, Save, Seat,
-    SeatState, Server, Signed, Var, same_name, slug,
+    self, Adopt, Adopted, Allow, Board, End, Entry, Kind, Own, Pasted, Pick, Renew, Row, Save,
+    Seat, SeatState, Server, Signed, Var, same_name, slug,
 };
 use fr_core::mcp_common::{self, Auth, Common};
 use fr_core::mcp_market::Listed;
@@ -54,6 +54,8 @@ pub enum McpAct {
     Retry,
     /// 「登录…」：[`login`]
     Login,
+    /// 「更新…」：目录里有新版，看过新命令再换（[`renew`]）
+    Update,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
@@ -304,8 +306,20 @@ fn state(board: &Board, row: &Row, checking: &[String]) -> McpState {
         return login(tr("登录已过期"));
     }
     match row.checked.as_ref().map(|checked| &checked.end) {
-        None => plain(tr("未检查").into()),
-        Some(End::Ok { tools }) => plain(tf!("{n} 个工具", n = tools.len())),
+        None => McpState {
+            act: match row.fresh {
+                Some(_) => McpAct::Update,
+                None => McpAct::None,
+            },
+            ..plain(tr("未检查").into())
+        },
+        Some(End::Ok { tools }) => McpState {
+            act: match row.fresh {
+                Some(_) => McpAct::Update,
+                None => McpAct::None,
+            },
+            ..plain(tf!("{n} 个工具", n = tools.len()))
+        },
         Some(End::Login) => login(tr("需要登录")),
         Some(End::NoCommand { command }) => {
             let how = match installs(command) {
@@ -597,6 +611,10 @@ pub struct McpOne {
     pub signed: String,
     /// 过期了：旁边给「登录…」
     pub expired: bool,
+    /// 从目录添加的写着哪一版：「0.1.3」「0.1.3，有新版 0.2.0」；自己写的是空的
+    pub version: String,
+    /// 有新版：旁边给「更新…」（[`renew`]）
+    pub fresh: bool,
 }
 
 fn var(var: &Var, missing: bool) -> McpVar {
@@ -662,6 +680,16 @@ pub fn one(board: &Board, id: &str, checking: &[String], clock: Clock) -> Option
             Some(Signed::Expired) => tr("登录已过期").into(),
         },
         expired: found.signed == Some(Signed::Expired),
+        version: match (&found.server.from, &found.fresh) {
+            (Some(from), Some(fresh)) => tf!(
+                "{old}，有新版 {new}",
+                old = from.version.as_str(),
+                new = fresh.version.as_str()
+            ),
+            (Some(from), None) => from.version.clone(),
+            _ => String::new(),
+        },
+        fresh: found.fresh.is_some(),
         row,
     })
 }
@@ -945,6 +973,9 @@ pub struct McpDraft {
     pub client: String,
     /// 它的密钥：空着就是没有，或者照存着的
     pub client_secret: String,
+    /// 从哪个目录添加的（[`mcp::Origin`]，JSON）；自己写的是空的
+    #[serde(default)]
+    pub from: String,
 }
 
 /// 一个环境变量、请求头。
@@ -1002,6 +1033,9 @@ fn draft(server: &Server, secrets: &BTreeMap<String, String>) -> McpDraft {
             })
             .collect(),
         client: (server.client.as_ref()).map_or_else(String::new, |client| client.id.clone()),
+        from: (server.from.as_ref())
+            .and_then(|from| serde_json::to_string(from).ok())
+            .unwrap_or_default(),
         ..McpDraft::default()
     }
 }
@@ -1084,6 +1118,9 @@ fn built(board: &Board, draft: &McpDraft) -> Result<Save, String> {
     };
     save.server.name = draft.name.trim().into();
     save.server.kind = kind_of(draft, old)?;
+    if old.is_none() {
+        save.server.from = serde_json::from_str(&draft.from).ok();
+    }
     save.server.vars.clear();
     for field in draft.vars.iter().filter(|field| !idle(field)) {
         let name = field.name.trim().to_string();
@@ -1666,7 +1703,7 @@ pub fn removal(board: &Board, id: &str, also: &str) -> Option<McpAsk> {
     })
 }
 
-/// 确认 AI 加的、改的一个：按钮「移除」「允许」。
+/// 确认 AI 加的、改的一个：按钮「移除」「允许」。换成新版的也用它，按钮只有「更新」。
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
 #[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
 pub struct McpAllow {
@@ -1683,6 +1720,32 @@ pub struct McpAllow {
     pub off: String,
     /// 看到的是这一版，允许时带回去：之后又变了的不算
     pub digest: String,
+    /// 换成哪一版；不是换新版的空着，给「移除」
+    pub renew: String,
+    /// 按钮上写的：「允许」「更新」
+    pub action: String,
+}
+
+/// 换成目录里的新版：写出新的整条命令。变量只列新版多出来的，换好以后接着填（[`McpAllow::vars`] 不空就打开编辑）。
+pub fn renew(board: &Board, id: &str) -> Option<McpAllow> {
+    let row = find(board, id)?;
+    let fresh = row.fresh.as_ref()?;
+    let old = row.server.from.as_ref()?.version.as_str();
+    Some(McpAllow {
+        id: id.into(),
+        title: tf!("更新 {title}？", title = row.server.name),
+        from: format!("{old} → {}", fresh.version),
+        lead: match fresh.more.is_empty() {
+            true => tr("更新后将运行以下命令"),
+            false => tr("更新后将运行以下命令，并需填写新增的变量"),
+        }
+        .into(),
+        at: fresh.at.clone(),
+        vars: fresh.more.iter().map(|one| var(one, one.secret)).collect(),
+        renew: fresh.version.clone(),
+        action: tr("更新").into(),
+        ..McpAllow::default()
+    })
 }
 
 pub fn allow(board: &Board, id: &str) -> Option<McpAllow> {
@@ -1718,14 +1781,23 @@ pub fn allow(board: &Board, id: &str) -> Option<McpAllow> {
         range: range_text(board, server.only.as_deref()),
         off: off.join(tr("、")),
         digest: row.digest.clone(),
+        renew: String::new(),
+        action: tr("允许").into(),
     })
 }
 
-/// 交给 `mcp.allow`。
-pub fn allowed(ask: &McpAllow) -> Allow {
-    Allow {
-        id: ask.id.clone(),
-        digest: ask.digest.clone(),
+/// 点了「允许」「更新」：哪个方法、什么参数。
+pub fn allowed(ask: &McpAllow) -> (&'static str, serde_json::Value) {
+    let id = ask.id.clone();
+    match ask.renew.as_str() {
+        "" => {
+            let digest = ask.digest.clone();
+            (mcp::method::ALLOW, serde_json::json!(Allow { id, digest }))
+        }
+        version => {
+            let version = version.to_string();
+            (mcp::method::RENEW, serde_json::json!(Renew { id, version }))
+        }
     }
 }
 

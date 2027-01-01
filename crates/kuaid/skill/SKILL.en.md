@@ -286,6 +286,7 @@ kuai plugin commands [<place>]                      # Menu commands; to run one:
 kuai plugin run <plugin-name/command> --repo <dir>  # Or --file, --session, --commit, --branch, --link, --app
 kuai plugin view <plugin-name/page>                 # A plugin's page or panel, as text
 kuai plugin programs | use <program or .extension> <plugin|auto>   # Which plugin provides an AI program or opens a file type
+kuai plugin context [--cwd <directory>] [--program <program>] # What plugins add to the start of AI sessions, and why any was left out
 kuai plugin log <plugin> -n 50                      # Messages sent and received, standard error
 ```
 
@@ -357,6 +358,7 @@ kuai mcp login <id>                           # Prints a URL for the user to sig
 kuai mcp logout <id>                          # Only when the user asks
 kuai mcp adopt <name>… [--move|--stay]        # Manage servers configured in the programs themselves. Only when the user asks
 kuai mcp remove <id>                          # Use the name for one configured in a program; the file is backed up first
+kuai mcp update <id>                          # Update one added from a catalog; shows the new command first. Only when the user asks
 ```
 
 - Add one only when the user asks. A server added from a session started by Kuai takes effect after the user allows it in Kuai: point them to Settings › MCP. Only the user can turn servers on or off, or remove them.

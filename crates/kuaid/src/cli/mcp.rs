@@ -151,6 +151,19 @@ pub fn mcp(ctx: &Ctx, cmd: McpCmd) -> Result<()> {
             let after: Board = client.call_as(m::REMOVE, json!({ "id": id }))?;
             done(ctx, &after, tf!("已删除 MCP 服务 {id}", id = id.as_str()))
         }
+        McpCmd::Update { id } => {
+            let row = find(&board, &id)?;
+            let Some(fresh) = &row.fresh else {
+                let none = tf!("{id} 没有新版本", id = id.as_str());
+                return done(ctx, &board, none);
+            };
+            let impact = [tf!("更新后将运行：{command}", command = fresh.at.as_str())];
+            out::confirm(ctx, &impact, tr("确认更新？"))?;
+            let version = fresh.version.clone();
+            let line = tf!("{id} 已更新到 {version}", id = id.as_str(), version);
+            let after: Board = client.call_as(m::RENEW, json!(api::Renew { id, version }))?;
+            done(ctx, &after, line)
+        }
         McpCmd::On { id, program } => switch(ctx, &mut client, &board, id, program, true),
         McpCmd::Off { id, program } => switch(ctx, &mut client, &board, id, program, false),
         McpCmd::Check { ids } => {
@@ -472,7 +485,13 @@ fn state(row: &Row) -> String {
     }
     match row.checked.as_ref().map(|checked| &checked.end) {
         None => tr("未检查").to_string(),
-        Some(End::Ok { tools }) => tf!("{count} 个工具", count = tools.len()),
+        Some(End::Ok { tools }) => {
+            let tools = tf!("{count} 个工具", count = tools.len());
+            match &row.fresh {
+                None => tools,
+                Some(fresh) => tf!("{tools}，有新版 {new}", tools, new = fresh.version.as_str()),
+            }
+        }
         Some(End::Login) => tr("需要登录").to_string(),
         Some(End::NoCommand { command }) => tf!("未找到命令 {name}", name = command),
         Some(End::Sse) => tr("不支持 SSE 传输").to_string(),

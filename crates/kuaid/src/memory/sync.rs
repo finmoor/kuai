@@ -5,16 +5,24 @@
 //! 没在用的项目，同步来的照样存、照样报，不然账上会当成删了。
 
 use std::collections::BTreeSet;
+use std::path::Path;
 use std::sync::atomic::Ordering;
 
+use anyhow::Result;
 use fr_core::i18n::tr;
 use fr_core::ledger::{self, Fields, Item};
-use fr_core::memory::{Kind, Note, Range, Setup, Wrong, is_name};
+use fr_core::memory::{Kind, Note, Opened, Other, Range, Settle, Setup, Wrong, is_name};
 use serde_json::{Value, json};
 
-use super::{Kept, Memory, One, write};
+use super::{Denied, Kept, Memory, One, files, gone, write};
 use crate::replica::homes::{Held, Home, Swap};
 use crate::sync::LockExt as _;
+
+/// 两台各改了一份时，被较新的盖掉的放在这个目录里，文件名是 `时刻-名称`。盖掉的那台留下，再同步给各台
+const OTHERS: &str = "others";
+
+/// 它们在账上一份一格，格子是时刻，内容是整个文件
+const OTHER: &str = "other.";
 
 /// 一共最多同步多少正文：再多的不同步，新的在前
 const MOST: usize = 4 << 20;
@@ -22,6 +30,12 @@ const MOST: usize = 4 << 20;
 fn text(fields: &Fields, name: &str) -> String {
     let value = fields.get(name).and_then(Value::as_str);
     value.unwrap_or_default().to_string()
+}
+
+fn past(fields: Option<&Fields>) -> Vec<String> {
+    let past = fields.and_then(|fields| fields.get("past"));
+    past.and_then(|past| serde_json::from_value(past.clone()).ok())
+        .unwrap_or_default()
 }
 
 fn fields_of(note: &Note, archived: bool, pinned: bool) -> Fields {
@@ -41,6 +55,9 @@ fn fields_of(note: &Note, archived: bool, pinned: bool) -> Fields {
         if !value.is_empty() {
             fields.insert(name.into(), json!(value));
         }
+    }
+    if !note.past.is_empty() {
+        fields.insert("past".into(), json!(note.past));
     }
     for (name, on) in [("archived", archived), ("pinned", pinned)] {
         if on {
@@ -153,6 +170,44 @@ impl Memory {
         kept.projects.into_iter().map(|one| one.id).collect()
     }
 
+    /// 这一条在账上的样子，连同被盖掉的几份。
+    fn told(&self, id: &str, whole: &super::Whole, note: &Note) -> Fields {
+        let archived = whole.state.archived.contains(&note.name);
+        let pinned = whole.state.pinned.contains(&note.name);
+        let mut fields = fields_of(note, archived, pinned);
+        for (stem, text, _) in files(&self.root.join(id).join(OTHERS)) {
+            let Some((at, name)) = stem.split_once('-') else {
+                continue;
+            };
+            let secret = || matches!(Note::read(name, &text).wrong(), Some(Wrong::Secret(_)));
+            if name == note.name && !secret() {
+                fields.insert(format!("{OTHER}{at}"), json!(text));
+            }
+        }
+        fields
+    }
+
+    /// 被盖掉的几份照 `to` 的：多了的写上，`from` 里有、`to` 里没有的是在别处恢复了、不要了。
+    fn put_others(&self, id: &str, name: &str, from: &Fields, to: &Fields) -> Result<()> {
+        let file = |field: &str| {
+            let at = field.strip_prefix(OTHER)?;
+            let fine = (1..=20).contains(&at.len()) && at.bytes().all(|b| b.is_ascii_digit());
+            let dir = self.root.join(id).join(OTHERS);
+            fine.then(|| dir.join(format!("{at}-{name}.md")))
+        };
+        for (field, text) in to {
+            if let (Some(file), Some(text)) = (file(field), text.as_str())
+                && from.get(field) != to.get(field)
+            {
+                write(&file, text)?;
+            }
+        }
+        for file in (from.keys().filter(|field| !to.contains_key(*field))).filter_map(|f| file(f)) {
+            let _ = std::fs::remove_file(file);
+        }
+        Ok(())
+    }
+
     pub fn read_sync(&self) -> Result<Home, String> {
         self.kept
             .locked()
@@ -163,17 +218,16 @@ impl Memory {
             let whole = self.raw(&id);
             for note in &whole.notes {
                 let key = ledger::key(ledger::MEMORY, &format!("{id}-{}", note.name));
-                let archived = whole.state.archived.contains(&note.name);
-                let pinned = whole.state.pinned.contains(&note.name);
-                let fields = fields_of(note, archived, pinned);
-                all.push((note.at, key, fields, note.wrong()));
+                all.push((note.at, key, self.told(&id, &whole, note), note.wrong()));
             }
         }
         all.sort_by(|a, b| (b.0, &a.1).cmp(&(a.0, &b.1)));
         let mut home = Home::default();
         let mut used = 0;
         for (_, key, fields, wrong) in all {
-            used += text(&fields, "text").len() + 200;
+            let others = fields.keys().filter(|name| name.starts_with(OTHER));
+            let others: usize = others.map(|name| text(&fields, name).len()).sum();
+            used += text(&fields, "text").len() + others + 200;
             // 不同步的说一声「看不到」：不说的当成删了
             if used > MOST || matches!(wrong, Some(Wrong::Secret(_))) {
                 home.aside.blind.insert(key);
@@ -221,31 +275,13 @@ impl Memory {
         let after = {
             let _work = self.work.locked();
             let mut whole = self.raw(id);
-            let mine = |whole: &super::Whole| {
-                let note = whole.get(name)?;
-                let archived = whole.state.archived.contains(name);
-                Some(fields_of(note, archived, whole.state.pinned.contains(name)))
-            };
+            let mine = |whole: &super::Whole| Some(self.told(id, whole, whole.get(name)?));
             if mine(&whole) != step.from {
                 return Err(Held::Moved);
             }
-            let was = whole.state.clone();
-            whole.state.archived.remove(name);
-            whole.state.pinned.remove(name);
-            // 盖掉以前留一份
-            if let Some(old) = whole
-                .get(name)
-                .filter(|_| step.to.as_ref() != step.from.as_ref())
-            {
-                let new = step.to.as_ref().map(|to| text(to, "text"));
-                if new.as_deref() != Some(&old.text) {
-                    self.leave(&one, old);
-                }
-            }
-            match &step.to {
-                None => {
-                    self.drop_note(&one, name)?;
-                }
+            // 收得下才动手
+            let note = match &step.to {
+                None => None,
                 Some(to) => {
                     let kind = to.get("kind").cloned().unwrap_or_default();
                     let note = Note {
@@ -259,11 +295,41 @@ impl Memory {
                         text: text(to, "text"),
                         host: text(to, "host"),
                         only: text(to, "only"),
+                        past: past(Some(to)),
                     };
                     if note.wrong().is_some_and(|wrong| wrong != Wrong::Quote) {
                         return Err(bad());
                     }
-                    self.write_note(&one, &note)?;
+                    Some(note)
+                }
+            };
+            let was = whole.state.clone();
+            whole.state.archived.remove(name);
+            whole.state.pinned.remove(name);
+            // 盖掉以前留一份。在这台上改的、别处的又不是从它改来的，是两台各改了一份：标出来给人看
+            let mut fresh = None;
+            if let Some(old) = whole
+                .get(name)
+                .filter(|_| step.to.as_ref() != step.from.as_ref())
+            {
+                let new = step.to.as_ref().map(|to| text(to, "text"));
+                let rev = old.rev();
+                let from_it = past(step.to.as_ref()).contains(&rev);
+                if new.as_deref() != Some(&old.text) {
+                    let clash = new.is_some() && !from_it && old.host == self.machine();
+                    let at = self.leave(&one, old, if clash { OTHERS } else { "history" });
+                    fresh = clash.then_some(at);
+                }
+            }
+            match step.to.as_ref().zip(note) {
+                None => {
+                    self.drop_note(&one, name)?;
+                }
+                Some((to, note)) => {
+                    let file = self.dir(&one).join("notes").join(format!("{name}.md"));
+                    write(&file, &note.file())?;
+                    let from = step.from.clone().unwrap_or_default();
+                    self.put_others(id, name, &from, to)?;
                     let on = |name: &str| to.get(name) == Some(&json!(true));
                     if on("archived") {
                         whole.state.archived.insert(name.to_string());
@@ -276,7 +342,12 @@ impl Memory {
             if whole.state != was {
                 self.keep_state(&one, &whole.state)?;
             }
-            mine(&self.raw(id))
+            let mut after = mine(&self.raw(id));
+            // 这次留下的算这台接着改的：下回记账时发给各台
+            if let (Some(after), Some(at)) = (&mut after, fresh) {
+                after.remove(&format!("{OTHER}{at}"));
+            }
+            after
         };
         self.version.fetch_add(1, Ordering::Relaxed);
         let using = self.live().into_iter();
@@ -288,16 +359,98 @@ impl Memory {
         Ok(after)
     }
 
-    /// 被别处的盖掉的留在 `history/`，最多 50 份。
-    fn leave(&self, one: &One, note: &Note) {
-        let dir = self.dir(one).join("history");
+    /// 被别处的盖掉的留在 `dir` 里，最多 50 份。回留下的时刻。
+    fn leave(&self, one: &One, note: &Note, dir: &str) -> u64 {
+        let dir = self.dir(one).join(dir);
         let at = fr_core::store::now_ms();
-        let _ = write(&dir.join(format!("{at}-{}.md", note.name)), &note.write());
+        let _ = write(&dir.join(format!("{at}-{}.md", note.name)), &note.file());
         let kept: BTreeSet<_> = (std::fs::read_dir(&dir).into_iter().flatten().flatten())
             .map(|entry| entry.path())
             .collect();
         for old in kept.iter().take(kept.len().saturating_sub(50)) {
             let _ = std::fs::remove_file(old);
         }
+        at
+    }
+
+    /// 编号 `id` 下文件 `file` 的、被较新的盖掉的几份，新的在前。
+    pub(super) fn others(&self, id: &str, file: &str) -> Vec<Other> {
+        let mut found: Vec<Other> = (files(&self.root.join(id).join(OTHERS)).into_iter())
+            .filter(|(stem, ..)| stem.split_once('-').is_some_and(|(_, name)| name == file))
+            .map(|(stem, text, _)| {
+                let mut note = Note::read(file, &text);
+                self.placed(&mut note.only);
+                Other {
+                    id: stem,
+                    writer: self.named(&note.host),
+                    note,
+                }
+            })
+            .collect();
+        found.sort_by(|a, b| b.id.cmp(&a.id));
+        found
+    }
+
+    /// 正本 `path` 不在了：文件 `file` 的几份也不要了。
+    pub(super) fn forget(&self, path: &Path, file: &str) {
+        let Some(dir) = path.parent().and_then(Path::parent) else {
+            return;
+        };
+        let id = dir.file_name().unwrap_or_default().to_string_lossy();
+        for other in self.others(&id, file) {
+            let _ = std::fs::remove_file(dir.join(OTHERS).join(format!("{}.md", other.id)));
+        }
+    }
+
+    /// 打开一条。
+    pub(super) fn opened(&self, one: &One, name: &str) -> Result<Opened> {
+        let (whole, seats) = self.seats(one);
+        let note = whole.get(name).ok_or_else(gone)?.clone();
+        Ok(Opened {
+            others: (seats.iter().filter(|seat| seat.name == name))
+                .flat_map(|seat| self.others(&seat.id, &seat.file))
+                .collect(),
+            writer: self.named(&note.host),
+            note,
+        })
+    }
+
+    /// 被盖掉的那一份：换回来（现在的留在 `history/`），或者不要了。
+    pub(super) fn settle(&self, one: &One, ask: &Settle) -> Result<()> {
+        let (whole, seats) = self.seats(one);
+        let all: Vec<(&str, Other)> = (seats.iter().filter(|seat| seat.name == ask.name))
+            .flat_map(|seat| {
+                let others = self.others(&seat.id, &seat.file).into_iter();
+                others.map(|other| (seat.id.as_str(), other))
+            })
+            .collect();
+        let found = all.iter().find(|(_, other)| other.id == ask.id);
+        let other = found.ok_or_else(gone)?.1.clone();
+        let content = |note: &Note| {
+            let name = String::new();
+            Note {
+                name,
+                ..note.clone()
+            }
+            .rev()
+        };
+        let same = content(&other.note);
+        if ask.take {
+            let now = whole.get(&ask.name).ok_or_else(gone)?;
+            let note = Note {
+                name: ask.name.clone(),
+                at: super::now(),
+                host: self.machine().to_string(),
+                ..other.note
+            };
+            self.leave(one, now, "history");
+            self.put(one, note, &now.rev()).map_err(Denied::said)?;
+        }
+        // 内容一样的几份一起了结
+        for (id, one) in all.iter().filter(|(_, one)| content(&one.note) == same) {
+            let file = format!("{}.md", one.id);
+            std::fs::remove_file(self.root.join(id).join(OTHERS).join(file))?;
+        }
+        Ok(())
     }
 }

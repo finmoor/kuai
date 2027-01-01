@@ -264,6 +264,11 @@ impl Lines {
 
     /// 答完了，它会自己退出：在后台等它收拾好（临时文件、数据库），等不到再结束它。
     pub fn leave(self) {
+        self.leave_then(|| {});
+    }
+
+    /// 同上，它退出以后再做 `then`。
+    pub fn leave_then(self, then: impl FnOnce() + Send + 'static) {
         std::thread::spawn(move || {
             let deadline = Instant::now() + LEAVE;
             while let Some(left) = deadline.checked_duration_since(Instant::now()) {
@@ -271,6 +276,8 @@ impl Lines {
                     break;
                 }
             }
+            drop(self);
+            then();
         });
     }
 

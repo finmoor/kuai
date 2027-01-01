@@ -33,6 +33,7 @@ pub struct WebPage {
     origin: Entity<InputState>,
     /// 所在窗口：问完主机后要回填输入框、弹通知
     window: AnyWindowHandle,
+    scroll: ScrollHandle,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -67,6 +68,7 @@ impl WebPage {
             port,
             origin,
             window: window.window_handle(),
+            scroll: ScrollHandle::new(),
             _subscriptions: subscriptions,
         };
         page.load(cx);
@@ -573,7 +575,7 @@ impl Render for WebPage {
             "host-web",
             head,
             prefs::NARROW,
-            None,
+            Some(&self.scroll),
             [body.into_any_element()],
         )
     }

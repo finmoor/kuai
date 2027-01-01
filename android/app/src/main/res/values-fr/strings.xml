@@ -813,7 +813,6 @@
     <string name="mem_auto_each">Chaque hôte range ses propres sessions ; ne s\'exécute pas sans nouvelles sessions</string>
     <string name="mem_fors">S\'applique à</string>
     <string name="mem_model">Modèle</string>
-    <string name="mem_model_note">Utilisé aussi pour le rangement manuel</string>
     <string name="mem_new">Créer…</string>
     <string name="mem_off_note">La mémoire est désactivée. Consultation uniquement.</string>
     <string name="mem_use">Utiliser la mémoire</string>
@@ -862,4 +861,12 @@
     <string name="skill_own_none">Aucune autre compétence sur cet hôte</string>
     <string name="mcp_own_none">Aucun serveur MCP configuré sur cet hôte</string>
     <string name="mem_elsewhere">Dépôt absent de tous les hôtes</string>
+    <string name="mem_back">Version actuelle</string>
+    <string name="mem_take">Restaurer cette version</string>
+    <string name="mem_drop">Supprimer cette version</string>
+    <string name="mem_drop_ask">Supprimer cette version ?</string>
+    <string name="mem_drop_note">La version actuelle n’est pas modifiée.</string>
+    <string name="mem_drop_do">Supprimer</string>
+    <string name="mem_noted">Enregistré en mémoire</string>
+    <string name="mcp_update">Mettre à jour…</string>
 </resources>

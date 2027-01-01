@@ -54,7 +54,7 @@ interface State {
   tone: "plain" | "busy" | "warn" | "bad";
   text: string;
   strip: string;
-  act: "none" | "allow" | "fill" | "retry" | "login";
+  act: "none" | "allow" | "fill" | "retry" | "login" | "update";
 }
 interface Seat {
   id: string;
@@ -121,6 +121,8 @@ interface One {
   tools: string[];
   signed: string;
   expired: boolean;
+  version: string;
+  fresh: boolean;
 }
 interface Range {
   text: string;
@@ -231,6 +233,9 @@ interface Allow {
   vars: Var[];
   range: string;
   off: string;
+  /** 换成哪一版；不是换新版的空着 */
+  renew: string;
+  action: string;
 }
 
 // ---------- 主机上的 ----------
@@ -245,7 +250,7 @@ const checking = signal<string[]>([]);
 type Open =
   | { kind: "form"; draft: Draft; add: boolean }
   | { kind: "adopt"; only: string; desk: Desk }
-  | { kind: "allow"; id: string }
+  | { kind: "allow"; id: string; renew?: boolean }
   | { kind: "login"; id: string; name: string; turns: Turn[]; begun: Begun }
   | null;
 const dialog = signal<Open>(null);
@@ -607,6 +612,12 @@ function ActButton(props: { row: Row; off: boolean; hosts: Host[]; login?: boole
           {t("登录…")}
         </Btn>
       ) : null;
+    case "update":
+      return (
+        <Btn disabled={off} onClick={click(() => (dialog.value = { kind: "allow", id: row.id, renew: true }))}>
+          {t("更新…")}
+        </Btn>
+      );
     default:
       return null;
   }
@@ -1000,6 +1011,16 @@ function OnePage(props: { id: string; off: boolean }) {
           ) : (
             <Line title={one.cmd ? t("命令") : t("网址")} note={one.transport === "SSE" ? "SSE" : undefined}>
               <code class="mcp-at">{row.at}</code>
+            </Line>
+          )}
+          {one.version && (
+            <Line title={t("版本")}>
+              <span class="mcp-signed">{one.version}</span>
+              {one.fresh && (
+                <Btn disabled={off} onClick={() => (dialog.value = { kind: "allow", id, renew: true })}>
+                  {t("更新…")}
+                </Btn>
+              )}
             </Line>
           )}
           {one.vars.map((value) => (
@@ -1771,15 +1792,18 @@ function ChoiceBody(props: { choice: AdoptGroup["choices"][number] }) {
 }
 
 /** 确认 AI 加的、改的：写出全部内容，「移除」「允许」。 */
-function AllowDialog(props: { id: string; onClose: () => void }) {
+/** 允许 AI 加的；`renew`：换成目录里的新版。 */
+function AllowDialog(props: { id: string; renew: boolean; onClose: () => void }) {
   const [waiting, setWaiting] = useState(false);
   // 看到的是打开时的那一版：之后又变了的，主机不认，重新来过
-  const [found] = useState(() => read<{ view: Allow; ask: object } | null>(mcp_allow(raw.value, props.id)));
+  const [found] = useState(() => read<{ view: Allow; method: string; ask: object } | null>(mcp_allow(raw.value, props.id, props.renew)));
   useEffect(() => {
     if (!found) props.onClose();
   }, []);
   if (!found) return null;
-  const { view, ask } = found;
+  const { view, method, ask } = found;
+  // 新版多出来的变量接着填
+  const next = () => (view.renew && view.vars.length > 0 ? edit(view.id) : void check([view.id]));
   const run = async (method: string, params: object, then?: () => void) => {
     setWaiting(true);
     const ok = await change(method, params);
@@ -1810,12 +1834,14 @@ function AllowDialog(props: { id: string; onClose: () => void }) {
         )}
       </dl>
       <div class="dbtns">
-        <button class="btn ghost dgr mcp-left" disabled={waiting} onClick={() => void run("mcp.remove", { id: view.id })}>
-          {t("移除")}
-        </button>
+        {!view.renew && (
+          <button class="btn ghost dgr mcp-left" disabled={waiting} onClick={() => void run("mcp.remove", { id: view.id })}>
+            {t("移除")}
+          </button>
+        )}
         <Cancel disabled={waiting} />
-        <button class="btn pri" disabled={waiting} onClick={() => void run("mcp.allow", ask, () => void check([view.id]))}>
-          {t("允许")}
+        <button class="btn pri" disabled={waiting} onClick={() => void run(method, ask, next)}>
+          {view.action}
         </button>
       </div>
     </Dialog>
@@ -1831,7 +1857,7 @@ function Dialogs() {
     case "adopt":
       return <AdoptDialog only={now.only} desk={now.desk} onClose={close} />;
     case "allow":
-      return <AllowDialog id={now.id} onClose={close} />;
+      return <AllowDialog id={now.id} renew={now.renew === true} onClose={close} />;
     case "login":
       return <LoginDialog id={now.id} name={now.name} turns={now.turns} begun={now.begun} onClose={close} />;
     default:

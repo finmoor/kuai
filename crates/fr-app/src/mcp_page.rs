@@ -587,13 +587,16 @@ impl McpPage {
             McpAct::Retry => tr("重试"),
             McpAct::Login if !self.can_login(cx) => return None,
             McpAct::Login => tr("登录…"),
+            McpAct::Update => tr("更新…"),
         };
         let id = row.id.clone();
         let signing = self.signing.as_ref().is_some_and(|(one, _)| *one == id);
         let busy = act == McpAct::Login && signing;
         Some(
             prefs::button(("mcp-act", at), label)
-                .when(act != McpAct::Retry, |button| button.primary())
+                .when(!matches!(act, McpAct::Retry | McpAct::Update), |button| {
+                    button.primary()
+                })
                 .flex_none()
                 .loading(busy)
                 .disabled(off || busy)
@@ -603,6 +606,7 @@ impl McpPage {
                         McpAct::Allow => this.allow_dialog(&id, window, cx),
                         McpAct::Fill => this.edit(&id, window, cx),
                         McpAct::Login => this.login(&id, window, cx),
+                        McpAct::Update => this.renew_dialog(&id, window, cx),
                         _ => this.check(vec![id.clone()], window, cx),
                     }
                 })),
@@ -1110,6 +1114,25 @@ impl McpPage {
             let at = code_text("mcp-stay", &row.stay, look.muted).test_support();
             let note = Some(tr("仅此主机，改动自动生效").into());
             rows.push(prefs::line(tr("配置"), note, at, cx).into_any_element());
+        }
+        if !one.version.is_empty() {
+            let id = row.id.clone();
+            let update = one.fresh.then(|| {
+                prefs::button("mcp-update", tr("更新…"))
+                    .flex_none()
+                    .disabled(off)
+                    .on_click(
+                        cx.listener(move |this, _, window, cx| this.renew_dialog(&id, window, cx)),
+                    )
+            });
+            let text = div()
+                .id("mcp-version")
+                .test_support()
+                .aria_label(one.version.clone())
+                .text_color(look.muted)
+                .child(one.version.clone());
+            let control = h_flex().gap(px(8.)).child(text).children(update);
+            rows.push(prefs::line(tr("版本"), None, control, cx).into_any_element());
         }
         let mine = row.plugin.is_empty() && !row.asked && row.stay.is_empty();
         rows.extend(one.vars.iter().enumerate().map(|(at, var)| {

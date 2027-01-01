@@ -592,7 +592,16 @@ fn 从已经共用的升级_终端和内容都在() {
     let own = repo(&server, "own", None);
     server.kuai(&["memory", "on", "--import", "none", "--yes"]);
     remember(&server, &notes, "shared", json!({}));
-    remember(&server, &notes, "paths", json!({ "only_here": true }));
+    // 预览版 11 起写是哪台
+    let status = server.json(&["sync", "status"]);
+    let hosts = status["hosts"].as_array().unwrap();
+    let me = hosts.iter().find(|one| one["me"] == true).unwrap()["machine"].clone();
+    remember(
+        &server,
+        &notes,
+        "paths",
+        json!({ "only_here": true, "only": me }),
+    );
     remember(&server, &own, "alone", json!({}));
     server.sees("预设", || preset(&server, "一台"));
     let seen = |home: &Home| {
@@ -627,13 +636,21 @@ fn 从已经共用的升级_终端和内容都在() {
         pc.kuai(&["preset", "delete", name, "--yes"]);
     }
     let far = pc.sees("那台的标识", || other(&pc));
-    pc.sees("那台的记忆", || {
+    let book = || {
         let (notes, own) = (place(&pc, &far, "notes")?, place(&pc, &far, "own")?);
         let book = pc.api("memory.book", json!({ "key": notes["key"], "on": far }));
-        let items = book["items"].as_array()?;
-        let paths = items.iter().find(|one| one["name"] == "paths")?;
-        (items.len() == 2 && own["count"] == 1 && paths["only"] == far).then_some(())
-    });
+        Some((book["items"].clone(), own))
+    };
+    pc.wait_or(
+        "那台的记忆",
+        || {
+            let (items, own) = book()?;
+            let items = items.as_array()?;
+            let paths = items.iter().find(|one| one["name"] == "paths")?;
+            (items.len() == 2 && own["count"] == 1 && paths["only"] == far).then_some(())
+        },
+        || format!("{:#?}\n{:#}", book(), pc.api("memory.list", json!({}))),
+    );
     for (home, term) in [&pc, &server].into_iter().zip(&terms) {
         assert_eq!(home.json(&["session", "show", term])["alive"], true);
         home.kuai(&[

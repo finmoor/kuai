@@ -286,6 +286,7 @@ kuai plugin commands [<位置>]                        # 菜单命令；运行�
 kuai plugin run <插件名/命令> --repo <目录>          # 或 --file、--session、--commit、--branch、--link、--app
 kuai plugin view <插件名/页面>                       # 以文字查看插件的页面、面板
 kuai plugin programs | use <程序或 .扩展名> <插件|auto>   # AI 程序、文件由哪个插件提供
+kuai plugin context [--cwd <目录>] [--program <程序>] # 插件在 AI 会话开头加的资料，没带上的写原因
 kuai plugin log <插件> -n 50                         # 收发的消息、标准错误输出
 ```
 
@@ -357,6 +358,7 @@ kuai mcp login <编号>                         # 打印网址，由用户在浏
 kuai mcp logout <编号>                        # 用户要求才执行
 kuai mcp adopt <名称>… [--move|--stay]        # 各程序自行配置的由 Kuai 管理；用户要求才执行
 kuai mcp remove <编号>                        # 各程序自行配置的写名称，原文件会先备份
+kuai mcp update <编号>                        # 从目录添加的更新到新版本，先写出新的命令；用户要求才执行
 ```
 
 - 用户要求才添加。在由 Kuai 启动的会话里添加的，要等用户在 Kuai 中允许才生效，告诉用户去「设置 › MCP」；开关、删除只能由用户操作。

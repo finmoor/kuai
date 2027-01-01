@@ -1,7 +1,7 @@
 //! 官方的 MCP 目录（registry.modelcontextprotocol.io）：搜到的怎么列、换成清单里的一条。只算，由 kuaid 去取。
 //!
 //! 照条目写的结构拼命令，不套模板。要用户填的做成变量，参数里写 `${名称}`，启动时换（`Hub::resolve`）。版本写死：
-//! 发布者以后改了包，不会自己进来。
+//! 发布者以后改了包，不会自己进来；有新版的由人看过命令再换（[`renewed`]）。
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -9,7 +9,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use crate::i18n::tr;
-use crate::mcp::{self, Entry, Kind, Server, Var};
+use crate::mcp::{self, Entry, Fresh, Kind, Origin, Server, Var};
 
 /// 问一次最多要多少
 pub const MOST: usize = 30;
@@ -18,17 +18,20 @@ pub const MOST: usize = 30;
 /// 挤到后面。所以先找发布者是它的（`….github/`），再找名称以它开头的，最后才是带着它的。名称里没有空格：几个词的
 /// 用 `-` 连着、直接连着各找一次。
 ///
-/// `base` 是目录的地址；`query` 空着是从头列，`next` 是上一页给的。
+/// `base` 是目录的地址；`query` 空着是从头列，`next` 是上一页给的。官方的不收太短的：只问够长的那几个，一个都没有时
+/// 是空的。
 pub fn searches(base: &str, query: &str, next: &str) -> Vec<String> {
+    /// 官方目录要搜的至少几个字
+    const LEAST: usize = 3;
+
     let words: Vec<&str> = query.split_whitespace().collect();
-    let asks = match words[..] {
+    let mut asks = match words[..] {
         [] => Vec::new(),
         [one] if one.contains('/') => vec![one.to_string()],
         [one] => vec![format!(".{one}/"), format!("/{one}"), one.to_string()],
         _ => vec![words.join("-"), words.concat()],
     };
-    let base = base.trim_end_matches('/');
-    let base = base.strip_suffix("/v0.1/servers").unwrap_or(base);
+    let base = root(base);
     let url = |more: String| format!("{base}/v0.1/servers?limit={MOST}&version=latest{more}");
     if asks.is_empty() {
         let next = match next {
@@ -37,9 +40,23 @@ pub fn searches(base: &str, query: &str, next: &str) -> Vec<String> {
         };
         return vec![url(next)];
     }
+    if base == crate::source::REGISTRY {
+        asks.retain(|ask| ask.chars().count() >= LEAST);
+    }
     (asks.into_iter())
         .map(|ask| url(format!("&search={}", crate::oauth::encode(&ask))))
         .collect()
+}
+
+fn root(base: &str) -> &str {
+    let base = base.trim_end_matches('/');
+    base.strip_suffix("/v0.1/servers").unwrap_or(base)
+}
+
+/// 问 `id` 最新一版的网址。
+pub fn latest(base: &str, id: &str) -> String {
+    let id = crate::oauth::encode(id);
+    format!("{}/v0.1/servers/{id}/versions/latest", root(base))
 }
 
 /// 几次问到的合在一起，重复的（同一个、连法也一样）只留头一个。
@@ -75,6 +92,9 @@ pub struct Listed {
     /// 还能填、没列进去的变量
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub optional: Vec<String>,
+    /// 命令里写死版本的那个参数（`@me/thing@1.2.0`）；网址型的空着
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub pin: String,
 }
 
 /// 目录回的 → 各条；停用了的不列。读不出来的是 None。又有网址、又能在本机运行的列两条，网址在前。
@@ -93,6 +113,12 @@ pub fn read(body: &[u8]) -> Option<Vec<Listed>> {
             .flat_map(|one| listed(&one["server"]))
             .collect(),
     )
+}
+
+/// 目录回的最新一版（[`latest`]）；停用了的是空的。
+pub fn read_latest(body: &[u8]) -> Option<Vec<Listed>> {
+    let one: Value = serde_json::from_slice(body).ok()?;
+    read(&serde_json::to_vec(&serde_json::json!({ "servers": [one] })).ok()?)
 }
 
 /// 仓库里的 `server.json`：一个服务，格式和目录里的一样。不是 JSON 的是 None。
@@ -154,6 +180,11 @@ fn listed(server: &Value) -> Vec<Listed> {
             entry: Some(Entry {
                 server: Server {
                     name: made.name.clone(),
+                    from: (!form.pin.is_empty()).then(|| Origin {
+                        base: String::new(),
+                        id: made.id.clone(),
+                        version: made.version.clone(),
+                    }),
                     kind: form.kind,
                     vars: form.vars,
                     ..Server::default()
@@ -162,6 +193,7 @@ fn listed(server: &Value) -> Vec<Listed> {
             }),
             hints: form.hints,
             optional: form.optional,
+            pin: form.pin,
             ..made.clone()
         })
         .collect();
@@ -169,6 +201,85 @@ fn listed(server: &Value) -> Vec<Listed> {
         all.push(made);
     }
     all
+}
+
+/// `found` 里从目录 `base` 来的记上它。
+pub fn stamp(found: &mut [Listed], base: &str) {
+    let servers = (found.iter_mut()).filter_map(|one| one.entry.as_mut());
+    for from in servers.filter_map(|entry| entry.server.from.as_mut()) {
+        from.base = base.to_string();
+    }
+}
+
+/// 「名称@版本」「镜像:标签」拆开；没写版本的版本是空的。
+fn pinned(arg: &str) -> (&str, &str) {
+    let split = match arg.rfind('@').filter(|at| *at > 0) {
+        Some(at) => Some(at),
+        None => (arg.rfind(':')).filter(|at| !arg[*at..].contains('/')),
+    };
+    split.map_or((arg, ""), |at| (&arg[..at], &arg[at + 1..]))
+}
+
+/// `server` 换成目录里最新的 `latest`：换好的，和给人看的。参数只换版本，用户自己加的留着；新版要的变量写在参数里的，
+/// 整条命令照新的。目录里没有更新的、用户改成了不写死版本或者别的包的是 None。
+pub fn renewed(server: &Server, latest: &[Listed]) -> Option<(Server, Fresh)> {
+    let from = server.from.as_ref()?;
+    let Kind::Cmd { command, args } = &server.kind else {
+        return None;
+    };
+    let latest = latest
+        .iter()
+        .find(|one| one.id == from.id && !one.pin.is_empty())?;
+    let new = &latest.entry.as_ref()?.server;
+    let Kind::Cmd {
+        command: run,
+        args: with,
+    } = &new.kind
+    else {
+        return None;
+    };
+    let (name, version) = pinned(&latest.pin);
+    let at = args.iter().position(|arg| pinned(arg).0 == name)?;
+    let had = pinned(&args[at]).1;
+    let same = had == version || latest.version == from.version;
+    let loose = |version: &str| matches!(version, "" | "latest");
+    if command != run || same || loose(had) || loose(version) {
+        return None;
+    }
+    let known = |var: &&Var| !server.vars.iter().any(|one| one.name == var.name);
+    let more: Vec<Var> = new.vars.iter().filter(known).cloned().collect();
+    let args = match more.iter().any(|var| refers(with, &var.name)) {
+        true => with.clone(),
+        false => {
+            let mut args = args.clone();
+            args[at] = latest.pin.clone();
+            // 带进容器的变量写在参数里：`-e 名称`
+            for var in &more {
+                let pass = ["-e".to_string(), var.name.clone()];
+                let has = |args: &[String]| args.windows(2).any(|two| two == pass);
+                if has(with) && !has(&args) {
+                    args.splice(at..at, pass);
+                }
+            }
+            args
+        }
+    };
+    let mut made = server.clone();
+    made.kind = Kind::Cmd {
+        command: command.clone(),
+        args,
+    };
+    made.vars.extend(more.iter().cloned());
+    made.from = Some(Origin {
+        version: latest.version.clone(),
+        ..from.clone()
+    });
+    let fresh = Fresh {
+        version: latest.version.clone(),
+        at: made.at(),
+        more,
+    };
+    Some((made, fresh))
 }
 
 /// 目录里谁都能写：去掉控制字符，一行放得下。
@@ -187,6 +298,8 @@ struct Form {
     vars: Vec<Var>,
     hints: BTreeMap<String, String>,
     optional: Vec<String>,
+    /// [`Listed::pin`]
+    pin: String,
 }
 
 impl Form {
@@ -331,12 +444,14 @@ fn package(one: &Value) -> Option<Form> {
             if !args.iter().any(|arg| arg == "-y" || arg == "--yes") {
                 args.push("-y".into());
             }
-            args.push(format!("{id}@{version}"));
+            form.pin = format!("{id}@{version}");
+            args.push(form.pin.clone());
             ("npx", args)
         }
         "pypi" if versioned && plain(id, ".-_") && usual_hint(one, "uvx") => {
             let mut args = before;
-            args.push(format!("{id}@{version}"));
+            form.pin = format!("{id}@{version}");
+            args.push(form.pin.clone());
             ("uvx", args)
         }
         "oci" if plain(id, "@/.-_:") && usual_hint(one, "docker") => {
@@ -353,11 +468,12 @@ fn package(one: &Value) -> Option<Form> {
             }
             let tagged =
                 id.contains('@') || id.rsplit('/').next().is_some_and(|last| last.contains(':'));
-            args.push(match (tagged, versioned) {
+            form.pin = match (tagged, versioned) {
                 (true, _) => id.to_string(),
                 (false, true) => format!("{id}:{version}"),
                 (false, false) => return None,
-            });
+            };
+            args.push(form.pin.clone());
             ("docker", args)
         }
         _ => return None,
@@ -459,6 +575,104 @@ mod tests {
 
     fn at(listed: &Listed) -> String {
         listed.entry.as_ref().unwrap().server.at()
+    }
+
+    #[test]
+    fn 有新版_只换版本_用户自己加的参数留着() {
+        let made = |version: &str, more: Value| {
+            let mut package = json!({
+                "registryType": "npm", "identifier": "@me/pg", "version": version,
+                "transport": { "type": "stdio" },
+            });
+            for (name, value) in more.as_object().unwrap() {
+                package[name] = value.clone();
+            }
+            let found = json!({ "server": {
+                "name": "io.github.me/pg", "version": version, "packages": [package],
+            } });
+            let mut found = read_latest(found.to_string().as_bytes()).unwrap();
+            stamp(&mut found, "https://registry.test");
+            found
+        };
+        let old = made("0.1.3", json!({})).remove(0);
+        let mut server = old.entry.unwrap().server;
+        assert_eq!(server.from.as_ref().unwrap().base, "https://registry.test");
+        let Kind::Cmd { args, .. } = &mut server.kind else {
+            panic!();
+        };
+        args.push("--mine".into());
+        // 没有更新的
+        assert_eq!(renewed(&server, &made("0.1.3", json!({}))), None);
+        let (new, fresh) = renewed(&server, &made("0.2.0", json!({}))).unwrap();
+        assert_eq!(fresh.at, "npx -y @me/pg@0.2.0 --mine");
+        assert_eq!((fresh.version.as_str(), fresh.more.len()), ("0.2.0", 0));
+        assert_eq!(new.from.as_ref().unwrap().version, "0.2.0");
+        assert_eq!(renewed(&new, &made("0.2.0", json!({}))), None);
+
+        // 多出来要填的环境变量：参数还是自己的
+        let env = json!({ "environmentVariables": [{ "name": "PG_KEY", "isRequired": true, "isSecret": true }] });
+        let (new, fresh) = renewed(&server, &made("0.3.0", env)).unwrap();
+        assert_eq!(fresh.at, "npx -y @me/pg@0.3.0 --mine");
+        assert_eq!(fresh.more[0].name, "PG_KEY");
+        assert!(new.vars[0].secret);
+        // 写在参数里的：整条照新的
+        let arg = json!({ "packageArguments": [
+            { "type": "positional", "valueHint": "database_url", "isRequired": true },
+        ] });
+        let (_, fresh) = renewed(&server, &made("0.3.0", arg)).unwrap();
+        assert_eq!(fresh.at, "npx -y @me/pg@0.3.0 ${DATABASE_URL}");
+
+        // 不写死版本的、换成别的包的：不管
+        let with = |args: &[&str]| Server {
+            kind: Kind::Cmd {
+                command: "npx".into(),
+                args: args.iter().map(|arg| arg.to_string()).collect(),
+            },
+            ..server.clone()
+        };
+        for args in [
+            ["-y", "@me/pg"],
+            ["-y", "@me/pg@latest"],
+            ["-y", "pg@0.1.3"],
+        ] {
+            assert_eq!(renewed(&with(&args), &made("0.2.0", json!({}))), None);
+        }
+        // 新的一版没写死版本
+        assert_eq!(renewed(&server, &made("latest", json!({}))), None);
+    }
+
+    #[test]
+    fn 容器的新版多出来的变量_带进容器() {
+        let made = |version: &str, vars: &[&str]| {
+            let vars: Vec<Value> = (vars.iter())
+                .map(|name| json!({ "name": name, "isRequired": true }))
+                .collect();
+            let found = json!({ "server": {
+                "name": "io.github.me/db", "version": version, "packages": [{
+                    "registryType": "oci", "identifier": format!("ghcr.io/me/db:{version}"),
+                    "transport": { "type": "stdio" }, "environmentVariables": vars,
+                }],
+            } });
+            let mut found = read_latest(found.to_string().as_bytes()).unwrap();
+            stamp(&mut found, "https://registry.test");
+            found
+        };
+        let server = made("1.0", &["HOST"]).remove(0).entry.unwrap().server;
+        assert_eq!(server.at(), "docker run -i --rm -e HOST ghcr.io/me/db:1.0");
+        let (new, fresh) = renewed(&server, &made("2.0", &["HOST", "KEY"])).unwrap();
+        assert_eq!(
+            new.at(),
+            "docker run -i --rm -e HOST -e KEY ghcr.io/me/db:2.0"
+        );
+        assert_eq!(fresh.more.len(), 1);
+    }
+
+    #[test]
+    fn 镜像的版本在标签里() {
+        assert_eq!(pinned("ghcr.io/me/x:1.2"), ("ghcr.io/me/x", "1.2"));
+        assert_eq!(pinned("localhost:5000/me/x"), ("localhost:5000/me/x", ""));
+        assert_eq!(pinned("me/x@sha256:ab"), ("me/x", "sha256:ab"));
+        assert_eq!(pinned("@me/x"), ("@me/x", ""));
     }
 
     #[test]
@@ -592,6 +806,15 @@ mod tests {
         assert_eq!(asks(" github "), [".github%2F", "%2Fgithub", "github"]);
         assert_eq!(asks("file system"), ["file-system", "filesystem"]);
         assert_eq!(asks("io.x/a&b"), ["io.x%2Fa%26b"]);
+        assert_eq!(asks("db"), [".db%2F", "%2Fdb", "db"]);
+        let official = |query: &str| -> Vec<String> {
+            let asks = searches(crate::source::REGISTRY, query, "");
+            let after = |url: &String| url.split_once("&search=").unwrap().1.to_string();
+            asks.iter().map(after).collect()
+        };
+        assert_eq!(official("db"), [".db%2F", "%2Fdb"]);
+        assert_eq!(official("x"), [".x%2F"]);
+        assert!(official("x/").is_empty());
         // 没搜的一页一页列；地址写到底的也认
         let full = format!("{base}/v0.1/servers/");
         assert_eq!(searches(&full, " ", ""), [start.clone()]);

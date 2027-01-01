@@ -140,6 +140,31 @@ pub struct Bare {
     pub login_files: &'static [&'static str],
 }
 
+impl Bare {
+    /// 把平时的配置目录 `real` 里存登录的文件链到 `own` 里（没有的去掉）。先链成别的名字再换过去：同时在问的
+    /// 那个一直读得到。Windows 上建符号链接要管理员或开发者模式，不链（登录一般在凭据管理器里）。
+    pub fn link_login(&self, real: &std::path::Path, own: &std::path::Path) -> std::io::Result<()> {
+        let mut files = self.login_files.iter();
+        files.try_for_each(|file| link(&real.join(file), own.join(file)))
+    }
+}
+
+fn link(real: &std::path::Path, link: std::path::PathBuf) -> std::io::Result<()> {
+    std::fs::create_dir_all(link.parent().unwrap_or(&link))?;
+    #[cfg(unix)]
+    if real.is_file() {
+        let fresh = link.with_extension(format!("{:?}", std::thread::current().id()));
+        let _ = std::fs::remove_file(&fresh);
+        std::os::unix::fs::symlink(real, &fresh)?;
+        return std::fs::rename(&fresh, &link);
+    }
+    let _ = real;
+    match std::fs::remove_file(&link) {
+        Err(err) if err.kind() != std::io::ErrorKind::NotFound => Err(err),
+        _ => Ok(()),
+    }
+}
+
 /// 安装的命令。
 #[derive(Debug)]
 pub struct Install {

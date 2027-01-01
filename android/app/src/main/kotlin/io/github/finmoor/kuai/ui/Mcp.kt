@@ -35,6 +35,7 @@ import io.github.finmoor.kuai.core.mcpAdd
 import io.github.finmoor.kuai.core.mcpAdded
 import io.github.finmoor.kuai.core.mcpAgree
 import io.github.finmoor.kuai.core.mcpAllow
+import io.github.finmoor.kuai.core.mcpRenew
 import io.github.finmoor.kuai.core.mcpCheckable
 import io.github.finmoor.kuai.core.mcpDraftEdit
 import io.github.finmoor.kuai.core.mcpDropping
@@ -252,6 +253,7 @@ fun McpScreen(core: Core, host: String, live: Boolean, onPlugins: () -> Unit, on
             McpAct.FILL -> form = mcpDraftEdit(desk.board.orEmpty(), row.id)
             McpAct.RETRY -> desk.check(listOf(row.id))
             McpAct.LOGIN -> signing = McpSignIn(listOf(one), row.id, row.name)
+            McpAct.UPDATE -> allowing = mcpRenew(desk.board.orEmpty(), row.id)
             McpAct.NONE -> {}
         }
     }
@@ -273,6 +275,7 @@ fun McpScreen(core: Core, host: String, live: Boolean, onPlugins: () -> Unit, on
             desks,
             at.removePrefix("s/"),
             { act(it) },
+            onRenew = { allowing = mcpRenew(desk.board.orEmpty(), it) },
             onEdit = { form = it },
             onLogin = { row, hosts -> signing = McpSignIn(hosts, row.id, row.name) },
             onPlugins,
@@ -290,7 +293,10 @@ fun McpScreen(core: Core, host: String, live: Boolean, onPlugins: () -> Unit, on
             }, onBack)
         }
     }
-    allowing?.let { view -> McpAllowSheet(desk, view, now.live) { allowing = null } }
+    allowing?.let { view ->
+        // 新版多出来的变量接着填
+        McpAllowSheet(desk, view, now.live, { form = mcpDraftEdit(desk.board.orEmpty(), view.id) }) { allowing = null }
+    }
     desks.forEach { host ->
         val one = host.desk.asked ?: return@forEach
         Confirm(
@@ -328,6 +334,7 @@ private fun actText(desk: McpDesk, state: McpState): String = when (state.act) {
     McpAct.FILL -> stringResource(R.string.mcp_fill)
     McpAct.RETRY -> stringResource(R.string.retry)
     McpAct.LOGIN -> if (desk.core.canMcpLogin(desk.host)) stringResource(R.string.mcp_login_ellipsis) else ""
+    McpAct.UPDATE -> stringResource(R.string.mcp_update)
     McpAct.NONE -> ""
 }
 
@@ -468,6 +475,7 @@ private fun McpOnePage(
     desks: List<HostDesk<McpDesk>>,
     id: String,
     act: (McpRow) -> Unit,
+    onRenew: (String) -> Unit,
     onEdit: (McpDraft?) -> Unit,
     onLogin: (McpRow, List<HostDesk<McpDesk>>) -> Unit,
     onPlugins: () -> Unit,
@@ -532,6 +540,11 @@ private fun McpOnePage(
             when {
                 row.plugin.isNotEmpty() -> Field(stringResource(R.string.mcp_from), row.at)
                 else -> Field(stringResource(if (one.cmd) R.string.mcp_command else R.string.mcp_url), row.at, mono = true, note = one.transport.takeIf { it == "SSE" })
+            }
+            if (one.version.isNotEmpty()) {
+                RowItem(stringResource(R.string.version), sub = one.version) {
+                    if (one.fresh) TextLink(stringResource(R.string.mcp_update), enabled = live) { onRenew(id) }
+                }
             }
             one.vars.forEach { value ->
                 val open = value.secret && mine && live && row.stay.isEmpty()

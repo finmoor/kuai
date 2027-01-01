@@ -446,9 +446,33 @@ pub fn nt(text: impl Into<SharedString>, look: Look) -> Div {
 /// 占一页的表单里名称那一列多宽
 pub const FORM_LABEL: f32 = 104.;
 
+/// 表单里一行的名称：写着字的，搜索设置能找到、点亮这一行。
+pub trait FormLabel: IntoElement {
+    fn name(&self) -> Option<&str> {
+        None
+    }
+}
+
+impl FormLabel for &'static str {
+    fn name(&self) -> Option<&str> {
+        Some(self)
+    }
+}
+
+impl FormLabel for SharedString {
+    fn name(&self) -> Option<&str> {
+        Some(self)
+    }
+}
+
+impl FormLabel for Empty {}
+impl FormLabel for Div {}
+impl FormLabel for AnyElement {}
+
 /// 占一页的表单里的一行：左边名称，右边填的地方。没有名称的也让出那一列，和上面对齐。
-pub fn form_row(label: impl IntoElement, body: impl IntoElement, cx: &App) -> Div {
+pub fn form_row(label: impl FormLabel, body: impl IntoElement, cx: &App) -> Div {
     h_flex()
+        .children(label.name().and_then(|name| crate::lit::on(name, cx)))
         .w_full()
         .items_start()
         .gap(px(16.))
@@ -497,6 +521,7 @@ pub fn form_page(
     buttons: impl IntoElement,
     form: impl IntoElement,
     card: impl IntoElement,
+    scroll: Option<&ScrollHandle>,
     cx: &App,
 ) -> Div {
     v_flex()
@@ -504,20 +529,27 @@ pub fn form_page(
         .bg(cx.theme().background)
         .child(page_head(title, "", buttons, cx))
         .child(
-            div().id(id).flex_1().min_h_0().overflow_y_scroll().child(
-                h_flex()
-                    .w_full()
-                    .max_w(px(988.))
-                    .mx_auto()
-                    .px(px(24.))
-                    .pt(px(12.))
-                    .pb(px(40.))
-                    .flex_wrap()
-                    .items_start()
-                    .gap_x(px(40.))
-                    .gap_y(px(20.))
-                    .child(div().flex_1().min_w(px(420.)).child(form))
-                    .child(card),
-            ),
+            div()
+                .id(id)
+                .when_some(scroll, |el, scroll| el.track_scroll(scroll))
+                .flex_1()
+                .min_h_0()
+                .overflow_y_scroll()
+                .child(
+                    h_flex()
+                        .w_full()
+                        .max_w(px(988.))
+                        .mx_auto()
+                        .px(px(24.))
+                        .pt(px(12.))
+                        .pb(px(40.))
+                        .flex_wrap()
+                        .items_start()
+                        .gap_x(px(40.))
+                        .gap_y(px(20.))
+                        .child(div().flex_1().min_w(px(420.)).child(form))
+                        .child(card),
+                )
+                .children(scroll.map(crate::lit::keeper)),
         )
 }

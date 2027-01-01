@@ -160,6 +160,12 @@ pub fn is_path(text: &str) -> bool {
     rooted && !text.contains('\n') && image.iter().any(|ext| text.ends_with(ext))
 }
 
+/// 程序记的一条换成给人看的：用户的话见 [`lift`]，写记忆的那一步见 [`crate::memory::noted`]。
+pub fn shown(item: &mut Item) {
+    lift(item);
+    crate::memory::noted(item);
+}
+
 /// 用户的话照他写的显示：开头垫的字去掉（见 [`fr_core::keys::said`]），末尾那几行图片路径收成图。
 pub fn lift(item: &mut Item) {
     let Body::User { text, images } = &mut item.body else {

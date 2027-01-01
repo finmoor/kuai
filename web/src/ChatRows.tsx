@@ -33,6 +33,8 @@ export interface RowActions {
   goOn?: (on: boolean) => void;
   /** 看子任务的完整对话 */
   sub: (id: string, name: string) => void;
+  /** 看写下的那条项目记忆 */
+  note: (name: string) => void;
   /** 对着一条回复的插件命令，一条都没有的不给 */
   more?: (item: string) => MenuEntry[];
 }
@@ -299,6 +301,7 @@ export function topSpace(kind: RowKind, before: RowKind | undefined, said = fals
     answer: before === "fold" ? 12 : 8,
     plan: before === "fold" ? 12 : 8,
     mail: 20,
+    noted: before === "fold" || before === "run" || before === "step" ? 12 : 8,
     sent: before === "fold" || before === "run" || before === "step" ? 12 : 8,
     error: before === "fold" ? 12 : 8,
     limit: before === "fold" ? 12 : 8,
@@ -500,6 +503,14 @@ export function Row(props: { row: ChatRow; actions: RowActions }) {
       );
     case "answer":
       return <Markdown text={row.md} item={row.key} />;
+    case "noted":
+      return (
+        <button class="memln" onClick={() => actions.note(row.name)}>
+          <Icon name="brain" />
+          <span>{t("已写入记忆")}</span>
+          <b>{row.about}</b>
+        </button>
+      );
     case "sent":
       return (
         <div class="sentall">

@@ -7,8 +7,8 @@ use fr_core::agent::{EditOp, counts};
 use fr_core::i18n::{tr, trc};
 use fr_core::mcp::SeatState;
 use fr_core::memory::{
-    Book, Host, INDEX_MOST, Item, Kind, Note, Peer, Peers, Place, Range, Save, Seat, Setup, Share,
-    Shelf, Step, StepKind, StepState, Tidied, tied,
+    Book, Host, INDEX_MOST, Item, Kind, Note, Opened, Peer, Peers, Place, Range, Save, Seat, Setup,
+    Share, Shelf, Step, StepKind, StepState, Tidied, tied,
 };
 use fr_core::oneshot::{Choice, Setting};
 use fr_core::program::Program;
@@ -511,6 +511,22 @@ pub fn setup(setup: &Setup, setting: Option<&Setting>) -> MemSetup {
     }
 }
 
+/// 「使用的模型」下面那句；有的主机上没有这个程序，接着写哪几台可用。没报过的主机不说。
+pub fn model_note(shelf: &Shelf, setting: Option<&Setting>) -> String {
+    let usual = setting.and_then(|setting| setting.using.as_ref());
+    let only = (shelf.setup.model.as_ref().or(usual)).map_or(String::new(), |choice| {
+        let told = (shelf.hosts.iter())
+            .filter_map(|host| Some((&*host.name, host.can.as_ref()?.contains(&choice.program))));
+        let (good, bad): (Vec<_>, Vec<_>) = told.partition(|(_, can)| *can);
+        if good.is_empty() || bad.is_empty() {
+            return String::new();
+        }
+        let names: Vec<&str> = good.into_iter().map(|(name, _)| name).collect();
+        tf!("仅 {hosts} 可用", hosts = names.join(tr("、")))
+    });
+    joined([tr("手动整理也使用此模型").into(), only])
+}
+
 /// 改了一样以后的设置。空着的不改。
 #[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
 #[serde(default)]
@@ -606,7 +622,7 @@ pub struct MemItem {
     pub about: String,
     pub by: MemBy,
     pub when: String,
-    /// 「内容冲突」「未放入索引」；搜出来的归档了的是「已归档」
+    /// 「内容冲突」「有其他版本」「未放入索引」；搜出来的归档了的是「已归档」
     pub mark: String,
     pub warn: bool,
     pub pinned: bool,
@@ -669,6 +685,7 @@ fn only_text(host: &str) -> String {
 fn item(item: &Item, across: bool, searching: bool, clock: Clock) -> MemItem {
     let mark = match () {
         _ if item.clash => tr("内容冲突").into(),
+        _ if item.others > 0 => tr("有其他版本").into(),
         _ if searching && item.archived => tr("已归档").into(),
         _ if item.out => tr("未放入索引").into(),
         _ if !item.only.is_empty() && across => only_text(&item.only_name),
@@ -680,7 +697,7 @@ fn item(item: &Item, across: bool, searching: bool, clock: Clock) -> MemItem {
         by: by(&item.by),
         when: clock.when(item.at * 1000),
         mark,
-        warn: item.clash,
+        warn: item.clash || item.others > 0,
         pinned: item.pinned,
         archived: item.archived,
         only: item.only.clone(),
@@ -834,10 +851,27 @@ pub struct MemNote {
     pub tied: String,
     pub tie: String,
     pub tie_to: String,
+    /// 「dev 上的修改已被较新版本取代」；没有的空着
+    pub replaced: String,
+    /// 被取代的几份，新的在前
+    pub others: Vec<MemOther>,
+}
+
+/// 被别的主机较新的取代的一份。
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
+pub struct MemOther {
+    pub id: String,
+    /// 「被取代的版本 · 12-30 22:10 · Codex · dev」
+    pub title: String,
+    pub about: String,
+    pub quote: String,
+    pub text: String,
 }
 
 /// `book` 是它所在的项目；没给的不提路径、地址的事。
-pub fn note(note: &Note, book: Option<&Book>, clock: Clock) -> MemNote {
+pub fn note(opened: &Opened, book: Option<&Book>, clock: Clock) -> MemNote {
+    let note = &opened.note;
     let seats = book.filter(|book| across(&book.place));
     let seats = seats.map_or(&[][..], |book| &book.place.seats);
     let writer = (seats.iter())
@@ -848,6 +882,7 @@ pub fn note(note: &Note, book: Option<&Book>, clock: Clock) -> MemNote {
         Some(_) => text,
         None => String::new(),
     };
+    let from = opened.others.first().map_or("", |other| &other.writer);
     MemNote {
         name: note.name.clone(),
         about: note.about.clone(),
@@ -865,6 +900,25 @@ pub fn note(note: &Note, book: Option<&Book>, clock: Clock) -> MemNote {
         )),
         tie: told(tf!("改为仅 {host}", host = host.as_str())),
         tie_to: writer.map_or(String::new(), |seat| seat.machine.clone()),
+        replaced: match (opened.others.is_empty(), from) {
+            (true, _) => String::new(),
+            (_, "") => tr("有修改已被较新版本取代").into(),
+            (_, host) => tf!("{host} 上的修改已被较新版本取代", host),
+        },
+        others: (opened.others.iter())
+            .map(|other| MemOther {
+                id: other.id.clone(),
+                title: joined([
+                    tr("被取代的版本").to_string(),
+                    clock.when(other.note.at * 1000),
+                    by(&other.note.by).text,
+                    other.writer.clone(),
+                ]),
+                about: other.note.about.clone(),
+                quote: other.note.quote.clone(),
+                text: other.note.text.clone(),
+            })
+            .collect(),
     }
 }
 
@@ -1556,6 +1610,22 @@ mod tests {
             ..MemSet::default()
         };
         assert_eq!(set(&next, &back).model, None);
+        let host = |name: &str| Host {
+            name: name.into(),
+            ..Host::default()
+        };
+        let mut shelf = Shelf {
+            hosts: ["study", "nas", "dev"].map(host).into(),
+            ..Shelf::default()
+        };
+        let note = |shelf: &Shelf| model_note(shelf, Some(&setting));
+        assert_eq!(note(&shelf), "手动整理也使用此模型", "都没报过");
+        shelf.hosts[0].can = Some(vec!["claude".into(), "codex".into()]);
+        shelf.hosts[1].can = Some(vec!["codex".into()]);
+        assert_eq!(note(&shelf), "手动整理也使用此模型 · 仅 study 可用");
+        shelf.setup = next.clone();
+        assert_eq!(note(&shelf), "手动整理也使用此模型", "都有 Codex");
+
         assert_eq!(setup(&now, None).model, "沿用一次性问答");
         assert_eq!(
             setup(&now, Some(&Setting::default())).model,
@@ -1658,11 +1728,11 @@ mod tests {
             host: "nas".into(),
             ..Note::default()
         };
-        let view = note(&one, Some(&whole), CLOCK);
+        let view = note(&one.clone().into(), Some(&whole), CLOCK);
         assert!(view.tied.contains("host-nas 上的路径"), "{}", view.tied);
         assert_eq!((&*view.tie, &*view.tie_to), ("改为仅 host-nas", "nas"));
         one.only = "nas".into();
-        assert_eq!(note(&one, Some(&whole), CLOCK).tied, "");
+        assert_eq!(note(&one.clone().into(), Some(&whole), CLOCK).tied, "");
 
         // 只在一台上的：这几样都不写。别的主机后来去掉了它、还有只用于那台的，照样能改
         whole.place.seats.pop();
@@ -1672,7 +1742,7 @@ mod tests {
         let page = book(&whole, CLOCK);
         assert!(page.fors.is_empty() && page.lives[0].items[0].host.is_empty());
         one.only = String::new();
-        assert_eq!(note(&one, Some(&whole), CLOCK).tied, "");
+        assert_eq!(note(&one.clone().into(), Some(&whole), CLOCK).tied, "");
     }
 
     #[test]
@@ -1683,6 +1753,7 @@ mod tests {
             name: name.into(),
             own,
             live,
+            can: None,
         };
         let mut shelf = Shelf {
             hosts: vec![

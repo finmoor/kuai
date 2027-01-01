@@ -12,6 +12,7 @@
 //! - 整理见 [`tidy`]，几台主机间同步见 [`sync`]。
 
 mod claude;
+mod noted;
 mod plugin;
 pub mod serve;
 mod sync;
@@ -149,9 +150,22 @@ pub struct Around {
     pub claude: Box<dyn Fn() -> Vec<PathBuf> + Send + Sync>,
     /// 变了：同步给别的主机、各家的配置文件跟着改
     pub changed: Box<dyn Fn() + Send + Sync>,
+    /// 在这台上改了几条：说给订阅的插件
+    pub happened: Box<dyn Fn(&Edited) + Send + Sync>,
     pub talks: Box<dyn tidy::Talks>,
     /// 能用记忆的程序，没装的、还没同意写配置文件的也在里面
     pub seats: Box<dyn Fn() -> Vec<fr_core::mcp::Seat> + Send + Sync>,
+}
+
+/// 改了哪几条：不带说明和正文。
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Edited {
+    pub project: String,
+    pub dir: String,
+    /// 名称
+    pub notes: Vec<String>,
+    /// `save`、`archive`、`restore`、`remove`
+    pub did: &'static str,
 }
 
 pub struct Memory {
@@ -214,6 +228,13 @@ pub fn answer(method: &str, params: Value, by: Option<&str>) -> Result<Value> {
         return Ok(serde_json::to_value(memory.shelf(""))?);
     }
     memory.request(method, params, by)
+}
+
+/// 对话里的一条：写记忆的那一步换成「已写入记忆」。
+pub fn noted(item: &mut fr_core::agent::Item) {
+    if let Some(memory) = here() {
+        memory.noted(item);
+    }
 }
 
 /// [`method::TOOL`]。
@@ -504,10 +525,11 @@ impl Memory {
     }
 
     fn drop_note(&self, one: &One, name: &str) -> Result<()> {
-        for (path, _) in self.places(one, name) {
+        for (path, file) in self.places(one, name) {
             if path.exists() {
-                std::fs::remove_file(path)?;
+                std::fs::remove_file(&path)?;
             }
+            self.forget(&path, &file);
         }
         Ok(())
     }
@@ -717,7 +739,8 @@ impl Memory {
             let dir = |id: &str| self.root.join(id).join("notes");
             for note in old.notes.iter().filter(|note| note.host == machine) {
                 let file = format!("{}.md", note.name);
-                write(&dir(to).join(&file), &note.write())?;
+                write(&dir(to).join(&file), &note.file())?;
+                self.forget(&dir(from).join(&file), &note.name);
                 std::fs::remove_file(dir(from).join(&file))?;
                 for (from, to) in [
                     (&mut left.archived, &mut state.archived),
@@ -1019,6 +1042,9 @@ impl Memory {
                         archived,
                         out: !archived && !picked.contains(&note.name) && note.suits(&whole.at),
                         clash: whole.state.clash.contains(&note.name),
+                        others: (seats.iter().filter(|seat| seat.name == note.name))
+                            .map(|seat| self.others(&seat.id, &seat.file).len())
+                            .sum(),
                         host: self.named(&note.host),
                         only_name: self.named(&note.only),
                         sync: sync(&note),
@@ -1060,16 +1086,40 @@ impl Memory {
         if whole.state != was {
             self.keep_state(one, &whole.state)?;
         }
+        self.happened(one, vec![note.name.clone()], "save");
         Ok(note)
+    }
+
+    fn happened(&self, one: &One, notes: Vec<String>, did: &'static str) {
+        if !notes.is_empty() {
+            (self.around.happened)(&Edited {
+                project: one.name.clone(),
+                dir: one.dir.clone(),
+                notes,
+                did,
+            });
+        }
     }
 
     fn write_note(&self, one: &One, note: &Note) -> Result<()> {
         for (path, name) in self.places(one, &note.name) {
+            let old = (std::fs::read_to_string(&path).ok()).map(|text| {
+                let mut old = Note::read(&name, &text);
+                self.placed(&mut old.only);
+                old
+            });
             let note = Note {
                 name,
                 ..note.clone()
             };
-            write(&path, &note.write())?;
+            let note = match old {
+                Some(old) => note.after(&old),
+                None => Note {
+                    past: Vec::new(),
+                    ..note
+                },
+            };
+            write(&path, &note.file())?;
         }
         Ok(())
     }
@@ -1107,6 +1157,15 @@ impl Memory {
         if state != whole.state {
             self.keep_state(one, &state)?;
         }
+        let did = match act {
+            Act::Archive => "archive",
+            Act::Restore => "restore",
+            Act::Remove => "remove",
+            Act::Only => "save",
+            Act::Pin | Act::Unpin => return Ok(done),
+        };
+        let names = names.iter().filter(|name| whole.get(name).is_some());
+        self.happened(one, names.cloned().collect(), did);
         Ok(done)
     }
 
@@ -1361,9 +1420,15 @@ impl Memory {
             m::READ => {
                 let ask: Pick = read(params)?;
                 let one = self.find(&ask.key, "")?;
-                let whole = self.whole(&one);
-                let note = whole.get(&ask.name).ok_or_else(gone)?;
-                return Ok(serde_json::to_value(note)?);
+                return Ok(serde_json::to_value(self.opened(&one, &ask.name)?)?);
+            }
+            m::SETTLE => {
+                person()?;
+                let ask: Settle = read(params)?;
+                let one = self.find(&ask.key, "")?;
+                self.settle(&one, &ask)?;
+                self.touched(&one);
+                return Ok(serde_json::to_value(self.opened(&one, &ask.name)?)?);
             }
             m::SAVE => {
                 let ask: Save = read(params)?;
@@ -1467,6 +1532,7 @@ impl Memory {
             only: (ask.only)
                 .or_else(|| Some(old?.only.clone()))
                 .unwrap_or_default(),
+            past: Vec::new(),
         };
         self.placed(&mut note.only);
         if note.name.is_empty() {

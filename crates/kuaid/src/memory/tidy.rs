@@ -82,6 +82,9 @@ struct Said {
 /// 会话 → 整理到第几轮、那时它最近一次写。
 type Marks = Vec<(String, (usize, u64))>;
 
+/// 做了什么（[`super::Edited::did`]）、是哪几条。
+type Did = BTreeMap<&'static str, Vec<String>>;
+
 impl Tidying {
     pub fn run(&self) -> Option<Run> {
         self.now.locked().as_ref().map(|(run, _)| run.clone())
@@ -182,6 +185,7 @@ impl Memory {
                 .filter(|(_, (_, count))| *count > 0)
                 .map(|(id, (_, count))| (id.clone(), *count))
                 .collect(),
+            ..Report::default()
         }
     }
 
@@ -542,14 +546,16 @@ impl Memory {
                 rev == step.old.as_ref().map(Note::rev)
             });
             self.keep_tidied(one, &made)?;
+            let mut did = Did::new();
             for step in made
                 .steps
                 .iter()
                 .filter(|step| step.state == StepState::Done)
             {
-                self.apply(one, &mut whole.state, step)?;
+                self.apply(one, &mut whole.state, step, &mut did)?;
             }
             self.keep_state(one, &whole.state)?;
+            self.told_all(one, did);
         }
         made.after = tokens(&self.whole(one).index().0);
         self.keep_tidied(one, &made)?;
@@ -581,7 +587,13 @@ impl Memory {
         })
     }
 
-    fn apply(&self, one: &One, state: &mut super::State, step: &Step) -> Result<()> {
+    fn told_all(&self, one: &One, did: Did) {
+        for (did, notes) in did {
+            self.happened(one, notes, did);
+        }
+    }
+
+    fn apply(&self, one: &One, state: &mut super::State, step: &Step, did: &mut Did) -> Result<()> {
         match &step.new {
             Some(note) => {
                 let mut note = note.clone();
@@ -594,10 +606,12 @@ impl Memory {
                 self.write_note(one, &note)?;
                 state.archived.remove(&note.name);
                 state.clash.remove(&note.name);
+                did.entry("save").or_default().push(note.name);
             }
             None => {
                 state.pinned.remove(&step.name);
                 state.archived.insert(step.name.clone());
+                did.entry("archive").or_default().push(step.name.clone());
             }
         }
         Ok(())
@@ -617,6 +631,7 @@ impl Memory {
         {
             let _work = self.work.locked();
             let mut whole = self.whole(one);
+            let mut did = Did::new();
             for (at, step) in made.steps.iter_mut().enumerate() {
                 let wanted = match ask.accept {
                     true => step.state == StepState::Asked,
@@ -636,21 +651,30 @@ impl Memory {
                     continue;
                 }
                 if ask.accept {
-                    self.apply(one, &mut whole.state, step)?;
+                    self.apply(one, &mut whole.state, step, &mut did)?;
                     step.state = StepState::Done;
                 } else {
-                    match (&step.old, &step.new) {
-                        (Some(old), Some(_)) => self.write_note(one, old)?,
-                        (Some(_), None) => drop(whole.state.archived.remove(&step.name)),
+                    let back = match (&step.old, &step.new) {
+                        (Some(old), Some(_)) => {
+                            self.write_note(one, old)?;
+                            "save"
+                        }
+                        (Some(_), None) => {
+                            whole.state.archived.remove(&step.name);
+                            "restore"
+                        }
                         (None, _) => {
                             self.drop_note(one, &step.name)?;
                             whole.state.pinned.remove(&step.name);
+                            "remove"
                         }
-                    }
+                    };
+                    did.entry(back).or_default().push(step.name.clone());
                     step.state = StepState::Undone;
                 }
             }
             self.keep_state(one, &whole.state)?;
+            self.told_all(one, did);
         }
         made.after = tokens(&self.whole(one).index().0);
         self.keep_tidied(one, &made)?;

@@ -249,11 +249,6 @@ impl SettingItem {
         self
     }
 
-    fn hit(&self, query: &str) -> bool {
-        let has = |text: &SharedString| text.to_lowercase().contains(query);
-        has(&self.title) || self.note.as_ref().is_some_and(has)
-    }
-
     fn draw(self, group: usize, window: &mut Window, cx: &mut App) -> AnyElement {
         if self.title.is_empty() {
             return match self.field.control {
@@ -309,6 +304,12 @@ impl SettingGroup {
     }
 
     fn draw(self, ix: usize, window: &mut Window, cx: &mut App) -> AnyElement {
+        // 有同名的一行时亮那一行
+        let title = self.title.map(|title| {
+            let own = self.items.iter().all(|item| item.title != title);
+            let lit = own.then(|| crate::lit::on(&title, cx)).flatten();
+            div().w_full().children(lit).child(heading(title, cx))
+        });
         let rows: Vec<AnyElement> = (self.items.into_iter())
             .filter(|item| item.shown.as_ref().is_none_or(|shown| shown(cx)))
             .collect::<Vec<_>>()
@@ -319,7 +320,13 @@ impl SettingGroup {
             true => v_flex().children(rows),
             false => card(rows, cx),
         };
-        section(self.title, body, cx).into_any_element()
+        v_flex()
+            .w_full()
+            .flex_none()
+            .mb(px(18.))
+            .children(title)
+            .child(body)
+            .into_any_element()
     }
 }
 
@@ -377,21 +384,6 @@ impl SettingPage {
         self
     }
 
-    /// 只留下名称、说明里有 `query`（小写）的；页名、组名对上的整个留着。一项也没有时是 None。
-    pub fn found(mut self, query: &str) -> Option<Self> {
-        if query.is_empty() || self.title.to_lowercase().contains(query) {
-            return Some(self);
-        }
-        self.groups.retain_mut(|group| {
-            let named = (group.title.as_ref()).is_some_and(|t| t.to_lowercase().contains(query));
-            if !named {
-                group.items.retain(|item| item.hit(query));
-            }
-            !group.items.is_empty()
-        });
-        (!self.groups.is_empty()).then_some(self)
-    }
-
     /// 改过的几项怎么恢复；都是默认的是空的。
     fn dirty(&self, cx: &App) -> Vec<Reset> {
         (self.groups.iter().flat_map(|group| &group.items))
@@ -435,16 +427,22 @@ impl SettingPage {
         let groups: Vec<AnyElement> = (self.groups.into_iter().enumerate())
             .map(|(ix, group)| group.draw(ix, window, cx))
             .collect();
+        let id = SharedString::from(format!("settings-{}", self.title));
+        let kept = SharedString::from(format!("{id}-scroll"));
+        let scroll = window.use_keyed_state(kept, cx, |_, _| ScrollHandle::new());
+        let scroll = scroll.read(cx).clone();
         v_flex()
             .size_full()
             .child(head)
             .child(
                 div()
-                    .id(SharedString::from(format!("settings-{}", self.title)))
+                    .id(id)
+                    .track_scroll(&scroll)
                     .flex_1()
                     .min_h_0()
                     .overflow_y_scroll()
-                    .child(column(wide).children(groups)),
+                    .child(column(wide).children(groups))
+                    .child(crate::lit::keeper(&scroll)),
             )
             .into_any_element()
     }
@@ -480,7 +478,8 @@ pub fn page(
             .flex_1()
             .min_h_0()
             .overflow_y_scroll()
-            .child(column(width).children(body)),
+            .child(column(width).children(body))
+            .children(scroll.map(crate::lit::keeper)),
     )
 }
 
@@ -587,12 +586,19 @@ pub fn line(
     control: impl IntoElement,
     cx: &App,
 ) -> Div {
-    line_of(name(title.into(), note, cx), control)
+    let title = title.into();
+    let lit = crate::lit::on(&title, cx);
+    row_of(lit, name(title, note, cx), control)
 }
 
 /// 同上，左边自己画。
 pub fn line_of(left: impl IntoElement, control: impl IntoElement) -> Div {
+    row_of(None, left, control)
+}
+
+fn row_of(lit: Option<AnyElement>, left: impl IntoElement, control: impl IntoElement) -> Div {
     h_flex()
+        .children(lit)
         .w_full()
         .min_h(px(50.))
         .pl(px(16.))
@@ -655,14 +661,16 @@ pub fn below(
     control: impl IntoElement,
     cx: &App,
 ) -> Div {
+    let title = title.into();
     v_flex()
+        .children(crate::lit::on(&title, cx))
         .w_full()
         .pl(px(16.))
         .pr(px(14.))
         .pt(px(8.))
         .pb(px(12.))
         .gap(px(6.))
-        .child(name(title.into(), note, cx))
+        .child(name(title, note, cx))
         .child(control)
 }
 

@@ -52,7 +52,8 @@ pub fn limit(method: &str, params: &Value) -> Limit {
         // 单元测试一起跑时电脑很忙，一秒回不来
         "view" if cfg!(test) => 20,
         "view" => 1,
-        "mention.list" => 2,
+        "mention.list" | "context.open" => 2,
+        "catalog.search" => 20,
         "records.read" if params["mode"] == "open" => 60,
         "locate" | "records.read" | "session.open" => 10,
         "carry.apply" | "carry.own" | "carry.sync" => 10,

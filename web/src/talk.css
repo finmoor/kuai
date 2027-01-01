@@ -432,3 +432,9 @@ button.cxr:hover { background: var(--hov); }
   .akkeys.six { grid-template-columns: repeat(3, 1fr); }
   .akkeys .btn { height: 42px; border-radius: 11px; }
 }
+/* 写了一条项目记忆 */
+.memln { display: flex; align-items: center; gap: 8px; max-width: 100%; height: 32px; padding: 0 12px; border-radius: 9px; background: var(--field); font-size: calc(13px * var(--ck)); color: var(--mute); }
+.memln:hover { background: var(--hov); }
+.memln svg { flex: none; width: 15px; height: 15px; }
+.memln span { flex: none; }
+.memln b { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 400; color: var(--fg); }

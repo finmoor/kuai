@@ -1645,7 +1645,7 @@ impl Talk {
         }
         let mut events = Vec::new();
         for mut rec in records.items {
-            super::images::lift(&mut rec.item);
+            super::images::shown(&mut rec.item);
             let id = rec.item.id.clone();
             if core.revs.get(&id).is_some_and(|rev| *rev >= rec.rev) {
                 continue;
@@ -1762,7 +1762,7 @@ impl Talk {
             );
         }
         let mut items: Vec<Item> = records.items.into_iter().map(|rec| rec.item).collect();
-        items.iter_mut().for_each(super::images::lift);
+        items.iter_mut().for_each(super::images::shown);
         let first = match records.more_before {
             true => before.saturating_sub(items.len().max(1)),
             false => 0,

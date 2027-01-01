@@ -897,6 +897,8 @@ pub enum Body {
         text: String,
         files: Vec<SentFile>,
     },
+    /// 写了一条项目记忆（kuaid 从工具调用换来的）：名称、说明
+    Noted { name: String, about: String },
     /// 提示：换了模型、压缩了对话
     Notice {
         text: String,

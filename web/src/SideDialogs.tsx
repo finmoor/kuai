@@ -28,7 +28,7 @@ export function SideDialogs() {
     case "memory":
       return <MemoryDialog id={now.id} onClose={close} />;
     case "mind":
-      return <MindDialog id={now.id} name={now.name} title={now.title} dir={now.dir} onClose={close} />;
+      return <MindDialog key={now.note} id={now.id} name={now.name} title={now.title} dir={now.dir} note={now.note} onClose={close} />;
     case "server":
       return <ServerDialog id={now.id} name={now.name} onClose={close} />;
     case "past":
@@ -152,11 +152,11 @@ function RulesDialog(props: { id: string; onClose: () => void }) {
 
 // ---------- 项目记忆 ----------
 
-/** 会话所在项目的记忆：和「设置 › 记忆」里的是同一个部件。 */
-function MindDialog(props: { id: string; name: string; title: string; dir: string; onClose: () => void }) {
+/** 会话所在项目的记忆：和「设置 › 记忆」里的是同一个部件。`note`：先看哪一条。 */
+function MindDialog(props: { id: string; name: string; title: string; dir: string; note?: string; onClose: () => void }) {
   const { onClose } = props;
   const at = { dir: props.dir };
-  const from = { id: props.id, title: props.title };
+  const from = props.id ? { id: props.id, title: props.title } : undefined;
   const book = useBook(at);
   const adding = useRef<() => void>(() => undefined);
   const view = book.raw ? bookView(book.raw) : null;
@@ -166,8 +166,8 @@ function MindDialog(props: { id: string; name: string; title: string; dir: strin
     go(memoryUrl(bookPlace(book.raw).key));
   };
   return (
-    <Dialog title={tf("{name} 的记忆", { name: props.name })} class="sdd mind" onClose={onClose}>
-      <Pane at={at} book={book} from={from} adding={adding} />
+    <Dialog title={props.name || view ? tf("{name} 的记忆", { name: props.name || view!.project.name }) : t("记忆")} class="sdd mind" onClose={onClose}>
+      <Pane at={at} book={book} from={from} adding={adding} note={props.note} />
       <div class="dbtns">
         <button class="btn ghost mem-left" disabled={!view} onClick={manage}>
           {t("在管理页中打开")}

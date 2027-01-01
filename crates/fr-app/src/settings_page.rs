@@ -31,6 +31,7 @@ use gpui_kit::*;
 use crate::manager::{ManagerView, Section};
 use crate::update::{self, Updater};
 use fr_core::store::{QUOTA_CHOICES, SLEEP_CHOICES, every_text, sleep_text};
+use fr_front::find_setting::{self, End, Found};
 
 /// 左栏的几页。
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -85,6 +86,53 @@ impl Page {
     ];
 }
 
+/// 搜到的那一项在哪：设置里的一页，或者「管理此主机」里的一节。
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Place {
+    Here(Page),
+    Host(Section),
+}
+
+impl Place {
+    /// [`find_setting`] 里的页。
+    const ALL: [(&'static str, Place); 24] = [
+        ("general", Place::Here(Page::General)),
+        ("appearance", Place::Here(Page::Look)),
+        ("terminal", Place::Here(Page::Terminal)),
+        ("chat", Place::Here(Page::Chat)),
+        ("keys", Place::Here(Page::Keys)),
+        ("alerts", Place::Here(Page::Alerts)),
+        ("presets", Place::Here(Page::Shared(Section::Presets))),
+        ("mcp", Place::Here(Page::Shared(Section::Mcp))),
+        ("skills", Place::Here(Page::Shared(Section::Skills))),
+        ("memory", Place::Here(Page::Shared(Section::Memory))),
+        ("power", Place::Here(Page::Power)),
+        ("plugins", Place::Here(Page::Shared(Section::Plugins))),
+        ("sources", Place::Here(Page::Shared(Section::Sources))),
+        ("forges", Place::Here(Page::Shared(Section::Forges))),
+        ("hosts", Place::Here(Page::Shared(Section::Hosts))),
+        ("phones", Place::Here(Page::Phones)),
+        ("about", Place::Here(Page::About)),
+        ("overview", Place::Host(Section::Overview)),
+        ("repos", Place::Host(Section::Repos)),
+        ("programs", Place::Host(Section::Programs)),
+        ("conn", Place::Host(Section::Conn)),
+        ("daemon", Place::Host(Section::Daemon)),
+        ("web", Place::Host(Section::Web)),
+        ("maps", Place::Host(Section::Maps)),
+    ];
+
+    pub fn of(page: &str) -> Option<Self> {
+        let hit = Self::ALL.iter().find(|(key, _)| *key == page);
+        hit.map(|(_, place)| *place)
+    }
+}
+
+/// 搜到的那一项在「管理此主机」里：由主窗口过去。
+pub struct GoHost(pub Section);
+
+impl EventEmitter<GoHost> for SettingsPage {}
+
 /// 左栏的一行。
 struct SideRow {
     page: Page,
@@ -103,6 +151,8 @@ pub struct SettingsPage {
     page: Page,
     /// 左栏顶上的搜索框：第一次画的时候建（要窗口）
     query: Option<(Entity<InputState>, Subscription)>,
+    /// 搜索时点开的那一条（页、名称）
+    picked: Option<(&'static str, String)>,
     /// 快捷键那一页：第一次画的时候建（里面的搜索框要窗口）
     keys: Option<Entity<crate::keys_page::KeysPage>>,
     /// 常规页的「时区」：第一次画的时候建（里面的搜索框要窗口）
@@ -132,6 +182,7 @@ impl SettingsPage {
             manager,
             page: Page::General,
             query: None,
+            picked: None,
             keys: None,
             zone: None,
             phones: None,
@@ -161,8 +212,52 @@ impl SettingsPage {
         self.go(self.page, cx);
     }
 
+    /// 现在搜得到的各项设置（标题栏的快速打开也列这些）。
+    pub fn scope(&self, cx: &App) -> find_setting::Scope<'static> {
+        let sections = self.manager.read(cx).sections(cx);
+        let has = |place: Place| match place {
+            Place::Here(Page::Shared(section)) | Place::Host(section) => {
+                sections.contains(&section)
+            }
+            Place::Here(_) => true,
+        };
+        let host = self.manager.read(cx).host_key(cx);
+        find_setting::Scope {
+            end: End::Desktop,
+            pages: (Place::ALL.iter())
+                .filter(|(_, place)| has(*place))
+                .map(|(key, _)| *key)
+                .collect(),
+            here: host == fr_ui::machines::LOCAL,
+            windows: self.app.read(cx).is_windows(&host),
+            many: fr_ui::sync::hosts(&self.app, &host, cx) > 1,
+        }
+    }
+
+    /// 到搜到的那一项：那一页，并把那一行标出来。
+    pub fn open_found(&mut self, one: &Found, cx: &mut Context<Self>) {
+        let Some(place) = Place::of(one.page) else {
+            return;
+        };
+        fr_ui::lit::point(one.mark, cx);
+        self.picked = Some((one.page, one.name.clone()));
+        match place {
+            Place::Here(page) => self.go(page, cx),
+            Place::Host(section) => cx.emit(GoHost(section)),
+        }
+    }
+
+    /// 搜索框里的字搜到的；没输入时是 None。
+    fn found(&self, cx: &App) -> Option<Vec<Found>> {
+        let (input, _) = self.query.as_ref()?;
+        let query = input.read(cx).value();
+        let typed = !query.trim().is_empty();
+        typed.then(|| find_setting::find(&query, &self.scope(cx)))
+    }
+
     /// 设置页关上了。
     pub fn hidden(&mut self, cx: &mut Context<Self>) {
+        self.query = None;
         (self.manager).update(cx, |manager, cx| manager.show_shared(None, cx));
     }
 
@@ -1500,7 +1595,78 @@ impl SettingsPage {
         }
     }
 
-    /// 左栏：几台主机共用、搜索框，下面各页分几组；搜索时只列有匹配的。
+    /// 搜到的各项：共用的在上，这台主机自己的在它的名字下面。
+    fn render_found(
+        &self,
+        found: Vec<Found>,
+        groups: &[Vec<SideRow>],
+        cx: &mut Context<Self>,
+    ) -> Vec<AnyElement> {
+        let look = fr_ui::lay::Look::of(cx);
+        if found.is_empty() {
+            let none = div()
+                .px(px(side_row::ROW_LEFT))
+                .pt(px(6.))
+                .text_size(fr_ui::ui::text_px(13.))
+                .text_color(look.muted)
+                .child(tr("没有匹配的设置"));
+            return vec![none.into_any_element()];
+        }
+        let own = self.manager.read(cx).own_rows(cx);
+        let host = self.manager.read(cx).host_key(cx);
+        let name = self.app.read(cx).machine_name(&host);
+        let mut rows: Vec<AnyElement> = Vec::new();
+        let mut headed = false;
+        for (ix, one) in found.into_iter().enumerate() {
+            let icon = match Place::of(one.page) {
+                Some(Place::Here(page)) => (groups.iter().flatten())
+                    .find(|row| row.page == page)
+                    .map(|row| row.icon),
+                Some(Place::Host(section)) => (own.iter())
+                    .find(|(one, ..)| *one == section)
+                    .map(|(_, icon, _)| *icon),
+                None => None,
+            };
+            if one.host && !headed {
+                headed = true;
+                let title = div()
+                    .px(px(side_row::ROW_LEFT))
+                    .pt(px(if ix > 0 { 14. } else { 4. }))
+                    .pb(px(4.))
+                    .child(
+                        fr_ui::ui::clipped("settings-found-host", name.clone())
+                            .text_size(fr_ui::ui::text_px(12.))
+                            .text_color(look.muted),
+                    );
+                rows.push(title.into_any_element());
+            }
+            let on = (self.picked.as_ref())
+                .is_some_and(|(page, name)| *page == one.page && *name == one.name);
+            let id = SharedString::from(format!("settings-found-{}-{}", one.page, one.name));
+            let at =
+                (!one.at.is_empty()).then(|| side_row::nav_note(one.at, look.muted).mr(px(6.)));
+            rows.push(
+                side_row::nav_row_at(
+                    id,
+                    icon.unwrap_or(IconName::Settings2),
+                    one.name.clone(),
+                    on,
+                    cx,
+                )
+                .test_support()
+                .aria_label(match one.at {
+                    "" => one.name.clone(),
+                    at => format!("{} {at}", one.name),
+                })
+                .children(at)
+                .on_click(cx.listener(move |this, _, _, cx| this.open_found(&one, cx)))
+                .into_any_element(),
+            );
+        }
+        rows
+    }
+
+    /// 左栏：几台主机共用、搜索框，下面各页分几组；搜索时列搜到的各项。
     fn render_side(
         &self,
         query: &Entity<InputState>,
@@ -1509,16 +1675,19 @@ impl SettingsPage {
         window: &Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
+        let found = self.found(cx);
+        let found = found.map(|found| self.render_found(found, &groups, cx));
         let width = fr_ui::side_split::sidebar_open(
             &self.app.read(cx).settings.layout,
             f32::from(window.viewport_size().width),
         );
         let panel = cx.theme().sidebar;
         let look = fr_ui::lay::Look::of(cx);
-        let mut rows: Vec<AnyElement> = Vec::new();
+        let listing = found.is_none();
+        let mut rows: Vec<AnyElement> = found.unwrap_or_default();
         for (at, group) in groups
             .into_iter()
-            .filter(|group| !group.is_empty())
+            .filter(|group| listing && !group.is_empty())
             .enumerate()
         {
             if at > 0 {
@@ -1967,26 +2136,31 @@ impl Render for SettingsPage {
             .query
             .get_or_insert_with(|| {
                 let state = cx.new(|cx| InputState::new(window, cx).placeholder(tr("搜索设置")));
-                let heard = cx.subscribe(&state, |_, _, event: &InputEvent, cx| {
-                    if let InputEvent::Change = event {
+                let heard = cx.subscribe(&state, |this, _, event: &InputEvent, cx| match event {
+                    InputEvent::Change => {
+                        this.picked = None;
                         cx.notify();
                     }
+                    InputEvent::PressEnter { .. } => {
+                        let first = this.found(cx).and_then(|found| found.into_iter().next());
+                        if let Some(one) = first {
+                            this.open_found(&one, cx);
+                        }
+                    }
+                    _ => {}
                 });
                 (state, heard)
             })
             .0
             .clone();
-        let wanted = query.read(cx).value().trim().to_lowercase();
         let shared = (self.manager).update(cx, |manager, cx| manager.shared_rows(cx));
-        let mut pages: Vec<(Page, SettingPage)> = Vec::new();
+        let mut shown = None;
         let mut groups: Vec<Vec<SideRow>> = Vec::new();
         for group in Page::GROUPS {
             let mut rows = Vec::new();
             for page in group.iter().copied() {
                 if let Page::Shared(section) = page {
-                    let row = shared.iter().find(|row| row.section == section);
-                    let found = |label: &str| label.to_lowercase().contains(&wanted);
-                    let Some(row) = row.filter(|row| found(row.label)) else {
+                    let Some(row) = shared.iter().find(|row| row.section == section) else {
                         continue;
                     };
                     rows.push(SideRow {
@@ -1999,9 +2173,7 @@ impl Render for SettingsPage {
                     });
                     continue;
                 }
-                let Some(one) = self.page(page, cx).found(&wanted) else {
-                    continue;
-                };
+                let one = self.page(page, cx);
                 rows.push(SideRow {
                     page,
                     icon: one.icon,
@@ -2010,34 +2182,25 @@ impl Render for SettingsPage {
                     need: String::new(),
                     warn: String::new(),
                 });
-                pages.push((page, one));
+                if page == self.page {
+                    shown = Some(one);
+                }
             }
             groups.push(rows);
         }
-        // 搜索时正看着的那一页没有匹配的：看头一个有的
-        let listed: Vec<Page> = groups.iter().flatten().map(|row| row.page).collect();
-        let shown = match listed.contains(&self.page) {
-            true => Some(self.page),
-            false => listed.first().copied(),
-        };
-        let side = self.render_side(&query, groups, shown.unwrap_or(self.page), window, cx);
-        let content = match shown {
-            Some(Page::Shared(section)) => {
+        // 正看着的那一页主机不认得（换了主机、断线了）：先看头一页，认得了再回来
+        let mut at = self.page;
+        if !(groups.iter().flatten()).any(|row| row.page == at) {
+            at = Page::General;
+            shown = Some(self.page(at, cx));
+        }
+        let side = self.render_side(&query, groups, at, window, cx);
+        let content = match (at, shown) {
+            (Page::Shared(section), _) => {
                 (self.manager).update(cx, |manager, cx| manager.render_shared(section, window, cx))
             }
-            Some(shown) => match pages.into_iter().find(|(page, _)| *page == shown) {
-                Some((_, page)) => page.draw(window, cx),
-                None => div().into_any_element(),
-            },
-            None => {
-                let look = fr_ui::lay::Look::of(cx);
-                v_flex()
-                    .size_full()
-                    .items_center()
-                    .justify_center()
-                    .child(fr_ui::lay::nt(tr("没有匹配的设置"), look))
-                    .into_any_element()
-            }
+            (_, Some(page)) => page.draw(window, cx),
+            (_, None) => div().into_any_element(),
         };
         h_flex()
             .size_full()

@@ -8,6 +8,8 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 pub(super) struct Bench {
     pub hub: Arc<Hub>,
     pub home: PathBuf,
+    /// 说过要登录的
+    pub asked: Arc<Mutex<Vec<String>>>,
 }
 
 impl Bench {
@@ -39,15 +41,21 @@ impl Bench {
             &home.join(".kuai"),
             projects,
         ));
+        let asked: Arc<Mutex<Vec<String>>> = Arc::default();
         let around = Around {
             home: home.to_string_lossy().into_owned(),
             presets: Box::new(Vec::new),
             alive: Box::new(|term| term != "t9"),
             changed: Box::new(|| {}),
+            boxed: Box::new(|_, _| Ok(())),
+            login: Box::new({
+                let asked = asked.clone();
+                move |id, _| asked.locked().push(id.into())
+            }),
             memory: Box::new(|_, _| false),
         };
         let hub = Hub::new(home.join(".kuai"), Native::default(), around, projects);
-        Bench { hub, home }
+        Bench { hub, home, asked }
     }
 
     fn app(&self) -> String {
@@ -707,4 +715,68 @@ fn 同意写入配置的程序_在一台上同意_各台都算() {
     assert!(matches!(put(None, None), Err(Held::Moved)));
     assert!(matches!(put(said, None), Ok(None)));
     assert_eq!(read(&two), None);
+}
+
+#[test]
+fn 目录里有了新版_看过再换_密钥接着用() {
+    use fr_core::mcp::{Origin, Renew};
+    use fr_core::mcp_market::{Listed, stamp};
+    let listed = |version: &str| -> Vec<Listed> {
+        let found = json!({ "server": {
+            "name": "io.github.me/pg", "version": version, "packages": [{
+                "registryType": "npm", "identifier": "@me/pg", "version": version,
+                "transport": { "type": "stdio" },
+                "environmentVariables": [{ "name": "PG_KEY", "isRequired": true, "isSecret": true }],
+            }],
+        } });
+        let mut found = fr_core::mcp_market::read_latest(found.to_string().as_bytes()).unwrap();
+        stamp(&mut found, "https://registry.test");
+        found
+    };
+    let bench = Bench::new();
+    let server = listed("0.1.0").remove(0).entry.unwrap().server;
+    bench.put(server, &[("PG_KEY", "k1")]).unwrap();
+    let id = bench.hub.board().servers[0].server.id.clone();
+    assert_eq!(bench.row(&id).fresh, None, "还没问过");
+    let learn = |version: &str| {
+        let place = (
+            "https://registry.test".to_string(),
+            "io.github.me/pg".to_string(),
+        );
+        bench.hub.learn([(place, listed(version))].into());
+    };
+    learn("0.1.0");
+    assert_eq!(bench.row(&id).fresh, None, "就是这一版");
+    learn("0.2.0");
+    let fresh = bench.row(&id).fresh.unwrap();
+    assert_eq!(
+        (&*fresh.version, &*fresh.at),
+        ("0.2.0", "npx -y @me/pg@0.2.0")
+    );
+
+    // 看的时候是 0.2.0，又出了 0.3.0：不换
+    let ask = Renew {
+        id: id.clone(),
+        version: fresh.version,
+    };
+    learn("0.3.0");
+    let stale = bench.hub.renew(&ask).unwrap_err();
+    assert_eq!(ApiError::from_anyhow(&stale).code, ErrorCode::Conflict);
+    let ask = Renew {
+        version: "0.3.0".into(),
+        ..ask
+    };
+    bench.hub.renew(&ask).unwrap();
+    let row = bench.row(&id);
+    let from: Origin = row.server.from.clone().unwrap();
+    assert_eq!((&*from.version, row.fresh), ("0.3.0", None));
+    assert!(row.missing.is_empty(), "密钥接着用");
+    let ready = bench.hub.all().remove(0);
+    let opened = bench.hub.resolve(&ready, None).unwrap();
+    assert_eq!(opened.env["PG_KEY"], "k1");
+    let Kind::Cmd { args, .. } = &opened.kind else {
+        panic!("{opened:?}");
+    };
+    assert_eq!(args.last().unwrap(), "@me/pg@0.3.0");
+    assert!(bench.hub.renew(&ask).is_err(), "已经是这一版");
 }

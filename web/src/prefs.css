@@ -9,6 +9,9 @@
 /* 一直在、有时不露着的一页 */
 .pf-keep { display: contents; }
 .pf-keep[hidden] { display: none; }
+/* 搜索设置点到的那一行：闪一下。系统关了动画的一直亮到去掉 */
+.found-row { border-radius: 8px; background: var(--sel); animation: found-row 2.2s linear; }
+@keyframes found-row { 0%, 50% { background: var(--sel); } 100% { background: transparent; } }
 /* 一组：标题、一块 */
 .pf-sec { margin-bottom: 18px; }
 .pf-h { display: flex; align-items: center; gap: 6px; min-height: 26px; font-size: var(--s); color: var(--mute); }

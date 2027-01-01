@@ -5,8 +5,10 @@ use super::*;
 /// 有例子的各篇，和各有几段。`session` 的由 `plugins/sdk/test.js` 跑。
 const PAGES: &[(&str, usize)] = &[
     ("carry", 1),
+    ("catalog", 1),
     ("command", 1),
     ("connect", 3),
+    ("context", 1),
     ("events", 2),
     ("export", 1),
     ("files", 1),
@@ -277,6 +279,21 @@ fn 仓库和文件的几篇() {
     assert_eq!(said["items"][0]["detail"], wanted["items"][0]["detail"]);
     let (said, _) = one.asked(2, |ask| ask["query"] = json!("没有的"));
     assert_eq!(said, json!({ "items": [] }));
+
+    let one = Example::new(&home, "context", 0);
+    let (said, _) = one.asked(2, |_| {});
+    assert_eq!(said, json!({ "text": format!("{short} 张三 修复登录\n") }));
+    let (said, _) = one.asked(2, |ask| {
+        ask.as_object_mut().unwrap().remove("dir");
+    });
+    assert_eq!(said, json!({}), "不在仓库里");
+
+    let one = Example::new(&home, "catalog", 0);
+    same(one.asked(2, |_| {}));
+    let (said, _) = one.asked(3, |_| {});
+    assert_eq!(said["items"][0]["name"], "release");
+    let (said, _) = one.asked(2, |ask| ask["query"] = json!("没有的"));
+    assert_eq!(said, json!({ "items": [], "next": "" }));
 
     let one = Example::new(&home, "panel", 0);
     let (said, _) = one.asked(2, |_| {});

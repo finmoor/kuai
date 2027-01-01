@@ -26,6 +26,7 @@ pub struct OwnConn {
     /// 表单里原来填的（名称、公网地址）；还没读到是 None
     base: Option<(String, String)>,
     problem: Option<SharedString>,
+    scroll: ScrollHandle,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -65,6 +66,7 @@ impl OwnConn {
             code,
             base: None,
             problem: None,
+            scroll: ScrollHandle::new(),
             _subscriptions: subscriptions,
         };
         this.follow(window, cx);
@@ -350,6 +352,7 @@ impl Render for OwnConn {
         let view = roll::view(&self.app, cx).unwrap_or_default();
         let form = self.render_form(&view, cx);
         let card = self.render_card(&view, cx);
-        lay::form_page("server-main", trc("标题", "连接"), div(), form, card, cx)
+        let (title, scroll) = (trc("标题", "连接"), Some(&self.scroll));
+        lay::form_page("server-main", title, div(), form, card, scroll, cx)
     }
 }

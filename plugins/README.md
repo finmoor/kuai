@@ -17,6 +17,8 @@
 | 带上用户在 Kuai 里加的 MCP 服务 | [带上 MCP 服务](docs/carry.md) | [`codebuddy-agent`](https://github.com/finmoor/kuai-plugins-official/tree/main/plugins/codebuddy-agent)、[`qwen-agent`](https://github.com/finmoor/kuai-plugins-official/tree/main/plugins/qwen-agent) |
 | 自带 MCP 服务，给各家 AI 程序用 | [MCP 服务](docs/mcp.md) | [`team-kit`](https://github.com/finmoor/kuai-plugins-official/tree/main/plugins/team-kit)：团队用的一组 |
 | 自带技能，放进各家 AI 程序的技能目录 | [技能](docs/skill.md) | 同上 |
+| 列出公司内部的技能、MCP 服务，供搜索和添加 | [技能和 MCP 目录](docs/catalog.md) | 同上 |
+| 每个 AI 会话开头加一段资料 | [背景资料](docs/context.md) | 同上 |
 | 读写项目记忆 | [项目记忆](docs/memory.md) | [`remember`](https://github.com/finmoor/kuai-plugins-official/tree/main/plugins/remember)：把对话中的一条消息记到项目记忆 |
 | 预览一种文件，对比它的两版 | [文件预览](docs/preview.md) | [`notebook`](https://github.com/finmoor/kuai-plugins-official/tree/main/plugins/notebook)：Jupyter 的 `.ipynb`；[`sqlite`](https://github.com/finmoor/kuai-plugins-official/tree/main/plugins/sqlite)：SQLite 数据库，用 Python 写的 |
 | 把一种文件当目录打开 | [文件系统](docs/files.md) | [`archive`](https://github.com/finmoor/kuai-plugins-official/tree/main/plugins/archive)：zip、tar、tar.gz、tgz |

@@ -237,6 +237,7 @@ impl Render for ProxyField {
             false => save,
         };
         v_flex()
+            .children(crate::lit::on(trc("标题", "代理"), cx))
             .w_full()
             .gap(px(8.))
             .pl(px(16.))

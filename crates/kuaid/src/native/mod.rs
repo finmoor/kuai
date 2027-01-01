@@ -11,8 +11,10 @@
 mod archives;
 pub mod caller;
 pub mod carry;
+mod catalog;
 mod compare;
 pub mod connects;
+mod context;
 #[cfg(debug_assertions)]
 pub mod fake;
 #[cfg(debug_assertions)]
@@ -281,6 +283,7 @@ struct Inner {
 impl Inner {
     /// 插件问 kuaid 的（`host.*`）里要会话、要通知渠道的：
     /// - `host.sessions`：这台主机上现在的会话。
+    /// - `host.mcp.list`、`host.skill.list`：清单里的 MCP 服务、技能，只有名称和开关。
     /// - `host.notice`：报一件事（清单里声明过的类型），经通知渠道发出去。
     /// - `host.memory.*`：读写项目记忆，要 `[grant] memory`。
     /// - `host.share.*`：它自己的数据，各台主机共用（[`share`]）。
@@ -290,7 +293,9 @@ impl Inner {
         method: &str,
         params: serde_json::Value,
     ) -> Option<std::result::Result<serde_json::Value, fr_plugin::rpc::RpcError>> {
-        use fr_plugin::proto::{HostNotice, HostNoticed, HostSession, HostSessions};
+        use fr_plugin::proto::{
+            HostNotice, HostNoticed, HostServers, HostSession, HostSessions, HostSkills,
+        };
         use fr_plugin::rpc;
         Some(match method {
             "host.sessions" => {
@@ -306,6 +311,16 @@ impl Inner {
                     })
                     .collect();
                 rpc::result(HostSessions { sessions })
+            }
+            "host.mcp.list" => {
+                let hub = crate::mcp::hub()?;
+                rpc::result(HostServers {
+                    servers: hub.told(),
+                })
+            }
+            "host.skill.list" => {
+                let lib = crate::skills::lib()?;
+                rpc::result(HostSkills { skills: lib.told() })
             }
             "host.notice" => (rpc::params::<HostNotice>(params))
                 .and_then(|notice| self.notices.plugin_notice(&self.plugins, plugin, &notice))
@@ -431,6 +446,15 @@ impl Native {
     }
 
     /// 这台主机上另有的 AI 程序（插件带来的）、哪些程序能开成对话：握手时报给各端。
+    /// 说给订阅的插件：MCP 服务要登录、项目记忆改了。
+    pub fn told_login(&self, id: &str, name: &str) {
+        (self.0.notices).mcp_login(&self.0.plugins, id, name);
+    }
+
+    pub fn told_memory(&self, change: &crate::memory::Edited) {
+        (self.0.notices).memory(&self.0.plugins, change);
+    }
+
     pub fn plugins(&self) -> &Arc<Plugins> {
         &self.0.plugins
     }
@@ -1860,7 +1884,7 @@ impl Native {
         let mut records: Records =
             (plugin.call("records.read", &ask)).map_err(|err| anyhow::anyhow!(err.said()))?;
         for rec in &mut records.items {
-            images::lift(&mut rec.item);
+            images::shown(&mut rec.item);
         }
         Ok(records)
     }
@@ -2296,6 +2320,11 @@ fn observe(inner: &Arc<Inner>, terms: &Registry) {
     let told = terms.told();
     (inner.notices).observe(&inner.plugins, &talks, &told, &describe);
     (inner.notices).sessions(&inner.plugins, || terms.sessions());
+    let opened = |term: &str| {
+        let all = terms.all();
+        (all.iter().find(|one| one.id == term)).map_or(0, |one| one.created_at())
+    };
+    (inner.notices).starts(&inner.plugins, || terms.sessions(), opened);
 }
 
 /// 看一遍各个终端：里面起了认得的 AI 程序的开一个 [`Talk`]，程序退出、换了一个进程的结束原来的。回这次看的进程

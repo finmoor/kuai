@@ -78,7 +78,7 @@ internal sealed interface DetailPage {
     data object Rules : DetailPage
     data object Memories : DetailPage
     /** 目录所在项目的记忆（由 Kuai 管理的） */
-    class Mind(val dir: String) : DetailPage
+    class Mind(val dir: String, val note: String = "") : DetailPage
     class Diff(val dir: String, val file: ChangedView) : DetailPage
 }
 
@@ -89,6 +89,9 @@ internal class Details(val onPanel: (ViewTab) -> Unit) {
     var ready by mutableStateOf(false)
     var open by mutableStateOf(false)
     var page by mutableStateOf<DetailPage?>(null)
+
+    /** 点了对话里写记忆的那一行：看那一条 */
+    var seeNote: (String) -> Unit = {}
 
     /** 看着的面板，空的是「详情」 */
     var tab by mutableStateOf("")

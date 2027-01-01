@@ -71,6 +71,15 @@ impl Kind {
 
 /// 会话的状态变了（[`Notice::state`]）：只给订阅的插件，不经通知渠道发，不在 [`Kind`] 里。
 pub const SESSION: &str = "session";
+/// 会话里起了 AI 程序（[`Notice::more`]：`project`、`mcp` 带了哪几个服务）：同样只给插件。
+pub const START: &str = "session.start";
+/// 项目记忆改了（`project`、`dir`、`note`、`did`），不带说明和正文：要 `[grant] memory`。
+pub const MEMORY: &str = "memory";
+/// 一个 MCP 服务要登录、要重新登录（`mcp`、`name`）。
+pub const LOGIN: &str = "mcp_login";
+
+/// 只给订阅的插件的几类。
+pub const TOLD: [&str; 4] = [SESSION, START, MEMORY, LOGIN];
 
 /// 一种通知类型：内置的（[`Kind`]），或插件声明的。各端照着列出来给人勾。
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -126,6 +135,9 @@ pub struct Notice {
     /// [`SESSION`]：插件刚起来，把现有的给它一遍，不是刚变的
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub first: bool,
+    /// 各类自己的几样
+    #[serde(flatten)]
+    pub more: serde_json::Map<String, serde_json::Value>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]

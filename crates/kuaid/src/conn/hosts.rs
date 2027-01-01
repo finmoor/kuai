@@ -571,8 +571,8 @@ pub(super) fn ssh_import_request(shared: &Arc<Shared>, request: Request) -> Resu
     }
 }
 
-/// `ssh.import.apply`：私钥存成密钥（同一把按指纹认），勾选的存进主机表（主机表这期间被改过就回
-/// `conflict`），密码存进这台主机的密码文件。
+/// `ssh.import.apply`：私钥存成密钥（同一把按指纹认），勾选的存进主机表（算的时候正好被别处改了
+/// 就照新的重算），密码存进这台主机的密码文件。
 fn import_apply(
     shared: &Arc<Shared>,
     mut batch: fr_core::ssh_import::Batch,
@@ -581,11 +581,10 @@ fn import_apply(
     use std::collections::BTreeMap;
     let hold = batch.hold.clone();
     crate::sshx::import::restore(&mut batch)?;
-    let store = shared.workspaces.get();
-    ssh_import::settle(&mut batch.items, &store);
     let mut done = fr_core::protocol::SshImported::default();
-    let (dir, mut working) = (shared.ssh_keys(), store.clone());
-    let (mut ops, mut keys) = (Vec::new(), BTreeMap::new());
+    let (dir, mut working) = (shared.ssh_keys(), shared.workspaces.get());
+    let (mut key_ops, mut made_keys) = (Vec::new(), Vec::new());
+    let mut keys = BTreeMap::new();
     let wanted = (batch.items.iter().filter_map(|item| item.key.as_ref()))
         .chain(batch.groups.iter().filter_map(|group| group.key.as_ref()));
     for key in wanted {
@@ -601,7 +600,8 @@ fn import_apply(
                 if !added.is_empty() {
                     done.keys += 1;
                     working.keys.push(made.clone());
-                    ops.extend(added);
+                    made_keys.push(made.clone());
+                    key_ops.extend(added);
                 }
                 keys.insert(made.fingerprint.clone(), made.id.clone());
                 keys.insert(key.fingerprint.clone(), made.id);
@@ -612,9 +612,22 @@ fn import_apply(
             }
         }
     }
-    let plan = ssh_import::plan(&working, &batch, &keys, |_| false);
-    ops.extend(plan.ops);
-    let after = shared.workspaces.apply_at(&ops, Some(store.version))?;
+    let mut left = 5;
+    let (plan, after) = loop {
+        let mut working = shared.workspaces.get();
+        let (rev, mut batch) = (working.version, batch.clone());
+        ssh_import::settle(&mut batch.items, &working);
+        working.keys.extend(made_keys.iter().cloned());
+        let plan = ssh_import::plan(&working, &batch, &keys, |_| false);
+        let ops: Vec<_> = (key_ops.iter().chain(&plan.ops)).cloned().collect();
+        match shared.workspaces.apply_at(&ops, Some(rev)) {
+            Ok(after) => break (plan, after),
+            Err(err) if left > 0 && ApiError::code_of(&err) == Some(ErrorCode::Conflict) => {
+                left -= 1
+            }
+            Err(err) => return Err(err),
+        }
+    };
     if let Some(hold) = &hold {
         crate::sshx::import::release(hold);
     }

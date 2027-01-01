@@ -395,22 +395,26 @@ internal fun McpAdoptPage(desk: McpDesk, only: String, live: Boolean, onBack: ()
 
 /** 确认会话里加的、改的一个：写出全部内容，「移除」「允许」。看到的是打开时的那一版，之后又变了的主机不认。 */
 @Composable
-internal fun McpAllowSheet(desk: McpDesk, view: McpAllow, live: Boolean, onDismiss: () -> Unit) {
+internal fun McpAllowSheet(desk: McpDesk, view: McpAllow, live: Boolean, onFill: () -> Unit, onDismiss: () -> Unit) {
     Sheet(onDismiss, view.title, scroll = true) {
         SheetText(view.from)
         FieldNote(view.lead)
         Mono(view.at)
         Column(Modifier.padding(horizontal = EDGE, vertical = 4.dp)) { view.vars.forEach { VarLine(it) } }
-        Field(stringResource(R.string.mcp_range), view.range)
+        if (view.range.isNotEmpty()) Field(stringResource(R.string.mcp_range), view.range)
         if (view.off.isNotEmpty()) Field(stringResource(R.string.mcp_unused), view.off)
         Btns {
-            Btn(stringResource(R.string.remove), Modifier.weight(1f), enabled = live) {
-                onDismiss()
-                desk.change { desk.core.mcpRemove(desk.host, view.id) }
+            when {
+                view.renew.isNotEmpty() -> Btn(stringResource(R.string.cancel), Modifier.weight(1f), onClick = onDismiss)
+                else -> Btn(stringResource(R.string.remove), Modifier.weight(1f), enabled = live) {
+                    onDismiss()
+                    desk.change { desk.core.mcpRemove(desk.host, view.id) }
+                }
             }
-            Btn(stringResource(R.string.allow_access), Modifier.weight(1f), Kind.MAIN, enabled = live) {
+            Btn(view.action, Modifier.weight(1f), Kind.MAIN, enabled = live) {
                 onDismiss()
-                desk.change({ desk.check(listOf(view.id)) }) { desk.core.mcpPermit(desk.host, view) }
+                val fill = view.renew.isNotEmpty() && view.vars.isNotEmpty()
+                desk.change({ if (fill) onFill() else desk.check(listOf(view.id)) }) { desk.core.mcpPermit(desk.host, view) }
             }
         }
     }

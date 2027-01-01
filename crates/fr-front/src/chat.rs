@@ -345,6 +345,12 @@ pub enum ChatRow {
         images: Vec<ImageRef>,
         files: Vec<SentView>,
     },
+    /// 写了一条项目记忆：点了看那一条
+    Noted {
+        key: String,
+        name: String,
+        about: String,
+    },
     /// 一轮的最下面：几点做完的，右边是复制
     End {
         key: String,
@@ -1248,6 +1254,11 @@ fn plain_row(state: &ChatState, at: usize, linker: &Linker) -> Option<ChatRow> {
             key: item.id.clone(),
             md: linker.md(&item.id, text),
         }),
+        Body::Noted { name, about } => Some(ChatRow::Noted {
+            key: item.id.clone(),
+            name: name.clone(),
+            about: about.clone(),
+        }),
         Body::Sent { text, files } => Some(ChatRow::Sent {
             key: item.id.clone(),
             md: linker.md(&item.id, text),
@@ -1264,9 +1275,12 @@ fn plain_row(state: &ChatState, at: usize, linker: &Linker) -> Option<ChatRow> {
     }
 }
 
-/// 发来的文件：进行中的一轮里也整个摆出来，不写成一步。
+/// 发来的文件、写了的记忆：进行中的一轮里也整个摆出来，不写成一步。
 fn sent(items: &[Item], step: &Step) -> bool {
-    matches!(items[step.first()].body, Body::Sent { .. })
+    matches!(
+        items[step.first()].body,
+        Body::Sent { .. } | Body::Noted { .. }
+    )
 }
 
 fn step_key(items: &[Item], step: &Step) -> String {

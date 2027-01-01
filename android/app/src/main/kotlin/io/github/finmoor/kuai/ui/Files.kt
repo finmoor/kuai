@@ -74,6 +74,7 @@ import io.github.finmoor.kuai.core.fileKind
 import io.github.finmoor.kuai.core.mimeOf
 import io.github.finmoor.kuai.core.recorded
 import io.github.finmoor.kuai.core.rootLabel
+import io.github.finmoor.kuai.front.ChatRow
 import io.github.finmoor.kuai.front.ImageRef
 import io.github.finmoor.kuai.front.SentView
 import java.io.File
@@ -306,6 +307,22 @@ internal fun SentCard(file: SentView) {
             Text(file.name, color = p.fg, fontSize = 16.sp, lineHeight = 23.sp, maxLines = 2, overflow = TextOverflow.Ellipsis)
             if (file.note.isNotEmpty()) Text(file.note, color = p.mute, fontSize = 13.sp, lineHeight = 19.sp)
         }
+    }
+}
+
+/** 写了一条项目记忆：点了看那一条。 */
+@Composable
+internal fun NotedLine(row: ChatRow.Noted) {
+    val p = kuai
+    val details = LocalDetails.current?.takeIf { it.ready }
+    Row(
+        Modifier.face(RoundedCornerShape(14.dp)).clickable(details != null) { details?.seeNote?.invoke(row.name) }.padding(horizontal = 14.dp, vertical = 10.dp),
+        horizontalArrangement = Arrangement.spacedBy(10.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Ico(R.drawable.ic_brain, p.icof, size = 18.dp)
+        Text(stringResource(R.string.mem_noted), color = p.mute, fontSize = 14.5.sp, lineHeight = 21.sp, maxLines = 1)
+        Text(row.about, color = p.fg, fontSize = 14.5.sp, lineHeight = 21.sp, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f, fill = false))
     }
 }
 

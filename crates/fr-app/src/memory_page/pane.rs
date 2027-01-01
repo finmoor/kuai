@@ -3,7 +3,7 @@
 
 use std::time::Duration;
 
-use fr_core::memory::{Act, Ask, Book, Change, Item, Note, Pick, Place};
+use fr_core::memory::{Act, Ask, Book, Change, Item, Opened, Pick, Place, Settle};
 use fr_front::memory::{MemBook, MemBy, MemGroup, MemItem, MemNote};
 use fr_ui::ui::Faces as _;
 use gpui_kit::component::text::TextView;
@@ -73,7 +73,9 @@ pub(super) struct Pane {
     /// 刚存的，清单里还没有：到了就看它
     coming: Option<String>,
     /// 看着的那条的正文，和它是哪一条
-    note: Option<(String, Result<Note, SharedString>)>,
+    note: Option<(String, Result<Opened, SharedString>)>,
+    /// 看着的是被别的主机较新的取代了的哪一份
+    other: Option<String>,
     reading: Option<Task<()>>,
     /// 疑似含有密钥的几个展开着
     holds: bool,
@@ -114,6 +116,7 @@ impl Pane {
             on: String::new(),
             coming: None,
             note: None,
+            other: None,
             reading: None,
             holds: false,
             _heard: heard,
@@ -168,9 +171,10 @@ impl Pane {
     }
 
     fn came(&mut self, book: Book, cx: &mut Context<Self>) {
-        let there = |name: &mut String| book.items.iter().any(|item| item.name == *name);
-        if let Some(name) = self.coming.take_if(there) {
-            self.on = name;
+        let item = |name: &str| book.items.iter().find(|item| item.name == name);
+        if let Some(item) = self.coming.as_deref().and_then(item) {
+            (self.on, self.kept) = (item.name.clone(), item.archived);
+            self.coming = None;
         }
         self.book = Some(book);
         self.error = None;
@@ -232,9 +236,10 @@ impl Pane {
         };
         self.on = name.clone();
         let have = self.note.as_ref().is_some_and(|(own, note)| {
-            own == name && note.as_ref().is_ok_and(|note| note.rev() == *rev)
+            own == name && note.as_ref().is_ok_and(|one| one.note.rev() == *rev)
         });
         if !have {
+            self.other = None;
             self.read(cx);
         }
     }
@@ -258,7 +263,7 @@ impl Pane {
             key: self.key(),
             name: name.clone(),
         };
-        let ask = self.host.call::<Note>(method::READ, json!(pick), cx);
+        let ask = self.host.call::<Opened>(method::READ, json!(pick), cx);
         self.reading = Some(cx.spawn(async move |this, cx| {
             let got = ask.await;
             this.update(cx, |this, cx| {
@@ -351,6 +356,53 @@ impl Pane {
             .send(method::CHANGE, json!(change), window, cx);
     }
 
+    /// 名叫 `name` 的被取代的那一份 `id`：换回来（`take`），或者不要了。
+    fn settle_other(
+        &mut self,
+        (name, id): (String, String),
+        take: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let ask = Settle {
+            key: self.key(),
+            name: name.clone(),
+            id,
+            take,
+        };
+        let ask = self.host.call::<Opened>(method::SETTLE, json!(ask), cx);
+        cx.spawn_in(window, async move |this, cx| {
+            let got = ask.await;
+            this.update_in(cx, |this, window, cx| {
+                match got {
+                    Ok(opened) if this.on == name => {
+                        (this.note, this.other) = (Some((name, Ok(opened))), None)
+                    }
+                    Ok(_) => {}
+                    Err(err) => {
+                        window.push_notification(fr_ui::failure::from_text(&err.message), cx)
+                    }
+                }
+                cx.notify();
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    /// 不要被取代的那一份：先问一句。
+    fn drop_other(&mut self, which: (String, String), window: &mut Window, cx: &mut Context<Self>) {
+        let pane = cx.entity().downgrade();
+        let run = move |window: &mut Window, cx: &mut App| {
+            pane.update(cx, |pane, cx| {
+                pane.settle_other(which.clone(), false, window, cx)
+            })
+            .ok();
+        };
+        let (title, body) = (tr("删除此版本？").into(), tr("当前版本不受影响。").into());
+        ui::confirm_in(title, body, tr("删除"), true, window, cx, run);
+    }
+
     /// `name` 换成只用于主机 `host`（机器标识），空着是各台都用。
     fn keep_to(&mut self, name: &str, host: &str, window: &mut Window, cx: &mut Context<Self>) {
         let change = Change {
@@ -386,7 +438,7 @@ impl Pane {
         id: &'static str,
         icon: impl IntoElement,
         text: &str,
-        button: Option<Button>,
+        buttons: impl IntoIterator<Item = Button>,
         cx: &App,
     ) -> Div {
         h_flex()
@@ -412,7 +464,7 @@ impl Pane {
                     .whitespace_normal()
                     .child(text.to_string()),
             )
-            .children(button)
+            .children(buttons)
     }
 
     fn strips(&self, view: &MemBook, off: bool, cx: &mut Context<Self>) -> Vec<Div> {
@@ -652,10 +704,53 @@ impl Pane {
                 .child(text)
                 .into_any_element()
         };
-        let note = match note {
+        let mut note = match note {
             Ok(note) => memory::note(note, self.book.as_ref(), clock()),
             Err(why) => return Some(said(why.clone(), look.danger)),
         };
+        let other = (note.others.iter())
+            .find(|other| self.other.as_ref() == Some(&other.id))
+            .cloned();
+        let replaced = match (&other, note.others.first()) {
+            (Some(other), _) => {
+                let take = (self.on.clone(), other.id.clone());
+                let drop = take.clone();
+                let buttons = [
+                    prefs::button("mem-other-take", tr("恢复此版本"))
+                        .disabled(off)
+                        .on_click(cx.listener(move |this, _, window, cx| {
+                            this.settle_other(take.clone(), true, window, cx)
+                        })),
+                    prefs::button("mem-other-drop", tr("删除"))
+                        .disabled(off)
+                        .on_click(cx.listener(move |this, _, window, cx| {
+                            this.drop_other(drop.clone(), window, cx)
+                        })),
+                    prefs::button("mem-other-back", tr("返回当前版本")).on_click(cx.listener(
+                        |this, _, _, cx| {
+                            this.other = None;
+                            cx.notify();
+                        },
+                    )),
+                ];
+                let buttons = buttons.into_iter().skip(if view.edit { 0 } else { 1 });
+                let icon = ui::icon(IconName::Info).text_color(look.warning);
+                Some(self.strip("mem-other", icon, &other.title, buttons, cx))
+            }
+            (None, Some(first)) => {
+                let id = first.id.clone();
+                let see = prefs::button("mem-other-see", tr("查看")).on_click(cx.listener(
+                    move |this, _, _, cx| {
+                        this.other = Some(id.clone());
+                        cx.notify();
+                    },
+                ));
+                let icon = ui::icon(IconName::TriangleAlert).text_color(look.warning);
+                Some(self.strip("mem-replaced", icon, &note.replaced, Some(see), cx))
+            }
+            (None, None) => None,
+        };
+        let replaced = replaced.map(|strip| strip.mt(px(12.)));
         let item = self.item()?;
         let shown = self.shown(view);
         let host = (shown.as_ref()).filter(|item| !item.host.is_empty());
@@ -669,7 +764,6 @@ impl Pane {
                 .tooltip(tip)
                 .child(item.host.clone())
         });
-        let title = lay::title("mem-note-about", note.about.clone());
         let meta = lay::meta(look)
             .child(note.kind.clone())
             .child(by(&note.by))
@@ -692,7 +786,11 @@ impl Pane {
             let keep = view.edit.then_some(keep);
             (self.strip("mem-tied", icon, &note.tied, keep, cx)).mt(px(12.))
         });
-        let acts = self.acts(&note, item, view.edit, off, cx);
+        let acts = (other.is_none()).then(|| self.acts(&note, item, view.edit, off, cx));
+        let tied = tied.filter(|_| other.is_none());
+        if let Some(other) = other {
+            (note.about, note.quote, note.text) = (other.about, other.quote, other.text);
+        }
         let quote = (!note.quote.is_empty()).then(|| {
             v_flex()
                 .flex_none()
@@ -719,7 +817,8 @@ impl Pane {
                 )
         });
         let pane = cx.entity().downgrade();
-        let id = SharedString::from(format!("mem-text-{name}"));
+        let at = self.other.as_deref().unwrap_or_default();
+        let id = SharedString::from(format!("mem-text-{name}{at}"));
         let face = StyleRefinement::default().card_face(cx);
         let body = fr_ui::code_copy::code_blocks(TextView::markdown(id, note.text.clone()), face)
             .selectable(true)
@@ -732,9 +831,10 @@ impl Pane {
             });
         Some(
             lay::info("mem-note")
-                .child(title)
+                .child(lay::title("mem-note-about", note.about.clone()))
                 .child(meta)
-                .child(acts)
+                .children(acts)
+                .children(replaced)
                 .children(tied)
                 .children(quote)
                 .child(div().flex_none().mt(px(16.)).child(body))

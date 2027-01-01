@@ -162,7 +162,7 @@ impl Talk {
         }
         let mut items = Vec::new();
         for mut rec in records.items {
-            images::lift(&mut rec.item);
+            images::shown(&mut rec.item);
             if matches!(rec.item.body, Body::User { .. }) {
                 side.since = Some(rec.item.at);
             }
@@ -289,7 +289,7 @@ impl Talk {
             return Err(stale());
         }
         let mut items: Vec<Item> = records.items.into_iter().map(|rec| rec.item).collect();
-        items.iter_mut().for_each(images::lift);
+        items.iter_mut().for_each(images::shown);
         let first = match records.more_before {
             true => before.saturating_sub(items.len().max(1)),
             false => 0,

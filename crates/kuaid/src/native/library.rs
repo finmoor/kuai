@@ -860,7 +860,11 @@ impl Source {
         if self.kind == Kind::Dir {
             let dir = Path::new(&self.url);
             return match dir.is_dir() {
-                true => finds::in_dir(&self.url, dir),
+                true => {
+                    let mut items = finds::in_dir(&self.url, dir);
+                    fr_core::mcp_market::stamp(&mut items.servers, &self.url);
+                    items
+                }
                 false => Items {
                     error: tf!("目录不存在：{path}", path = self.url),
                     ..Items::default()
@@ -874,6 +878,7 @@ impl Source {
         if let Some(shelf) = shelf {
             items.skills = shelf.note.skills.clone();
             items.servers = shelf.note.servers.clone();
+            fr_core::mcp_market::stamp(&mut items.servers, &self.url);
             items.fetched = shelf.note.fetched;
         }
         items
@@ -1337,6 +1342,16 @@ impl Library {
         let one = self.at(url)?;
         let login = one.login.locked().clone();
         Some((login, one.header(&one.login)))
+    }
+
+    /// 来源 `url` 里的 MCP 服务 `id` 现在是哪一版；不在名单上、关着的、没问到的是 None。
+    pub fn newest(&self, url: &str, id: &str) -> Option<Vec<fr_core::mcp_market::Listed>> {
+        let one = self.at(url).filter(|one| !one.marks.locked().off)?;
+        match one.kind {
+            Kind::Registry => finds::latest(&one.url, &one.header(&one.login), id),
+            _ if one.kind.asks() => None,
+            _ => Some(one.items(false).servers),
+        }
     }
 
     /// 名单上的文件夹。

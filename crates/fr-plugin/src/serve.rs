@@ -280,6 +280,14 @@ pub trait Agent: Send + Sync + 'static {
         Err(RpcError::unsupported())
     }
 
+    // 目录、背景资料
+    fn catalog_search(&self, ask: CatalogSearch) -> Reply<CatalogFound> {
+        Err(RpcError::unsupported())
+    }
+    fn context_open(&self, ask: ContextOpen) -> Reply<ContextText> {
+        Err(RpcError::unsupported())
+    }
+
     // 密钥来源
     fn secret_list(&self, list: SecretList) -> Reply<fr_core::plugins::Secrets> {
         Err(RpcError::unsupported())
@@ -457,6 +465,8 @@ fn request(agent: &dyn Agent, method: &str, params: Value) -> Reply<Value> {
         "command.run" => rpc::result(agent.command_run(rpc::params(params)?)?),
         "link.open" => rpc::result(agent.link_open(rpc::params(params)?)?),
         "mention.list" => rpc::result(agent.mention_list(rpc::params(params)?)?),
+        "catalog.search" => rpc::result(agent.catalog_search(rpc::params(params)?)?),
+        "context.open" => rpc::result(agent.context_open(rpc::params(params)?)?),
         "secret.list" => rpc::result(agent.secret_list(rpc::params(params)?)?),
         "secret.get" => rpc::result(agent.secret_get(rpc::params(params)?)?),
         "forge.requests" => rpc::result(agent.forge_requests(rpc::params(params)?)?),

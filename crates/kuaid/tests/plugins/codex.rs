@@ -2,15 +2,15 @@
 
 use super::*;
 
-struct Desk {
-    home: Home,
-    code: String,
+pub(super) struct Desk {
+    pub(super) home: Home,
+    pub(super) code: String,
     /// 替身是不占锁的早先的版本
     old: bool,
 }
 
 impl Desk {
-    fn new(old: bool) -> Option<Desk> {
+    pub(super) fn new(old: bool) -> Option<Desk> {
         let mut home = Home::new()?;
         let exe = stand_in(&mut home, "codex").with_extension(std::env::consts::EXE_EXTENSION);
         let dir = |name: &str| {
@@ -26,7 +26,7 @@ impl Desk {
         Some(Desk { home, code, old })
     }
 
-    fn open(&self, name: &str) -> String {
+    pub(super) fn open(&self, name: &str) -> String {
         let new = ["session", "new", "-q", "--chat", "替身", "--name", name];
         let term = self.home.kuai(&[&new[..], &["--cwd", &self.code]].concat());
         self.home.talking(&term, "idle");

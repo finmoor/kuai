@@ -12,7 +12,7 @@ const ASKS: &str = concat!(
 );
 
 /// 叫 `claude` 的脚本，运行替身：命令写成真的那样，才当成开会话的。
-fn script(home: &Home, command: &str) -> String {
+pub(super) fn script(home: &Home, command: &str) -> String {
     let file = match cfg!(windows) {
         true => home.write("bin/claude.cmd", &format!("@{command} %*\r\n")),
         false => home.write("bin/claude", &format!("#!/bin/sh\nexec {command} \"$@\"\n")),
@@ -26,11 +26,16 @@ fn script(home: &Home, command: &str) -> String {
     file
 }
 
-/// 会话 `term` 这次启动写给 Claude Code 的配置。
-fn config(home: &Home, term: &str) -> Value {
+/// 会话 `term` 这次启动的目录。
+pub(super) fn launched(home: &Home, term: &str) -> PathBuf {
     let root = home.dir.join(".kuai/launch");
     let key = std::fs::read_to_string(root.join("at").join(term)).unwrap();
-    let text = std::fs::read_to_string(root.join(key.trim()).join("mcp.json")).unwrap();
+    root.join(key.trim())
+}
+
+/// 会话 `term` 这次启动写给 Claude Code 的配置。
+pub(super) fn config(home: &Home, term: &str) -> Value {
+    let text = std::fs::read_to_string(launched(home, term).join("mcp.json")).unwrap();
     serde_json::from_str(&text).unwrap()
 }
 

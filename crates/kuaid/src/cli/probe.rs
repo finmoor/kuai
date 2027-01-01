@@ -17,7 +17,8 @@ use fr_core::tf;
 use fr_plugin::manifest::Manifest;
 use fr_plugin::proto::{
     At, By, HostAnswer, HostAsk, HostKeep, HostKept, HostMemory, HostNote, HostNotes, HostNoticed,
-    HostProjects, HostSessions, Initialize, Initialized, Screen, View, ViewAsk,
+    HostProjects, HostServers, HostSessions, HostSkills, Initialize, Initialized, Screen, View,
+    ViewAsk,
 };
 use fr_plugin::rpc::{self, Incoming, Peer, RpcError};
 use fr_plugin::shape;
@@ -408,6 +409,8 @@ fn answered(
             return;
         }
         "host.sessions" => rpc::result(HostSessions::default()),
+        "host.mcp.list" => rpc::result(HostServers::default()),
+        "host.skill.list" => rpc::result(HostSkills::default()),
         "host.memory.projects" => rpc::result(HostProjects::default()),
         "host.memory.search" => rpc::result(HostNotes::default()),
         // 照样写成了，不真的写

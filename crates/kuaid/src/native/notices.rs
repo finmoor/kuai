@@ -6,6 +6,7 @@
 //!   比；定时任务没跑成的由它自己报（[`Notices::task_failed`]）。
 //! - 会话的状态（[`SESSION`]）只给订阅的插件，是状态、不是发生的事：不攒着，交的时候照现在的给，没收到的
 //!   同一个会话只有最新一条。插件每次起来先给一遍现有的（[`Notices::sessions`]）。
+//! - 只给订阅的插件的另外几类（[`fr_core::notice::TOLD`]）：会话里起了 AI 程序、项目记忆改了、MCP 服务要登录。
 //! - 发：各个去处（渠道、订阅的插件）各排各的，一处卡住不耽误别处。渠道没发出去的隔一阵再试两次；
 //!   订阅的插件没收下的攒着（每家最多 [`PENDING`] 件），下次有事、隔一阵再交。
 //! - 存：`~/.kuai/notify.json`，密码类的另存（[`super::safe`]）。没发完的也在里面，重启后接着发；编号
@@ -21,7 +22,9 @@ use fr_core::agent::{AskBrief, AskKind, Brief, Status};
 use fr_core::agent_view::Ctx;
 use fr_core::form;
 use fr_core::i18n::{Lang, scoped, tr};
-use fr_core::notice::{Board, Destination, Kind, Notice, SESSION, SessionRef, TaskRef};
+use fr_core::notice::{
+    Board, Destination, Kind, LOGIN, MEMORY, Notice, SESSION, START, SessionRef, TaskRef,
+};
 use fr_core::protocol::TermInfo;
 use fr_core::session_state::{Doing, doing, program_in};
 use fr_core::tasks::RunState;
@@ -251,6 +254,8 @@ fn every_plugin(state: &mut State, plugins: &Plugins) {
 struct State {
     file: Stored<Kept>,
     sessions: Sessions,
+    /// 各个会话里现在是哪家程序（[`Notices::starts`]）；没人订阅的是 None
+    started: Option<BTreeMap<String, String>>,
     /// 正在发的：一处同时只发一份
     busy: HashSet<To>,
     /// 没发出去的什么时候再试：发给谁、哪一件（交给插件的是攒着的一起交，写 0）
@@ -265,6 +270,7 @@ impl State {
             sessions,
             busy,
             later,
+            ..
         } = self;
         let kept = file.get();
         let sends = (kept.unsent.iter()).map(|one| {
@@ -644,7 +650,20 @@ impl Notices {
         task: Option<TaskRef>,
         words: &dyn Fn() -> (String, String),
     ) {
-        let mut job = job(&self.host(), kind, (session, task), words);
+        self.emit_with(plugins, kind, (session, task), Default::default(), words);
+    }
+
+    /// 同上，`more` 是这一类自己的几样。
+    fn emit_with(
+        &self,
+        plugins: &Plugins,
+        kind: &str,
+        about: (Option<SessionRef>, Option<TaskRef>),
+        more: serde_json::Map<String, Value>,
+        words: &dyn Fn() -> (String, String),
+    ) {
+        let mut job = job(&self.host(), kind, about, words);
+        job.notice.more = more;
         let subscribers = plugins.subscribers(kind);
         let mut state = self.state();
         state.file.apply(|kept| {
@@ -889,6 +908,80 @@ impl Notices {
             drop(state);
             self.0.wake.notify_all();
         }
+    }
+
+    /// 哪个会话里起了 AI 程序，交给订阅了 [`START`] 的。刚订上、kuaid 刚起来时已经开着的不算；`opened` 说会话是什么
+    /// 时候开的，秒数（和它同一秒开的算新的）。
+    pub fn starts(
+        &self,
+        plugins: &Plugins,
+        list: impl FnOnce() -> Vec<TermInfo>,
+        opened: impl Fn(&str) -> u64,
+    ) {
+        if plugins.subscribers(START).is_empty() {
+            self.state().started = None;
+            return;
+        }
+        let list: Vec<TermInfo> = (list().into_iter())
+            .filter(|info| info.slept.is_none() && !program_in(info).is_empty())
+            .collect();
+        let of = |info: &TermInfo| (info.term.clone(), program_in(info));
+        let now = list.iter().map(of).collect();
+        let before = self.state().started.replace(now);
+        let before = before.unwrap_or_else(|| {
+            let since = plugins.starts_since() / 1000;
+            let old = list.iter().filter(|info| opened(&info.term) < since);
+            old.map(of).collect()
+        });
+        for info in list {
+            let program = program_in(&info);
+            if before.get(&info.term) == Some(&program) {
+                continue;
+            }
+            let carried = crate::mcp::hub().map_or_else(Vec::new, |hub| hub.carried(&info.term));
+            let project = crate::projects::here().and_then(|here| here.of(&info.cwd));
+            let mut more = serde_json::Map::new();
+            if let Some(project) = project {
+                more.insert("project".into(), project.name.into());
+            }
+            more.insert("mcp".into(), serde_json::json!(carried));
+            let name = fr_core::session_name::shown(&info);
+            let words = || (tf!("会话「{name}」已启动", name), carried.join(tr("、")));
+            let session = SessionRef {
+                id: info.term.clone(),
+                name: name.clone(),
+                program,
+                cwd: info.cwd.clone(),
+            };
+            self.emit_with(plugins, START, (Some(session), None), more, &words);
+        }
+    }
+
+    /// 项目记忆改了（[`MEMORY`]）。
+    pub fn memory(&self, plugins: &Plugins, change: &crate::memory::Edited) {
+        if plugins.subscribers(MEMORY).is_empty() {
+            return;
+        }
+        for note in &change.notes {
+            let more = serde_json::json!({
+                "project": change.project, "dir": change.dir, "note": note, "did": change.did,
+            });
+            let Value::Object(more) = more else { continue };
+            let words = || (tf!("项目记忆有改动：{name}", name = note), String::new());
+            self.emit_with(plugins, MEMORY, (None, None), more, &words);
+        }
+    }
+
+    /// 一个 MCP 服务要登录（[`LOGIN`]）。
+    pub fn mcp_login(&self, plugins: &Plugins, id: &str, name: &str) {
+        if plugins.subscribers(LOGIN).is_empty() {
+            return;
+        }
+        let Value::Object(more) = serde_json::json!({ "mcp": id, "name": name }) else {
+            return;
+        };
+        let words = || (tf!("{name} 需要登录", name), String::new());
+        self.emit_with(plugins, LOGIN, (None, None), more, &words);
     }
 
     /// 插件自己报的一件（`host.notice`）：两行照它给的，去处选了英文的发它写的英文。同一类

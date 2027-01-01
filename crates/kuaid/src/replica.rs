@@ -92,7 +92,7 @@ struct State {
     /// 上次记账的时刻
     looked: Option<Instant>,
     /// 这台上用不了的几条、什么时候看的（[`lacking`]）：有什么改过就重看
-    lacks: Option<(Instant, Lacks)>,
+    lacks: Option<(Instant, Lacks, Vec<String>)>,
     /// 各台这次运行的号：标识一样的两台认得出来
     twins: Twins,
     /// 刚连上、等着交换的链路（[`reach`]）：占着，交换以前不收走
@@ -591,18 +591,24 @@ fn mine(shared: &Shared) -> Result<Part> {
     Ok(part)
 }
 
-/// 这台上用不了的几条。查程序在不在要翻 `PATH` 里各个目录，没改什么的半分钟看一次；一时看不准的照旧。
-fn lacking(shared: &Shared, me: &str) -> Lacks {
+/// 这台上用不了的几条，和能用来整理记忆的程序。查程序在不在要翻 `PATH` 里各个目录，没改什么的半分钟看一次；
+/// 一时看不准的照旧。
+fn lacking(shared: &Shared, me: &str) -> (Lacks, Vec<String>) {
     let kept = shared.replica.state.locked().lacks.clone();
-    if let Some((_, lacks)) = kept.filter(|(at, _)| at.elapsed() < LACKS) {
-        return lacks;
+    if let Some((_, lacks, can)) = kept.filter(|(at, ..)| at.elapsed() < LACKS) {
+        return (lacks, can);
     }
     let lacks = crate::lacks::look(shared).unwrap_or_else(|| {
         let was = (shared.workspaces.kept().replica.members).remove(me);
         was.map(|was| was.lacks).unwrap_or_default()
     });
-    shared.replica.state.locked().lacks = Some((Instant::now(), lacks.clone()));
-    lacks
+    let setting = shared.native.oneshot_setting(&shared.presets());
+    let ready = setting.programs.into_iter().filter(|one| one.ready());
+    let mut can: Vec<String> = ready.map(|one| one.program).collect();
+    can.sort();
+    can.dedup();
+    shared.replica.state.locked().lacks = Some((Instant::now(), lacks.clone(), can.clone()));
+    (lacks, can)
 }
 
 /// 更新本机在「参与的主机」里的那项（名称、公钥、摘要）：别的主机据此看出和它同步了没有。
@@ -618,6 +624,8 @@ fn touch_me(shared: &Shared) -> Result<()> {
         was.map(|was| was.login).unwrap_or_default()
     });
     let facts = shared.facts.get();
+    let (lacks, can) = lacking(shared, &me);
+    let memory = crate::memory::here().map_or_else(Default::default, |memory| memory.report());
     let mut now = Member {
         name: shared.workspaces.called(),
         key,
@@ -628,8 +636,11 @@ fn touch_me(shared: &Shared) -> Result<()> {
         addrs: facts.addrs,
         lets: let_in::lets(shared),
         projects: told_projects(),
-        lacks: lacking(shared, &me),
-        memory: crate::memory::here().map_or_else(Default::default, |memory| memory.report()),
+        lacks,
+        memory: fr_core::memory::Report {
+            can: Some(can),
+            ..memory
+        },
         ..Member::default()
     };
     let text = now.text(&me);
@@ -677,6 +688,7 @@ pub(crate) fn hosts(shared: &Shared) -> Vec<(fr_core::memory::Host, fr_core::mem
                 name: tag.name,
                 machine: tag.machine,
                 own: report.own,
+                can: report.can.clone(),
             };
             (host, report)
         })

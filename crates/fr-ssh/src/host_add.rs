@@ -354,7 +354,7 @@ impl Render for HostAdd {
         if let Some(code) = self.code.clone() {
             let form = v_flex().w_full().gap(px(14.)).children(how).child(code);
             let after = self.render_after(cx);
-            return lay::form_page("host-add", tr("添加主机"), div(), form, after, cx);
+            return lay::form_page("host-add", tr("添加主机"), div(), form, after, None, cx);
         }
         let ways = self.render_ways(cx);
         let (form, buttons) = match self.reach().cloned() {
@@ -375,6 +375,14 @@ impl Render for HostAdd {
             .children(ways)
             .child(form);
         let buttons = h_flex().children(buttons);
-        lay::form_page("host-add", tr("添加主机"), buttons, form, progress, cx)
+        lay::form_page(
+            "host-add",
+            tr("添加主机"),
+            buttons,
+            form,
+            progress,
+            None,
+            cx,
+        )
     }
 }

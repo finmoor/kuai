@@ -205,6 +205,20 @@ pub fn shell_name(id: &str) -> String {
     fr_core::shell::windows_name(id).unwrap_or(id).to_string()
 }
 
+/// 搜索设置（[`fr_front::find_setting`]）：`scope` 是 JSON，见 `web/src/findSetting.ts`。
+#[wasm_bindgen]
+pub fn setting_find(query: &str, scope: &str) -> Result<String, JsError> {
+    let scope = serde_json::from_str(scope).map_err(bad)?;
+    Ok(json(&fr_front::find_setting::find(query, &scope)))
+}
+
+/// 有的全部各项设置。
+#[wasm_bindgen]
+pub fn setting_every(scope: &str) -> Result<String, JsError> {
+    let scope = serde_json::from_str(scope).map_err(bad)?;
+    Ok(json(&fr_front::find_setting::every(&scope)))
+}
+
 /// 插件页、AI 程序页的提供方：`plugin.list`（和各个改动）回的（JSON）算成 [`fr_core::plugins::View`]。
 #[wasm_bindgen]
 pub fn plugins_view(list: &str) -> Result<String, JsError> {
@@ -1532,6 +1546,9 @@ struct PaletteCommand {
     /// 在「最近用过」里排第几
     #[serde(default)]
     recent: Option<usize>,
+    /// 没输入字时不列，用过的除外
+    #[serde(default)]
+    quiet: bool,
 }
 
 /// [`Palette::lines`] 回的：输入框里的字拆出来的范围、要找的字，和要画的行（项是各组清单里的下标）。
@@ -1578,6 +1595,7 @@ impl Palette {
                 group: &command.group,
                 off: command.off,
                 recent: command.recent,
+                quiet: command.quiet,
             })
             .collect();
         let lines = palette::layout(scope, !tokens.is_empty(), &expanded, |group| match group {

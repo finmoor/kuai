@@ -275,6 +275,11 @@ pub enum McpCmd {
         #[arg(value_name = trc("参数名", "编号"))]
         ids: Vec<String>,
     },
+    #[command(about = tr("将从目录添加的 MCP 服务更新到新版本"))]
+    Update {
+        #[arg(value_name = trc("参数名", "编号"))]
+        id: String,
+    },
     #[command(about = tr("在浏览器中登录 MCP 服务，各程序共用"))]
     Login {
         #[arg(value_name = trc("参数名", "编号"))]
@@ -501,6 +506,13 @@ pub enum PluginCmd {
         session: Option<String>,
         #[arg(long, value_name = trc("参数名", "条数"), help = tr("每种最多几条"))]
         limit: Option<usize>,
+    },
+    #[command(about = tr("查看插件为 AI 会话提供的背景资料"))]
+    Context {
+        #[arg(long, value_name = trc("参数名", "路径"), help = tr("所在的目录；默认为当前目录"))]
+        cwd: Option<String>,
+        #[arg(long, value_name = trc("参数名", "程序"), help = tr("如 claude、codex"), default_value = "claude")]
+        program: String,
     },
     #[command(about = tr("列出字段的可选值，由插件提供"))]
     Options {

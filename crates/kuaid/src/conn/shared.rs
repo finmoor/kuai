@@ -334,7 +334,7 @@ impl Shared {
     fn memory(self: &Arc<Self>, projects: Arc<crate::projects::Projects>) -> crate::memory::Memory {
         let weak = || Arc::downgrade(self);
         let (presets, changed, called) = (weak(), weak(), weak());
-        let (hosts, far) = (weak(), weak());
+        let (hosts, far, happened) = (weak(), weak(), weak());
         let around = crate::memory::Around {
             projects,
             called: Box::new(move |machine| {
@@ -366,6 +366,11 @@ impl Shared {
                     shared.replica.changed();
                 }
             }),
+            happened: Box::new(move |change| {
+                if let Some(shared) = happened.upgrade() {
+                    shared.native.told_memory(change);
+                }
+            }),
             talks: Box::new(crate::memory::talks::Real(weak())),
             seats: Box::new(|| crate::mcp::hub().map_or_else(Vec::new, |hub| hub.seats())),
         };
@@ -378,6 +383,7 @@ impl Shared {
         }
         let weak = || Arc::downgrade(self);
         let (presets, alive, changed) = (weak(), weak(), weak());
+        let (login, boxed) = (weak(), weak());
         let around = crate::mcp::Around {
             home: fr_core::dir::home(),
             presets: Box::new(move || with(&presets, Shared::presets)),
@@ -386,6 +392,12 @@ impl Shared {
                 (alive.upgrade()).is_none_or(|shared| shared.terms.find(term).is_some())
             }),
             changed: Box::new(move || with(&changed, |shared| shared.replica.changed())),
+            boxed: Box::new(move |dir, ticket| {
+                crate::mcp::boxed::listen(boxed.clone(), dir, ticket)
+            }),
+            login: Box::new(move |id, name| {
+                with(&login, |shared| shared.native.told_login(id, name))
+            }),
             memory: Box::new(|dir, program| {
                 crate::memory::here().is_some_and(|memory| match dir {
                     Some(dir) => memory.carries(dir, program),

@@ -257,6 +257,14 @@ impl AppState {
         })
     }
 
+    /// 主机 `key` 是 Windows；没连着的别的主机不知道，当成不是。
+    pub fn is_windows(&self, key: &str) -> bool {
+        match self.live_conn(key) {
+            Some(conn) => conn.hello.os == "windows",
+            None => key == crate::machines::LOCAL && cfg!(windows),
+        }
+    }
+
     /// 主机 `key` 报的钟；没读到过它的任务是 None。
     pub fn task_clock(&self, key: &str) -> Option<&Clock> {
         self.tasks.books.get(key)?.file.clock.as_ref()

@@ -2,6 +2,7 @@
 //!
 //! - [`launch`]：启动、恢复的参数表，能选什么
 //! - [`models`]：模型的编号和名字
+//! - [`oneshot`]：问一句、答一句
 //! - [`sessions`]：会话存在哪、列出对话、搜对话
 //! - [`records`]：读记录；[`halt`]：记录里不写的停下，照画面补上
 //! - [`view`]：认画面
@@ -11,6 +12,7 @@
 pub mod halt;
 pub mod launch;
 pub mod models;
+pub mod oneshot;
 pub mod records;
 pub mod sessions;
 pub mod view;
@@ -404,6 +406,10 @@ impl Agent for Agy {
 
     fn caps(&self, ask: CapsQuery) -> Reply<fr_core::agent::Caps> {
         launch::caps(&ask.ctx, &self.models, launch::ask_models)
+    }
+
+    fn oneshot(&self, ask: OneshotAsk) -> Reply<Oneshot> {
+        oneshot::ask(&ask, &self.models)
     }
 
     /// 一屏字 → 现在是哪种界面。

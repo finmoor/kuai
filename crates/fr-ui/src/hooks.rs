@@ -60,6 +60,8 @@ pub struct Hooks {
     pub plugin_place: fn(&str, PluginPlace, &mut Window, &mut App),
     /// 往主机（设备键）上的会话里插一段字：显示着对话的接在草稿后面，别的插进终端。`bool`：不跳到那个会话
     pub plugin_insert: fn(&str, fr_core::plugins::Insert, bool, &mut Window, &mut App),
+    /// 当前窗口打开主机（设备键）上目录 `dir` 所在项目的记忆，看名叫 `name` 的那一条
+    pub memory_note: fn(&str, &str, &str, &mut Window, &mut App),
 }
 
 impl Global for Hooks {}
@@ -167,5 +169,12 @@ pub(crate) fn plugin_insert(
 ) {
     if let Some(go) = cx.try_global::<Hooks>().map(|hooks| hooks.plugin_insert) {
         go(key, insert, stay, window, cx);
+    }
+}
+
+/// 打开主机 `key` 上目录 `dir` 所在项目的记忆 `name`（没登记时什么也不做）。
+pub fn memory_note(key: &str, dir: &str, name: &str, window: &mut Window, cx: &mut App) {
+    if let Some(go) = cx.try_global::<Hooks>().map(|hooks| hooks.memory_note) {
+        go(key, dir, name, window, cx);
     }
 }

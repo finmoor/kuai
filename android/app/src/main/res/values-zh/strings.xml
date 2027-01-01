@@ -778,7 +778,6 @@
     <string name="mem_auto_each">各主机整理自己的会话，没有新会话时不运行</string>
     <string name="mem_fors">适用主机</string>
     <string name="mem_model">使用的模型</string>
-    <string name="mem_model_note">手动整理也使用此模型</string>
     <string name="mem_new">新建…</string>
     <string name="mem_off_note">记忆未开启，内容仅供查看。</string>
     <string name="mem_use">使用记忆</string>
@@ -827,4 +826,12 @@
     <string name="skill_own_none">此主机上没有程序自有的技能</string>
     <string name="mcp_own_none">此主机上没有自行配置的服务</string>
     <string name="mem_elsewhere">仓库已不在各主机上</string>
+    <string name="mem_back">返回当前版本</string>
+    <string name="mem_take">恢复此版本</string>
+    <string name="mem_drop">删除此版本</string>
+    <string name="mem_drop_ask">删除此版本？</string>
+    <string name="mem_drop_note">当前版本不受影响。</string>
+    <string name="mem_drop_do">删除</string>
+    <string name="mem_noted">已写入记忆</string>
+    <string name="mcp_update">更新…</string>
 </resources>

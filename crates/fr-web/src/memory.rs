@@ -41,6 +41,13 @@ pub fn mem_setup(setup: &str, setting: &str) -> Result<String, JsError> {
     Ok(json(&front::setup(&read(setup)?, setting.as_ref())))
 }
 
+/// 「使用的模型」下面那句。
+#[wasm_bindgen]
+pub fn mem_model_note(shelf: &str, setting: &str) -> Result<String, JsError> {
+    let setting: Option<fr_core::oneshot::Setting> = serde_json::from_str(setting).ok();
+    Ok(front::model_note(&read(shelf)?, setting.as_ref()))
+}
+
 /// 改了一样以后的设置，交给 `memory.setup`。
 #[wasm_bindgen]
 pub fn mem_set(setup: &str, change: &str) -> Result<String, JsError> {

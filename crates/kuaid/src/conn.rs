@@ -881,7 +881,7 @@ pub fn serve_peer(
     hangup: impl Fn() + Send + Sync + 'static,
     peer: Option<Peer>,
 ) {
-    serve_from(shared, reader, writer, hangup, peer, None);
+    serve_from(shared, reader, writer, hangup, peer, Gate::Own);
 }
 
 /// 同 [`serve`]，浏览器经网关（[`crate::web`]）连上来的：只放行名单里的方法
@@ -893,7 +893,59 @@ pub fn serve_web(
     hangup: impl Fn() + Send + Sync + 'static,
     browser: String,
 ) {
-    serve_from(shared, reader, writer, hangup, None, Some(browser));
+    serve_from(shared, reader, writer, hangup, None, Gate::Web(browser));
+}
+
+/// 同 [`serve`]，运行环境里的程序经它专用的套接字（[`crate::mcp::boxed`]）连上来的：只答凭条 `ticket` 的 MCP 服务
+/// 和工具。
+#[cfg(unix)]
+pub fn serve_boxed(
+    shared: &Arc<Shared>,
+    reader: impl Read,
+    writer: impl Write + Send + 'static,
+    hangup: impl Fn() + Send + Sync + 'static,
+    ticket: String,
+) {
+    serve_from(shared, reader, writer, hangup, None, Gate::Boxed(ticket));
+}
+
+/// 从哪进来的：能调用哪些方法。
+enum Gate {
+    /// 这台电脑上、经 ssh 来的
+    Own,
+    /// 浏览器：哪一个
+    Web(String),
+    /// 运行环境里：凭条
+    #[cfg_attr(not(unix), allow(dead_code))]
+    Boxed(String),
+}
+
+impl Gate {
+    /// 收不收；不收的回一句原因。
+    fn refuses(&self, scope: u64, peek: Option<&Peek>) -> Option<&'static str> {
+        let (allowed, why) = match self {
+            Gate::Own => return None,
+            Gate::Web(_) => (
+                peek.is_some_and(|peek| {
+                    fr_core::web::method_allowed(&peek.method)
+                        && fr_core::web::params_allowed(&peek.method, &peek.params)
+                }),
+                tr("网页端无法执行此操作"),
+            ),
+            Gate::Boxed(ticket) => (
+                peek.is_some_and(|peek| match peek.method.as_str() {
+                    m::HELLO => peek.params["host"].as_str().unwrap_or_default().is_empty(),
+                    m::PING | m::CANCEL => true,
+                    fr_core::mcp::method::OPEN
+                    | fr_core::mcp::method::SEND
+                    | fr_core::memory::method::TOOL => peek.params["ticket"] == **ticket,
+                    _ => false,
+                }),
+                tr("运行环境中无法执行此操作"),
+            ),
+        };
+        (!allowed || scope != protocol::ROOT).then_some(why)
+    }
 }
 
 /// 一条消息的头里只看这几样（网页来的先核对方法、参数，再决定收不收）。
@@ -913,9 +965,8 @@ fn serve_from(
     writer: impl Write + Send + 'static,
     hangup: impl Fn() + Send + Sync + 'static,
     peer: Option<Peer>,
-    browser: Option<String>,
+    gate: Gate,
 ) {
-    let web = browser.is_some();
     let wire = Wire::new(writer);
     let root = Conn::join_peer(
         shared,
@@ -924,8 +975,8 @@ fn serve_from(
         Arc::new(hangup),
         peer.map(Arc::new),
     );
-    if let Some(browser) = browser {
-        let _ = root.browser.set(browser);
+    if let Gate::Web(browser) = &gate {
+        let _ = root.browser.set(browser.clone());
     }
     let mut root_watchers = Watchers::new();
     let mut scopes: HashMap<Scope, (Arc<Conn>, Watchers)> = HashMap::new();
@@ -945,20 +996,15 @@ fn serve_from(
                 break;
             }
         };
-        // 网页来的：名单以外的方法不收。通到别的主机的也在这里把住（那头只当是这台 kuaid 来的）
-        if web {
+        // 网页、运行环境来的：名单以外的方法不收。通到别的主机的也在这里把住（那头只当是这台 kuaid 来的）
+        if !matches!(gate, Gate::Own) {
             let peek: Option<Peek> = serde_json::from_str(&frame.line).ok();
-            let allowed = frame.scope == protocol::ROOT
-                && (peek.as_ref()).is_some_and(|peek| {
-                    fr_core::web::method_allowed(&peek.method)
-                        && fr_core::web::params_allowed(&peek.method, &peek.params)
-                });
-            if !allowed {
+            let _lang = fr_core::i18n::scoped(*root.lang.locked());
+            if let Some(why) = gate.refuses(frame.scope, peek.as_ref()) {
                 if let Some(id) = peek.map(|peek| peek.id).filter(|id| *id != 0) {
-                    let _lang = fr_core::i18n::scoped(*root.lang.locked());
                     let denied = Response {
                         id,
-                        error: Some(ApiError::new(ErrorCode::Denied, tr("网页端无法执行此操作"))),
+                        error: Some(ApiError::new(ErrorCode::Denied, why)),
                         ..Default::default()
                     };
                     wire.write_now(frame.scope, &denied);

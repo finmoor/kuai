@@ -34,6 +34,7 @@ pub mod lay;
 pub mod leave;
 pub mod link_open;
 pub mod linked_text;
+pub mod lit;
 pub mod logo;
 mod look_sync;
 pub mod machines;

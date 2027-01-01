@@ -138,7 +138,7 @@ impl ChatView {
         let text = |row: ListRow| match row {
             ListRow::Step(at, _) => matches!(
                 &self.layout.steps[at],
-                Step::One(item) if !model::titled(&items[*item]) && matches!(items[*item].body, Body::Assistant { .. } | Body::Reasoning { .. } | Body::Notice { .. } | Body::Plan { .. } | Body::Sent { .. })
+                Step::One(item) if !model::titled(&items[*item]) && matches!(items[*item].body, Body::Assistant { .. } | Body::Reasoning { .. } | Body::Notice { .. } | Body::Plan { .. } | Body::Sent { .. } | Body::Noted { .. })
             ),
             _ => false,
         };
@@ -419,6 +419,7 @@ impl ChatView {
             Body::Assistant { text } => self.render_said(&item.id, text, cx),
             Body::Plan { text } => self.render_plan(&item.id, text, cx),
             Body::Sent { text, files } => self.render_sent(&item.id, text, files, cx),
+            Body::Noted { name, about } => self.render_noted(&item.id, name, about, cx),
             _ => self.render_note(at, cx),
         }
     }
@@ -463,6 +464,46 @@ impl ChatView {
             .when(!shown.is_empty(), |el| el.child(row().children(shown)))
             .when(!cards.is_empty(), |el| el.child(row().children(cards)))
             .into_any_element()
+    }
+
+    /// 写了一条项目记忆：点了看那一条。
+    fn render_noted(
+        &self,
+        id: &str,
+        name: &str,
+        about: &str,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let theme = cx.theme();
+        let (muted, hover) = (theme.muted_foreground, theme.list_hover);
+        let (machine, dir) = (self.id.machine.clone(), self.cwd().to_string());
+        let name = name.to_string();
+        let row = h_flex()
+            .id(SharedString::from(format!("chat-noted-{id}")))
+            .test_support()
+            .aria_label(format!("{} {about}", tr("已写入记忆")))
+            .max_w_full()
+            .min_w_0()
+            .h(px(32.))
+            .gap(px(8.))
+            .px(px(12.))
+            .rounded(px(9.))
+            .sheet_face(cx)
+            .cursor_pointer()
+            .hover(|s| s.bg(hover))
+            .text_size(fonts::chat_px(13.))
+            .child(
+                Icon::new(IconName::Brain)
+                    .size(px(15.))
+                    .flex_none()
+                    .text_color(muted),
+            )
+            .child(div().flex_none().text_color(muted).child(tr("已写入记忆")))
+            .child(div().min_w_0().truncate().child(about.to_string()))
+            .on_click(move |_, window, cx| {
+                fr_ui::hooks::memory_note(&machine, &dir, &name, window, cx)
+            });
+        h_flex().w_full().child(row).into_any_element()
     }
 
     fn sent_card(
@@ -981,6 +1022,7 @@ impl ChatView {
             Body::Assistant { text } => self.render_said(&item.id, text, cx),
             Body::Plan { text } => self.render_plan(&item.id, text, cx),
             Body::Sent { text, files } => self.render_sent(&item.id, text, files, cx),
+            Body::Noted { name, about } => self.render_noted(&item.id, name, about, cx),
             Body::Notice { .. } | Body::Error { .. } => self.render_note(at, cx),
             Body::User { .. } => self.render_user(at, &mut None, cx),
             Body::Edit { .. } => self.render_edits(key, &[at], cx),

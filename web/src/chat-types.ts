@@ -94,6 +94,8 @@ export type ChatRow =
   | { kind: "answer"; key: string; md: string }
   | { kind: "plan"; key: string; md: string }
   | { kind: "sent"; key: string; md: string; images: ImageRef[]; files: SentView[] }
+  /** 写了一条项目记忆：点了看那一条 */
+  | { kind: "noted"; key: string; name: string; about: string }
   | { kind: "end"; key: string; label: string; at: number; text: string; item: string }
   | { kind: "changes"; key: string; files: FileView[] }
   | { kind: "notice"; key: string; text: string; warn: boolean }

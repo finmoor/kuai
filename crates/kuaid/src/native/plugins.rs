@@ -429,6 +429,8 @@ pub struct Plugins {
     turn: Mutex<(u64, Seen)>,
     /// 心跳了几次
     beats: AtomicU64,
+    /// 从什么时候起有插件订阅了会话启动（1970 年以来的毫秒数）；没有的是 0
+    starts_since: AtomicU64,
     /// 都停了（[`Plugins::stop_all`]），不再起新的
     closing: AtomicBool,
 }
@@ -475,6 +477,7 @@ impl Plugins {
             journals: Mutex::default(),
             turn: Mutex::default(),
             beats: AtomicU64::new(0),
+            starts_since: AtomicU64::new(0),
             closing: AtomicBool::new(false),
         }
     }
@@ -806,6 +809,14 @@ impl Plugins {
             .collect();
         *self.known.write().unwrap_or_else(|e| e.into_inner()) = known;
         *self.picks.write().unwrap_or_else(|e| e.into_inner()) = picks;
+        match self.subscribers(fr_core::notice::START).is_empty() {
+            true => self.starts_since.store(0, Ordering::SeqCst),
+            false => {
+                let now = fr_core::store::now_ms();
+                let (set, seen) = (Ordering::SeqCst, Ordering::SeqCst);
+                let _ = self.starts_since.compare_exchange(0, now, set, seen);
+            }
+        }
         self.move_secrets();
         self.forges.changed();
         // 插件带来的程序、哪些程序能开成对话：这个进程自己先认得，握手时报给各端。单元测试里不记：
@@ -1114,6 +1125,11 @@ impl Plugins {
             .filter(|one| one.manifest.events.subscribe.iter().any(|id| id == kind))
             .map(|one| one.manifest.name.clone())
             .collect()
+    }
+
+    /// 从什么时候起有插件订阅了会话启动；没有的是 0。
+    pub fn starts_since(&self) -> u64 {
+        self.starts_since.load(Ordering::SeqCst)
     }
 
     /// 这个插件现在订阅着事（能用、清单里写了）。
@@ -1875,14 +1891,14 @@ impl Plugins {
         }
         drop(settings);
         let shared = self.share.clear(name).map_err(said)?;
-        if !(secrets || kept || shared || dir.is_some()) {
+        let places = self.places.clear(name);
+        if !(secrets || kept || shared || places || dir.is_some()) {
             return Err(tf!("插件「{name}」未安装，也没有留下设置和数据", name));
         }
         if let Some(dir) = dir {
             super::tree::remove(&dir);
         }
         self.forges.dropped(name);
-        self.places.clear(name);
         Ok(())
     }
 

@@ -28,8 +28,8 @@ export function tellSide(id: string, side: TalkSide | null): void {
 type SideDialog =
   | { kind: "rules"; id: string }
   | { kind: "memory"; id: string }
-  /** 由 Kuai 管理的项目记忆：`name` 是项目，`title` 是会话的标题，`dir` 是它所在的目录 */
-  | { kind: "mind"; id: string; name: string; title: string; dir: string }
+  /** 由 Kuai 管理的项目记忆：`name` 是项目，`title` 是会话的标题，`dir` 是它所在的目录，`note` 是先看哪一条 */
+  | { kind: "mind"; id: string; name: string; title: string; dir: string; note?: string }
   | { kind: "server"; id: string; name: string }
   | { kind: "past"; id: string; program: string; cwd: string; query: string };
 export const sideDialog = signal<SideDialog | null>(null);

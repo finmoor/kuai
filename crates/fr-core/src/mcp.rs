@@ -39,6 +39,8 @@ pub mod method {
     pub const MEND: &str = "mcp.mend";
     /// 同意、不再同意往一家程序的配置文件里写（[`super::Agree`]）。回新的 [`super::Board`]
     pub const AGREE: &str = "mcp.agree";
+    /// 目录里有新版的换成新版（[`super::Renew`]）。回新的 [`super::Board`]
+    pub const RENEW: &str = "mcp.renew";
     /// 开始登录一个（[`super::Login`] → [`super::Logging`]）：浏览器由发起的那一端打开
     pub const LOGIN: &str = "mcp.login";
     /// 浏览器跳回来了（[`super::LoginEnd`]）。回新的 [`super::Board`]
@@ -77,6 +79,38 @@ pub struct Server {
     /// 使用范围：None 是所有项目（连同不在仓库里的会话），不然是这几个项目（[`crate::project`] 的键）
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub only: Option<Vec<String>>,
+    /// 从哪个目录添加的：查有没有新版用。自己写的是 None
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub from: Option<Origin>,
+}
+
+/// 目录里的哪一个、哪一版。
+#[derive(Debug, Clone, Default, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+pub struct Origin {
+    /// 目录的地址（来源的名单里的那个）
+    pub base: String,
+    /// 目录里的全名
+    pub id: String,
+    pub version: String,
+}
+
+/// 目录里有新版（[`crate::mcp_market::renewed`]）。
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Fresh {
+    pub version: String,
+    /// 换成新版以后的整条命令
+    pub at: String,
+    /// 新版多出来的、要填的变量
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub more: Vec<Var>,
+}
+
+/// 换的是看到的那一版：目录里又变了的不算。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Renew {
+    pub id: String,
+    /// [`Fresh::version`]
+    pub version: String,
 }
 
 /// 登记的客户端。密钥和别的密钥存在一起，名字是 [`CLIENT_SECRET`]。
@@ -217,6 +251,9 @@ pub struct Row {
     /// 移走以后又出现在原来的配置里：哪个文件（给人看的写法）
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub back: String,
+    /// 目录里有新版
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fresh: Option<Fresh>,
 }
 
 /// 在哪家程序的哪份配置里。

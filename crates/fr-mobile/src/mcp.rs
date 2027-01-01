@@ -207,6 +207,12 @@ pub fn mcp_allow(board: String, id: String) -> Option<McpAllow> {
     front::allow(&read(&board), &id)
 }
 
+/// 换成目录里的新版。
+#[uniffi::export]
+pub fn mcp_renew(board: String, id: String) -> Option<McpAllow> {
+    front::renew(&read(&board), &id)
+}
+
 /// 登录的窗口：`started` 是 [`Core::mcp_login`] 回的，`heard` 是手机上在收回调（[`McpCallback`]）。
 #[uniffi::export]
 pub fn mcp_login_view(name: String, started: String, heard: bool) -> McpLogin {
@@ -393,9 +399,10 @@ impl Core {
         self.mcp(&host, method::RANGE, json!(Range { id, only }))
     }
 
-    /// 允许看到的那一版。
+    /// 允许、换成看到的那一版。
     pub fn mcp_permit(&self, host: String, ask: McpAllow) -> Result<String, CoreError> {
-        self.mcp(&host, method::ALLOW, json!(front::allowed(&ask)))
+        let (method, ask) = front::allowed(&ask);
+        self.mcp(&host, method, ask)
     }
 
     /// 删除的确认，别的主机跟着删的也写上。

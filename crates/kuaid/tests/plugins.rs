@@ -34,6 +34,8 @@ mod ends;
 mod forge;
 #[path = "plugins/http_api.rs"]
 mod http_api;
+#[path = "plugins/kit.rs"]
+mod kit;
 #[path = "plugins/library.rs"]
 mod library;
 #[path = "plugins/logs.rs"]

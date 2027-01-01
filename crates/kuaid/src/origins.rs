@@ -38,19 +38,19 @@ pub fn request(shared: &Arc<Shared>, method: &str, params: Value, by_ai: bool) -
     let made = match method {
         m::LIST => {
             let ask: ListAsk = read(params)?;
-            return Ok(serde_json::to_value(plugins.library.rows(ask.refresh))?);
+            let mut rows = plugins.library.rows(ask.refresh);
+            rows.extend(shared.native.catalog_rows());
+            return Ok(serde_json::to_value(rows)?);
         }
         m::ITEMS => {
             let ask: Ask = read(params)?;
             // 一个来源读不成不是整页的错：写在它那一段里
-            let items =
-                plugins
-                    .library
-                    .items(&ask)
-                    .unwrap_or_else(|error| fr_core::source::Items {
-                        error,
-                        ..Default::default()
-                    });
+            let items = (shared.native.catalog_items(&ask))
+                .unwrap_or_else(|| plugins.library.items(&ask))
+                .unwrap_or_else(|error| fr_core::source::Items {
+                    error,
+                    ..Default::default()
+                });
             return Ok(serde_json::to_value(items)?);
         }
         m::ADD => {

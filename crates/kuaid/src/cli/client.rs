@@ -23,6 +23,8 @@ use crate::daemon::{Paths, Stream, dial};
 
 /// 请 1.x 的常驻进程换成这一版以后，等新的那个最多这么久
 const LEGACY_WAIT: Duration = Duration::from_secs(15);
+/// 在运行环境里：常驻进程听着的专用套接字在哪（[`crate::mcp::boxed`]）
+pub const SOCK: &str = "KUAI_SOCK";
 
 /// `--host` 给的主机。
 static TARGET: OnceLock<Option<String>> = OnceLock::new();
@@ -106,11 +108,7 @@ impl Client {
     /// 连上常驻进程。`start`：没在跑就拉起来；不拉的连不上报「常驻进程未运行」。带 `--host` 的接着
     /// 通到那台主机。
     pub fn connect(start: bool) -> Result<Client> {
-        let stream = match start {
-            true => crate::bridge::open().map_err(closed_here),
-            false => Client::existing(),
-        };
-        let mut client = match stream.and_then(Client::over) {
+        let mut client = match Client::socket(start).and_then(Client::over) {
             Ok(client) => client,
             Err(err) => Client::after_legacy().unwrap_or(Err(err))?,
         };
@@ -131,14 +129,12 @@ impl Client {
 
     /// 连这台电脑上正在运行的，不拉起来。
     pub fn nearby() -> Result<Client> {
-        Client::existing().and_then(Client::over)
+        Client::socket(false).and_then(Client::over)
     }
 
     /// 另开一条连接，就到这台电脑的常驻进程为止，不管 `--host`。
     pub fn here() -> Result<Client> {
-        crate::bridge::open()
-            .map_err(closed_here)
-            .and_then(Client::over)
+        Client::socket(true).and_then(Client::over)
     }
 
     /// 通到了哪台主机：它在这台电脑名单里的键。
@@ -195,7 +191,15 @@ impl Client {
         }
     }
 
-    fn existing() -> Result<Stream> {
+    /// `start`：没在跑就拉起来。在运行环境里只走专用的套接字，不在里面另起一个。
+    fn socket(start: bool) -> Result<Stream> {
+        #[cfg(unix)]
+        if let Some(sock) = std::env::var_os(SOCK) {
+            return Ok(Stream::connect(sock)?);
+        }
+        if start {
+            return crate::bridge::open().map_err(closed_here);
+        }
         let paths = Paths::new()?;
         dial(&paths).map_err(|_| {
             super::out::Fail {

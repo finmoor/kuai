@@ -6,7 +6,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use fr_core::i18n::{sentences, tr};
 use fr_core::library::same;
-use fr_core::mcp_market::{self, Listed as Service};
+use fr_core::mcp_market::Listed as Service;
 use fr_core::skills::{Fetch, Listed as Skill};
 use fr_core::source::{self as rules, Items, Kind, Source, What};
 use fr_core::{mcp, mcp_common, skills, tf};
@@ -65,9 +65,10 @@ fn item(one: &Source, clock: Clock) -> SrcItem {
         })
         .collect();
     let open = one.builtin && one.kind.asks();
-    let line = match open {
-        true => tr("搜索时将发送搜索词").to_string(),
-        false => counts.join(tr("、")),
+    let line = match (open, one.kind) {
+        (true, _) => tr("搜索时将发送搜索词").to_string(),
+        (_, Kind::Plugin) => tr("由插件提供").to_string(),
+        _ => counts.join(tr("、")),
     };
     let notes = [
         (!one.builtin).then(|| tr("Kuai 未审查")),
@@ -217,11 +218,16 @@ impl Have {
     }
 }
 
-/// 要问哪几个来源（`source.items`）。目录没搜的时候只有选中了才问。
+/// 没搜的时候，只有选中了才问：公开的目录。插件带来的是自己团队的，一打开就列。
+fn on_demand(kind: Kind) -> bool {
+    kind.asks() && kind != Kind::Plugin
+}
+
+/// 要问哪几个来源（`source.items`）。
 pub fn asks(what: What, sources: &[Source], query: &str, picked: &str) -> Vec<rules::Ask> {
     (sources.iter())
         .filter(|one| !one.off && one.has(what))
-        .filter(|one| !one.kind.asks() || !query.trim().is_empty() || one.url == picked)
+        .filter(|one| !on_demand(one.kind) || !query.trim().is_empty() || one.url == picked)
         // skills.sh 没有「全部」
         .filter(|one| one.kind != Kind::Market || !query.trim().is_empty())
         .map(|one| rules::Ask {
@@ -279,7 +285,7 @@ pub fn page(
             ..SrcSection::default()
         };
         let asked =
-            !one.kind.asks() || searching || (one.url == picked && one.kind != Kind::Market);
+            !on_demand(one.kind) || searching || (one.url == picked && one.kind != Kind::Market);
         let Some(answer) = answer else {
             section.busy = asked;
             all.push((section, 0, false));
@@ -474,7 +480,8 @@ fn service_rows(url: &str, list: &[Service], have: &Have) -> Vec<SrcRow> {
             }
             .into(),
             able: at.is_some() && !has,
-            at: at.unwrap_or_else(|| mcp_market::unable().into()),
+            // 不能自动添加的，右边已经写了
+            at: at.unwrap_or_default(),
             site: match fr_core::oauth::is_safe(&one.site) {
                 true => one.site.clone(),
                 false => String::new(),
@@ -587,6 +594,12 @@ mod tests {
         assert_eq!(urls("", ""), ["me/kit"]);
         assert_eq!(urls("", rules::SKILLS_SH), ["me/kit"], "它没有「全部」");
         assert_eq!(urls("pdf", ""), [rules::SKILLS_SH, "me/kit"]);
+        let team = Source {
+            builtin: false,
+            ..source("team-kit/team", Kind::Plugin, 1)
+        };
+        let team = asks(What::Skill, &[team], "", "");
+        assert_eq!(team.len(), 1, "插件带来的一打开就列");
 
         let have = Have {
             skills: BTreeMap::from([

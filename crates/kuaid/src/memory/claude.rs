@@ -97,7 +97,8 @@ impl Memory {
         let mut whole = self.whole(one);
         let was = whole.state.clone();
         let mut next = Base::default();
-        let mut taken = false;
+        // 从它那边收进来的、跟着它归档的
+        let (mut saved, mut gone) = (Vec::new(), Vec::new());
         let mut seen = BTreeSet::new();
         for (stem, text, at) in theirs {
             let file = dir.join(format!("{stem}.md"));
@@ -151,8 +152,10 @@ impl Memory {
             let mine = whole.get(&note.name).cloned();
             let clear = match (&mine, known) {
                 (None, _) => true,
-                (Some(mine), Some((_, rev))) => mine.rev() == *rev,
-                (Some(mine), None) => mine.rev() == note.rev(),
+                // 两边改成了一样的也算
+                (Some(mine), known) => {
+                    mine.rev() == note.rev() || known.is_some_and(|(_, rev)| mine.rev() == *rev)
+                }
             };
             if !clear {
                 let mine = mine.unwrap_or_default();
@@ -166,6 +169,7 @@ impl Memory {
                 let text = spare.write();
                 write(&dir.join(format!("{name}.md")), &text)?;
                 seen.insert(name.clone());
+                saved.push(name.clone());
                 next.notes.insert(name, (hash(&text), spare.rev()));
                 whole.notes.push(spare);
                 // 它起的文件名不合规矩的，换成正本的
@@ -180,7 +184,6 @@ impl Memory {
                 } else if mine.name == stem {
                     std::fs::remove_file(&file)?;
                 }
-                taken = true;
                 continue;
             }
             // 换过名字的：文件跟着改
@@ -197,8 +200,8 @@ impl Memory {
             whole.state.archived.remove(&note.name);
             next.notes.insert(note.name.clone(), (kept, note.rev()));
             whole.notes.retain(|old| old.name != note.name);
+            saved.push(note.name.clone());
             whole.notes.push(note);
-            taken = true;
         }
         // 它删掉的归档；这边改过的放回去
         for (name, (_, rev)) in &base.notes {
@@ -208,7 +211,7 @@ impl Memory {
             {
                 whole.state.pinned.remove(name);
                 whole.state.archived.insert(name.clone());
-                taken = true;
+                gone.push(name.clone());
             }
         }
         for line in self.lines_of(&index, &base.index) {
@@ -218,8 +221,8 @@ impl Memory {
             note.about = short(&line, fr_core::memory::ABOUT_MOST);
             if is_name(&note.name) && note.wrong().is_none() {
                 self.write_note(one, &note)?;
+                saved.push(note.name.clone());
                 whole.notes.push(note);
-                taken = true;
             }
         }
         // 正本里有、它那里没有的
@@ -245,6 +248,9 @@ impl Memory {
         if next != base {
             private::save(&at, Some(&next))?;
         }
+        let taken = !saved.is_empty() || !gone.is_empty();
+        self.happened(one, saved, "save");
+        self.happened(one, gone, "archive");
         Ok(taken)
     }
 

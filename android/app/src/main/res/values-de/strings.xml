@@ -813,7 +813,6 @@
     <string name="mem_auto_each">Jeder Host räumt seine eigenen Sitzungen auf; läuft nicht ohne neue Sitzungen</string>
     <string name="mem_fors">Gilt für</string>
     <string name="mem_model">Modell</string>
-    <string name="mem_model_note">Gilt auch beim manuellen Aufräumen</string>
     <string name="mem_new">Neu…</string>
     <string name="mem_off_note">Erinnerungen sind ausgeschaltet. Nur Ansicht.</string>
     <string name="mem_use">Erinnerungen verwenden</string>
@@ -862,4 +861,12 @@
     <string name="skill_own_none">Keine weiteren Skills auf diesem Host</string>
     <string name="mcp_own_none">Auf diesem Host sind keine MCP-Server eingerichtet</string>
     <string name="mem_elsewhere">Repository auf keinem Host mehr vorhanden</string>
+    <string name="mem_back">Aktuelle Version</string>
+    <string name="mem_take">Diese Version wiederherstellen</string>
+    <string name="mem_drop">Diese Version löschen</string>
+    <string name="mem_drop_ask">Diese Version löschen?</string>
+    <string name="mem_drop_note">Die aktuelle Version bleibt unverändert.</string>
+    <string name="mem_drop_do">Löschen</string>
+    <string name="mem_noted">Im Gedächtnis gespeichert</string>
+    <string name="mcp_update">Aktualisieren…</string>
 </resources>

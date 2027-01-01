@@ -192,8 +192,8 @@ fn unpad(cmd: Command) -> Command {
     .mut_subcommands(unpad)
 }
 
-/// `kuai hook <程序>`：AI 程序的钩子运行它（见 `crate::hooks`），报给常驻进程。什么都不打印、总是成功：
-/// Claude Code 把钩子的输出加进对话，失败的在界面上报错。不在 Kuai 的会话里、常驻进程没在跑的不报。
+/// `kuai hook <程序>`：AI 程序的钩子运行它（见 `crate::hooks`），报给常驻进程。总是成功：失败的 Claude Code 在界面上
+/// 报错。它把钩子的输出加进对话，所以只打印插件给的背景资料（`crate::context`）。不在 Kuai 的会话里、常驻进程没在跑的不报。
 pub fn hook(args: &[&str]) -> i32 {
     let Some(&program) = args.first() else {
         return 0;
@@ -235,6 +235,11 @@ pub fn hook(args: &[&str]) -> i32 {
             fr_core::protocol::method::TERM_HOOK,
             serde_json::json!(hook),
         );
+        if hooks == Some(Hooks::Claude)
+            && let Some(text) = crate::context::hooked(&mut client, program, &payload)
+        {
+            outln!("{text}");
+        }
     }
     0
 }
