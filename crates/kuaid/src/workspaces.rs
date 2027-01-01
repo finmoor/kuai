@@ -261,7 +261,8 @@ impl Workspaces {
             let after = self.laid(updated.after.clone());
             let mut theirs = laid.clone();
             let same = theirs.apply(ops, cfg!(windows)).is_ok()
-                && (&theirs.servers, &theirs.own) == (&after.servers, &after.own);
+                && (&theirs.servers, &theirs.own, &theirs.called)
+                    == (&after.servers, &after.own, &after.called);
             let via = (updated.changed && same)
                 .then(|| (value(&laid), serde_json::to_value(ops).unwrap_or_default()));
             let now = Now::State {

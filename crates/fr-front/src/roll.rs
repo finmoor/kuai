@@ -455,7 +455,8 @@ pub fn save_own(
         };
         if !same {
             let kept = filled(own).filter(|one| Some(*one) != was.as_ref());
-            let mut all = wanted.into_iter().chain(kept.cloned());
+            let kept = kept.filter(|one| Some(*one) != wanted.as_ref()).cloned();
+            let mut all = wanted.iter().cloned().chain(kept);
             let mut server = own.clone();
             server.destination = all.next().unwrap_or_default();
             server.also = all.collect();

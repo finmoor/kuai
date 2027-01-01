@@ -1312,12 +1312,15 @@ impl Store {
             Op::SetServer { server } => {
                 let id = server.id.trim();
                 let at = (self.servers.iter()).position(|old| old.id == id);
+                // 各端手里那份，自己那条单放着（[`Self::lay_own`]）
+                let old = match at {
+                    Some(at) => Some(&self.servers[at]),
+                    None => self.own.as_ref().filter(|own| own.id == id),
+                };
                 // 本来就没有地址的（它自己登记的）照样空着，填了的不能清掉
-                let old = at.map(|at| &self.servers[at]);
                 let blank = old.is_some_and(|old| old.destination.is_empty());
                 let mut server = server.ruled(blank)?;
-                let (at, old) =
-                    (at.zip(old)).with_context(|| tf!("未找到主机 {id}", id = server.id))?;
+                let old = old.with_context(|| tf!("未找到主机 {id}", id = server.id))?;
                 // 经 ssh 的认下了就不变，改了地址还是它（连上发现是别的机器的，见 [`Op::SeenServer`]）；容器这类换了就
                 // 是另一个
                 let moved = old.reach != server.reach;
@@ -1325,9 +1328,14 @@ impl Store {
                     true => (None, Vec::new()),
                     false => (old.machine.clone(), old.codes.clone()),
                 };
-                let id = server.id.clone();
-                self.servers[at] = server;
-                self.route(&id)?;
+                match at {
+                    Some(at) => {
+                        let id = server.id.clone();
+                        self.servers[at] = server;
+                        self.route(&id)?;
+                    }
+                    None => self.own = Some(server),
+                }
             }
             Op::RemoveServer { id } => {
                 self.servers.retain(|server| server.id != *id);
@@ -1508,6 +1516,13 @@ impl Store {
             }
             Op::SetLabel { label } => {
                 self.label = label.trim().chars().take(LABEL_MAX).collect();
+                // 各端手里那份，自己那条单放着。清空了的叫什么由 kuaid 算
+                if let Some(own) = &mut self.own {
+                    own.name = self.label.clone();
+                }
+                if !self.called.is_empty() && !self.label.is_empty() {
+                    self.called = self.label.clone();
+                }
             }
             Op::SetCode { code } => {
                 let code = match code.trim() {
@@ -2696,6 +2711,47 @@ mod tests {
         store.servers.clear();
         set(&mut store, "书房");
         assert_eq!(name(&store), "书房");
+    }
+
+    #[test]
+    fn 各端手里的名单_改自己那条和存的一样() {
+        let server = |id: &str, name: &str| Server {
+            id: id.into(),
+            name: name.into(),
+            destination: format!("dev@{id}"),
+            machine: Some(id.into()),
+            ..Server::default()
+        };
+        let mut kept = Store {
+            servers: vec![server("m1", "工作站"), server("m2", "服务器")],
+            ..Store::default()
+        };
+        let laid = |kept: &Store| {
+            let mut store = kept.clone();
+            store.called = store.name_on(Some("m1"), "PC-1".into());
+            store.lay_own(Some("m1"));
+            store
+        };
+        let mut shown = laid(&kept);
+        let mut own = shown.own.clone().unwrap();
+        (own.name, own.destination) = ("书房".into(), "dev@example.com:2222".into());
+        own.also = vec!["dev@m1".into()];
+        let label = "书房".into();
+        let ops = [Op::SetLabel { label }, Op::SetServer { server: own }];
+        shown.apply(&ops, false).unwrap();
+        let stored: Vec<Op> = (ops.iter())
+            .flat_map(|op| kept.unlaid(op.clone(), Some("m1")))
+            .collect();
+        kept.apply(&stored, false).unwrap();
+        assert_eq!(kept.servers[0].destination, "dev@example.com:2222");
+        let now = laid(&kept);
+        assert_eq!(
+            (&shown.servers, &shown.own, &shown.called),
+            (&now.servers, &now.own, &now.called)
+        );
+        // 不在名单里的照样不认
+        let server = server("m3", "没有的");
+        assert!(shown.apply(&[Op::SetServer { server }], false).is_err());
     }
 
     #[test]

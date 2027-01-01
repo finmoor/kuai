@@ -140,6 +140,19 @@ async fn 用密码加入_拨开关_答复请求_改名_退出(cx: &mut TestAppCo
         names(&server) == ["台式机"]
     })
     .await;
+    // 名称和公网地址一起改
+    in_window(cx, handle, |window, cx| {
+        fill(window, "名称", "书桌", cx);
+        fill(window, "公网地址", "desk.example.com:2222", cx)
+    });
+    in_window(cx, handle, |window, cx| window.click("own-save", cx));
+    wait(cx, "那边看到新地址", |_| {
+        let said: Value = serde_json::from_str(&server.kuai(&["api", "state.get", "{}"])).unwrap();
+        let one = &said["servers"][0];
+        let at = one["destination"].as_str().unwrap_or_default();
+        one["name"] == "书桌" && at.ends_with("desk.example.com:2222")
+    })
+    .await;
 
     // 退出：两边都没有对方了
     in_window(cx, handle, |window, cx| window.click("leave-roll", cx));

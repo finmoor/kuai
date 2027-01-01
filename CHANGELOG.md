@@ -89,6 +89,7 @@
 - Starting Kuai at sign-in is now shared too: turning it on or off applies to all your computers.
 - Fixed the file editor overwriting another program's change when that change kept the file's length and modification time.
 - Fixed the Linux app leaving behind an ended process each time it failed to connect to a host, which could use up the system's process limit after days of retrying.
+- Fixed an error when saving a public address for this computer on its Connection page.
 
 ## 3.5.0
 
