@@ -81,7 +81,7 @@ impl Work {
     }
 
     /// 运行 `id` 停在哪了：记录、Kuai 认成什么、终端里的字。
-    fn seen(&self, id: &str) -> String {
+    pub fn seen(&self, id: &str) -> String {
         let run = self.run(id);
         let mut all = format!("{run:#}");
         if let Some(term) = run["term"].as_str() {

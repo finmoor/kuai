@@ -24,6 +24,8 @@ mod codex;
 mod commands;
 #[path = "plugins/compare.rs"]
 mod compare;
+#[path = "plugins/cuts.rs"]
+mod cuts;
 #[path = "plugins/docs.rs"]
 mod docs;
 #[path = "plugins/ends.rs"]

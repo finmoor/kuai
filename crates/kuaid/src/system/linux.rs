@@ -1,6 +1,7 @@
 //! 量这台 Linux：读 `/proc` 里的几份文件，磁盘问 `statvfs`。
 
 use std::fs::read_to_string;
+use std::time::Duration;
 
 use fr_core::system::{Disk, SystemInfo};
 
@@ -70,6 +71,14 @@ impl Machine {
         }
         info
     }
+}
+
+pub fn uptime() -> Duration {
+    let text = read_to_string("/proc/uptime").unwrap_or_default();
+    (text.split_whitespace().next())
+        .and_then(|secs| secs.parse().ok())
+        .and_then(|secs| Duration::try_from_secs_f64(secs).ok())
+        .unwrap_or(Duration::MAX)
 }
 
 /// 真的网卡：有设备的（虚拟机里的 virtio 也算），网桥、veth 不算。

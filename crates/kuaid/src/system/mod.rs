@@ -13,6 +13,8 @@ mod local;
 mod local;
 #[cfg(windows)]
 pub use local::desktop_port;
+/// 开机多久了。读不出的当作早就开了。
+pub use local::uptime;
 #[cfg_attr(windows, allow(dead_code))]
 pub mod text;
 

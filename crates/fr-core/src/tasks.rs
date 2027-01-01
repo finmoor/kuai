@@ -675,6 +675,12 @@ pub struct Run {
     /// 没成，到这时再跑一次（1970 年以来的秒数）；跑了、不跑了的清掉
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub retry: Option<u64>,
+    /// AI 干到一半，终端跟着主机、常驻进程一起没了：等着接回原来的会话、接着跑。这时没有 `term`
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub cut: bool,
+    /// 这样接着跑过几次
+    #[serde(default, skip_serializing_if = "is_zero_u32")]
+    pub cuts: u32,
 }
 
 /// 额度用完了。
@@ -703,10 +709,10 @@ impl Run {
         self.outcome == Outcome::Waiting || self.steps.iter().any(|step| step.state.left())
     }
 
-    /// 正在做运行内容，停得下来。
+    /// 正在做运行内容（断了、等着接着跑的也算），停得下来。
     pub fn stoppable(&self) -> bool {
         self.outcome == Outcome::Started
-            && self.term.is_some()
+            && (self.term.is_some() || self.cut)
             && self.ended.is_none()
             && self.end.is_none()
             && !self.detached
@@ -742,6 +748,14 @@ impl Run {
         self.deadline = None;
         self.reminded = false;
         self.limit = None;
+    }
+
+    /// 终端没了，等着接着跑（[`Self::cut`]）：那个终端里的都不作数了。
+    pub fn sever(&mut self) {
+        (self.cut, self.pending) = (true, false);
+        (self.term, self.term_at) = (None, 0);
+        self.seconds = None;
+        self.heard();
     }
 
     /// 开了终端、命令还没输完就断了的：回到运行前的步骤都做完、还没开终端的样子。
@@ -946,6 +960,7 @@ pub fn run_state(
     let Some(look) = term else {
         // 会话已经没了，kuaid 下一次看的时候记上结束
         return match online {
+            true if run.cut => RunState::Running,
             true => over(RunState::Ended),
             false => RunState::Unknown,
         };
@@ -1361,13 +1376,14 @@ impl TaskFile {
     }
 
     /// 做完了的、运行记录已经没有了的，启动时的任务不再留着。命令还没输完的（[`Self::resumable`]）、失败的那步
-    /// 还能重试的留着。
+    /// 还能重试的留着；步骤给过环境变量的留到 AI 答完：中途断了，接着跑时还要带上。
     pub fn trim_snaps(&mut self) {
         let runs = &self.runs;
         (self.snaps).retain(|snap| {
-            (runs.iter())
-                .filter(|run| run.id == snap.run)
-                .any(|run| run.unfinished() || run.pending || run.redoable())
+            (runs.iter()).filter(|run| run.id == snap.run).any(|run| {
+                let given = !snap.env.is_empty() && run.stoppable();
+                run.unfinished() || run.pending || run.redoable() || given
+            })
         });
     }
 
@@ -1418,7 +1434,7 @@ impl TaskFile {
             if run.task != task {
                 return true;
             }
-            let open = run.term.is_some() && run.ended.is_none();
+            let open = (run.term.is_some() || run.cut) && run.ended.is_none();
             if open || run.own_chat().is_some() || run.unfinished() {
                 return true;
             }
@@ -1429,11 +1445,11 @@ impl TaskFile {
         id
     }
 
-    /// 有没有启用的、会按时运行的任务，步骤还没做完的运行：有就不该因为空闲退出。
+    /// 有没有启用的、会按时运行的任务，步骤还没做完、等着接着跑的运行：有就不该因为空闲退出。
     pub fn has_scheduled(&self) -> bool {
         !self.owed.is_empty()
             || self.tasks.iter().any(|task| task.enabled && task.timed())
-            || self.runs.iter().any(Run::unfinished)
+            || self.runs.iter().any(|run| run.unfinished() || run.cut)
     }
 
     /// 运行 `id` 没成：照任务的规则排一次重试。不用重试了的是 false。
@@ -2222,6 +2238,63 @@ mod tests {
         run.end = Some(End::Step);
         assert_eq!(state(&run), RunState::StepFailed);
         assert!(RunState::StepFailed.needs_hand());
+    }
+
+    #[test]
+    fn 断了等着接着跑的_算运行中_停得下来_不空闲退出_给过的环境变量留着() {
+        let mut run = Run {
+            id: "r1".into(),
+            task: "a".into(),
+            term: Some("t1".into()),
+            term_at: 7,
+            seconds: Some(30),
+            limit: Some(Limited::default()),
+            asked: "运行 make".into(),
+            deadline: Some(9),
+            ..Run::default()
+        };
+        let state = |run: &Run, online| run_state(run, None, None, online);
+        assert_eq!(state(&run, true), RunState::Ended);
+        run.sever();
+        assert!(run.cut && run.term.is_none() && run.term_at == 0 && run.seconds.is_none());
+        assert!(run.limit.is_none() && run.deadline.is_none() && run.asked.is_empty());
+        assert_eq!(state(&run, true), RunState::Running);
+        assert_eq!(state(&run, false), RunState::Unknown);
+        assert!(run.stoppable() && !run.ruled() && !run.unfinished());
+        assert!(!run.enterable(RunState::Running), "还没有终端可进");
+
+        let snap = |env: &[(&str, &str)]| Snap {
+            run: "r1".into(),
+            task: task("a"),
+            env: (env.iter())
+                .map(|(name, value)| (name.to_string(), value.to_string()))
+                .collect(),
+            reply: String::new(),
+        };
+        let mut file = TaskFile {
+            runs: vec![run.clone()],
+            snaps: vec![snap(&[("PORT", "3000")])],
+            ..TaskFile::default()
+        };
+        assert!(file.has_scheduled());
+        file.trim_snaps();
+        assert!(file.snap("r1").is_some(), "接着跑时还要带上");
+        // 跑完了
+        run = Run {
+            end: Some(End::Ok),
+            cut: false,
+            cuts: 1,
+            term: Some("t2".into()),
+            ..run
+        };
+        *file.run_mut("r1").unwrap() = run;
+        file.trim_snaps();
+        assert!(file.snap("r1").is_none() && !file.has_scheduled());
+        // 步骤什么都没给的，开了终端就不留
+        (file.run_mut("r1").unwrap()).end = None;
+        file.snaps = vec![snap(&[])];
+        file.trim_snaps();
+        assert!(file.snaps.is_empty());
     }
 
     #[test]
@@ -3139,6 +3212,14 @@ mod tests {
         assert!(file.runs.iter().any(|run| run.id == live));
         // 历史仍只留 RUNS_KEPT 条，活动的另算
         assert_eq!(file.runs_of("a").count(), RUNS_KEPT + 1);
+        // 断了、等着接着跑的也不裁
+        file.run_mut(&live).unwrap().sever();
+        file.add_run(Run {
+            task: "a".into(),
+            outcome: Outcome::Skipped,
+            ..Default::default()
+        });
+        assert!(file.runs.iter().any(|run| run.id == live));
         // 结束以后才参与裁剪
         file.run_mut(&live).unwrap().ended = Some(1);
         file.add_run(Run {

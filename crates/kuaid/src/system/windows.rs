@@ -2,7 +2,7 @@
 
 use std::collections::BTreeMap;
 use std::ffi::c_void;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use fr_core::system::{Cpu, Disk, SystemInfo, Usage};
 use windows_sys::Wdk::System::SystemInformation::{
@@ -86,8 +86,7 @@ impl Machine {
         if self.brief {
             return info;
         }
-        // SAFETY: 只问一个数
-        info.uptime = unsafe { GetTickCount64() } / 1000;
+        info.uptime = uptime().as_secs();
         info.swap = page_files(self.page);
         info.net = traffic().and_then(|(down, up)| {
             let at = self.since.elapsed().as_secs_f64();
@@ -97,6 +96,11 @@ impl Machine {
         info.top = self.meter.top(procs());
         info
     }
+}
+
+pub fn uptime() -> Duration {
+    // SAFETY: 只问一个数
+    Duration::from_millis(unsafe { GetTickCount64() })
 }
 
 fn wide(text: &str) -> Vec<u16> {

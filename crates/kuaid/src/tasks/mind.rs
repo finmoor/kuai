@@ -82,7 +82,8 @@ impl Tasks {
                 .filter_map(|run| {
                     let task = file.task(&run.task)?.clone();
                     let session = self.session_of(shared, run)?;
-                    session.is_alive().then(|| (task, run.clone(), session))
+                    (session.is_alive() && revive::asked_again(run, &session))
+                        .then(|| (task, run.clone(), session))
                 })
                 .collect()
         };
@@ -385,13 +386,14 @@ impl Tasks {
     // ---------- 收场 ----------
 
     /// 不等了：结束这次运行的会话，记成 `end`，报出去；`retry`：照规则再排一次。
-    fn give_up(&self, shared: &Shared, id: &str, end: End, why: String, retry: bool) {
+    pub(super) fn give_up(&self, shared: &Shared, id: &str, end: End, why: String, retry: bool) {
         let (task, run) = {
             let mut file = self.file.locked();
-            let Some(run) = file.run_mut(id).filter(|run| run.ruled()) else {
+            let Some(run) = file.run_mut(id).filter(|run| run.stoppable()) else {
                 return;
             };
             run.end = Some(end);
+            run.pending = false;
             run.reason = why;
             run.skip_rest();
             self.close_run(shared, &mut file, id, true);

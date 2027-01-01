@@ -50,7 +50,7 @@ pub(super) struct Turn {
 }
 
 impl Turn {
-    fn stopped(&self) -> bool {
+    pub(super) fn stopped(&self) -> bool {
         self.stop.load(Ordering::SeqCst)
     }
 

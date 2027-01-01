@@ -7246,5 +7246,13 @@
   "自动更新|开关": "Mettre à jour automatiquement",
   "明天": "Demain",
   "延迟 {n} ms": "Latence : {n} ms",
-  "连接后显示占用、网络和进程": "L’utilisation, le réseau et les processus s’affichent une fois connecté"
+  "连接后显示占用、网络和进程": "L’utilisation, le réseau et les processus s’affichent une fois connecté",
+  "主机或 Kuai 重新启动，运行已中断，稍后自动继续。": "L’hôte ou Kuai a redémarré et a interrompu l’exécution. Elle reprendra automatiquement sous peu.",
+  "曾中断，已自动继续": "Interrompue, puis reprise automatiquement",
+  "主机或 Kuai 重新启动": "L’hôte ou Kuai a redémarré",
+  "又到运行时间，由新的一次运行代替": "Remplacée par une nouvelle exécution, car la tâche était de nouveau arrivée à échéance",
+  "已自动继续 {n} 次，不再继续": "Déjà reprise automatiquement {n} fois, aucune nouvelle reprise",
+  "未能自动继续：{err}": "Impossible de reprendre automatiquement : {err}",
+  "此次任务运行曾意外中断（主机或 Kuai 重新启动），中断前在后台运行的命令均已停止。请检查当前进度，继续完成任务。": "Cette exécution de la tâche a été interrompue de manière inattendue, car l’hôte ou Kuai a redémarré. Les commandes qui s’exécutaient en arrière-plan ont été arrêtées. Vérifiez l’état d’avancement, puis poursuivez la tâche jusqu’à son terme.",
+  "已中断，稍后自动继续": "Interrompue, reprise automatique sous peu"
 }

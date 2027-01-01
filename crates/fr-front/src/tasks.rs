@@ -611,8 +611,16 @@ pub fn last_line(
     }
 }
 
-/// 运行页顶上的用时：停下过就是记下的用时，还在干的写已经运行了多久；没运行起来的是空的。
+/// 运行页顶上的用时：停下过就是记下的用时，还在干的写已经运行了多久；没运行起来的是空的。中途断过、接着跑的写明。
 pub fn elapsed(task: &Task, run: &Run, state: tasks::RunState) -> String {
+    let took = took(task, run, state);
+    match run.cuts > 0 && !took.is_empty() {
+        true => format!("{took} · {}", tr("曾中断，已自动继续")),
+        false => took,
+    }
+}
+
+fn took(task: &Task, run: &Run, state: tasks::RunState) -> String {
     // 运行内容结束了、后面的步骤还在做的，接着算
     match run.seconds.filter(|_| !state.unfinished()) {
         Some(seconds) => {
@@ -995,6 +1003,14 @@ mod tests {
                 "{}",
                 view.elapsed
             );
+            assert!(!view.elapsed.contains("中断"));
+            // 中途断过、接着跑的写明
+            let again = Run {
+                cuts: 1,
+                ..run.clone()
+            };
+            let said = place.run_view(&task, &again, "claude").elapsed;
+            assert!(said.ends_with(" · 曾中断，已自动继续"), "{said}");
         }
     }
 

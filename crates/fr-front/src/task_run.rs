@@ -461,11 +461,13 @@ pub fn steps_text(all: &[RunStep]) -> String {
     }
 }
 
-/// `task.cancel` 现在停得下什么：`run`（还没轮到运行内容，这次不再运行）、`now`（正在做的运行内容，会话一起结束）、
+/// `task.cancel` 现在停得下什么：`run`（还没轮到运行内容、断了还没接上，这次不再运行）、`now`（正在做的运行内容，会话一起结束）、
 /// `after`（运行后剩下的步骤）、`retry`（等着的重试）；空的是没有。
 pub fn cancel(run: &Run) -> &'static str {
     match run.outcome {
         Outcome::Waiting => "run",
+        // 断了、等着接着跑的：会话还没有，没有「结束」可点
+        _ if run.cut && run.stoppable() => "run",
         _ if run.stoppable() => "now",
         Outcome::Started if run.end == Some(End::Ok) && run.unfinished() => "after",
         _ if run.retry.is_some() => "retry",
@@ -485,10 +487,11 @@ fn both(times: Option<&Times>, at: u64) -> String {
     })
 }
 
-/// 要提醒的一句：到时限前没人回答就结束、额度重置后接着跑、什么时候重试；没有是空的。
+/// 要提醒的一句：断了、等着接着跑，到时限前没人回答就结束、额度重置后接着跑、什么时候重试；没有是空的。
 pub fn notice(run: &Run, state: RunState, times: Option<&Times>) -> String {
     let open = run.ended.is_none();
     match (run.deadline, &run.limit, run.retry) {
+        _ if open && run.cut => tr("主机或 Kuai 重新启动，运行已中断，稍后自动继续。").to_string(),
         (Some(at), _, _) if open => tf!("{time} 前未回答将结束本次运行。", time = both(times, at)),
         (_, Some(limit), _) if open && state == RunState::Quota => match limit.resets {
             Some(at) => tf!(
@@ -813,5 +816,23 @@ mod tests {
             tf!("将于 {time} 重试。", time = "")
         );
         assert_eq!(cancel(&run), "retry");
+    }
+
+    #[test]
+    fn 断了等着接着跑的_写明会继续_能取消() {
+        let mut run = started(Vec::new());
+        assert_eq!(cancel(&run), "now");
+        run.sever();
+        let now = fr_core::tasks::run_state(&run, None, None, true);
+        assert_eq!(now, RunState::Running);
+        assert_eq!(
+            notice(&run, now, None),
+            tr("主机或 Kuai 重新启动，运行已中断，稍后自动继续。")
+        );
+        assert_eq!(cancel(&run), "run");
+        // 停下了的不提
+        (run.ended, run.end) = (Some(200), Some(End::Interrupted));
+        assert!(notice(&run, RunState::Interrupted, None).is_empty());
+        assert_eq!(cancel(&run), "");
     }
 }

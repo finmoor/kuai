@@ -1176,6 +1176,13 @@ impl Native {
         self.0.talk(term).is_some_and(|talk| talk.behind())
     }
 
+    /// 终端 `term` 里的程序停下了，派出去的子任务、放到后台的命令还在做事（[`fr_core::agent::Brief::subs`]、
+    /// [`fr_core::agent::Brief::jobs`]）。不像 [`Self::behind`]，只等人来连的开发服务器不算。没连着对话的看不出，是假。
+    pub fn pursuing(&self, term: &str) -> bool {
+        let brief = self.0.talk(term).and_then(|talk| talk.brief());
+        brief.is_some_and(|brief| brief.subs || brief.jobs)
+    }
+
     /// 终端 `term` 的输入框里有没有没发出去的字（[`talk::Talk::draft`]）；没连着对话、认不出是 None。
     pub fn draft(&self, term: &str) -> Option<bool> {
         self.0.talk(term)?.draft()

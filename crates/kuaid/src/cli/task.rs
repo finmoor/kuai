@@ -181,10 +181,13 @@ fn follow_run(
             Outcome::Started if !run.unfinished() && (run.ended.is_some() || run.end.is_some()) => {
                 return Ok((run, false));
             }
-            // 命令还没输完的不看；等额度重置、等人回答（有时限的），都还没完
+            // 命令还没输完的、断了等着接着跑的不看；等额度重置、等人回答（有时限的），都还没完
             Outcome::Started
                 if run.end.is_none()
-                    && !(run.pending || run.limit.is_some() || run.deadline.is_some()) =>
+                    && !(run.pending
+                        || run.cut
+                        || run.limit.is_some()
+                        || run.deadline.is_some()) =>
             {
                 (calm, asked) = match look(client, &run, stays)? {
                     Look::Asking => (0, asked + 1),

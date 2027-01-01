@@ -7246,5 +7246,13 @@
   "自动更新|开关": "Update Automatically",
   "明天": "Tomorrow",
   "延迟 {n} ms": "{n} ms latency",
-  "连接后显示占用、网络和进程": "Usage, network, and processes appear once connected"
+  "连接后显示占用、网络和进程": "Usage, network, and processes appear once connected",
+  "主机或 Kuai 重新启动，运行已中断，稍后自动继续。": "The host or Kuai restarted and interrupted this run. It will continue automatically shortly.",
+  "曾中断，已自动继续": "Interrupted, then continued automatically",
+  "主机或 Kuai 重新启动": "The host or Kuai restarted",
+  "又到运行时间，由新的一次运行代替": "Replaced by a new run because the task was due again",
+  "已自动继续 {n} 次，不再继续": "Already continued automatically {n} times, not continuing again",
+  "未能自动继续：{err}": "Could not continue automatically: {err}",
+  "此次任务运行曾意外中断（主机或 Kuai 重新启动），中断前在后台运行的命令均已停止。请检查当前进度，继续完成任务。": "This scheduled task run was interrupted unexpectedly because the host or Kuai restarted. Any commands that were running in the background have stopped. Check the current progress, then continue and complete the task.",
+  "已中断，稍后自动继续": "Interrupted, will continue automatically shortly"
 }

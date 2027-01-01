@@ -184,6 +184,7 @@ pub fn outcome(run: &Run) -> String {
             (None, Some(step)) => doing(step),
             (None, None) => tr("运行中").into(),
         },
+        _ if run.cut => tr("已中断，稍后自动继续").into(),
         _ if run.detached => started(tr("已转为会话")),
         (_, Some(End::Ok)) if step.is_some() => step.map(doing).unwrap_or_default(),
         _ if run.ended.is_some() => started(tr("已完成")),

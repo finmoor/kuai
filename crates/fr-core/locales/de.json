@@ -7246,5 +7246,13 @@
   "自动更新|开关": "Automatisch aktualisieren",
   "明天": "Morgen",
   "延迟 {n} ms": "Latenz {n} ms",
-  "连接后显示占用、网络和进程": "Auslastung, Netzwerk und Prozesse werden nach dem Verbinden angezeigt"
+  "连接后显示占用、网络和进程": "Auslastung, Netzwerk und Prozesse werden nach dem Verbinden angezeigt",
+  "主机或 Kuai 重新启动，运行已中断，稍后自动继续。": "Der Host oder Kuai wurde neu gestartet und hat die Ausführung unterbrochen. Sie wird in Kürze automatisch fortgesetzt.",
+  "曾中断，已自动继续": "Unterbrochen und automatisch fortgesetzt",
+  "主机或 Kuai 重新启动": "Der Host oder Kuai wurde neu gestartet",
+  "又到运行时间，由新的一次运行代替": "Durch eine neue Ausführung ersetzt, da die Aufgabe erneut fällig war",
+  "已自动继续 {n} 次，不再继续": "Bereits {n}-mal automatisch fortgesetzt, keine weitere Fortsetzung",
+  "未能自动继续：{err}": "Automatische Fortsetzung nicht möglich: {err}",
+  "此次任务运行曾意外中断（主机或 Kuai 重新启动），中断前在后台运行的命令均已停止。请检查当前进度，继续完成任务。": "Diese Aufgabenausführung wurde unerwartet unterbrochen, weil der Host oder Kuai neu gestartet wurde. Alle im Hintergrund ausgeführten Befehle wurden beendet. Prüfen Sie den aktuellen Stand und schließen Sie die Aufgabe ab.",
+  "已中断，稍后自动继续": "Unterbrochen, wird in Kürze automatisch fortgesetzt"
 }

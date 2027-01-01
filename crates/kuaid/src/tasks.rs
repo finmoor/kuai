@@ -14,11 +14,13 @@
 //!   来的时刻」认，kuaid 重启后编号会重用，旧记录认不到新开的终端。
 //! - 闲置结束：交互的 AI 程序回答完不退出，没人在看、闲置 [`IDLE`] 以后结束它（见 [`idle_out`]），同样
 //!   存下最后的画面。在等后台命令、子任务的不算闲着（`crate::doze::engaged`），从它们停了算起。结束时都记下认出的 AI 程序和它的会话号（归档那边认的），「继续对话」用。
+//! - 主机重启打断了的，开机后自动接着跑，见 `revive`。
 //! - 运行前后的步骤见 `steps`。命令类的（[`Task::direct`]）直接在终端里运行，不在 shell 里输入，退出码说成没成。
 //! - 转为普通会话（`TaskOp::Detach`）：运行记成结束，会话不动。上面这几样都只管没结束的
 //!   运行，转过去的会话就不再算任务的：不算进「保留会话」、不跟着、结束它时不存画面也不删工作树。
 
 mod mind;
+mod revive;
 mod steps;
 
 use crate::sync::LockExt as _;
@@ -131,6 +133,15 @@ struct Typing {
     session: Arc<Session>,
     line: Option<Line>,
     paste: Option<Paste>,
+}
+
+/// 停在确认框上的，等人答多久再交提示词。刚启动的不多等：这次运行记着「没输完」，存盘的游标停着。接着跑的等：程序
+/// 可能先问要不要接着这么长的对话。
+fn asking_wait(run: &Run) -> Duration {
+    match run.cuts {
+        0 => Duration::ZERO,
+        _ => deliver::ANSWER_WAIT,
+    }
 }
 
 /// 命令里选了「需要确认时」的，对应哪种权限模式：等程序起来、核对过生效了（[`Native::too_loose`]）再交提示词。运行完就
@@ -275,6 +286,8 @@ pub struct Tasks {
     idle: Duration,
     /// 见 [`RESUME`]
     resume: Duration,
+    /// 见 [`revive::BOOTED`]
+    booted: Duration,
     /// 收场规则管着的各次运行现在等着什么（见 `mind`）
     minds: Mutex<HashMap<String, mind::Mind>>,
     /// 报过没成的运行，和什么时候报的（[`REPORTED`]）
@@ -383,6 +396,7 @@ impl Tasks {
             cancelled: Mutex::default(),
             idle: given("FR_KUAID_TASK_IDLE", IDLE),
             resume: given("FR_KUAID_TASK_RESUME", RESUME),
+            booted: given("FR_KUAID_TASK_BOOTED", revive::BOOTED),
             minds: Mutex::default(),
             reported: Mutex::default(),
             cleaned: Arc::default(),
@@ -830,6 +844,7 @@ impl Tasks {
         let before = file.checked.map(|checked| (checked, file.checked_utc));
         let mut changed = false;
         let mut jobs: Vec<Job> = Vec::new();
+        let mut over = Vec::new();
         if let Some((checked, checked_utc)) = before {
             // 自己带时区的任务另用一个游标，主机的钟跳了、换了时区都不影响
             let since = checked_utc.unwrap_or_else(|| host.secs_of(&checked).div_euclid(60));
@@ -851,6 +866,10 @@ impl Tasks {
                 for run in skipped {
                     file.add_run(run);
                     changed = true;
+                }
+                if startup {
+                    over = self.replaced(shared, &mut file, &jobs);
+                    changed |= !over.is_empty();
                 }
                 // 错过以后选了跳过的一次性任务：这一次的计划用掉了，停用（和运行过的一样加修订号）
                 for id in spent {
@@ -884,12 +903,16 @@ impl Tasks {
             self.commit(&file);
         }
         drop(file);
+        for (task, run) in over {
+            self.report(shared, task.as_ref(), &run);
+        }
         if !jobs.is_empty() {
             self.dispatch(shared, jobs);
         }
         // 上一个常驻进程留下的、换程序没换成时留着的
         self.start_owed(shared);
         self.carry_on(shared);
+        self.revive(shared);
     }
 
     /// 到期的交给工作线程启动（最多 [`MAX_STARTS`] 个线程），调度线程不等。
@@ -1148,7 +1171,7 @@ impl Tasks {
         });
         let recorded = self.record(shared, &task, run);
         if let Some(typing) = typing {
-            self.type_in(shared, typing, &task, &recorded.id, hold);
+            self.type_in(shared, typing, &task, &recorded, hold);
         }
         recorded
     }
@@ -1201,13 +1224,13 @@ impl Tasks {
 
     /// 记下运行记录以后在后台输入命令。输完（[`Self::delivered`]）以前运行记录带着
     /// [`Run::pending`]；`hold` 的，存盘的游标也停到那时。
-    fn type_in(&self, shared: &Arc<Shared>, typing: Typing, task: &Task, run: &str, hold: bool) {
+    fn type_in(&self, shared: &Arc<Shared>, typing: Typing, task: &Task, run: &Run, hold: bool) {
         if hold {
             // 这一张占位由输命令的线程放开：工作线程放开它自己那张时游标还停着
             self.hold.lock().unwrap_or_else(|e| e.into_inner()).inflight += 1;
         }
         let (weak, native) = (Arc::downgrade(shared), shared.native.clone());
-        let (task, run) = (task.clone(), run.to_string());
+        let (task, run, asking) = (task.clone(), run.id.clone(), asking_wait(run));
         std::thread::spawn(move || {
             let Typing {
                 session,
@@ -1215,10 +1238,9 @@ impl Tasks {
                 paste,
             } = typing;
             let (term, term_at) = (session.id.clone(), session.created_at());
-            // 等人答确认框的不多等：这次运行记着「没输完」，存盘的游标停着
             let typed = line.is_none_or(|line| type_line(&session, line));
-            let reason = (paste.filter(|_| typed))
-                .and_then(|paste| paste.hand(&session, &native, Duration::ZERO));
+            let reason =
+                (paste.filter(|_| typed)).and_then(|paste| paste.hand(&session, &native, asking));
             // 常驻进程在退出，终端是它结束的：运行记录还带着「还没输完」，重启后重新排
             let Some(shared) = Weak::upgrade(&weak) else {
                 return;
@@ -1317,6 +1339,8 @@ impl Tasks {
         self.close_run(shared, &mut file, run, true);
         file.trim_snaps();
         self.commit(&file);
+        // 断了、正要接着跑的
+        self.going.cancel(|id| id == run);
         true
     }
 
@@ -1619,6 +1643,15 @@ impl Tasks {
         else {
             return;
         };
+        // 接着跑的没接上：程序没起来、会话号认不得了
+        if let Some(reason) = reason
+            && let Some(run) = file.run_mut(&id).filter(|run| run.cuts > 0)
+        {
+            run.pending = false;
+            self.commit(&file);
+            drop(file);
+            return self.unable(shared, &id, tr(reason));
+        }
         let failed = reason == Some(TOO_LOOSE);
         if failed {
             self.close_run(shared, &mut file, &id, true);
@@ -1650,15 +1683,29 @@ impl Tasks {
     /// 常驻进程刚启动：上次开了终端、命令没输完（[`Run::pending`]）就退出了的运行，记成失败（还开着的
     /// 终端结束掉，工作树照常收拾），返回它们的编号：到点的那次不算启动过，照错过的重新排。记着启动时的
     /// 任务的（[`tasks::TaskFile::resumable`]，开始做步骤时就不停着游标了）不算失败：由 [`Self::carry_on`] 接着
-    /// 开终端，做过的步骤不重做。
+    /// 开终端，做过的步骤不重做。接着跑的（[`Run::cuts`]）活干过一半，不从头运行，再接一次。
     fn undelivered(&self, shared: &Shared) -> HashSet<String> {
         let left = std::mem::take(&mut *self.left_pending.locked());
         let mut file = self.file.locked();
-        let (kept, ids): (Vec<Run>, Vec<Run>) = (file.runs.iter())
+        let (again, left): (Vec<Run>, Vec<Run>) = (file.runs.iter())
             .filter(|run| run.pending && left.contains(&run.id))
             .cloned()
-            .partition(|run| file.resumable(run));
-        let changed = !(kept.is_empty() && ids.is_empty());
+            .partition(|run| run.cuts > 0);
+        let (kept, ids): (Vec<Run>, Vec<Run>) =
+            left.into_iter().partition(|run| file.resumable(run));
+        let changed = !(again.is_empty() && kept.is_empty() && ids.is_empty());
+        let mut over = Vec::new();
+        for run in again {
+            if let Some(session) = run.term.as_deref().and_then(|t| shared.terms.get(t))
+                && mine(&run, &session)
+            {
+                shared.terms.close(&session.id);
+            }
+            match run.ended {
+                Some(_) => file.run_mut(&run.id).expect("上面刚找到").pending = false,
+                None => over.extend(self.bereft(shared, &mut file, &run.id)),
+            }
+        }
         for run in kept {
             if let Some(session) = run.term.as_deref().and_then(|t| shared.terms.get(t))
                 && mine(&run, &session)
@@ -1712,6 +1759,9 @@ impl Tasks {
         for (about, reason) in lost {
             shared.native.task_failed(about, &reason);
         }
+        for (task, run) in over {
+            self.report(shared, task.as_ref(), &run);
+        }
         ids.into_iter().collect()
     }
 
@@ -1727,8 +1777,9 @@ impl Tasks {
             .cloned()
             .collect();
         open.iter().any(|run| {
-            // 在做运行前、运行后的步骤
-            if run.outcome == Outcome::Waiting || run.unfinished() && run.end == Some(End::Ok) {
+            // 在做运行前、运行后的步骤；断了，等着接着跑
+            let doing = run.unfinished() && run.end == Some(End::Ok);
+            if run.outcome == Outcome::Waiting || doing || run.cut {
                 return true;
             }
             let Some(session) = self.session_of(shared, run) else {
@@ -1873,8 +1924,11 @@ impl Tasks {
                 continue;
             };
             let session = self.session_of(shared, &run);
-            if session.is_some_and(|session| self.halfway(shared, &run, &session)) {
-                broken(&mut file, id, true);
+            if session.is_some_and(|session| self.halfway(shared, &run, &session))
+                && let Some(run) = file.run_mut(id)
+            {
+                run.end = Some(End::Interrupted);
+                run.skip_rest();
             }
         }
         let cleanups = open
@@ -1905,6 +1959,8 @@ impl Tasks {
             run.direct
                 || run.unfinished()
                 || run.limit.is_some()
+                // 接回来了，还没交代完
+                || run.cuts > 0 && run.pending
                 || self.asking(shared, run, session)
                 || shared.native.stage(&session.id) == Some(Status::Running)
         };
@@ -1931,6 +1987,7 @@ impl Tasks {
         let halfway = (session.as_ref().filter(|_| close && !keep_tree))
             .is_some_and(|session| self.halfway(shared, &snap, session));
         let run = file.run_mut(id)?;
+        run.cut = false;
         if halfway {
             run.end = Some(End::Interrupted);
         }
@@ -2334,10 +2391,7 @@ impl Tasks {
             let id = run.id.clone();
             let Some(session) = self.session_of(shared, &run) else {
                 // 会话已经不在了（或编号被重启后新开的终端用了），存不了画面
-                if let Some(run) = broken(&mut file, &id, false) {
-                    over.push((file.task(&run.task).cloned(), run));
-                }
-                self.close_run(shared, &mut file, &id, false);
+                over.extend(self.bereft(shared, &mut file, &id));
                 changed = true;
                 continue;
             };
@@ -2369,8 +2423,12 @@ impl Tasks {
             }
             // AI 答完了这一轮，该做运行后的步骤了；出错了的不做。正替人回答着的、额度用完了的不算
             let asking = self.asking(shared, &run, &session);
-            let ripe =
-                run.ruled() && !engaged && !asking && run.limit.is_none() && !minding.contains(&id);
+            let ripe = run.ruled()
+                && !engaged
+                && !asking
+                && run.limit.is_none()
+                && !minding.contains(&id)
+                && revive::asked_again(&run, &session);
             if ripe
                 && let Some((end, reply, reason)) =
                     answered(shared, &session, &glance, run.unfinished())
@@ -2442,18 +2500,6 @@ impl Tasks {
 pub struct Quiet {
     pub done: bool,
     pub failed: bool,
-}
-
-/// 会话没了、不知道运行得怎么样的（命令类的，后面还有步骤的，AI 干到一半的 `halfway`）记成中断，步骤不
-/// 做了。不是的不动，返回 None。
-fn broken(file: &mut TaskFile, id: &str, halfway: bool) -> Option<Run> {
-    let run = file.run_mut(id)?;
-    if run.end.is_some() || !(run.direct || run.unfinished() || halfway) {
-        return None;
-    }
-    run.end = Some(End::Interrupted);
-    run.skip_rest();
-    Some(run.clone())
 }
 
 /// AI 程序答完了没有：成没成、最后一条回复、出错的原因。读不了对话的，后面有步骤要做（`steps`）时看钩子
