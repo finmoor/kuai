@@ -68,7 +68,8 @@
 .mem-ways b { font-size: calc(13.5px * var(--k)); line-height: calc(20px * var(--k)); font-weight: 400; }
 .mem-ways small { font-size: calc(12.5px * var(--k)); line-height: calc(18px * var(--k)); color: var(--mute); overflow-wrap: anywhere; }
 .mem-model { display: flex; align-items: center; gap: 12px; min-height: 32px; font-size: calc(13px * var(--k)); }
-.mem-model > span:first-child { flex: 1; min-width: 0; }
+.mem-model > span:first-child { flex: 1 0 auto; }
+.mem-model > .popbox { min-width: 0; }
 .mem-area { width: 100%; min-height: 220px; padding: 10px 12px; resize: vertical; font: calc(12.5px * var(--k))/calc(19px * var(--k)) var(--mono); }
 .mem-clash { display: flex; gap: 6px; margin: 0; }
 /* 整理结果 */

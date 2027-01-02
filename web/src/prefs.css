@@ -56,7 +56,7 @@
 .pf-refresh { width: 30px; height: 30px; }
 .pf-refresh:disabled { opacity: 1; }
 /* 控件 */
-.pf-drop { min-width: 0; max-width: 280px; }
+.pf-drop { flex: 0 1 auto; min-width: 0; max-width: 280px; }
 .pf-drop > .tx { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
 .pf-drop > svg:last-child { width: 14px; height: 14px; opacity: .75; }
 .pf-step { flex: none; display: inline-flex; align-items: center; border-radius: 8px; background: var(--field); box-shadow: var(--hair); }
@@ -74,6 +74,9 @@
   .pf-bar { padding: 2px 12px 8px; }
   .pf-row { min-height: 56px; }
   .pf-line { gap: 8px 16px; padding: 10px 14px; }
+  /* 选着的一长串省略，名称不挤成一个字一行 */
+  .pf-line:has(.pf-drop) > .pf-name { min-width: 40%; }
+  .pf-ctl > .popbox { min-width: 0; }
   .pf-name > b, .pf-row .ly-words b { font-size: calc(14.5px * var(--k)); }
   .pf-ctl .btn.h24, .pf-row .btn.h24, .pf-acts .btn.h24, .pf-h .btn.h24 { height: 32px; padding: 0 12px; }
   .pf-ctl .field { height: 34px; }
