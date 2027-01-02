@@ -31,6 +31,12 @@ fn main() {
     let dist = manifest.join("../../web/dist");
     // 目录不存在时也盯着：以后打包出来了要重新编
     println!("cargo:rerun-if-changed={}", dist.display());
+    // 发版时网页在另一台机器上打包，和这里同时开工：编到这一步，等它放好了（这个文件出现）再往下
+    if let Some(ready) = std::env::var_os("KUAI_WEB_READY") {
+        while !Path::new(&ready).exists() {
+            std::thread::sleep(std::time::Duration::from_millis(500));
+        }
+    }
     let mut files = Vec::new();
     if let Ok(dist) = dist.canonicalize() {
         collect(&dist, &dist, &mut files);

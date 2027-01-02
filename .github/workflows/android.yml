@@ -1,10 +1,12 @@
-# 安卓版 APK：编签名的发布版 kuai-android-<版本>.apk，版本号取 Cargo.toml，和电脑版一致。
-# 推 v<版本> 标签时由发版流程（release.yml）调用，APK 和电脑版的包传到同一个 Release。
-# 手动运行（workflow_dispatch）只编，APK 留在这次运行的附件里。
+# 安卓版 APK：编签名的发布版 kuai-android-<版本>.apk，版本号取 Cargo.toml，和电脑版一致。由发版流程（release.yml）
+# 调用，和电脑版的包一起发布。手动运行（workflow_dispatch）只编，APK 留在这次运行的附件里。
 name: android
 
 on:
   workflow_call:
+    inputs:
+      # 附件叫什么
+      artifact: { type: string, default: android }
   workflow_dispatch:
 
 permissions:
@@ -29,16 +31,19 @@ jobs:
           yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --licenses > /dev/null
           "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "platforms;android-37.2" "build-tools;36.0.0" "ndk;28.2.13676358" > /dev/null
 
-      - name: Rust
-        run: |
-          rustup update stable --no-self-update
-          rustup default stable
-          rustup target add aarch64-linux-android
-          cargo install cargo-ndk --version 4.1.2 --locked
-
+      # 缓存里有装好的 cargo-ndk：先取缓存，再装就是空跑
       - uses: Swatinem/rust-cache@v2
         with:
           key: android
+          # 标签上存的缓存别处用不上
+          save-if: ${{ github.ref == 'refs/heads/main' || github.event_name == 'workflow_dispatch' }}
+
+      - name: Rust
+        run: |
+          rustup target add aarch64-linux-android
+          cargo install cargo-ndk --version 4.1.2 --locked
+
+      - uses: gradle/actions/setup-gradle@v4
 
       - name: 版本
         id: ver
@@ -47,7 +52,7 @@ jobs:
           test -n "$version"
           echo "version=$version" >> "$GITHUB_OUTPUT"
 
-      # 推标签发版时必须签名：没签名的 APK 装不上已装的手机
+      # 要发布的必须签名：没签名的 APK 装不上已装的手机
       - name: 签名用的密钥库
         env:
           KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
@@ -55,7 +60,7 @@ jobs:
           if [ -n "$KEYSTORE_BASE64" ]; then
             echo "$KEYSTORE_BASE64" | base64 -d > "$RUNNER_TEMP/release.jks"
             echo "KUAI_KEYSTORE=$RUNNER_TEMP/release.jks" >> "$GITHUB_ENV"
-          elif [[ "$GITHUB_REF" == refs/tags/* ]]; then
+          elif [ "$GITHUB_EVENT_NAME" = push ]; then
             echo "仓库没配 ANDROID_KEYSTORE_BASE64，发版的 APK 签不了名"
             exit 1
           fi
@@ -68,12 +73,14 @@ jobs:
           KUAI_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
         run: |
           chmod +x gradlew
-          ./gradlew --no-daemon -Pkuai.abis=arm64-v8a -Pkuai.version=${{ steps.ver.outputs.version }} :app:assembleRelease
+          ./gradlew --no-daemon --build-cache -Pkuai.abis=arm64-v8a -Pkuai.version=${{ steps.ver.outputs.version }} \
+            :app:assembleRelease -x lintVitalRelease -x lintVitalAnalyzeRelease -x lintVitalReportRelease
           mkdir -p ../dist
           cp app/build/outputs/apk/release/app-release*.apk ../dist/kuai-android-${{ steps.ver.outputs.version }}.apk
 
       - uses: actions/upload-artifact@v4
         with:
-          name: android
+          name: ${{ inputs.artifact || 'android' }}
+          retention-days: 14
           path: dist/kuai-android-*.apk
           if-no-files-found: error

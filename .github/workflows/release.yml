@@ -1,123 +1,171 @@
-# 推 v1.8.0 这样的标签就发版：测试、打包，把 Windows 的安装程序 kuai-<版本>-windows-x64-setup.exe、
-# 解压版 kuai-<版本>-windows-x64.zip 和 Linux 版（kuai_<版本>_amd64.deb、kuai-<版本>-linux-x64.AppImage、
-# 解压版 kuai-<版本>-linux-x64.tar.gz）和安卓版 kuai-android-<版本>.apk（见 android.yml）传到 GitHub Releases。
-# kuaid 单独编一份（windows 上编：要出 kuaid.exe），Windows、Linux 两个包都用这一份
-# （两个平台的包里要带一模一样的 kuaid，见 tools/package-linux.sh）。两个打包任务不等它：先编界面程序，
-# 编完再等 kuaid 传上来（见「等 kuaid」），三份同时编，安卓版也同时编。都打好了才建 Release，不会出现只有一半附件的版本。
-# 不重跑测试：发版的提交推 main（修复旧版的推 release/ 分支）时 CI 已经在两个平台上测过（ci.yml），这里等那次 CI
-# 跑完，没过就不发布；标签可以推分支以后马上打，CI 和打包同时跑。
-# 标签带后缀的（v2.25.0-preview.3）是预览版：标成 Pre-release，只有选了「预览版」通道的 Kuai 收得到。
-# 手动运行（workflow_dispatch）只编、只打包，不等 CI、不建 Release（即使选的是标签）：改了这个文件、打包脚本以后先这样试一遍。
+# 打包、发布。Cargo.toml 里总是下一个还没发的预览版（tools/release.mjs 发完一版就往后挪），推到 main 就把它的安装包
+# 编好留两周：Windows 的安装程序 kuai-<版本>-windows-x64-setup.exe、解压版 kuai-<版本>-windows-x64.zip，Linux 的
+# kuai_<版本>_amd64.deb、kuai-<版本>-linux-x64.AppImage、解压版 kuai-<版本>-linux-x64.tar.gz，安卓的
+# kuai-android-<版本>.apk（见 android.yml）。又推了新的，没编完的停掉。
+#
+# 推 v1.8.0 这样的标签就发布：CI 测过这份代码（ci.yml）、安装包编好了，就传到 GitHub Releases，不再编、不再测；
+# 没编过的（正式版的版本号不一样）当场编。测没测过、编没编好，按内容认，见 tools/ci/state.mjs。标签带后缀的
+# （v2.25.0-preview.3）是预览版：标成 Pre-release，只有选了「预览版」通道的 Kuai 收得到。
+#
+# 几样东西同时编，谁要等谁，用 tools/ci/await.sh 等附件，不用 needs：能先编的先编着。两个系统的包里带的 kuaid
+# 是一模一样的两份（见 tools/package-linux.sh）。
+#
 # 发布说明取自 CHANGELOG.md 里这个版本的那一节。GitHub 会给附件算 SHA-256（API 的 assets[].digest），
 # Kuai 升级时拿它核对下载的文件，所以不另传校验文件。
 name: Release
 
 on:
   push:
+    branches: [main]
     tags: ['v*']
   workflow_dispatch:
 
-# 默认只读：测试、打包的两个任务跑第三方的工具和脚本，用不着改仓库、建 Release；只有 publish 要写
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: true
+
+# 默认只读：打包的任务跑第三方的工具和脚本，用不着改仓库、建 Release；只有 publish 要写。actions 是看附件要的
 permissions:
   contents: read
+  actions: read
 
 # 编的是正式版（见 crates/fr-core/src/profile.rs）。不设的话编出来是开发版：用户装上以后用的是另一套
 # 设置、另一个本机 kuaid，像是设置全丢了。各任务编完都用 --profile 核对一遍
 env:
   KUAI_RELEASE: "1"
+  CARGO_INCREMENTAL: 0
+  # 标签上存的缓存别处用不上，白占地方：只在 main 上存
+  KEEP: ${{ github.ref == 'refs/heads/main' || github.event_name == 'workflow_dispatch' }}
 
 jobs:
-  # 等这个提交在 CI 里的那次运行（推分支时触发的）跑完：过了才发布；只在推标签时运行
-  ci:
-    if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
+  # 要不要编，已经编好的在哪次运行里
+  plan:
+    if: github.repository == 'finmoor/kuai'
     runs-on: ubuntu-latest
-    permissions:
-      actions: read
-    steps:
-      - name: 等这个提交的 CI
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          for i in $(seq 1 120); do
-            run=$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/ci.yml/runs?head_sha=$GITHUB_SHA&event=push&per_page=1" \
-              --jq '.workflow_runs[0] // {} | "\(.status // "none") \(.conclusion // "")"')
-            echo "CI：$run"
-            case "$run" in
-              "completed success") exit 0 ;;
-              completed*) echo "这个提交的 CI 没过，不发布"; exit 1 ;;
-            esac
-            sleep 30
-          done
-          echo "等了 60 分钟，这个提交的 CI 还没跑完（提交推到 main 或 release/ 分支了吗）"
-          exit 1
-
-  kuaid:
-    runs-on: windows-latest
-    env:
-      TAG: ${{ github.ref_name }}
+    timeout-minutes: 60
+    outputs:
+      key: ${{ steps.packages.outputs.key }}
+      build: ${{ steps.packages.outputs.build }}
+      run: ${{ steps.packages.outputs.run }}
     steps:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
-      - uses: dtolnay/rust-toolchain@stable
+      - id: packages
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: node tools/ci/state.mjs packages | tee -a "$GITHUB_OUTPUT"
+
+  # 这份代码测过才发布
+  tested:
+    if: github.ref_type == 'tag'
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
         with:
-          targets: x86_64-unknown-linux-musl,wasm32-unknown-unknown
+          persist-credentials: false
+      - run: node tools/ci/state.mjs wait-tested
+        env:
+          GH_TOKEN: ${{ github.token }}
+
+  # 网页端（web/）：打包好了编进 kuaid
+  web:
+    needs: plan
+    if: needs.plan.outputs.build == 'true'
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - run: rustup target add wasm32-unknown-unknown
       - uses: Swatinem/rust-cache@v2
-      # 网页端（web/）打包进 kuaid：界面用 Node 打包，核心用 wasm-bindgen 编成 WebAssembly
+        with:
+          save-if: ${{ env.KEEP }}
       - uses: actions/setup-node@v4
         with:
           node-version: 22
           cache: npm
           cache-dependency-path: web/package-lock.json
-      - name: 装 wasm-bindgen（版本同 crates/fr-web/Cargo.toml）
-        shell: pwsh
-        run: |
-          $version = (Select-String -Path crates/fr-web/Cargo.toml -Pattern '^wasm-bindgen = "=(.+)"').Matches[0].Groups[1].Value
-          cargo install wasm-bindgen-cli --version $version --locked
-
-      - name: 标签和 Cargo.toml 的版本号要一致
-        if: startsWith(github.ref, 'refs/tags/')
-        shell: pwsh
-        run: |
-          $version = (Select-String -Path Cargo.toml -Pattern '^version = "(.+)"').Matches[0].Groups[1].Value
-          if ("v$version" -ne $env:TAG) { throw "Cargo.toml 是 $version，标签是 $env:TAG" }
-
-      - name: 编 kuaid
-        shell: pwsh
-        run: ./tools/package.ps1 -KuaidOnly kuaid-out
-
-      - name: 核对是正式版
-        shell: pwsh
-        run: |
-          $kind = & target\release\kuaid.exe --profile
-          if ($kind -ne 'release') { throw "kuaid 不是正式版：$kind" }
-
-      # 没带上网页的 kuaid 照样能编出来（回一页「此版本未包含网页」）：发布的两份都要带着
-      - name: 核对带着网页
-        shell: pwsh
-        run: |
-          foreach ($file in 'kuaid-out\x86_64-pc-windows-msvc\kuaid.exe', 'kuaid-out\x86_64-unknown-linux-musl\kuaid') {
-            if (-not (Select-String -Path $file -Pattern 'index.html.gz' -SimpleMatch -Quiet)) { throw "$file 里没有网页" }
-          }
-
+      - run: bash tools/ci/wasm-bindgen.sh
+      - run: node web/scripts/all.mjs
       - uses: actions/upload-artifact@v4
         with:
-          name: kuaid
-          path: kuaid-out/
+          name: web
+          retention-days: 1
+          path: web/dist/
+          include-hidden-files: true
           if-no-files-found: error
 
-  windows:
-    runs-on: windows-latest
-    # 「等 kuaid」要看这次运行的任务和附件
-    permissions:
-      contents: read
-      actions: read
+  # 每台主机都要传一份 kuaid，照体积编（见 tools/package.ps1）。网页还在上面那个任务里打包时就开编：编到要嵌它的
+  # 那一步，构建脚本等它放好（crates/kuaid/build.rs）
+  kuaid:
+    name: kuaid ${{ matrix.target }}
+    needs: plan
+    if: needs.plan.outputs.build == 'true'
+    strategy:
+      matrix:
+        include:
+          - { target: x86_64-pc-windows-msvc, os: windows-latest, file: kuaid.exe }
+          - { target: x86_64-unknown-linux-musl, os: ubuntu-22.04, file: kuaid }
+    runs-on: ${{ matrix.os }}
+    defaults:
+      run:
+        shell: bash
+    env:
+      CARGO_PROFILE_RELEASE_OPT_LEVEL: s
+      CARGO_PROFILE_RELEASE_STRIP: symbols
+      OUT: target/${{ matrix.target }}/release/${{ matrix.file }}
     steps:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
-      - uses: dtolnay/rust-toolchain@stable
+      - run: rustup target add ${{ matrix.target }}
       - uses: Swatinem/rust-cache@v2
+        with:
+          key: ${{ matrix.target }}
+          save-if: ${{ env.KEEP }}
+      - name: 标签和 Cargo.toml 的版本号要一致
+        if: startsWith(github.ref, 'refs/tags/')
+        run: |
+          version=$(sed -n 's/^version = "\(.*\)"$/\1/p' Cargo.toml | head -n 1)
+          [ "v$version" = "$GITHUB_REF_NAME" ] || { echo "Cargo.toml 是 $version，标签是 $GITHUB_REF_NAME"; exit 1; }
+      # 网页没打包成的也放行，下面核对时报错
+      - name: 编 kuaid
+        env:
+          GH_TOKEN: ${{ github.token }}
+          KUAI_WEB_READY: ${{ github.workspace }}/web-ready
+        run: |
+          (bash tools/ci/await.sh web web && gh run download "$GITHUB_RUN_ID" --name web --dir web/dist; touch web-ready) &
+          cargo build --release --target ${{ matrix.target }} -p kuaid
+      - name: 核对是正式版、带着网页
+        run: |
+          [ "$("$OUT" --profile)" = release ] || { echo 'kuaid 不是正式版'; exit 1; }
+          grep -q 'index.html.gz' "$OUT" || { echo 'kuaid 里没有网页'; exit 1; }
+      # 两个包都要的样子：kuaid/<编译目标>/，Windows 版旁边带着新版 ConPTY（开终端用，只认旁边的）
+      - name: 放好
+        run: |
+          dir=out/${{ matrix.target }}; mkdir -p "$dir"; cp "$OUT" "$dir/"
+          case ${{ matrix.target }} in *windows*) cp vendor/conpty/x64/{conpty.dll,OpenConsole.exe} "$dir/" ;; esac
+      - uses: actions/upload-artifact@v4
+        with:
+          name: kuaid-${{ matrix.target }}
+          retention-days: 1
+          path: out/
+          if-no-files-found: error
+
+  windows:
+    needs: plan
+    if: needs.plan.outputs.build == 'true'
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: release
+          save-if: ${{ env.KEEP }}
 
       # 编安装程序用。直接下官方 GitHub 上的安装包，和本机用的同一版，核对 SHA-256
       # （和 winget 清单 JRSoftware.InnoSetup 6.7.3 里记的一样）
@@ -149,26 +197,19 @@ jobs:
       - name: 编界面程序
         run: cargo build --release -p fr-app
 
-      # 和 kuaid 任务同时开编，这里等它把 kuaid 传上来；它挂了就不打包
+      # 和 kuaid 同时开编，这里等它们传上来
       - name: 等 kuaid
         shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          api="repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID"
-          for i in $(seq 1 120); do
-            if gh api "$api/artifacts" --jq '.artifacts[].name' | grep -qx kuaid; then exit 0; fi
-            state=$(gh api "$api/jobs" --jq '.jobs[] | select(.name == "kuaid") | "\(.status) \(.conclusion // "")"')
-            echo "kuaid：$state"
-            case "$state" in completed*) echo "kuaid 任务没传上来"; exit 1 ;; esac
-            sleep 15
+          for target in x86_64-pc-windows-msvc x86_64-unknown-linux-musl; do
+            bash tools/ci/await.sh "kuaid-$target" "kuaid $target"
           done
-          echo "等了 30 分钟，kuaid 还没编好"
-          exit 1
-
       - uses: actions/download-artifact@v4
         with:
-          name: kuaid
+          pattern: kuaid-*
+          merge-multiple: true
           path: kuaid-prebuilt
 
       - name: 打包
@@ -199,7 +240,8 @@ jobs:
 
       - uses: actions/upload-artifact@v4
         with:
-          name: windows
+          name: windows-${{ needs.plan.outputs.key }}
+          retention-days: 14
           path: |
             dist/kuai-*-windows-x64-setup.exe
             dist/kuai-*-windows-x64.zip
@@ -207,23 +249,19 @@ jobs:
 
   # 在 22.04 上编：在哪个系统上编，就要那个版本及以上的 glibc（22.04 是 2.35）
   linux:
+    needs: plan
+    if: needs.plan.outputs.build == 'true'
     runs-on: ubuntu-22.04
-    permissions:
-      contents: read
-      actions: read
     steps:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
-      - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
+        with:
+          key: release
+          save-if: ${{ env.KEEP }}
 
-      - name: 装 GPUI 要的开发包
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y --no-install-recommends \
-            libasound2-dev libfontconfig-dev libfreetype-dev libwayland-dev libx11-xcb-dev \
-            libxkbcommon-dev libxkbcommon-x11-dev libvulkan-dev libzstd-dev
+      - uses: ./.github/actions/setup
 
       # 看 PDF 的那一页编在界面程序里，先打包它；没有的话下面编不过（crates/fr-ui/build.rs）
       - uses: actions/setup-node@v4
@@ -238,26 +276,19 @@ jobs:
       - name: 编界面程序
         run: cargo build --release -p fr-app
 
-      # 和 kuaid 任务同时开编，这里等它把 kuaid 传上来；它挂了就不打包
+      # 和 kuaid 同时开编，这里等它们传上来
       - name: 等 kuaid
         shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          api="repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID"
-          for i in $(seq 1 120); do
-            if gh api "$api/artifacts" --jq '.artifacts[].name' | grep -qx kuaid; then exit 0; fi
-            state=$(gh api "$api/jobs" --jq '.jobs[] | select(.name == "kuaid") | "\(.status) \(.conclusion // "")"')
-            echo "kuaid：$state"
-            case "$state" in completed*) echo "kuaid 任务没传上来"; exit 1 ;; esac
-            sleep 15
+          for target in x86_64-pc-windows-msvc x86_64-unknown-linux-musl; do
+            bash tools/ci/await.sh "kuaid-$target" "kuaid $target"
           done
-          echo "等了 30 分钟，kuaid 还没编好"
-          exit 1
-
       - uses: actions/download-artifact@v4
         with:
-          name: kuaid
+          pattern: kuaid-*
+          merge-multiple: true
           path: kuaid-from-windows
 
       # AppImage 的打包程序和运行时：固定版本，核对校验值（GitHub 给附件记的 SHA-256）。换运行时的
@@ -297,7 +328,8 @@ jobs:
 
       - uses: actions/upload-artifact@v4
         with:
-          name: linux
+          name: linux-${{ needs.plan.outputs.key }}
+          retention-days: 14
           path: |
             dist/kuai-*-linux-x64.tar.gz
             dist/kuai_*_amd64.deb
@@ -306,17 +338,22 @@ jobs:
 
   # 安卓版 APK，版本号同 Cargo.toml
   android:
+    needs: plan
+    if: needs.plan.outputs.build == 'true'
     uses: ./.github/workflows/android.yml
+    with:
+      artifact: android-${{ needs.plan.outputs.key }}
     secrets: inherit
 
+  # 只在推标签时
   publish:
-    needs: [ci, windows, linux, android]
-    # 只在推版本标签时发布；手动运行的不发布
-    if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
+    needs: [plan, tested, windows, linux, android]
+    if: github.ref_type == 'tag' && needs.plan.result == 'success' && !cancelled() && !contains(needs.*.result, 'failure')
     runs-on: ubuntu-latest
-    # 建 Release、传附件
+    # 建 Release、传附件；安装包多半在别的运行里
     permissions:
       contents: write
+      actions: read
     env:
       TAG: ${{ github.ref_name }}
     steps:
@@ -325,19 +362,14 @@ jobs:
         with:
           persist-credentials: false
           fetch-depth: 0
-
+          filter: blob:none
       - uses: actions/download-artifact@v4
         with:
-          name: windows
+          pattern: '*-${{ needs.plan.outputs.key }}'
+          merge-multiple: true
           path: dist
-      - uses: actions/download-artifact@v4
-        with:
-          name: linux
-          path: dist
-      - uses: actions/download-artifact@v4
-        with:
-          name: android
-          path: dist
+          run-id: ${{ needs.plan.outputs.run || github.run_id }}
+          github-token: ${{ github.token }}
 
       - name: 发布说明
         shell: pwsh
