@@ -8,10 +8,21 @@ import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
 
 const run = (command, ...args) => execFileSync(command, args, { encoding: "utf8", maxBuffer: 1 << 28 }).trim();
-const ask = (path) => JSON.parse(run("gh", "api", `repos/${process.env.GITHUB_REPOSITORY}/${path}`));
 const wait = (seconds) => new Promise((resolve) => setTimeout(resolve, seconds * 1000));
 // 提示写到标准错误：标准输出是结果
 const say = (text) => console.error(text);
+
+/** 问 GitHub。偶尔一次连不上的，隔几秒再问。 */
+function ask(path) {
+  for (let tries = 1; ; tries++) {
+    try {
+      return JSON.parse(run("gh", "api", `repos/${process.env.GITHUB_REPOSITORY}/${path}`));
+    } catch (error) {
+      if (tries === 5) throw error;
+      Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 5000);
+    }
+  }
+}
 
 /** 各用得到哪些文件。`rust` 里后几个是核对三端一致时要读的。 */
 const USES = {
@@ -68,8 +79,9 @@ const tests = () =>
 const tested = ([group, key]) => Boolean(kept(`tested-${group}-${key}`));
 
 /** 等 `workflow` 在这个提交上的那次运行跑完，回它；没有的回 undefined。`branch` 只看这个分支推的。 */
-async function finished(workflow, branch = "") {
-  const from = `head_sha=${run("git", "rev-parse", "HEAD")}&branch=${branch}&per_page=1`;
+async function finished(workflow, branch) {
+  // 空的 branch= 一条都查不到
+  const from = `head_sha=${run("git", "rev-parse", "HEAD")}&per_page=1${branch ? `&branch=${branch}` : ""}`;
   for (let tries = 0; ; tries++) {
     const [one] = ask(`actions/workflows/${workflow}/runs?${from}`).workflow_runs;
     // 一起推的，列表里可能晚几秒才有
