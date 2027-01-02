@@ -2978,7 +2978,8 @@ impl GitServer {
         }
         let port = listener().local_addr().unwrap().port();
         let daemon = Command::new(program)
-            .args(["--listen=127.0.0.1", "--export-all"])
+            // 别的测试刚用过这个端口的，连接还没散尽，不加 reuseaddr 占不上
+            .args(["--listen=127.0.0.1", "--export-all", "--reuseaddr"])
             .arg(format!("--port={port}"))
             .arg(format!("--base-path={}", base.display()))
             .stdin(Stdio::null())
@@ -4408,41 +4409,22 @@ fn hosted(home: &Home) -> Value {
     found.unwrap()["data"].clone()
 }
 
-/// 随 Kuai 提供的几家编成的独立程序（`examples/standalone.rs`）。`cargo test` 顺带编，单跑这个文件时自己编。
-fn standalone() -> Option<PathBuf> {
-    let name = format!("standalone{}", std::env::consts::EXE_SUFFIX);
-    if let Some(kuaid) = std::env::var_os("KUAID_BIN") {
-        let beside = PathBuf::from(kuaid).with_file_name(name);
-        return beside
-            .is_file()
-            .then_some(beside)
-            .or_else(|| missing("standalone"));
-    }
-    if std::env::var_os("CI").is_none() {
-        let done = Command::new(env!("CARGO"))
-            .args(["build", "-q", "-p", "kuaid", "--example", "standalone"])
-            .status();
-        assert!(done.is_ok_and(|status| status.success()));
-    }
-    let kuaid = Path::new(env!("CARGO_BIN_EXE_kuaid"));
-    Some(kuaid.with_file_name("examples").join(name))
-}
-
-/// 随 Kuai 提供的 `name`（`plugins/builtin/` 里的目录）用独立的程序当另装的装上、启用，名字写成 `…-copy`。
-/// 清单只加一行怎么运行。回检查时说的。
-fn add_builtin(home: &Home, program: &Path, name: &str) -> String {
+/// 随 Kuai 提供的 `name`（`plugins/builtin/` 里的目录）当另装的装上、启用，名字写成 `…-copy`：清单只加一行怎么运行，
+/// 运行的是 kuaid 里的那一份。回检查时说的。
+fn add_builtin(home: &Home, name: &str) -> String {
     let source = repo("plugins/builtin").join(name);
     let dir = home.dir.join("copies").join(name);
     std::fs::create_dir_all(&dir).unwrap();
     if source.join("samples").is_dir() {
         copy_dir(&source.join("samples"), &dir.join("samples"));
     }
-    let exe = program.file_name().unwrap().to_string_lossy();
-    link(program, &dir.join(&*exe));
+    let exe = home.exe.file_name().unwrap().to_string_lossy();
+    link(&home.exe, &dir.join(&*exe));
     let manifest = std::fs::read_to_string(source.join("plugin.toml")).unwrap();
     let named = format!("name = \"{name}-official\"");
     assert!(manifest.contains(&named), "{manifest}");
-    let copy = format!("name = \"{name}-copy\"\nrun = [\"./{exe}\", \"{name}-official\"]");
+    let copy =
+        format!("name = \"{name}-copy\"\nrun = [\"./{exe}\", \"agent-impl\", \"{name}-official\"]");
     std::fs::write(dir.join("plugin.toml"), manifest.replacen(&named, &copy, 1)).unwrap();
     let dir = dir.to_string_lossy().into_owned();
     let checked = home.kuai(&["plugin", "check", &dir]);
@@ -4452,18 +4434,17 @@ fn add_builtin(home: &Home, program: &Path, name: &str) -> String {
     checked
 }
 
-/// 它们编进了 kuaid，容易不知不觉用上内部的东西：编成独立的程序当另装的装上，各用一遍。
+/// 另装的和随 Kuai 提供的同一样东西：另装的先用，能指定由谁做。
 #[test]
-fn 随_kuai_提供的几家编成独立的程序_当另装的一样用() {
+fn 随_kuai_提供的几家当另装的装上_一样用_能指定由谁做() {
     let Some(mut home) = Home::new() else { return };
-    let Some(program) = standalone() else { return };
     // 默认的配置目录在主目录下（Linux 的 `HOME` 已经是它）
     let own = home.dir.to_string_lossy().into_owned();
     home.env = vec![("USERPROFILE".into(), own)];
 
     // 样本：认画面、认选项都和编进来的一样
     for name in ["claude", "codex"] {
-        let checked = add_builtin(&home, &program, name);
+        let checked = add_builtin(&home, name);
         assert!(checked.contains("，0 个不一致"), "{checked}");
         home.kuai(&["plugin", "use", name, &format!("{name}-copy")]);
     }
@@ -4512,10 +4493,10 @@ fn 随_kuai_提供的几家编成独立的程序_当另装的一样用() {
         assert!(!home.log().contains(&format!("{name}-official@")));
     }
     // 没有服务可问的：起得来
-    add_builtin(&home, &program, "opencode");
+    add_builtin(&home, "opencode");
 
     // 预览：另装的先；能指定由谁打开，停用了指定的回到自动
-    add_builtin(&home, &program, "office");
+    add_builtin(&home, "office");
     let word = r#"<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:body><w:p><w:r><w:t>你好</w:t></w:r></w:p></w:body></w:document>"#;
     let file = home.dir.join("说明.docx");
     std::fs::write(&file, zip(&[("word/document.xml", word)])).unwrap();
@@ -4553,7 +4534,7 @@ fn 随_kuai_提供的几家编成独立的程序_当另装的一样用() {
     assert!(wrong.contains("不能打开 .pdf 文件"), "{wrong}");
 
     // 通知渠道
-    add_builtin(&home, &program, "notify");
+    add_builtin(&home, "notify");
     let server = Server::new(|_| (200, json!({})));
     let url = format!("url={}", server.url);
     let channel = home.kuai(&["notify", "add", "notify-copy/webhook", &url, "-q"]);
@@ -4561,7 +4542,7 @@ fn 随_kuai_提供的几家编成独立的程序_当另装的一样用() {
     assert_eq!(server.next("测试通知").line, "POST /");
 
     // 触发器
-    add_builtin(&home, &program, "triggers");
+    add_builtin(&home, "triggers");
     let watched = home.write("watched/a.txt", "1");
     let with = format!("path={watched}");
     let task = [

@@ -108,6 +108,7 @@ impl Ui {
             // 不看这台电脑的 git 配置，也不往里写
             ("GIT_CONFIG_GLOBAL", dir.join("gitconfig").into()),
             ("FR_KUAID_DIR", bin.into()),
+            ("FR_TEST_LINK", "1".into()),
             ("FR_SECRETS_PREFIX", "kuai-ui-test:".into()),
             // 随 Kuai 提供、能停用的插件都让开：同名的要装插件库那一份来测，`wsl-reach` 会列这台电脑真的 WSL
             ("FR_TEST_NO_BUILTIN", "*".into()),

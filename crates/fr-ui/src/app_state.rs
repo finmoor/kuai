@@ -116,7 +116,12 @@ struct How {
 
 /// 直接连的服务器 ssh 连不上（超时、连接被拒绝、对方断开，多半是网络抖了一下、电脑刚醒）时，同一次
 /// 连接里再试几次，都不行才算连不上。登录被拒绝、主机密钥不对的不再试（见 [`Fault::brief`]）。
-pub const CONNECT_RETRIES: u32 = 5;
+const CONNECT_RETRIES: u32 = 5;
+/// 每次连接里再试几次；界面测试设 `FR_TEST_RETRIES` 少试几次。
+pub fn connect_retries() -> u32 {
+    let set = std::env::var("FR_TEST_RETRIES").ok();
+    (set.and_then(|count| count.parse().ok())).unwrap_or(CONNECT_RETRIES)
+}
 /// 每次重试前等多久
 const CONNECT_RETRY_GAP: Duration = Duration::from_secs(2);
 /// 一次就等了这么久才失败的不再试：多半是登录上以后主机那头卡住了（启动脚本卡在挂死的网络盘上，
@@ -440,7 +445,7 @@ impl AppState {
             return tf!(
                 "正在重试（{retry}/{total}）…",
                 retry,
-                total = CONNECT_RETRIES
+                total = connect_retries()
             )
             .into();
         }
@@ -787,7 +792,7 @@ impl AppState {
                     options.redial = false;
                     let fault = Fault::of(&err);
                     // 等一下再试可能就好的才试（见 `Fault::brief`）；一次就卡了很久的也不试
-                    let again = retry < CONNECT_RETRIES
+                    let again = retry < connect_retries()
                         && started.elapsed() < CONNECT_RETRY_SLOW
                         && fault.brief();
                     if !again {

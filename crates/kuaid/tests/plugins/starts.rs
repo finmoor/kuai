@@ -755,6 +755,7 @@ fn 脚本里写着跳过确认_头一次发话核对_恢复后换回休眠前的
     Events::new(home, &term).info("mode", "edits");
 
     // 刚恢复好、还没核对就自己在终端里换过的，照换过的发，不替人换回去
+    home.talking(&term, "idle");
     home.kuai(&["session", "sleep", &term]);
     home.kuai(&["session", "wake", &term]);
     let shown = || home.json(&["session", "show", &term]);

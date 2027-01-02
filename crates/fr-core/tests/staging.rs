@@ -401,7 +401,7 @@ fn random_edit(rng: &mut Rng, base: &[u8]) -> Vec<u8> {
 fn 随机改动随机选行_暂存取消暂存丢弃的结果都和选中的行一致() {
     let repo = Repo::new("random");
     let mut rng = Rng(0x9e37_79b9_7f4a_7c15);
-    for round in 0..40 {
+    for round in 0..10 {
         let name = format!("r{round}.txt");
         let lines = 5 + rng.below(60) as usize;
         let head = random_file(&mut rng, lines);

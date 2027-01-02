@@ -490,6 +490,7 @@ fn 随_kuai_提供的_agy_休眠_归档_列表_搜索_接着说() {
     desk.send(&term, "记住这句");
     desk.said(&term, "收到：记住这句");
     mode("auto");
+    home.talking(&term, "idle");
     home.kuai(&["session", "sleep", &term]);
     // 程序不在了，照记录看
     let kept = |term: &str| {

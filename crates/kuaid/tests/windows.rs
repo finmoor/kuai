@@ -198,8 +198,8 @@ impl Client {
             bytes: payload.len() as u64,
         };
         let stdin = self.stdin.as_mut().unwrap();
-        protocol::write_message(stdin, &request, payload).unwrap();
-        stdin.flush().unwrap();
+        // 关着的那头不等问就回答、退出，这时写不进去：回答照样在等的时候拿
+        let _ = protocol::write_message(stdin, &request, payload).and_then(|()| stdin.flush());
         id
     }
 
@@ -3655,6 +3655,7 @@ fn 终端休眠_闲置结束程序_输入即恢复_接不上留着重试_不自�
     // 测试里设置的一分钟算一秒；假程序的登记放在自己的目录里
     home.env = vec![
         ("FR_KUAID_SLEEP_FAST".into(), "1".into()),
+        ("FR_KUAID_ARCHIVE_TICK".into(), "500".into()),
         (
             "CLAUDE_CONFIG_DIR".into(),
             claude_dir.to_string_lossy().into_owned(),
@@ -3696,7 +3697,7 @@ fn 终端休眠_闲置结束程序_输入即恢复_接不上留着重试_不自�
     let session: String = all[at..].chars().take(36).collect();
     // 还没发过消息：没有对话记录，接不上，走开也不休眠（多等一轮认会话号）
     client.send("cancel", json!({ "id": stream }), &[]);
-    std::thread::sleep(Duration::from_secs(14));
+    std::thread::sleep(Duration::from_secs(3));
     let info = client.terms().into_iter().find(|t| t.term == term).unwrap();
     assert!(info.slept.is_none(), "没发过消息的不休眠");
     let stream = client.send(
@@ -3712,8 +3713,8 @@ fn 终端休眠_闲置结束程序_输入即恢复_接不上留着重试_不自�
     client.line(&term, "hello");
     client.output_until(stream, "reply 13 to: hello");
 
-    // 开着的不休眠：多等一轮认会话号（10 秒一次）还醒着
-    std::thread::sleep(Duration::from_secs(12));
+    // 开着的不休眠：多等几轮认会话号（测试里 0.5 秒一次）还醒着
+    std::thread::sleep(Duration::from_secs(3));
     let info = client.terms().into_iter().find(|t| t.term == term).unwrap();
     assert!(info.slept.is_none(), "开着的不休眠");
     // 走开：闲置够了就休眠，画面、程序图标留着，释放了多少写着
@@ -3774,7 +3775,7 @@ fn 终端休眠_闲置结束程序_输入即恢复_接不上留着重试_不自�
     // 标了不自动休眠：走开也不休眠；去掉以后照常
     client.send("cancel", json!({ "id": watch }), &[]);
     client.call("session.set", json!({ "id": term, "no_sleep": true }));
-    std::thread::sleep(Duration::from_secs(14));
+    std::thread::sleep(Duration::from_secs(3));
     let info = client.terms().into_iter().find(|t| t.term == term).unwrap();
     assert!(info.no_sleep && info.slept.is_none(), "{info:?}");
     client.call("session.set", json!({ "id": term, "no_sleep": false }));
@@ -3845,8 +3846,8 @@ fn 终端休眠_闲置结束程序_输入即恢复_接不上留着重试_不自�
         &[],
     );
     client.output_until(watch, "reply 13 to: after restart");
-    // 等认会话号的那一轮看到程序在跑（10 秒一次）
-    std::thread::sleep(Duration::from_secs(11));
+    // 等认会话号的那一轮看到程序在跑
+    std::thread::sleep(Duration::from_secs(2));
     let hosts = pty_hosts(&home);
     assert_eq!(hosts.len(), 1, "{hosts:?}");
     let killed = Command::new("taskkill")
@@ -4365,8 +4366,8 @@ fn 常驻进程意外退出_输出太多补不全的说一声() {
     let shell_pid = pid_of_shell(&mut client, stream, &opened.term);
     client.line(
         &opened.term,
-        // 一直在第 5 行重画：行数没超过保留的，字节超过了
-        r#"$x="$([char]27)[5;1H"+'x'*400; 1..6000 | %{ [Console]::Write($x+$_) }; echo "flood-$(1+1)"; Set-Content done.txt 1"#,
+        // 一直从第 5 行重画一大片：行数没超过保留的，字节超过了。每遍的字不一样，机器慢、中间几遍合在一起画时也够
+        r#"$x="$([char]27)[5;1H"; 1..6000 | %{ [Console]::Write($x+"$($_%10)"*1200) }; echo "flood-$(1+1)"; Set-Content done.txt 1"#,
     );
     wait_until("刷完", || home.dir.join("done.txt").is_file());
     std::thread::sleep(Duration::from_millis(500));

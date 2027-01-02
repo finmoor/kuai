@@ -1374,7 +1374,7 @@ impl RepoView {
                             "正在重试连接 {cx}（{retry}/{total}）…",
                             cx = self.place(cx),
                             retry,
-                            total = fr_ui::app_state::CONNECT_RETRIES
+                            total = fr_ui::app_state::connect_retries()
                         ),
                         None => tf!("正在连接 {cx}…", cx = self.place(cx)),
                     };

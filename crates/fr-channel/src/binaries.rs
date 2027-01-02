@@ -1,8 +1,8 @@
 //! 找随带的 kuaid 程序（Linux 版和 Windows 版），算出它装在 `~/.kuai/` 下的目录名：这台电脑用的装到
 //! 本机，各平台的交给本机的 kuaid，主机上没有这一版时由它装上。
 //!
-//! 目录名是 `<版本>-<程序内容的哈希>`：开发时版本号不变、程序在变，
-//! 靠哈希区分，主机上的旧程序会被换掉。
+//! 目录名是 `<版本>-<哈希>`：开发时版本号不变、程序在变，靠哈希区分，主机上的旧程序会被换掉。正式版算的是
+//! 程序内容，开发版只算大小和修改时间（见 [`print_of`]）。
 //!
 //! Windows 版 kuaid 旁边还带着新版 ConPTY（`conpty.dll`、`OpenConsole.exe`，见 `vendor/conpty`），
 //! 和它一起装、一起传，也算进哈希。
@@ -80,7 +80,7 @@ impl Binaries {
             if let Some(path) = candidates(target).into_iter().find(|p| p.is_file()) {
                 let extras = extras_for(target, &path);
                 for file in std::iter::once(&path).chain(extras.iter().map(|(_, file)| file)) {
-                    let bytes = std::fs::read(file)
+                    let bytes = print_of(file)
                         .with_context(|| tf!("无法读取 {path}", path = file.display()))?;
                     build = fnv1a(build, &bytes);
                 }
@@ -167,7 +167,14 @@ pub(crate) fn place(source: &Path, dir: &Path, name: &str) -> Result<bool> {
     std::fs::create_dir_all(dir).with_context(|| tf!("无法创建 {path}", path = dir.display()))?;
     // 先写到旁边再改名：写到一半的程序不会被别人启动
     let partial = dir.join(format!("{name}.{}.tmp", std::process::id()));
-    let copied = std::fs::copy(source, &partial).and_then(|_| std::fs::rename(&partial, &target));
+    // 界面测试一条装一份：设了 `FR_TEST_LINK` 的硬链接过去，不各写一百兆，杀毒软件也不用每份再看一遍
+    let linked =
+        std::env::var_os("FR_TEST_LINK").is_some() && std::fs::hard_link(source, &partial).is_ok();
+    let put = match linked {
+        true => Ok(()),
+        false => std::fs::copy(source, &partial).map(drop),
+    };
+    let copied = put.and_then(|()| std::fs::rename(&partial, &target));
     if let Err(err) = copied {
         let _ = std::fs::remove_file(&partial);
         // 另一个 Kuai 抢先装好了（正在运行的程序换不掉）：用它的
@@ -257,6 +264,16 @@ fn is_host(target: &Target) -> bool {
         Os::Windows => "windows",
     };
     std::env::consts::OS == os && std::env::consts::ARCH == arch
+}
+
+/// 一个程序算进编号的内容。开发版只看大小和修改时间：调试版有一百兆，每次启动都读一遍要半秒。
+fn print_of(file: &Path) -> std::io::Result<Vec<u8>> {
+    if !cfg!(debug_assertions) {
+        return std::fs::read(file);
+    }
+    let about = file.metadata()?;
+    let at = (about.modified()?.duration_since(std::time::UNIX_EPOCH)).unwrap_or_default();
+    Ok(format!("{} {}", about.len(), at.as_nanos()).into_bytes())
 }
 
 const FNV_OFFSET: u64 = 0xcbf2_9ce4_8422_2325;

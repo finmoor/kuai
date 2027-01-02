@@ -158,6 +158,7 @@ fn 运行环境_会话_预设_休眠_归档后继续() {
     pi.said(&term, "收到：在里面说一句");
 
     // 休眠：程序退出了就收拾；恢复时重新包，还是这个对话
+    home.talking(&term, "idle");
     home.kuai(&["session", "sleep", &term]);
     all_done(home, 1);
     home.kuai(&["session", "wake", &term]);
@@ -179,6 +180,7 @@ fn 运行环境_会话_预设_休眠_归档后继续() {
     assert_eq!(asked(home, "wrap")[2]["values"], json!({ "image": "one" }));
 
     // 插件停用了：恢复不了，写明要哪个插件；启用以后可以
+    home.talking(&next, "idle");
     home.kuai(&["session", "sleep", &next]);
     all_done(home, 3);
     home.kuai(&["plugin", "disable", "box"]);

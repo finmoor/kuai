@@ -192,8 +192,8 @@ impl Client {
             bytes: payload.len() as u64,
         };
         let stdin = self.stdin.as_mut().unwrap();
-        protocol::write_message(stdin, &request, payload).unwrap();
-        stdin.flush().unwrap();
+        // 关着的那头不等问就回答、退出，这时写不进去：回答照样在等的时候拿
+        let _ = protocol::write_message(stdin, &request, payload).and_then(|()| stdin.flush());
         id
     }
 

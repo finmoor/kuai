@@ -206,7 +206,8 @@ async fn 概览_会话起的进程_搜进程和端口_结束_去会话(cx: &mut 
 /// 关着机的主机：几次没连上就停，菜单里那台后面是「重新连接」，点了才再连，窗口和菜单都不动。
 #[gpui_kit::test]
 async fn 几次没连上的主机不再自己连_菜单里能重新连接(cx: &mut TestAppContext) {
-    let ui = Ui::new(cx);
+    let mut ui = Ui::new(cx);
+    ui.var("FR_TEST_RETRIES", "1");
     let (handle, ws, app) = ui.workspace(Ui::settings(), cx);
     ui.local_ready(&app, cx).await;
     // 1 号端口没人听：每次都马上被拒绝
@@ -221,7 +222,7 @@ async fn 几次没连上的主机不再自己连_菜单里能重新连接(cx: &m
     let again = |window: &gpui_kit::Window| ready(window, ("host-again", 1usize));
     cx.wait_for(handle, WAIT, |window, _| connecting(window))
         .await;
-    // 两轮，每轮试六次
+    // 两轮，每轮试两次
     cx.wait_for(handle, WAIT * 4, |_, cx| {
         let app = app.read(cx);
         app.gave_up(&asleep) && !app.reconnecting(&asleep) && app.connect_failed(&asleep)
