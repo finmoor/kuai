@@ -593,6 +593,12 @@ impl Connection {
         }
     }
 
+    /// 共用的那条正在连，还没出结果。
+    pub fn local_connecting() -> bool {
+        let slot = SHARED_LOCAL.lock().unwrap();
+        slot.as_ref().is_some_and(|one| settled(one).is_none())
+    }
+
     /// [`Self::connect_local`]，用找好的随带的 kuaid。
     fn local(binaries: &Binaries) -> Result<Connection> {
         let started = Instant::now();

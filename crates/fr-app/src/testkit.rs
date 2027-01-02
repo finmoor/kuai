@@ -85,6 +85,14 @@ impl Ui {
     /// 隔开的环境，初始化界面库。允许测试的调度器等外面的线程（kuaid 的连接、git 进程）。
     pub fn new(cx: &mut TestAppContext) -> Ui {
         let lock = LOCK.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        // 上一个测试收尾时重连的，连完了再换环境变量：不然连到这个测试的常驻进程上、叫它换程序，正在跑的
+        // `kuai` 命令就断了
+        for _ in 0..600 {
+            if !fr_channel::Connection::local_connecting() {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(50));
+        }
         static NEXT: AtomicU32 = AtomicU32::new(0);
         let dir = target_tmp().join(format!(
             "ui-{}-{}",
