@@ -66,6 +66,13 @@ function pick(path) {
   return [`package(=${name}) & test(/^(ui_tests::)?${area}/)`];
 }
 
+// 文档、译文、清单和代码对得上的测试：多半在别的包里，照改到的文件挑不着。都很快，每次都跑
+const matching = [
+  "package(=fr-plugin) & binary(docs)",
+  "package(=fr-core) & (binary(changelog) | test(/i18n|图标三端都有|用到的字都给了/))",
+  "package(=kuaid) & test(/文档里的命令都认得|同名插件对得上|时限表和代码一样|都声明了会用到什么/)",
+];
+
 const jobs = [];
 function run(name, command, args, quiet) {
   const began = Date.now();
@@ -96,6 +103,7 @@ for (const name of new Set(sources.map((path) => owner(path)?.name).filter(Boole
   run(`排版 ${name}`, "cargo", ["fmt", "-p", name, "--check"], true);
 
 const picked = words.length ? words.map((word) => `test(${word})`) : [...new Set(changed.flatMap(pick))];
+if (!words.length && touched("crates/", "plugins/", "CHANGELOG")) picked.push(...matching);
 if (all || picked.length) {
   // 多半在等别的进程，不占处理器：同时跑的比核数多些
   const threads = String(Math.ceil(availableParallelism() * 1.25));
