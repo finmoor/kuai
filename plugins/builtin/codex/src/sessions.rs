@@ -62,6 +62,7 @@ pub fn list(scan: &Mutex<Scan>, ask: &SessionsAsk) -> Sessions {
             title: title(&path).unwrap_or_default(),
             updated,
             branch: head.branch,
+            scheduled: false,
         });
     }
     Sessions {

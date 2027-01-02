@@ -107,6 +107,8 @@ struct One {
     seen: u64,
     /// 上次整理是什么时候
     tidied: u64,
+    /// 上次把各条通看一遍是什么时候；0 是还没有过
+    reviewed: u64,
     /// 上次整理改了几处，人还没看过
     news: usize,
     /// 上次整理没成的原因
@@ -1438,6 +1440,7 @@ impl Memory {
             whole.notes.push(note);
             done += 1;
         }
+        self.relink(one)?;
         if take == Take::Copy {
             let live = whole.live();
             let (_, rest) = pick(&live, &whole.state.pinned);

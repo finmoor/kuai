@@ -178,7 +178,7 @@ internal fun MemTidySheet(desk: MemDesk, place: String, live: Boolean, onDismiss
     val scope = rememberCoroutineScope()
     val from = desk.from
     val view = remember(place) { memTidying(place, from?.title) }
-    var at by remember { mutableStateOf(view.scopes.first().code) }
+    var at by remember { mutableStateOf(view.scopes.firstOrNull()?.code ?: "new") }
     var busy by remember { mutableStateOf(false) }
     var writer by remember { mutableStateOf(false) }
     var error by remember { mutableStateOf<String?>(null) }
@@ -192,7 +192,7 @@ internal fun MemTidySheet(desk: MemDesk, place: String, live: Boolean, onDismiss
     val setup = remember(shelf, desk.setting) { shelf?.let { memSetup(it, desk.setting) } }
     if (writer) return MemWriterSheet(desk, live) { writer = false }
     Sheet({ if (!busy) onDismiss() }, view.title, scroll = true) {
-        MemWays(view.scopes, at, !busy) { at = it }
+        if (view.scopes.isEmpty()) Lead(view.lead) else MemWays(view.scopes, at, !busy) { at = it }
         MenuSep()
         ValueRow(stringResource(R.string.mem_model), setup?.model.orEmpty(), onClick = if (setup == null || !live || busy) null else ({ writer = true }))
         if (!setup?.slow.isNullOrEmpty()) Lead(setup.slow)

@@ -1,10 +1,11 @@
 //! 整理要的：列出、读各家存着的对话，问模型，看额度（[`Talks`]）。
 
+use std::collections::HashSet;
 use std::sync::atomic::AtomicBool;
 use std::sync::{Arc, Weak};
 
 use anyhow::Result;
-use fr_core::agent::Item;
+use fr_core::agent::{Body, Item};
 use fr_core::oneshot::{Able, Choice};
 use fr_core::program::Program;
 use fr_plugin::proto::Ref;
@@ -33,13 +34,22 @@ impl Real {
     }
 }
 
-fn talk_of(reference: Ref, title: String, updated: u64) -> Talk {
+fn talk_of(reference: Ref, title: String, updated: u64, scheduled: bool) -> Talk {
     Talk {
         id: format!("{}/{}", reference.program, reference.conversation),
         title,
         updated,
         reference: serde_json::json!(reference),
+        scheduled,
     }
+}
+
+/// 定时任务跑出来的对话：程序、会话号。
+fn run_by_tasks(shared: &Shared) -> HashSet<(String, String)> {
+    (shared.tasks).talks(|term| {
+        let found = shared.native.term_reference(term)?;
+        Some((found.program, found.conversation))
+    })
 }
 
 impl Talks for Real {
@@ -49,8 +59,14 @@ impl Talks for Real {
         };
         let mut made: Vec<Talk> = Vec::new();
         let listed = shared.native.stored_talks(&shared.presets(), dirs, since);
+        let runs = run_by_tasks(&shared);
         for one in listed {
-            let talk = talk_of(one.reference, one.title, one.updated);
+            let key = (
+                one.reference.program.clone(),
+                one.reference.conversation.clone(),
+            );
+            let scheduled = one.scheduled || runs.contains(&key);
+            let talk = talk_of(one.reference, one.title, one.updated, scheduled);
             if !made.iter().any(|old| old.id == talk.id) {
                 made.push(talk);
             }
@@ -59,14 +75,24 @@ impl Talks for Real {
         made
     }
 
-    fn items(&self, talk: &Talk) -> Result<Vec<Item>> {
+    fn items(&self, talk: &Talk) -> Result<(Vec<Item>, bool)> {
         let reference: Ref = serde_json::from_value(talk.reference.clone())?;
-        self.shared()?.native.talk_items(reference)
+        let shared = self.shared()?;
+        let key = (reference.program.clone(), reference.conversation.clone());
+        let items = shared.native.talk_items(reference)?;
+        let first = items.iter().find_map(|item| match &item.body {
+            Body::User { text, .. } if !text.trim().is_empty() => Some(text),
+            _ => None,
+        });
+        let sent = first.is_some_and(|text| shared.tasks.sends(text))
+            || run_by_tasks(&shared).contains(&key);
+        Ok((items, sent))
     }
 
     fn of_term(&self, term: &str) -> Option<Talk> {
         let reference = self.0.upgrade()?.native.term_reference(term)?;
-        Some(talk_of(reference, String::new(), fr_core::store::now_ms()))
+        let now = fr_core::store::now_ms();
+        Some(talk_of(reference, String::new(), now, false))
     }
 
     fn ask(

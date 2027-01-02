@@ -133,7 +133,7 @@ class AgentTest : Flow() {
         tap("shop")
         tap("更多")
         tap("整理…")
-        see("仅现有记忆")
+        reads("精简现有的 ")
         tap("开始整理")
         see("正在整理 shop", 30)
         reads(" 条记忆")

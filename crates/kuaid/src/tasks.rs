@@ -2312,6 +2312,33 @@ impl Tasks {
         Some((about, quiet))
     }
 
+    /// 定时任务跑出来的对话（程序、会话号），转成普通会话的不算。`of_term`：还在跑的，终端里连着哪个。
+    pub fn talks(
+        &self,
+        of_term: impl Fn(&str) -> Option<(String, String)>,
+    ) -> HashSet<(String, String)> {
+        let (mut made, mut terms) = (HashSet::new(), Vec::new());
+        for run in (self.file.locked().runs.iter()).filter(|run| !run.detached) {
+            if let Some(talk) = &run.resume {
+                made.insert((run.program.clone(), talk.clone()));
+            }
+            terms.extend(run.term.clone());
+        }
+        made.extend(terms.iter().filter_map(|term| of_term(term)));
+        made
+    }
+
+    /// 说的是不是某个任务的提示词。只看开头一段：运行记录已经清掉的、后半段改过的也认得。
+    pub fn sends(&self, text: &str) -> bool {
+        let opening = |text: &str| -> String {
+            let words: Vec<&str> = text.split_whitespace().collect();
+            words.join(" ").chars().take(40).collect()
+        };
+        let said = opening(text);
+        let file = self.file.locked();
+        !said.is_empty() && (file.tasks.iter()).any(|task| opening(&task.prompt) == said)
+    }
+
     /// 是某次运行名下接着聊的对话（[`Run::own_chat`]）：只在任务页里看，结束了不归档（那次运行可以再
     /// 「继续对话」）。
     pub fn owns_chat(&self, term: &str) -> bool {

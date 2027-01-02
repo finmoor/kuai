@@ -294,7 +294,7 @@ fn 开着才有_别家用工具读写_带着版本改() {
         ("codex", Kind::Project, false)
     );
     let index = bench.tool("memory_index", json!({})).text;
-    assert!(index.contains("[build](build.md)") && index.contains("memory_save"));
+    assert!(index.contains("- build — ") && index.contains("memory_save"));
     assert!(
         bench
             .tool("memory_read", json!({ "name": "build" }))
@@ -461,7 +461,7 @@ fn 和_claude_code_那份对齐() {
     save("one", "First");
     let dir = bench.theirs();
     let read = |name: &str| std::fs::read_to_string(dir.join(name)).unwrap_or_default();
-    assert!(read("one.md").contains("First") && read("MEMORY.md").contains("[one](one.md)"));
+    assert!(read("one.md").contains("First") && read("MEMORY.md").contains("- one.md — "));
 
     // 它写的收进来，文件名换算过的跟着改名；索引里多写的一行也收
     std::fs::write(
@@ -599,11 +599,15 @@ fn 它改过的_时间照改的时候() {
 fn 给它的索引_写明不用改_不提它没有的工具() {
     let bench = Bench::new();
     bench.open("none");
-    for nth in 0..60 {
-        let args = json!({
-            "name": format!("note-{nth}"), "description": "很长的一句说明".repeat(12), "type": "project", "text": "Text"
-        });
-        assert!(!bench.tool("memory_save", args).error);
+    let one = bench.memory.find("", &bench.app()).unwrap();
+    for nth in 0..200 {
+        let note = Note {
+            name: format!("note-{nth}"),
+            about: "很长的一句说明".repeat(12),
+            text: "Text".into(),
+            ..Note::default()
+        };
+        bench.memory.write_note(&one, &note).unwrap();
     }
     let dir = bench.theirs();
     let index = std::fs::read_to_string(dir.join("MEMORY.md")).unwrap();
@@ -611,7 +615,7 @@ fn 给它的索引_写明不用改_不提它没有的工具() {
     assert!(is_said(made) && !index.contains("memory_"), "{index}");
     let names = index.lines().last().unwrap();
     let place = bench.book().place;
-    assert!(place.left == 0 && place.named > 0 && place.named < 60);
+    assert!(place.left == 0 && place.named > 0 && place.named < 200);
     let named: Vec<Item> = (bench.book().items.into_iter())
         .filter(|item| item.named)
         .collect();
@@ -622,12 +626,16 @@ fn 给它的索引_写明不用改_不提它没有的工具() {
     let changed = index
         .replace(made, &format!("{made} Updated."))
         .replace(names, &format!("{names}, deploy"))
-        + "- [deploy](deploy.md) — Tag first\n";
+        + "- [deploy](deploy.md) — Tag first\n- tag.md — Tag first\n";
     std::fs::write(dir.join("MEMORY.md"), changed).unwrap();
     std::fs::write(dir.join("deploy.md"), file("Tag first", "project", "Tag")).unwrap();
-    assert_eq!(bench.book().items.len(), 61);
+    assert_eq!(
+        bench.book().items.len(),
+        201,
+        "多写的那两行指着文件，不另收"
+    );
     let index = std::fs::read_to_string(dir.join("MEMORY.md")).unwrap();
-    assert!(index.contains("[deploy](deploy.md)") && !index.contains("Updated."));
+    assert!(index.contains("- deploy.md — Tag first") && !index.contains("Updated."));
 
     // 别家的说用工具读；存的这条只列名称的说一声
     let told = bench.tool("memory_index", json!({})).text;
@@ -641,10 +649,10 @@ fn 给它的索引_写明不用改_不提它没有的工具() {
     // 找到的比列得下的多
     let told = bench.tool("memory_search", json!({ "query": "note" })).text;
     assert_eq!(told.lines().count(), 21);
-    assert!(told.ends_with("40 more. Add words to narrow the search."));
+    assert!(told.ends_with("180 more. Add words to narrow the search."));
     let ask = json!({ "dir": bench.app(), "query": "note" });
     let found: Book = serde_json::from_value(bench.ask(method::BOOK, ask).unwrap()).unwrap();
-    assert_eq!(found.items.len(), 60, "界面上全列");
+    assert_eq!(found.items.len(), 200, "界面上全列");
 }
 
 #[test]
@@ -757,15 +765,15 @@ fn 整理_问完核对过一起写_能撤销_答不对的什么都不动() {
     assert!(asked.locked().len() == 2 && asked.locked()[0].contains("please run the tests first"));
     assert_eq!(bench.item("tests").unwrap().quote, "run the tests first");
     assert!(bench.item("old").unwrap().archived && find().tidied > 0);
-    // 整理过的会话不再看
-    work(false).unwrap();
-    assert_eq!(asked.locked().len(), 2, "没有新的不问");
     let undo = |steps: Vec<usize>, accept: bool| {
         let ask = json!({ "key": key, "steps": steps, "accept": accept });
         serde_json::from_value::<Tidied>(bench.ask(method::UNDO, ask).unwrap()).unwrap()
     };
     let undone = undo(Vec::new(), false).steps;
     assert!(undone.iter().all(|step| step.state == StepState::Undone) && undone.len() == 2);
+    // 整理过的会话不再看
+    work(false).unwrap();
+    assert_eq!(asked.locked().len(), 2, "没有新的不问");
 
     // 模型答不对：不写，也不算整理过
     bench.memory.kept.locked().apply(|kept| {
@@ -1666,7 +1674,7 @@ fn 整理时看得到做到哪_取消马上停() {
     );
 }
 
-/// 一次最多五批：排不进的下次还在，一直有会话在聊也不会漏。
+/// 自动的一次最多五批：排不进的下次还在，一直有会话在聊也不会漏。手动的看完为止。
 #[test]
 fn 排不进这一次的_下次还在() {
     use super::tidy::tests::{Fake, long, talk};
@@ -1690,9 +1698,15 @@ fn 排不进这一次的_下次还在() {
     let asked = fake.asked.clone();
     let bench = Bench::with(fake);
     bench.open("none");
-    bench.tidy(|| ());
-    assert_eq!(asked.locked().len(), 5);
     let find = || bench.memory.find("", &bench.app()).unwrap();
+    let ask = fr_core::memory::Tidy {
+        dir: bench.app(),
+        scope: Scope::New,
+        ..Default::default()
+    };
+    bench.memory.launch(ask, true, false).unwrap();
+    bench.until("做完", |run| run.is_none());
+    assert_eq!(asked.locked().len(), 5);
     let left: Vec<u64> = (bench.memory.fresh_talks(&find()).iter())
         .map(|talk| talk.updated)
         .collect();
@@ -1708,6 +1722,230 @@ fn 排不进这一次的_下次还在() {
     );
     assert!(bench.memory.fresh_talks(&find()).is_empty());
     bench.caught_up(oldest);
+}
+
+impl Bench {
+    /// 项目里放一个文件。
+    fn file(&self, path: &str, text: &str) {
+        let path = self.home.join("app").join(path);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, text).unwrap();
+    }
+
+    fn git(&self, args: &[&str]) {
+        let mut all = vec![
+            "-c",
+            "user.name=Mochi",
+            "-c",
+            "user.email=mochi@example.com",
+        ];
+        all.extend(args);
+        let out = fr_core::git::command(&self.home.join("app"), &all)
+            .output()
+            .unwrap();
+        assert!(
+            out.status.success(),
+            "{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+    }
+
+    fn tidied(&self) -> Tidied {
+        let one = self.memory.find("", &self.app()).unwrap();
+        self.memory.tidied(&one)
+    }
+}
+
+/// 看完会话再把各条通看一遍：刚记下的也在里面，项目说明、提交、没有了的文件都给它对照。
+#[test]
+fn 看完会话再通看_过时的归档_重叠的合并() {
+    use super::tidy::tests::{Fake, talk};
+    let at = fr_core::store::now_ms();
+    let heard = json!([
+        { "op": "add", "name": "fresh", "type": "project", "description": "Fresh", "text": "New" },
+        { "op": "add", "name": "brief", "type": "project", "description": "Brief", "text": "Gone soon" },
+        { "op": "edit", "name": "release", "type": "project", "description": "How to release",
+          "text": "Edited", "why": "asked" },
+        { "op": "doubt", "name": "titlebar", "why": "Shipped last week" },
+    ]);
+    let verdicts = json!([
+        { "op": "keep", "name": "fresh" },
+        { "op": "archive", "name": "brief", "why": "Nothing new" },
+        { "op": "archive", "name": "release", "why": "In the instructions" },
+        { "op": "archive", "name": "titlebar", "why": "Done" },
+        { "op": "edit", "name": "ports", "type": "project", "description": "Ports: 8080 and 9090",
+          "text": "The proxy takes 80.", "why": "Merged" },
+        { "op": "archive", "name": "port-two", "into": "ports", "why": "Same subject" },
+    ]);
+    let fake = Fake {
+        talks: vec![talk("codex/1", at, "how to release")],
+        answers: Mutex::new(vec![heard.to_string()]),
+        verdicts: Mutex::new(vec![verdicts.to_string()]),
+        ..Fake::default()
+    };
+    let (asked, reviewed) = (fake.asked.clone(), fake.reviewed.clone());
+    let bench = Bench::with(fake);
+    bench.git(&["init", "-q"]);
+    bench.file("CLAUDE.md", "Always run the formatter.");
+    bench.file("CHANGELOG.md", "## 1.0\n\n- Added the titlebar\n");
+    bench.file("docs/kept.md", "x");
+    bench.git(&["add", "-A"]);
+    bench.git(&["commit", "-qm", "Ship the titlebar"]);
+    bench.open("none");
+    for (name, text) in [
+        ("release", "How to release"),
+        ("titlebar", "Waiting for a decision, see `other/place.md`"),
+        ("ports", "8080, see `docs/gone.md` and `docs/kept.md`"),
+        ("port-two", "9090"),
+    ] {
+        bench.save(name, text);
+    }
+    let place = bench.tidy(|| ());
+    assert!(asked.locked()[0].contains("- titlebar — About titlebar"));
+    let prompts = reviewed.locked().clone();
+    let [prompt] = &prompts[..] else {
+        panic!("{prompts:?}")
+    };
+    for part in [
+        "Always run the formatter.",
+        "Ship the titlebar",
+        "Added the titlebar",
+        "\"doubt\":\"Shipped last week\"",
+        "\"missing\":[\"docs/gone.md\"]",
+        "\"fresh\":{",
+    ] {
+        assert!(prompt.contains(part), "{part}\n{prompt}");
+    }
+    assert!(
+        !prompt.contains("\"other/place.md\"]"),
+        "不像从项目根写起的不算"
+    );
+
+    let live = bench.book().items.into_iter().filter(|item| !item.archived);
+    assert_eq!(
+        live.map(|item| item.name).collect::<Vec<_>>(),
+        ["fresh", "ports"]
+    );
+    assert!(
+        bench.item("brief").is_none(),
+        "这次新增又归档的，等于没动过"
+    );
+    let made = bench.tidied();
+    let steps: Vec<_> = (made.steps.iter())
+        .map(|step| (step.name.as_str(), step.kind, step.into.as_str()))
+        .collect();
+    use StepKind::{Add, Archive, Edit};
+    assert_eq!(
+        steps,
+        [
+            ("fresh", Add, ""),
+            ("release", Archive, ""),
+            ("titlebar", Archive, ""),
+            ("ports", Edit, ""),
+            ("port-two", Archive, "ports"),
+        ]
+    );
+    assert_eq!(place.news, 5);
+    let one = bench.memory.find("", &bench.app()).unwrap();
+    assert!(one.reviewed > 0);
+    // 先改过再归档的，留着的是原来的；撤销照样放得回去
+    let text = |name: &str| bench.memory.whole(&one).get(name).unwrap().text.clone();
+    assert!(text("release") == "How to release");
+    let undone = bench
+        .ask(method::UNDO, json!({ "dir": bench.app(), "key": one.id }))
+        .unwrap();
+    let undone: Tidied = serde_json::from_value(undone).unwrap();
+    assert!(
+        undone
+            .steps
+            .iter()
+            .all(|step| step.state == StepState::Undone)
+    );
+    assert!(text("ports").starts_with("8080, see") && !bench.item("port-two").unwrap().archived);
+
+    // 又来一次：只给它看上次以后的提交，更新记录不再给
+    bench.tidy(|| ());
+    let again = reviewed.locked()[1].clone();
+    assert!(again.contains("Ship the titlebar") && !again.contains("Added the titlebar"));
+}
+
+/// 定时任务自己跑的不看、不算进没整理的；人在里面说的照看。自动的隔几天才通看，不看用户的要求。
+#[test]
+fn 定时任务的会话不算_自动的不碰用户的要求() {
+    use super::tidy::tests::{Fake, talk};
+    let at = fr_core::store::now_ms();
+    let job = |id: &str, more: &[&str]| {
+        let (mut one, mut items) = talk(id, at, "Publish the nightly build");
+        one.scheduled = true;
+        items.extend(more.iter().flat_map(|said| talk(id, at, said).1));
+        (one, items)
+    };
+    let fake = Fake {
+        talks: vec![
+            job("codex/1", &[]),
+            job("codex/2", &["never publish on sundays"]),
+        ],
+        answers: Mutex::new(vec!["[]".into(); 2]),
+        ..Fake::default()
+    };
+    let (asked, reviewed) = (fake.asked.clone(), fake.reviewed.clone());
+    let bench = Bench::with(fake);
+    let key = bench.open("none").key;
+    bench.memory.count_talks();
+    assert_eq!(bench.book().place.talks, 0);
+    bench.save("fact", "Known");
+    let ask = json!({ "name": "wish", "description": "Ask first", "type": "feedback",
+        "text": "Ask first", "quote": "ask first" });
+    assert!(!bench.tool("memory_save", ask).error);
+    let find = || bench.memory.find(&key, "").unwrap();
+    let stop = Arc::new(AtomicBool::new(false));
+    let auto = || {
+        bench
+            .memory
+            .work_out(&find(), &Scope::New, true, &stop)
+            .unwrap()
+    };
+    auto();
+    let prompts = asked.locked().clone();
+    let [prompt] = &prompts[..] else {
+        panic!("{prompts:?}")
+    };
+    assert!(prompt.contains("on sundays") && !prompt.contains("nightly build"));
+    assert_eq!(find().marks.len(), 2, "没有人说话的也记下看过了");
+    let review = reviewed.locked().join("");
+    assert!(review.contains("\"fact\":{") && !review.contains("\"wish\":{"));
+    assert!(review.contains("- wish — Ask first"), "只告诉它有这一条");
+    auto();
+    assert_eq!(reviewed.locked().len(), 1, "隔几天才通看一次");
+    bench.tidy(|| ());
+    assert!(reviewed.locked()[1].contains("\"wish\":{"), "手动的都看");
+}
+
+/// 名称换过的（`v1.0-batch`），以前的版本没把别的各条里指着它的换掉。
+#[test]
+fn 指着旧名称的链接_导入时换掉_以前没换的补上() {
+    let bench = Bench::new();
+    let own = bench.own();
+    std::fs::write(
+        own.join("v1.0-batch.md"),
+        file("Batch", "project", "see [[log_dir]]"),
+    )
+    .unwrap();
+    std::fs::write(
+        own.join("log_dir.md"),
+        file("Logs", "project", "in [[v1.0-batch]] [[none.x]]"),
+    )
+    .unwrap();
+    bench.open("copy");
+    let text = |name: &str| {
+        let one = bench.memory.find("", &bench.app()).unwrap();
+        bench.memory.whole(&one).get(name).unwrap().text.clone()
+    };
+    assert_eq!(text("v1-0-batch"), "see [[log-dir]]");
+    assert_eq!(text("log-dir"), "in [[v1-0-batch]] [[none.x]]");
+    bench.save("log-dir", "in [[v1.0-batch]]");
+    bench.memory.heal();
+    assert_eq!(text("log-dir"), "in [[v1-0-batch]]");
 }
 
 /// 后一批看得到前一批写的，又改了同一条的并成一处：撤销回到原来的。

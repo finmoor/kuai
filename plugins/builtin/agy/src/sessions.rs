@@ -270,6 +270,7 @@ pub fn list(ask: &SessionsAsk) -> Sessions {
                 title,
                 updated: one.updated,
                 branch: String::new(),
+                scheduled: false,
             });
         }
     }

@@ -485,7 +485,7 @@ pub(super) fn tidy(
     };
     let title = session.as_ref().map(|(_, title)| title.as_str());
     let view = memory::tidying(&place, title);
-    let scope = (view.scopes.first()).map_or(String::new(), |way| way.code.clone());
+    let scope = (view.scopes.first()).map_or("new".into(), |way| way.code.clone());
     let form = cx.new(|_| TidyForm {
         host,
         place,
@@ -522,8 +522,7 @@ impl TidyForm {
         cx.notify();
         let scope = match (self.scope.as_str(), &self.session) {
             ("session", Some((term, _))) => Scope::Session(term.clone()),
-            ("new", _) => Scope::New,
-            _ => Scope::Own,
+            _ => Scope::New,
         };
         let ask = Tidy {
             key: self.place.key.clone(),
@@ -562,16 +561,22 @@ impl Render for TidyForm {
                 .aria_label(slow.clone())
                 .child(small(slow, look.muted))
         });
+        let what = match view.scopes.is_empty() {
+            true => div()
+                .id("mem-lead")
+                .test_support()
+                .aria_label(view.lead.clone())
+                .child(view.lead)
+                .into_any_element(),
+            false => {
+                let scopes = listed(&view.scopes);
+                ways("mem-scope", scopes, &self.scope, pick, cx).into_any_element()
+            }
+        };
         v_flex()
             .w_full()
             .gap(px(16.))
-            .child(ways(
-                "mem-scope",
-                listed(&view.scopes),
-                &self.scope,
-                pick,
-                cx,
-            ))
+            .child(what)
             .child(
                 h_flex()
                     .gap(px(12.))

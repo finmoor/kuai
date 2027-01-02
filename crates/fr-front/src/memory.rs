@@ -1199,16 +1199,14 @@ pub fn share(all: &Peers, on: &[String]) -> Share {
 #[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
 pub struct MemTidy {
     pub title: String,
-    /// 头一个是默认的。编号：`session` 此会话、`new` 未整理的会话、`own` 仅现有记忆
+    /// 「读取 18 个未整理的会话 · 精简现有的 64 条记忆」；有得选的写在各个选项里，空着
+    pub lead: String,
+    /// 从会话里点开的才有得选，头一个是默认的；空着就是 `new`。编号：`session` 此会话、`new` 整个项目
     pub scopes: Vec<MemWay>,
 }
 
 /// `session`：从哪个会话里点开的（标题）；不是的空着。
 pub fn tidying(place: &Place, session: Option<&str>) -> MemTidy {
-    let since = match place.tidied {
-        0 => tr("最近 30 天"),
-        _ => "",
-    };
     let told = |seat: &Seat| match seat.live {
         true => tf!("{host} {n} 个", host = seat.host.as_str(), n = seat.talks),
         false => tf!(
@@ -1218,26 +1216,33 @@ pub fn tidying(place: &Place, session: Option<&str>) -> MemTidy {
         ),
     };
     let heard = heard(place);
-    let count = match across(place) {
-        false => tf!("{n} 个会话", n = heard),
-        true => (place.seats.iter())
-            .filter(|seat| seat.talks > 0)
-            .map(told)
-            .collect::<Vec<_>>()
-            .join(tr("、")),
+    let hosts = || {
+        let seats = place.seats.iter().filter(|seat| seat.talks > 0);
+        seats.map(told).collect::<Vec<_>>().join(tr("、"))
     };
-    let scopes = [
-        session.map(|title| way("session", tr("此会话"), title)),
-        (heard > 0).then(|| way("new", tr("未整理的会话"), joined([count, since.into()]))),
-        Some(way(
-            "own",
-            tr("仅现有记忆"),
-            tr("合并重复、缩短索引，不读取会话"),
-        )),
-    ];
-    MemTidy {
-        title: tf!("整理 {name} 的记忆", name = place.name),
-        scopes: scopes.into_iter().flatten().collect(),
+    let talks = some(heard, |n| match (across(place), place.tidied) {
+        (false, 0) => tf!("读取最近 30 天的 {n} 个会话", n),
+        (false, _) => tf!("读取 {n} 个未整理的会话", n),
+        (true, 0) => tf!("读取最近 30 天的会话（{hosts}）", hosts = hosts()),
+        (true, _) => tf!("读取未整理的会话（{hosts}）", hosts = hosts()),
+    });
+    let notes = some(place.count, |n| tf!("精简现有的 {n} 条记忆", n));
+    let lead = joined([talks, notes]);
+    let title = tf!("整理 {name} 的记忆", name = place.name);
+    match session {
+        None => MemTidy {
+            title,
+            lead,
+            ..MemTidy::default()
+        },
+        Some(session) => MemTidy {
+            title,
+            scopes: vec![
+                way("session", tr("此会话"), session),
+                way("new", tr("整个项目"), lead),
+            ],
+            ..MemTidy::default()
+        },
     }
 }
 
@@ -1438,7 +1443,8 @@ fn whole(note: &Option<Note>) -> String {
     made + note.text.trim_end() + "\n"
 }
 
-fn step(at: usize, step: &Step) -> MemStep {
+/// `steps`：这一次的全部，找并进去的那条写的什么。
+fn step(at: usize, step: &Step, steps: &[Step]) -> MemStep {
     let shown = step.new.as_ref().or(step.old.as_ref());
     let about = shown.map_or(step.name.clone(), |note| note.about.clone());
     let was = match (&step.old, &step.new) {
@@ -1447,14 +1453,25 @@ fn step(at: usize, step: &Step) -> MemStep {
     };
     let (old, new) = (whole(&step.old), whole(&step.new));
     let hunks = hunks(&old, &new);
+    let into = steps.iter().find(|one| one.name == step.into);
+    let into = into
+        .and_then(|one| one.new.as_ref())
+        .map(|note| &note.about);
     MemStep {
         at: at as u32,
-        tag: tag(step.kind).into(),
+        tag: match step.into.is_empty() {
+            true => tag(step.kind).into(),
+            false => trc("记忆", "合并").into(),
+        },
         about,
         was,
-        why: match step.host.is_empty() {
-            true => step.why.clone(),
-            false => joined([only_text(&step.host), step.why.clone()]),
+        why: match (step.host.as_str(), step.into.as_str()) {
+            ("", "") => step.why.clone(),
+            ("", name) => joined([
+                tf!("并入「{about}」", about = into.map_or(name, |about| about)),
+                step.why.clone(),
+            ]),
+            (host, _) => joined([only_text(host), step.why.clone()]),
         },
         state: match step.state {
             StepState::Done => "",
@@ -1506,15 +1523,16 @@ pub fn tidied(made: &Tidied, since: u64, trouble: &str) -> MemTidied {
             ..MemTidied::default()
         };
     }
-    let count = |kind: StepKind| {
-        let done = |step: &&Step| {
-            step.kind == kind && !matches!(step.state, StepState::Asked | StepState::Undone)
-        };
-        made.steps.iter().filter(done).count()
+    let all = |is: &dyn Fn(&Step) -> bool| {
+        let done = |step: &&Step| !matches!(step.state, StepState::Asked | StepState::Undone);
+        (made.steps.iter().filter(done))
+            .filter(|step| is(step))
+            .count()
     };
+    let count = |kind: StepKind| all(&|step| step.kind == kind && step.into.is_empty());
     let asked = |step: &&Step| step.state == StepState::Asked;
     let steps: Vec<MemStep> = (made.steps.iter().enumerate())
-        .map(|(at, one)| step(at, one))
+        .map(|(at, one)| step(at, one, &made.steps))
         .collect();
     let index = tf!(
         "索引 {before} → {after} token",
@@ -1541,6 +1559,7 @@ pub fn tidied(made: &Tidied, since: u64, trouble: &str) -> MemTidied {
                 },
                 some(count(StepKind::Add), |n| tf!("新增 {n}", n)),
                 some(count(StepKind::Edit), |n| tf!("修改 {n}", n)),
+                some(all(&|step| !step.into.is_empty()), |n| tf!("合并 {n}", n)),
                 some(count(StepKind::Archive), |n| tf!("归档 {n}", n)),
                 some(count(StepKind::Only), |n| tf!("限定 {n}", n)),
                 some(made.steps.iter().filter(asked).count(), |n| {
@@ -2008,14 +2027,13 @@ mod tests {
             (seats[0].talks, seats[1].talks, seats[1].live) = (mine, far, false);
             Place { seats, ..place() }
         };
-        let tidy = tidying(&talks(4, 2), None);
+        let lead = |place: &Place| tidying(place, None).lead;
         assert_eq!(
-            tidy.scopes[0].note,
-            "host-m1 4 个、host-nas 2 个（离线，未包含）"
+            lead(&talks(4, 2)),
+            "读取未整理的会话（host-m1 4 个、host-nas 2 个（离线，未包含）） · 精简现有的 36 条记忆"
         );
-        // 只有离线的那台上有：只能整理现有的
-        let codes = tidying(&talks(0, 2), None).scopes;
-        assert_eq!((codes.len(), &*codes[0].code), (1, "own"));
+        // 只有离线的那台上有：只能精简现有的
+        assert_eq!(lead(&talks(0, 2)), "精简现有的 36 条记忆");
     }
 
     #[test]
@@ -2049,21 +2067,20 @@ mod tests {
         let on = turning_on(&shelf(vec![place.clone()]));
         assert_eq!((&*on.import, &*on.import_on), ("", ""), "有内容的不用导");
         assert_eq!(turning_off().title, "关闭记忆？");
-        let codes = |tidy: &MemTidy| {
-            let codes: Vec<_> = tidy.scopes.iter().map(|one| one.code.clone()).collect();
-            codes.join(" ")
-        };
         let tidy = tidying(&place, Some("修登录"));
-        assert_eq!(codes(&tidy), "session new own");
-        assert_eq!(tidy.scopes[1].note, "3 个会话");
+        let codes: Vec<_> = tidy.scopes.iter().map(|one| &*one.code).collect();
+        assert!(codes == ["session", "new"] && tidy.lead.is_empty());
+        let whole = "读取 3 个未整理的会话 · 精简现有的 36 条记忆";
+        assert_eq!(tidy.scopes[1].note, whole);
+        // 不是从会话里点开的没得选
+        let tidy = tidying(&place, None);
+        assert!(tidy.lead == whole && tidy.scopes.is_empty());
         let never = Place {
             tidied: 0,
-            ..place.clone()
+            count: 0,
+            ..place
         };
-        let note = tidying(&never, None).scopes.remove(0).note;
-        assert_eq!(note, "3 个会话 · 最近 30 天");
-        let idle = Place { talks: 0, ..place };
-        assert_eq!(codes(&tidying(&idle, None)), "own");
+        assert_eq!(tidying(&never, None).lead, "读取最近 30 天的 3 个会话");
         let ask = removal("发版前先测", "NAS 上的也将删除。");
         assert!(ask.body.starts_with("将删除「发版前先测」") && ask.body.contains("NAS"));
 

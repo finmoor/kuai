@@ -1027,6 +1027,7 @@ impl Agent for OpenCode {
                     title: one["title"].as_str().unwrap_or_default().to_string(),
                     updated: one["time"]["updated"].as_u64().unwrap_or(0),
                     branch: String::new(),
+                    scheduled: false,
                 })
             })
             .collect();

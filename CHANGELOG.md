@@ -122,6 +122,11 @@
 - Fixed Claude Code memories longer than 16 KB losing the rest when imported. Entries already cut short are completed from the original files.
 - Fixed a memory Claude Code had just saved taking several seconds to appear, keeping its old date after an edit, and Claude Code repeatedly editing the index that Kuai maintains.
 - Searching a project's memory lists every match instead of the first 20.
+- Tidying memories now ends with a review of all of them: outdated ones are archived, overlapping ones merged and long ones shortened, after comparing them with the project's instructions, recent commits and files that no longer exist. One run covers all sessions, so there is no scope to choose.
+- Memories written by tidying and by AI programs are much shorter.
+- When the memory index is full, descriptions are shortened first, so it lists more memories.
+- Sessions run by scheduled tasks are no longer counted or read when tidying memories. What you type in them still is.
+- Fixed links to imported memories whose names contain dots or underscores.
 - Android: Fixed a session's folder, branch and changes switching to another repository when the AI moved to a different directory.
 - Fixed a check of an older MCP server (SSE) never finishing, and programs in the same directory losing their MCP servers when another session started.
 - Fixed very small numbers in Excel files being previewed as 0, and comparisons of SQLite files missing recent changes.

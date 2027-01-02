@@ -1245,8 +1245,8 @@ function ShareDialog(props: { project: string; onClose: () => void }) {
 
 function TidyDialog(props: { place: Place; from?: From; onClose: () => void }) {
   const { place, from, onClose } = props;
-  const view = read<{ title: string; scopes: Way[] }>(mem_tidying(JSON.stringify(place), from?.title));
-  const [scope, setScope] = useState(view.scopes[0]?.code ?? "own");
+  const view = read<{ title: string; lead: string; scopes: Way[] }>(mem_tidying(JSON.stringify(place), from?.title));
+  const [scope, setScope] = useState(view.scopes[0]?.code ?? "new");
   const [busy, setBusy] = useState(false);
   const [bad, setBad] = useState("");
   const run = async () => {
@@ -1264,7 +1264,8 @@ function TidyDialog(props: { place: Place; from?: From; onClose: () => void }) {
   };
   return (
     <Dialog title={view.title} onClose={onClose} width={480} closable={!busy} class="mdlg mem-dlg">
-      <Ways name="mem-scope" list={view.scopes} now={scope} disabled={busy} onPick={setScope} />
+      {view.lead && <p>{view.lead}</p>}
+      {view.scopes.length > 0 && <Ways name="mem-scope" list={view.scopes} now={scope} disabled={busy} onPick={setScope} />}
       <div class="mem-model">
         <span>{t("使用的模型")}</span>
         <Writer off={busy} />

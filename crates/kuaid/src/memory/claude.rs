@@ -11,7 +11,8 @@ use std::path::PathBuf;
 
 use anyhow::Result;
 use fr_core::memory::{
-    INDEX, Note, Reader, TEXT_MOST, Wrong, is_name, is_said, secret_line, without_far,
+    INDEX, Note, Reader, TEXT_MOST, Wrong, is_name, is_row, is_said, relinked, secret_line,
+    without_far,
 };
 use serde::{Deserialize, Serialize};
 
@@ -71,7 +72,9 @@ impl Memory {
         }
     }
 
-    /// 3.6.0-preview.14 及以前，超过 [`TEXT_MOST`] 的正文收进来时截断了：原文还在的接上后面的。
+    /// 以前的版本收坏了的：
+    /// - 3.6.0-preview.14 及以前，超过 [`TEXT_MOST`] 的正文截断了，原文还在的接上后面的；
+    /// - 3.6.0-preview.17 及以前，名称换过的，别的各条里指着它的没跟着换（[`Self::relink`]）。
     pub(super) fn heal(&self) {
         for mut one in self.live() {
             match self.heal_one(&mut one) {
@@ -107,17 +110,41 @@ impl Memory {
                 (more && made.wrong().is_none_or(|wrong| wrong == Wrong::Quote)).then_some(made)
             });
             if let Some(made) = whole {
-                self.write_note(one, &made)?;
-                // 这样接上的不算这边改过
-                for took in one.took.values_mut().filter(|took| took.rev == note.rev()) {
-                    took.rev = made.rev();
-                }
+                self.mend(one, &note, &made)?;
                 done = true;
             }
         }
+        done |= self.relink(one)?;
         drop(work);
         if done {
             self.keep(one)?;
+        }
+        Ok(done)
+    }
+
+    /// 补一条，不算这边改过。
+    fn mend(&self, one: &mut One, old: &Note, made: &Note) -> Result<()> {
+        self.write_note(one, made)?;
+        for took in one.took.values_mut().filter(|took| took.rev == old.rev()) {
+            took.rev = made.rev();
+        }
+        Ok(())
+    }
+
+    /// 名称不合规矩的收进来时换过，正文里指着它的跟着换。
+    pub(super) fn relink(&self, one: &mut One) -> Result<bool> {
+        let notes = self.whole(one).notes;
+        let known = |name: &str| notes.iter().any(|note| note.name == name);
+        let mut done = false;
+        for note in &notes {
+            if let Some(text) = relinked(&note.text, known) {
+                let made = Note {
+                    text,
+                    ..note.clone()
+                };
+                self.mend(one, note, &made)?;
+                done = true;
+            }
         }
         Ok(done)
     }
@@ -337,7 +364,7 @@ impl Memory {
         let old: BTreeSet<&str> = before.lines().map(str::trim).collect();
         (index.lines().map(str::trim))
             .filter(|line| !line.is_empty() && !line.starts_with('#') && !old.contains(line))
-            .filter(|line| !line.contains("](") && !line.starts_with("---") && !is_said(line))
+            .filter(|line| !is_row(line) && !line.starts_with("---") && !is_said(line))
             .map(|line| line.trim_start_matches(['-', '*', ' ']).to_string())
             .filter(|line| line.chars().count() > 3 && secret_line(line).is_none())
             .collect()

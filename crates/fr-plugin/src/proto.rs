@@ -639,6 +639,9 @@ pub struct SessionEntry {
     /// 最近一次说话时在哪个 Git 分支上；程序没记的是空的
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub branch: String,
+    /// 程序自己的定时任务起的，不是人开的
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub scheduled: bool,
 }
 
 /// `sessions.search`：在存着的全部对话里找字，不限目录。

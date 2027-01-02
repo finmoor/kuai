@@ -422,8 +422,13 @@ fn tidied(ctx: &Ctx, made: &Tidied) -> Result<()> {
         let kind = match step.kind {
             StepKind::Add => tr("新增"),
             StepKind::Edit => tr("修改"),
+            StepKind::Archive if !step.into.is_empty() => tr("合并"),
             StepKind::Archive => tr("归档"),
             StepKind::Only => tr("限定"),
+        };
+        let why = match step.into.is_empty() {
+            true => step.why.clone(),
+            false => format!("→ {} {}", step.into, step.why),
         };
         let state = match step.state {
             StepState::Done => "",
@@ -436,7 +441,7 @@ fn tidied(ctx: &Ctx, made: &Tidied) -> Result<()> {
             kind.into(),
             step.name.clone(),
             state.into(),
-            step.why.clone(),
+            why,
         ]);
     }
     table.print()?;

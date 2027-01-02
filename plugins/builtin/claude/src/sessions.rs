@@ -48,7 +48,11 @@ pub fn list(ask: &SessionsAsk) -> Sessions {
     };
     let sessions: Vec<SessionEntry> = (files.iter().skip(from).take(limit))
         .map(|(updated, path)| {
-            let (title, branch) = about(path).unwrap_or_default();
+            let About {
+                title,
+                branch,
+                scheduled,
+            } = about(path).unwrap_or_default();
             SessionEntry {
                 reference: Ref {
                     program: crate::PROGRAM.into(),
@@ -69,6 +73,7 @@ pub fn list(ask: &SessionsAsk) -> Sessions {
                 title: title.unwrap_or_default(),
                 updated: *updated,
                 branch,
+                scheduled,
             }
         })
         .collect();
@@ -98,20 +103,34 @@ pub fn records_of(reference: &Ref) -> Option<PathBuf> {
 /// 对话的标题：用户起的（`custom-title`）、程序起的（`ai-title`，隔一阵重写一行，看文件末尾），都没有
 /// 取第一句话。
 pub fn title(path: &Path) -> Option<String> {
-    about(path)?.0
+    about(path)?.title
 }
 
-/// 标题，和最近一次说话时在哪个分支上（不在分支上的、没记的是空的）。
-fn about(path: &Path) -> Option<(Option<String>, String)> {
+#[derive(Default)]
+struct About {
+    title: Option<String>,
+    /// 最近一次说话时在哪个分支上；不在分支上的、没记的是空的
+    branch: String,
+    scheduled: bool,
+}
+
+/// 头一句是桌面端的定时任务发的。
+fn scheduled(head: &str) -> bool {
+    let mut lines = (head.lines()).filter_map(|line| serde_json::from_str::<Value>(line).ok());
+    let first = lines.find(|value| value["type"] == "user" && value["isMeta"] != true);
+    first.is_some_and(|value| value["origin"]["subkind"] == "scheduled-trigger")
+}
+
+fn about(path: &Path) -> Option<About> {
     let mut file = std::fs::File::open(path).ok()?;
     let len = file.metadata().ok()?.len();
-    let mut read = |from: u64| -> Option<String> {
+    let mut read = |from: u64, most: u64| -> Option<String> {
         file.seek(SeekFrom::Start(from)).ok()?;
         let mut bytes = Vec::new();
-        (&mut file).take(PEEK).read_to_end(&mut bytes).ok()?;
+        (&mut file).take(most).read_to_end(&mut bytes).ok()?;
         Some(String::from_utf8_lossy(&bytes).into_owned())
     };
-    let tail = read(len.saturating_sub(PEEK))?;
+    let tail = read(len.saturating_sub(PEEK), PEEK)?;
     let (mut own, mut ai, mut branch) = (None, None, None);
     for line in tail.lines().rev() {
         let Ok(value) = serde_json::from_str::<Value>(line) else {
@@ -138,9 +157,13 @@ fn about(path: &Path) -> Option<(Option<String>, String)> {
     }
     let branch = branch.filter(|name| name != "HEAD").unwrap_or_default();
     if let Some(title) = own.or(ai) {
-        return Some((Some(title), branch));
+        return Some(About {
+            title: Some(title),
+            branch,
+            scheduled: scheduled(&read(0, PEEK / 4)?),
+        });
     }
-    let head = read(0)?;
+    let head = read(0, PEEK)?;
     let said = head.lines().find_map(|line| {
         let value: Value = serde_json::from_str(line).ok()?;
         if value["type"] != "user" || value["isMeta"] == true || value["isSidechain"] == true {
@@ -160,7 +183,11 @@ fn about(path: &Path) -> Option<(Option<String>, String)> {
             line.chars().take(80).collect::<String>()
         })
     });
-    Some((said, branch))
+    Some(About {
+        title: said,
+        branch,
+        scheduled: scheduled(&head),
+    })
 }
 
 #[cfg(test)]
@@ -179,6 +206,8 @@ mod tests {
         std::fs::write(
             project.join(format!("{a}.jsonl")),
             concat!(
+                r#"{"type":"user","uuid":"u0","origin":{"kind":"task-notification","subkind":"scheduled-trigger"},"message":{"role":"user","content":"<scheduled-task name=\"nightly\">"}}"#,
+                "\n",
                 r#"{"type":"user","uuid":"u1","message":{"role":"user","content":"修登录页\n第二行"}}"#,
                 "\n",
             ),
@@ -214,12 +243,14 @@ mod tests {
         assert_eq!(first.sessions[0].reference.conversation, b);
         assert_eq!(first.sessions[0].title, "重构配置");
         assert_eq!(first.sessions[0].branch, "feature/a");
+        assert!(!first.sessions[0].scheduled);
         assert_eq!(first.next.as_deref(), Some("1"));
         let second = list(&SessionsAsk {
             after: first.next,
             ..ask
         });
         assert_eq!(second.sessions[0].title, "修登录页");
+        assert!(second.sessions[0].scheduled);
         assert!(second.next.is_none());
         // 引用里记的路径没了：照 origin 重新找
         let mut reference = second.sessions[0].reference.clone();

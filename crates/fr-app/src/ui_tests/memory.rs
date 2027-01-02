@@ -291,13 +291,14 @@ async fn 整理_看进度_查看结果_撤销_搜索连归档的(cx: &mut TestAp
     })
     .await;
 
-    // 没有新会话：只有「仅现有记忆」。开始以后接着看进度，写完的一处已经列着
+    // 没有新会话，只精简现有的，不用选范围。开始以后接着看进度，写完的一处已经列着
     let half = json!({ "part": ops[..ops.find("},").unwrap() + 4] });
     fakes.mode(half.clone());
     click(cx, handle, ("mem-tidy", 0usize));
     until(cx, handle, "整理的框", settled("ok")).await;
     in_window(cx, handle, |window, _| {
-        assert!(shown(window, ("mem-scope", 0usize)) && !shown(window, ("mem-scope", 1usize)));
+        assert_eq!(label(window, "mem-lead"), "精简现有的 2 条记忆");
+        assert!(!shown(window, ("mem-scope", 0usize)));
     });
     click(cx, handle, "ok");
     until(cx, handle, "写出了一处", |window, _| {
@@ -439,7 +440,7 @@ async fn 整理到一半没成_做完的存着_接着整理剩下的(cx: &mut Te
     })
     .await;
 
-    // 两批：头一批在做、开着，第二批等着、收着
+    // 两批会话，再通看一遍：头一批在做、开着，后面的等着、收着
     let ops = json!([{ "op": "add", "name": "pool", "type": "project",
         "description": "连接池上限 20", "text": "数据库只允许 25 个连接" }])
     .to_string();
@@ -447,10 +448,10 @@ async fn 整理到一半没成_做完的存着_接着整理剩下的(cx: &mut Te
     click(cx, handle, ("mem-tidy", 0usize));
     until(cx, handle, "整理的框", settled("ok")).await;
     click(cx, handle, "ok");
-    until(cx, handle, "两批", |window, _| {
+    until(cx, handle, "三批", |window, _| {
         label(window, ("mem-part-said", 0usize)).starts_with("正在写第 1 处 · ")
             && label(window, ("mem-part-said", 1usize)) == "等待中"
-            && !shown(window, ("mem-part", 2usize))
+            && label(window, ("mem-part", 2usize)) == "1 条记忆"
     })
     .await;
     // 头一批做完存着，第二批没登录
@@ -480,8 +481,11 @@ async fn 整理到一半没成_做完的存着_接着整理剩下的(cx: &mut Te
     click(cx, handle, "mem-pane-again");
     until(cx, handle, "接着整理的框", settled("ok")).await;
     in_window(cx, handle, |window, _| {
-        let scope = label(window, ("mem-scope", 0usize));
-        assert!(scope.contains("未整理的会话"), "{scope}");
+        let lead = label(window, "mem-lead");
+        assert!(
+            lead.starts_with("读取") && lead.ends_with("精简现有的 2 条记忆"),
+            "{lead}"
+        );
     });
     click(cx, handle, "ok");
     until(cx, handle, "这一次没有改动", |window, _| {

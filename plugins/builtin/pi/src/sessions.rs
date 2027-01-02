@@ -474,6 +474,7 @@ pub fn list(ask: &SessionsAsk) -> Sessions {
                 title: records::title(&one.file),
                 updated: *updated,
                 branch: String::new(),
+                scheduled: false,
             })
             .collect(),
         next: (to < all.len()).then(|| to.to_string()),
