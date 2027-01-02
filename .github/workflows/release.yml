@@ -195,7 +195,7 @@ jobs:
 
       # package.ps1 里同一条命令，到打包时已编好
       - name: 编界面程序
-        run: cargo build --release -p fr-app
+        run: cargo build --profile app -p fr-app
 
       # 和 kuaid 同时开编，这里等它们传上来
       - name: 等 kuaid
@@ -221,7 +221,7 @@ jobs:
         shell: pwsh
         run: |
           $out = Join-Path $env:RUNNER_TEMP 'profile.txt'
-          Start-Process target\release\fr-app.exe -ArgumentList '--profile' -Wait -NoNewWindow -RedirectStandardOutput $out
+          Start-Process target\app\fr-app.exe -ArgumentList '--profile' -Wait -NoNewWindow -RedirectStandardOutput $out
           $kind = (Get-Content $out -Raw).Trim()
           if ($kind -ne 'release') { throw "kuai.exe 不是正式版：$kind" }
 
@@ -274,7 +274,7 @@ jobs:
 
       # package-linux.sh 里同一条命令，到打包时已编好
       - name: 编界面程序
-        run: cargo build --release -p fr-app
+        run: cargo build --profile app -p fr-app
 
       # 和 kuaid 同时开编，这里等它们传上来
       - name: 等 kuaid
@@ -310,7 +310,7 @@ jobs:
 
       - name: 核对是正式版
         run: |
-          profile=$(target/release/fr-app --profile)
+          profile=$(target/app/fr-app --profile)
           [ "$profile" = release ] || { echo "kuai 不是正式版：$profile"; exit 1; }
 
       # 上面核对的是 target 下的程序：再解开最终的发布包，客户端和随包的 kuaid 都要能运行，.deb 里两样都在

@@ -71,7 +71,7 @@ target=${CARGO_TARGET_DIR:-target}
 
 # 看 PDF 的那一页编在界面程序里（crates/fr-ui/build.rs），少了它编出来的只有一张卡片
 node tools/pack-pdf.mjs
-cargo build --release -p fr-app
+cargo build --profile app -p fr-app
 if [ "$build_kuaid" = 1 ]; then
   if ! rustup target list --installed | grep -qx x86_64-unknown-linux-musl; then
     echo '先运行 rustup target add x86_64-unknown-linux-musl' >&2
@@ -86,7 +86,7 @@ fi
 
 rm -rf "${dist:?}/$name"
 mkdir -p "$out"
-install -m 755 "$target/release/fr-app" "$out/kuai"
+install -m 755 "$target/app/fr-app" "$out/kuai"
 # 符号表有二十多 MB。Windows 版的也不带（在 .pdb 里，不进包）
 strip --strip-all "$out/kuai"
 if [ -n "$kuaid" ]; then

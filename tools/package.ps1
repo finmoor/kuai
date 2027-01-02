@@ -87,12 +87,12 @@ if ($Kuaid) {
 # 看 PDF 的那一页编在界面程序里（crates/fr-ui/build.rs），少了它编出来的只有一张卡片
 node tools/pack-pdf.mjs
 if ($LASTEXITCODE -ne 0) { throw '看 PDF 的那一页打包失败' }
-cargo build --release -p fr-app
+cargo build --profile app -p fr-app
 if ($LASTEXITCODE -ne 0) { throw '客户端编译失败' }
 
 if (Test-Path (Split-Path $out)) { Remove-Item -Recurse -Force (Split-Path $out) }
 New-Item -ItemType Directory -Force $out | Out-Null
-Copy-Item target\release\fr-app.exe (Join-Path $out 'kuai.exe')
+Copy-Item target\app\fr-app.exe (Join-Path $out 'kuai.exe')
 if ($Kuaid) {
     Copy-Item -Recurse $Kuaid (Join-Path $out 'kuaid')
 } else {

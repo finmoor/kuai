@@ -154,6 +154,18 @@ debug = "line-tables-only"
 opt-level = 3
 debug = "line-tables-only"
 
+# 桌面端的正式版（打包脚本用 `--profile app`）：自家的代码照体积编，编快三成多，程序小 22 MB。滚动快不快看的是
+# 依赖（GPUI），它们和画终端的 fr-term 照旧全开：三万个提交的仓库里滚动，一帧 10.6 对 10.8 毫秒
+[profile.app]
+inherits = "release"
+opt-level = "s"
+
+[profile.app.package."*"]
+opt-level = 3
+
+[profile.app.package.fr-term]
+opt-level = 3
+
 # 网页端的核心（fr-web，编成 WebAssembly）：浏览器要下载它，照体积优化
 [profile.web]
 inherits = "release"
