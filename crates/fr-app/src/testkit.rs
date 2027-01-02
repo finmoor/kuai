@@ -184,6 +184,28 @@ impl Ui {
             // SAFETY: 同 `Ui::new`
             unsafe { std::env::set_var(key, path) };
         }
+        self.no_opencode();
+    }
+
+    /// 列会话时要问 OpenCode，它没在运行就现起一个后台服务：换了主目录的，放一个起不来的在 `PATH` 前面，免得真起。
+    fn no_opencode(&mut self) {
+        let bin = self.dir.join("no-opencode");
+        std::fs::create_dir_all(&bin).unwrap();
+        #[cfg(windows)]
+        std::fs::write(bin.join("opencode.cmd"), "@exit /b 1\r\n").unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt as _;
+            let file = bin.join("opencode");
+            std::fs::write(&file, "#!/bin/sh\nexit 1\n").unwrap();
+            std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o755)).unwrap();
+        }
+        let was = std::env::var_os("PATH");
+        let dirs = std::env::split_paths(was.as_deref().unwrap_or_default());
+        let path = std::env::join_paths(std::iter::once(bin).chain(dirs)).unwrap();
+        self.restore.push(("PATH", was));
+        // SAFETY: 同 `Ui::new`
+        unsafe { std::env::set_var("PATH", path) };
     }
 
     /// 测试目录在 Kuai 自己的仓库里：要「不是仓库的目录」时先调（在 [`Self::workspace`] 之前，常驻进程

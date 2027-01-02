@@ -114,7 +114,9 @@ pub fn connect(ctx: &Ctx, start: bool) -> Reply<Http> {
         if let Some(http) = live() {
             return Ok(http);
         }
-        if since.elapsed() >= START_WAIT {
+        // 没装的、起不来的，命令自己已经退出了：不用等满
+        let gone = matches!(child.try_wait(), Ok(Some(status)) if !status.success());
+        if gone || since.elapsed() >= START_WAIT {
             let _ = child.kill();
             return Err(RpcError::other("OpenCode 的后台服务未能启动")
                 .en("The OpenCode service did not start"));
