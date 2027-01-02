@@ -136,7 +136,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           KUAI_WEB_READY: ${{ github.workspace }}/web-ready
         run: |
-          (bash tools/ci/await.sh web web && gh run download "$GITHUB_RUN_ID" --name web --dir web/dist; touch web-ready) &
+          (bash tools/ci/await.sh web web web/dist; touch web-ready) &
           cargo build --release --target ${{ matrix.target }} -p kuaid
       - name: 核对是正式版、带着网页
         run: |
@@ -204,13 +204,8 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           for target in x86_64-pc-windows-msvc x86_64-unknown-linux-musl; do
-            bash tools/ci/await.sh "kuaid-$target" "kuaid $target"
+            bash tools/ci/await.sh "kuaid-$target" "kuaid $target" kuaid-prebuilt
           done
-      - uses: actions/download-artifact@v4
-        with:
-          pattern: kuaid-*
-          merge-multiple: true
-          path: kuaid-prebuilt
 
       - name: 打包
         shell: pwsh
@@ -283,13 +278,8 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           for target in x86_64-pc-windows-msvc x86_64-unknown-linux-musl; do
-            bash tools/ci/await.sh "kuaid-$target" "kuaid $target"
+            bash tools/ci/await.sh "kuaid-$target" "kuaid $target" kuaid-from-windows
           done
-      - uses: actions/download-artifact@v4
-        with:
-          pattern: kuaid-*
-          merge-multiple: true
-          path: kuaid-from-windows
 
       # AppImage 的打包程序和运行时：固定版本，核对校验值（GitHub 给附件记的 SHA-256）。换运行时的
       # 版本时照 vendor/appimage-runtime/README.md 换许可证
@@ -363,13 +353,13 @@ jobs:
           persist-credentials: false
           fetch-depth: 0
           filter: blob:none
-      - uses: actions/download-artifact@v4
-        with:
-          pattern: '*-${{ needs.plan.outputs.key }}'
-          merge-multiple: true
-          path: dist
-          run-id: ${{ needs.plan.outputs.run || github.run_id }}
-          github-token: ${{ github.token }}
+      - name: 取安装包
+        env:
+          GH_TOKEN: ${{ github.token }}
+          KEY: ${{ needs.plan.outputs.key }}
+          RUN: ${{ needs.plan.outputs.run || github.run_id }}
+        run: |
+          for kind in windows linux android; do bash tools/ci/await.sh "$kind-$KEY" "$kind" dist; done
 
       - name: 发布说明
         shell: pwsh

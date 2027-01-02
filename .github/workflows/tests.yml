@@ -78,19 +78,10 @@ jobs:
         if: env.FIRST != 'true'
         env:
           PART: ${{ matrix.part }}
-        run: bash tools/ci/await.sh "$PACK" '${{ inputs.name }} / ${{ matrix.group }} 1/' 120
-      - uses: actions/download-artifact@v4
-        if: env.FIRST != 'true'
-        with:
-          name: ${{ env.PACK }}
+        run: bash tools/ci/await.sh "$PACK" '${{ inputs.name }} / ${{ matrix.group }} 1/' .
       - name: 等 kuaid
         if: matrix.group == 'app' || matrix.group == 'lib'
-        run: bash tools/ci/await.sh kuaid-${{ inputs.name }} '${{ inputs.name }} / kuaid 1/'
-      - uses: actions/download-artifact@v4
-        if: matrix.group == 'app' || matrix.group == 'lib'
-        with:
-          name: kuaid-${{ inputs.name }}
-          path: target/debug
+        run: bash tools/ci/await.sh kuaid-${{ inputs.name }} '${{ inputs.name }} / kuaid 1/' target/debug
 
       # 解在编的时候的位置上：测试里写着编的时候的路径。测试的临时目录照这个标记找 target
       - name: 测
