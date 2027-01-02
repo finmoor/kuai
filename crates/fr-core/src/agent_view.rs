@@ -4,7 +4,7 @@
 //! - 用户的一句话带起一轮；干活时插的话也另起一轮，前一段按结束了的画。
 //! - 结束了的一轮：过程（工具、中间的话、思考）折成一行「用时 …」，下面是计划、最后的回答和这一轮
 //!   改了的文件。进行中的一轮：过程照常列出，连着的几次工具调用只露最新的一步。
-//! - 思考和中间的话一样，直接写出来。
+//! - 思考和中间的话一样，直接写出来；只有小标题的、写给模型自己看的（[`folded`]）收成一行，和工具调用合在一起。
 //! - 连着的几次读取、搜索合成一行，连着的几次改文件合成一行。
 //! - 一轮外的提示、出错单独一行。
 
@@ -12,7 +12,7 @@ use std::hash::{DefaultHasher, Hash, Hasher};
 
 use crate::agent::{
     Ask, AskKind, Body, Choice, ChoiceKind, EditOp, Fail, Hunk, Item, ItemStatus, Model, SentFile,
-    Sub, TIER_STANDARD, Tier, TodoState, ToolClass, TurnEnd,
+    Sub, TIER_STANDARD, Tier, Todo, TodoState, ToolClass, TurnEnd,
 };
 use crate::i18n::{tr, tr_key, trc};
 use crate::program::Program;
@@ -38,10 +38,10 @@ impl Step {
         self.items()[0]
     }
 
-    /// 是工具调用，或者只有小标题的思考：进行中的一轮里连着的几行合成一段。
+    /// 是工具调用，或者收成一行的思考：进行中的一轮里连着的几行合成一段。
     pub fn is_tool(&self, items: &[Item]) -> bool {
         match self {
-            Step::One(at) => is_tool(&items[*at]) || titled(&items[*at]),
+            Step::One(at) => is_tool(&items[*at]) || folded(&items[*at]),
             Step::Reads(_) | Step::Edits(_) => true,
         }
     }
@@ -127,11 +127,16 @@ pub fn is_tool(item: &Item) -> bool {
 
 /// 只有小标题、没有正文的思考（Codex 给的都是这样，一轮里能有几十条）：写成一行小字，和工具调用合在一起。
 pub fn titled(item: &Item) -> bool {
-    let Body::Reasoning { text } = &item.body else {
+    let Body::Reasoning { text, .. } = &item.body else {
         return false;
     };
     let mut lines = (text.lines().map(str::trim)).filter(|line| !line.is_empty());
     !text.trim().is_empty() && lines.all(|line| title(line).is_some())
+}
+
+/// 收成一行的思考：只有小标题的，或者写给模型自己看的（[`Body::Reasoning`] 的 `folded`；只写「思考」，点开看全文）。
+pub fn folded(item: &Item) -> bool {
+    titled(item) || matches!(item.body, Body::Reasoning { folded: true, .. })
 }
 
 /// 思考里的一行小标题：整行加粗的，或者 `#` 开头的。
@@ -234,7 +239,7 @@ fn answer_like(item: &Item) -> bool {
 /// 不画的：还没有字的回复、思考（逐字输出刚开始，或者程序不给思考的内容），不认得的。
 fn hidden(item: &Item) -> bool {
     match &item.body {
-        Body::Assistant { text } | Body::Reasoning { text } => text.trim().is_empty(),
+        Body::Assistant { text } | Body::Reasoning { text, .. } => text.trim().is_empty(),
         Body::Notice { text, .. } => text.trim().is_empty(),
         Body::Unknown => true,
         _ => false,
@@ -463,7 +468,7 @@ pub fn sig(item: &Item) -> u64 {
     (&item.id, item.status, item.end.is_some()).hash(&mut h);
     match &item.body {
         Body::User { text, images } => (0u8, text.len(), images.len()).hash(&mut h),
-        Body::Assistant { text } | Body::Reasoning { text } => (1u8, text.len()).hash(&mut h),
+        Body::Assistant { text } | Body::Reasoning { text, .. } => (1u8, text.len()).hash(&mut h),
         Body::Command {
             command,
             detail,
@@ -808,11 +813,49 @@ impl Line {
 pub fn tool_name(name: &str) -> String {
     match name.strip_prefix("mcp__") {
         Some(rest) => rest.replacen("__", " · ", 1),
-        // Codex、Antigravity 的写法
-        None if matches!(name, "image_gen.generation" | "generate_image") => {
-            tr("生成图片").to_string()
+        // 各家自带的，叫法不同
+        None => match name {
+            "image_gen.generation" | "generate_image" => tr("生成图片"),
+            "AskUserQuestion" | "ask_question" | "request_user_input" | "question" => tr("提问"),
+            "BashOutput" | "TaskOutput" | "manage_task.status" | "manage_task.list" => {
+                tr("查看后台命令")
+            }
+            "KillShell" | "TaskStop" | "manage_task.kill" => tr("停止后台命令"),
+            name => name,
         }
-        None => name.to_string(),
+        .to_string(),
+    }
+}
+
+/// 步骤清单做到哪了。跳过的不算在总数里，和程序在终端里写的一样。
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Progress {
+    /// `4/11`
+    pub count: String,
+    /// 正在做的一步；没有在做的是空的
+    pub now: String,
+    /// 「1 项已跳过，1 项失败」；都没有是空的
+    pub note: String,
+    /// 还有没做的
+    pub going: bool,
+}
+
+pub fn progress(todos: &[Todo]) -> Progress {
+    let count = |state: TodoState| todos.iter().filter(|todo| todo.state == state).count();
+    let (skipped, failed) = (count(TodoState::Skipped), count(TodoState::Failed));
+    let mut note: Vec<String> = Vec::new();
+    if skipped > 0 {
+        note.push(tf!("{n} 项已跳过", n = skipped.to_string()));
+    }
+    if failed > 0 {
+        note.push(tf!("{n} 项失败", n = failed.to_string()));
+    }
+    let now = todos.iter().find(|todo| todo.state == TodoState::Active);
+    Progress {
+        count: format!("{}/{}", count(TodoState::Done), todos.len() - skipped),
+        now: now.map_or(String::new(), |todo| todo.text.clone()),
+        note: note.join(tr("，")),
+        going: todos.len() > count(TodoState::Done) + skipped + failed,
     }
 }
 
@@ -940,7 +983,7 @@ pub fn edited_files(items: &[&Item]) -> Vec<(String, EditOp, u32, u32)> {
     out
 }
 
-/// 一段里做了什么：「读取 2 个文件，修改 1 个文件，运行 2 条命令」。
+/// 一段里做了什么：「读取 2 个文件，修改 1 个文件，运行 2 条命令」。步骤清单不算。
 pub fn run_summary(items: &[&Item]) -> String {
     let reads: Vec<&Item> = items.iter().copied().filter(|item| is_read(item)).collect();
     let edited = edited_files(items).len();
@@ -953,7 +996,7 @@ pub fn run_summary(items: &[&Item]) -> String {
         - commands
         - items
             .iter()
-            .filter(|item| matches!(item.body, Body::Edit { .. }))
+            .filter(|item| matches!(item.body, Body::Edit { .. } | Body::Todo { .. }))
             .count();
     let mut parts: Vec<String> = Vec::new();
     if !reads.is_empty() {
@@ -1154,7 +1197,7 @@ impl Ctx<'_> {
         }
     }
 
-    /// 一条的那一行（命令、别的工具、待办，子任务里的、只有小标题的思考）：进行中的一段露出最新一步时也用它。
+    /// 一条的那一行（命令、别的工具、待办，子任务里的、收成一行的思考）：进行中的一段露出最新一步时也用它。
     pub fn item_line(&self, at: usize) -> Line {
         if self.waiting_in(&[at]).is_some() {
             return self.waiting_line(at);
@@ -1186,21 +1229,20 @@ impl Ctx<'_> {
                 }
             }
             Body::Todo { todos } => {
-                let done = todos
-                    .iter()
-                    .filter(|todo| todo.state == TodoState::Done)
-                    .count();
-                let mut target = format!("{done}/{}", todos.len());
-                if let Some(current) = todos.iter().find(|todo| todo.state == TodoState::Active) {
-                    target.push_str(" · ");
-                    target.push_str(&current.text);
-                }
+                let Progress {
+                    count, now, note, ..
+                } = progress(todos);
+                let target = match now.is_empty() {
+                    true => count,
+                    false => format!("{count} · {now}"),
+                };
                 Line {
                     mono: false,
-                    ..Line::new(Glyph::ListTodo, tr("待办"), target)
+                    note,
+                    ..Line::new(Glyph::ListTodo, tr("步骤"), target)
                 }
             }
-            Body::Reasoning { text } => Line {
+            Body::Reasoning { text, folded } => Line {
                 mono: false,
                 busy,
                 ..Line::new(
@@ -1209,7 +1251,10 @@ impl Ctx<'_> {
                         true => tr("正在思考"),
                         false => tr("思考"),
                     },
-                    gist(text),
+                    match *folded && !titled(item) {
+                        true => String::new(),
+                        false => gist(text),
+                    },
                 )
             },
             Body::Tool {
@@ -1258,7 +1303,7 @@ impl Ctx<'_> {
 
     /// 进行中的一轮里连着的几次工具调用（`steps` 里的位置是 `run`）合成的一行：在等确认的写它；
     /// 最后一段（`active`）里正在做的、刚想到的露出那一步；都做完了的写一句摘要，只有一步的照写那一步，只有思考的
-    /// 写各个小标题。
+    /// 写各个小标题。别的都做了什么时，不提步骤清单；只有清单的写最后那份。
     pub fn run_line(&self, steps: &[Step], run: &[usize], active: bool) -> Line {
         let all: Vec<usize> = (run.iter())
             .flat_map(|&at| steps[at].items().to_vec())
@@ -1273,12 +1318,16 @@ impl Ctx<'_> {
         if let Some(line) = doing.or_else(|| latest.map(|&at| self.item_line(at))) {
             return line;
         }
+        let body = |at: usize| &self.items[steps[at].first()].body;
+        let lists = (run.iter().rev()).find(|&&at| matches!(body(at), Body::Todo { .. }));
         let did: Vec<usize> = (run.iter().copied())
-            .filter(|&at| !titled(&self.items[steps[at].first()]))
+            .filter(|&at| !matches!(body(at), Body::Todo { .. } | Body::Reasoning { .. }))
             .collect();
         match did.as_slice() {
+            [] if let Some(list) = lists => self.step_line(&steps[*list]),
             [] => Line {
                 target: (all.iter().map(|&at| self.item_line(at).target))
+                    .filter(|title| !title.is_empty())
                     .collect::<Vec<_>>()
                     .join(" · "),
                 ..self.item_line(all[0])
@@ -1674,7 +1723,7 @@ pub fn tier_in(model: &Model, wanted: &str, fallback: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::agent::{FileEdit, Todo};
+    use crate::agent::FileEdit;
 
     #[test]
     fn 发来的文件_不收进过程_在最后的算回答() {
@@ -1739,41 +1788,105 @@ mod tests {
         assert_eq!(cards[0].link, "kuai:p:0:0:/w/a.html");
     }
 
+    fn think(id: &str, text: &str, folded: bool) -> Item {
+        let text = text.into();
+        item(id, Body::Reasoning { text, folded })
+    }
+
+    fn run(id: &str, command: &str) -> Item {
+        item(
+            id,
+            Body::Command {
+                command: command.into(),
+                cwd: String::new(),
+                detail: String::new(),
+                output: String::new(),
+                exit: Some(0),
+                background: false,
+            },
+        )
+    }
+
+    fn todo(id: &str, states: &[TodoState]) -> Item {
+        let one = |(nth, state): (usize, &TodoState)| Todo {
+            text: format!("第 {} 步", nth + 1),
+            state: *state,
+        };
+        let todos = states.iter().enumerate().map(one).collect();
+        item(id, Body::Todo { todos })
+    }
+
+    /// 一条条画出来的各行写着什么；`active`：还在进行。
+    fn said(items: &[Item], active: bool) -> Vec<(String, String)> {
+        let body: Vec<usize> = (0..items.len()).collect();
+        let steps = group(items, &body);
+        let ctx = Ctx {
+            items,
+            cwd: "",
+            asked: "",
+        };
+        let lines = live(items, &steps);
+        let last = lines.len() - 1;
+        (lines.iter().enumerate())
+            .map(|(at, line)| match line {
+                Live::One(at) => ctx.step_line(&steps[*at]),
+                Live::Run(run) => ctx.run_line(&steps, run, active && at == last),
+            })
+            .map(|line| (line.verb, line.target))
+            .collect()
+    }
+
+    fn pair(verb: &str, target: &str) -> (String, String) {
+        (verb.to_string(), target.to_string())
+    }
+
+    #[test]
+    fn 写给模型自己看的思考_只写两个字_和连着的工具合成一行() {
+        let (a, b) = (think("a", "First, look.", true), think("b", "Then.", true));
+        assert!(folded(&a) && !titled(&a) && !folded(&think("c", "先看。", false)));
+        assert_eq!(said(std::slice::from_ref(&a), true), [pair("思考", "")]);
+        assert_eq!(said(&[a.clone(), b.clone()], false), [pair("思考", "")]);
+        // 和工具连着的不算做了什么
+        let items = [a.clone(), run("c", "npm test"), b.clone()];
+        assert_eq!(said(&items, true), [pair("运行", "npm test")]);
+        let items = [a, run("c", "npm test"), b, run("d", "ls")];
+        assert_eq!(said(&items, false), [pair("", "运行 2 条命令")]);
+    }
+
+    #[test]
+    fn 步骤清单_跳过的不算总数_和别的工具连着时不提它() {
+        use TodoState::{Active, Done, Failed, Pending, Skipped};
+        let all = [Done, Skipped, Failed, Active, Pending];
+        let list = todo("a", &all);
+        let Body::Todo { todos } = &list.body else {
+            panic!()
+        };
+        assert_eq!(
+            progress(todos),
+            Progress {
+                count: "1/4".into(),
+                now: "第 4 步".into(),
+                note: "1 项已跳过，1 项失败".into(),
+                going: true,
+            }
+        );
+        let Body::Todo { todos } = todo("b", &[Done, Failed, Skipped]).body else {
+            panic!()
+        };
+        assert!(!progress(&todos).going, "没有还没做的了");
+
+        let (one, two) = (todo("a", &[Active, Pending]), todo("b", &[Done, Active]));
+        let lists = [one.clone(), two.clone()];
+        assert_eq!(said(&lists, false), [pair("步骤", "1/2 · 第 2 步")]);
+        let items = [one.clone(), run("c", "npm test"), two.clone()];
+        assert_eq!(said(&items, false), [pair("运行", "npm test")]);
+        let items = [one, run("c", "npm test"), two, run("d", "ls")];
+        assert_eq!(said(&items, false), [pair("", "运行 2 条命令")]);
+    }
+
     #[test]
     fn 只有小标题的思考_和连着的工具合成一行() {
-        let think = |id: &str, text: &str| item(id, Body::Reasoning { text: text.into() });
-        let run = |id: &str, command: &str| {
-            item(
-                id,
-                Body::Command {
-                    command: command.into(),
-                    cwd: String::new(),
-                    detail: String::new(),
-                    output: String::new(),
-                    exit: Some(0),
-                    background: false,
-                },
-            )
-        };
-        let said = |items: &[Item], active: bool| -> Vec<(String, String)> {
-            let body: Vec<usize> = (0..items.len()).collect();
-            let steps = group(items, &body);
-            let ctx = Ctx {
-                items,
-                cwd: "",
-                asked: "",
-            };
-            let lines = live(items, &steps);
-            let last = lines.len() - 1;
-            (lines.iter().enumerate())
-                .map(|(at, line)| match line {
-                    Live::One(at) => ctx.step_line(&steps[*at]),
-                    Live::Run(run) => ctx.run_line(&steps, run, active && at == last),
-                })
-                .map(|line| (line.verb, line.target))
-                .collect()
-        };
-        let pair = |verb: &str, target: &str| (verb.to_string(), target.to_string());
+        let think = |id: &str, text: &str| think(id, text, false);
         let (a, b) = (think("a", "**先看配置**"), think("b", "**再改端口**"));
         // 只有思考的：正在想的写最新的一句，过去了的连着写
         let items = [a.clone(), b.clone()];

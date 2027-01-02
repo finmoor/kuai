@@ -1,10 +1,11 @@
 //! 样本测试：`samples/<版本>/*.json` 是从真的 agy 录下来的一屏屏画面（去掉了本机的路径和账号的数字），连同当时认定
-//! 的结果（`view`）。另装的那份插件也拿它核对，只存在插件库里：在那边改，这里跟着变。
+//! 的结果（`view`）。另装的那份插件也拿它核对，只存在插件库里：在那边改、在那边重写结果（见它的 test.js），这里
+//! 跟着变。
 
 use std::path::PathBuf;
 
 use agent_agy::models::Models;
-use agent_agy::view::{Document, recorded, stopped, view};
+use agent_agy::view::{Document, jobs, recorded, stopped, view};
 use fr_core::agent::{Body, EditOp, FileEdit, Hunk, Item, ItemStatus};
 use fr_plugin::proto::{Line, Screen, ScreenKind, Tri, View};
 use serde_json::{Value, json};
@@ -15,7 +16,11 @@ fn samples() -> PathBuf {
 }
 
 fn sample(name: &str) -> (Screen, View) {
-    let file = samples().join("1.6.4").join(format!("{name}.json"));
+    sample_of("1.6.4", name)
+}
+
+fn sample_of(version: &str, name: &str) -> (Screen, View) {
+    let file = samples().join(version).join(format!("{name}.json"));
     let text = std::fs::read_to_string(&file).unwrap_or_else(|err| panic!("{file:?}：{err}"));
     let sample: Value = serde_json::from_str(&text).unwrap();
     let read = |part: &str| sample[part].clone();
@@ -45,8 +50,8 @@ fn 录下来的每一屏都认成原来的结果() {
             assert_eq!(found, seen(&screen));
             looked += 1;
             if found != serde_json::from_value(sample["view"].clone()).unwrap() {
-                let found = json!(found);
-                wrong.push(format!("{:?}：现在认成 {found}", file.file_name()));
+                let name = file.file_name();
+                wrong.push(format!("{name:?}：现在认成 {}", json!(found)));
             }
         }
     }
@@ -240,6 +245,81 @@ fn 排着好几句_还在干活_认得马上交出去的键() {
     screen.lines[at + 1] = row("  ⎿  Sending to agent...");
     let found = seen(&screen);
     assert_eq!((found.busy, &found.push[..]), (Tri::Yes, ""));
+}
+
+/// 1.6.7 起按键提示全是小写。
+#[test]
+fn 按键提示是小写的_批准_提问_菜单_信任目录照样认() {
+    let of = |name: &str| sample_of("1.6.7", name).1;
+    for (name, about, title) in [
+        ("ask-command", "command", "Command"),
+        ("ask-command-50", "command", "Command"),
+        ("ask-command-long", "command", "Command"),
+        ("ask-edit", "edit", "Pending edit"),
+        ("ask-create", "edit", "Create file"),
+        ("ask-file", "", "File access"),
+    ] {
+        let view = of(name);
+        assert_eq!(view.screen, ScreenKind::Ask, "{name}");
+        assert_eq!(
+            (&*view.ask.about, &*view.ask.title),
+            (about, title),
+            "{name}"
+        );
+        let kinds = kinds(&view);
+        assert!(kinds.iter().any(|(kind, _)| *kind == "allow"), "{name}");
+        assert!(kinds.iter().any(|(kind, _)| *kind == "deny"), "{name}");
+    }
+    for name in ["question-one", "question-many", "question-50"] {
+        let view = of(name);
+        assert_eq!(
+            (view.screen, &*view.ask.kind),
+            (ScreenKind::Ask, "question")
+        );
+    }
+    assert_eq!(of("question-text").ask.choices[0].label, "abc");
+    for name in ["trust", "trust-50"] {
+        let view = of(name);
+        assert_eq!((view.screen, &*view.ask.kind), (ScreenKind::Ask, "menu"));
+    }
+    for name in ["menu-slash", "menu-file", "menu-jobs"] {
+        let view = of(name);
+        assert_eq!(view.screen, ScreenKind::Input, "{name}");
+        assert_eq!(
+            view.draft.state,
+            fr_plugin::proto::DraftState::Text,
+            "{name}"
+        );
+    }
+}
+
+/// 列着步骤时，转圈的那行离输入框远；再排着话，状态行左边也不写「esc to cancel」。
+#[test]
+fn 列着步骤_排着话_输入框里有字_都认得在干活() {
+    for name in ["steps", "steps-50", "steps-draft", "steps-queued"] {
+        let (screen, view) = sample_of("1.6.7", name);
+        assert_eq!((view.busy, view.only_subtasks), (Tri::Yes, false), "{name}");
+        // 状态行看不清的也照转圈的认
+        let mut bare = screen.clone();
+        let foot = bare.lines.iter_mut().rfind(|line| !line.text.is_empty());
+        foot.unwrap().text = "                       auto · Gemini Neon · low".into();
+        assert_eq!(seen(&bare).busy, Tri::Yes, "{name}");
+    }
+}
+
+#[test]
+fn 输入框下面列着后台命令_停在那里不算在干活() {
+    for name in ["jobs", "jobs-34", "jobs-draft"] {
+        let (screen, view) = sample_of("1.6.7", name);
+        assert_eq!(
+            (view.screen, view.busy),
+            (ScreenKind::Input, Tri::No),
+            "{name}"
+        );
+        assert!(jobs(&screen), "{name}");
+    }
+    assert!(!jobs(&sample("idle").0));
+    assert!(!jobs(&sample("busy-agents").0), "子代理不是命令");
 }
 
 #[test]

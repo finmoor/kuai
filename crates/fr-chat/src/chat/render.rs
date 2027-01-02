@@ -4,10 +4,11 @@
 //! （对比的配色和 Git 页一样）。输入框见 [`super::composer`]。
 
 use fr_core::agent::{
-    Body, EditOp, Fail, Hunk, Image as AgentImage, Item, ItemStatus, SentFile, TodoState, ToolClass,
+    Body, EditOp, Fail, Hunk, Image as AgentImage, Item, ItemStatus, SentFile, ToolClass,
 };
 use fr_core::i18n::tr;
 use fr_core::tf;
+use fr_front::chat::{TodoMark, TodoView};
 use fr_ui::enlarge::Enlarge;
 use fr_ui::ui::Faces as _;
 use fr_ui::{fonts, ui};
@@ -138,7 +139,7 @@ impl ChatView {
         let text = |row: ListRow| match row {
             ListRow::Step(at, _) => matches!(
                 &self.layout.steps[at],
-                Step::One(item) if !model::titled(&items[*item]) && matches!(items[*item].body, Body::Assistant { .. } | Body::Reasoning { .. } | Body::Notice { .. } | Body::Plan { .. } | Body::Sent { .. } | Body::Noted { .. })
+                Step::One(item) if !model::folded(&items[*item]) && matches!(items[*item].body, Body::Assistant { .. } | Body::Reasoning { .. } | Body::Notice { .. } | Body::Plan { .. } | Body::Sent { .. } | Body::Noted { .. })
             ),
             _ => false,
         };
@@ -1071,7 +1072,8 @@ impl ChatView {
                     detail_box(cx)
                         .px(px(12.))
                         .py(px(8.))
-                        .child(todo_list(todos, cx))
+                        .text_size(fonts::chat_px(13.5))
+                        .children(todo_rows(&fr_front::chat::todo_views(todos), cx))
                 });
                 v_flex()
                     .w_full()
@@ -1089,8 +1091,31 @@ impl ChatView {
                 )
                 .into_any_element()
             }
+            // 写给模型自己看的：收着，点开看全文
+            Body::Reasoning { text, folded: true } => {
+                let open = self.is_open(key, false);
+                let line = self.item_line(at);
+                let head = self.draw_line(
+                    SharedString::from(format!("chat-think-{key}")),
+                    line,
+                    Some((key.to_string(), open)),
+                    cx,
+                );
+                let body = open.then(|| {
+                    div().w_full().pl(px(22.)).pb(px(6.)).child(
+                        self.linked_text(&item.id, text, cx)
+                            .text_size(fonts::chat_px(13.5))
+                            .line_height(relative(1.6)),
+                    )
+                });
+                v_flex()
+                    .w_full()
+                    .child(head)
+                    .children(body)
+                    .into_any_element()
+            }
             // 和回复一样直接写出来；插件对消息的命令不对着它
-            Body::Reasoning { text } => div()
+            Body::Reasoning { text, .. } => div()
                 .id(SharedString::from(format!("chat-think-{key}")))
                 .test_support()
                 .w_full()
@@ -1231,14 +1256,16 @@ impl ChatView {
             ui::tones(cx).add_fg,
             ui::tones(cx).del_fg,
         );
-        let target = ui::clipped(SharedString::from(format!("{id}-t")), line.target)
-            .flex_shrink(1.)
-            .when(line.waiting, |el| el.text_color(warning))
-            .when(line.mono, |el| {
-                el.font_family(fonts::mono())
-                    .text_size(fonts::chat_px(12.5))
-            })
-            .when(line.path, |el| el.text_ellipsis_start());
+        let target = (!line.target.is_empty()).then(|| {
+            ui::clipped(SharedString::from(format!("{id}-t")), line.target)
+                .flex_shrink(1.)
+                .when(line.waiting, |el| el.text_color(warning))
+                .when(line.mono, |el| {
+                    el.font_family(fonts::mono())
+                        .text_size(fonts::chat_px(12.5))
+                })
+                .when(line.path, |el| el.text_ellipsis_start())
+        });
         let row = h_flex()
             .id(id)
             .w_full()
@@ -1258,7 +1285,7 @@ impl ChatView {
                         .child(line.verb),
                 )
             })
-            .child(target)
+            .children(target)
             .when(line.added > 0, |el| {
                 el.child(count_text(format!("+{}", line.added), success))
             })
@@ -2058,35 +2085,46 @@ fn framed(id: SharedString, shot: &Shot, max: (f32, f32), cx: &App) -> Stateful<
         )
 }
 
-/// 待办的每一项：做完的打勾，在做的是筷子，没做的是点。
-fn todo_list(todos: &[fr_core::agent::Todo], cx: &App) -> AnyElement {
-    let muted = cx.theme().muted_foreground;
+/// 待办的一项至少多高
+pub(super) const TODO_ROW: f32 = 27.;
+
+/// 待办的每一项：做完的打勾，在做的是筷子，没做的是点，跳过的划掉，没做成的打叉。只有在做的是亮的。
+pub(super) fn todo_rows(todos: &[TodoView], cx: &App) -> Vec<Div> {
+    let (muted, danger) = (cx.theme().muted_foreground, cx.theme().danger);
     let dim = ui::tones(cx).dim;
-    v_flex()
-        .w_full()
-        .text_size(fonts::chat_px(13.5))
-        .children(todos.iter().map(|todo| {
-            let mark = match todo.state {
-                TodoState::Done => Icon::new(IconName::Check)
-                    .size(px(15.))
-                    .text_color(muted)
-                    .into_any_element(),
-                TodoState::Active => fr_ui::marks::sticks(16.).into_any_element(),
-                _ => (div().size(px(6.)).rounded_full().bg(dim)).into_any_element(),
-            };
-            h_flex()
-                .min_h(px(27.))
-                .gap(px(10.))
-                .child(h_flex().flex_none().w(px(16.)).justify_center().child(mark))
-                .child(
-                    div()
-                        .flex_1()
-                        .min_w_0()
-                        .when(todo.state == TodoState::Done, |el| el.text_color(muted))
-                        .child(todo.text.clone()),
-                )
-        }))
-        .into_any_element()
+    let icon = |name: IconName, color: Hsla| {
+        let icon = Icon::new(name).size(px(15.)).text_color(color);
+        icon.into_any_element()
+    };
+    let row = |todo: &TodoView| {
+        let mark = match todo.state {
+            TodoMark::Done => icon(IconName::Check, muted),
+            TodoMark::Failed => icon(IconName::X, danger),
+            TodoMark::Skipped => icon(IconName::Minus, muted),
+            TodoMark::Active => fr_ui::marks::sticks(16.).into_any_element(),
+            TodoMark::Pending => (div().size(px(6.)).rounded_full().bg(dim)).into_any_element(),
+        };
+        let quiet = match todo.state {
+            TodoMark::Active => None,
+            TodoMark::Pending => Some(dim),
+            TodoMark::Done | TodoMark::Skipped | TodoMark::Failed => Some(muted),
+        };
+        h_flex()
+            .w_full()
+            .flex_none()
+            .min_h(px(TODO_ROW))
+            .gap(px(10.))
+            .child(h_flex().flex_none().w(px(16.)).justify_center().child(mark))
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .when_some(quiet, |el, color| el.text_color(color))
+                    .when(todo.state == TodoMark::Skipped, |el| el.line_through())
+                    .child(todo.text.clone()),
+            )
+    };
+    todos.iter().map(row).collect()
 }
 
 /// 参数原文排成多行的 JSON（不是 JSON 的原样）。
@@ -2135,7 +2173,7 @@ fn took_line(item: &Item, cx: &App) -> Option<Div> {
 }
 
 /// 能点开的一行上的箭头：收着朝右，点开朝下。
-fn fold_mark(open: bool, cx: &App) -> Icon {
+pub(super) fn fold_mark(open: bool, cx: &App) -> Icon {
     let icon = match open {
         true => IconName::ChevronDown,
         false => IconName::ChevronRight,

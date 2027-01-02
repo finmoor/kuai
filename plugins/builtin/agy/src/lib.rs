@@ -28,7 +28,7 @@ use fr_plugin::run::Launch;
 use fr_plugin::serve::{Agent, Builtin, Host, Reply};
 use serde_json::json;
 
-use halt::Halts;
+use halt::{Halts, Reread};
 use launch::SKIP;
 
 /// 只编一次的正则。
@@ -361,8 +361,17 @@ impl Agent for Agy {
                 file.ok_or_else(|| RpcError::bad_params("没有这个子会话").en("No such subagent"))?;
             return self.books.read(Some(&file), &ask);
         }
+        let failing = || self.books.failing(file.as_deref()?);
         let Some(at) = &ask.at else {
-            return self.books.read(file.as_deref(), &ask);
+            let mut answer = self.books.read(file.as_deref(), &ask)?;
+            // 没在跑的，不会再重试了
+            if let Some((error, stop)) = failing().filter(|_| answer.open_turn)
+                && let Some(last) = answer.items.last().filter(|one| one.item.id == error)
+            {
+                let turn = last.item.turn;
+                halt::close(&mut answer, turn, stop);
+            }
+            return Ok(answer);
         };
         let seen = self.running(at, |run| run.halts.seen())?;
         // 先盯上再读：读的时候又写了的也收得到
@@ -372,7 +381,11 @@ impl Agent for Agy {
             watched,
             ..self.books.read(file.as_deref(), &ask)?
         };
-        let answer = self.running(at, |run| run.halts.fill(answer, seen))?;
+        if ask.mode == ReadMode::Before {
+            return self.running(at, |run| run.halts.older(answer));
+        }
+        let failing = failing().map(|(_, stop)| stop);
+        let answer = self.running(at, |run| run.halts.fill(answer, seen, failing))?;
         self.entitle(at, answer)
     }
 
@@ -438,19 +451,27 @@ impl Agent for Agy {
             Tri::No => view::stopped(&ask.screen),
             _ => None,
         };
-        let halted = self.running(&ask.at, |run| {
+        let idle = seen.screen == ScreenKind::Input && seen.busy == Tri::No;
+        let jobs = view::jobs(&ask.screen);
+        let reread = self.running(&ask.at, |run| {
             // 启动时给了完全访问的，状态行上照样写着「自动」这些，做什么都不问；「规划」是另一回事
             if let Some(mode) = seen.status.mode.as_mut().filter(|mode| *mode != "plan")
                 && run.argv.iter().any(|arg| arg == SKIP)
             {
                 *mode = "full".into();
             }
-            run.halts.look(stopped)
+            run.halts.look(stopped, idle, jobs)
         });
-        if halted.unwrap_or(false)
-            && let Some(host) = self.host.get()
-        {
-            host.records_dirty(&ask.at);
+        match (reread, self.host.get()) {
+            (Ok(Reread::Now), Some(host)) => host.records_dirty(&ask.at),
+            (Ok(Reread::Later), Some(host)) => {
+                let (host, at) = (host.clone(), ask.at);
+                std::thread::spawn(move || {
+                    std::thread::sleep(halt::BARE + Duration::from_millis(100));
+                    host.records_dirty(&at);
+                });
+            }
+            _ => {}
         }
         Ok(seen)
     }

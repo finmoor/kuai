@@ -840,6 +840,9 @@ pub enum Body {
     Reasoning {
         #[serde(default)]
         text: String,
+        /// 写给模型自己看的（Antigravity CLI 只给英文的摘要）：只写一行「思考」，点开才看得到
+        #[serde(default, skip_serializing_if = "is_false")]
+        folded: bool,
     },
     /// 运行命令
     Command {
@@ -1137,6 +1140,10 @@ pub enum TodoState {
     Pending,
     Active,
     Done,
+    /// 不用做了
+    Skipped,
+    /// 没做成
+    Failed,
     #[serde(other)]
     Other,
 }
@@ -1441,7 +1448,7 @@ impl State {
                 };
                 match &mut self.items[at].body {
                     Body::Assistant { text: old }
-                    | Body::Reasoning { text: old }
+                    | Body::Reasoning { text: old, .. }
                     | Body::Command { output: old, .. }
                     | Body::Tool { output: old, .. } => old.push_str(&text),
                     _ => return Changed::Nothing,

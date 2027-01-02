@@ -65,6 +65,8 @@ const CLEAR_ROUNDS: usize = 4;
 const CLEAR_PRESSES: usize = 120;
 /// 轮着换的选项最多按几次
 const CYCLE: usize = 8;
+/// 状态行窄得没写着是哪一档的，改到这么宽看（见 [`Talk::widen`]）
+const WIDE: u16 = 120;
 /// 程序起来不到这么久的，轮换里没有要换的那种时过一会儿再找
 const FRESH: Duration = match cfg!(test) {
     true => Duration::ZERO,
@@ -942,6 +944,28 @@ impl Talk {
         Ok(Some(tall))
     }
 
+    /// 窗口窄，程序没把状态行写全的：临时改宽，等看得到 `told` 说的，换成那时的判断。放掉就改回去。本来就够宽、
+    /// 改不了的是 `None`。
+    fn widen<'a>(
+        &self,
+        session: &'a Session,
+        plugin: &Arc<Running>,
+        view: &mut View,
+        told: impl Fn(&View) -> bool,
+    ) -> Result<Option<Stretch<'a>>> {
+        let Ok(wide) = session.widen(WIDE, true) else {
+            return Ok(None);
+        };
+        wide.drawn();
+        // 有的清了屏从头画，画到一半的认不出
+        let seen = |view: &View| known(view) && (view.screen != ScreenKind::Input || told(view));
+        if let Some(now) = self.judge(session, plugin, SHOWN, seen) {
+            on_input(&now)?;
+            *view = now;
+        }
+        Ok(Some(wide))
+    }
+
     /// 往终端里写以前的最后一眼：照 `view` 定下按什么键以后，屏幕还是那个样子才许写。不是的一个键也不写，报
     /// [`NotReady`]：看清了到写下去的这一会儿里，程序可能正好弹出确认框，跟着的回车就替人批准了。正重画到一半、
     /// 认不出的，等它画好再比。
@@ -1696,7 +1720,7 @@ impl Talk {
         }
         let nav = (view.ask.nav.as_ref()).ok_or_else(|| anyhow!(tr("该选项需在终端中操作")))?;
         let options: Vec<AskChoice> = (view.ask.choices.iter())
-            .filter(|one| one.kind == "other")
+            .filter(|one| one.kind == "other" && !one.write)
             .cloned()
             .collect();
         let own: Vec<&str> = (picked.iter().copied())
@@ -1704,10 +1728,21 @@ impl Talk {
             .collect();
         let own = own.join(" ");
         let text = find("text");
-        if !own.is_empty() && text.is_none() {
-            bail!(tr("未找到该选项"));
-        }
+        // 要另开一屏写的：写完交的是它，连同勾上的
+        let page = match (own.is_empty(), &text) {
+            (false, None) => {
+                let page = view.ask.choices.iter().find(|one| one.write);
+                Some(page.ok_or_else(|| anyhow!(tr("未找到该选项")))?.id.clone())
+            }
+            _ => None,
+        };
+        let aside = |view: &View, page: &str| {
+            let view = self.choose(session, plugin, view, page)?;
+            let view = self.write(session, plugin, &view, &own)?;
+            self.confirm(session, plugin, &view)
+        };
         let after = match find("submit") {
+            None if page.is_some() => aside(view, &page.unwrap_or_default())?,
             None => match own.is_empty() {
                 true => {
                     let one = (options.iter())
@@ -1741,10 +1776,15 @@ impl Talk {
                 }
                 // 终端里先写过字的那一项也要对上
                 let written = text.as_ref().is_some_and(|one| !one.label.is_empty());
-                if !own.is_empty() || written {
-                    view = self.write(session, plugin, &view, &own)?;
+                match page {
+                    Some(page) => aside(&view, &page)?,
+                    None => {
+                        if !own.is_empty() || written {
+                            view = self.write(session, plugin, &view, &own)?;
+                        }
+                        self.choose(session, plugin, &view, &submit.id)?
+                    }
                 }
-                self.choose(session, plugin, &view, &submit.id)?
             }
         };
         // 几题的答完最后一题：程序列出回答再问一次交不交，都答了的替人交
@@ -2335,7 +2375,11 @@ impl Talk {
         view = self.at_input(&session, &plugin, view)?;
         let mut seen: Vec<Option<String>> = Vec::new();
         let mut presses = 0;
+        let mut wide = None;
         let err = loop {
+            if read(&view).is_none() && wide.is_none() {
+                wide = self.widen(&session, &plugin, &mut view, |view| read(view).is_some())?;
+            }
             let now = read(&view);
             if now.as_deref() == Some(value) {
                 return Ok(());

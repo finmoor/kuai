@@ -2712,6 +2712,9 @@ pub struct AskChoice {
     /// 现在用着的是这一项（程序打了勾、写了 `(current)`；`label` 里去掉这个记号）
     #[serde(default, skip_serializing_if = "is_false")]
     pub current: bool,
+    /// 提问里选了它要另开一屏自己写（那一屏上有 `text`）：各端不列它，在题下直接写
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub write: bool,
 }
 
 // ---------- 插件自己做的动作 ----------

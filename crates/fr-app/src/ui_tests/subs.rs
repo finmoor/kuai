@@ -281,7 +281,7 @@ async fn 子任务的对话里能发话_能停下它(cx: &mut TestAppContext) {
 }
 
 /// 假 Claude Code 主对话的记录文件。
-fn main_record(config: &Path) -> PathBuf {
+pub(super) fn main_record(config: &Path) -> PathBuf {
     let projects = std::fs::read_dir(config.join("projects")).unwrap();
     (projects.flatten())
         .filter_map(|project| std::fs::read_dir(project.path()).ok())

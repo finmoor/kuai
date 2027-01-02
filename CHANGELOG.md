@@ -138,6 +138,18 @@
 - Choosing Other in a question now lets you type the answer right below it.
 - Windows hosts delete the login key of a removed host on their own while another host is connected to them. Otherwise, the notice names the host whose key still needs administrator rights.
 - An MCP server's page shows how it does on each host, such as a missing command or a sign-in that is still needed. Sign in on all hosts in one go.
+- When an AI lists its steps, the chat shows the current step and how many are done above the message box. Click it to see all steps.
+- Antigravity's thinking is now collapsed to one line. Click it to read the full text.
+- Fixed Antigravity sessions still shown as working after they had stopped, for example when a background command or subagent had been canceled or stopped, or a development server was left running.
+- Fixed approvals, questions, folder trust and `/` commands not working in chats with Antigravity 1.6.7, including in narrow windows and on phones.
+- Fixed Antigravity sessions started with "Ask every time". `--settings` in the preset command was ignored, and commands still ran without asking if the global settings of Antigravity allowed it.
+- Fixed messages with two or more images not being sent to Antigravity.
+- Fixed changing Antigravity's permission mode in narrow windows, such as on phones. It failed and left a different mode on, and the chat could show a mode that was not in use.
+- Fixed extra spaces shown inside long commands that Antigravity subagents ask to run.
+- When Antigravity retries a failed request on its own, the chat no longer shows the turn as failed, and the error is removed once the retry succeeds.
+- Fixed Antigravity sessions shown as idle, and completion notices sent too early, while steps were listed and a message was queued.
+- Antigravity's questions also let you type your own answer right below them. In multiple-choice questions, it is sent along with the options you picked.
+- Fixed the working time including the previous turn when queued messages are handled one after another.
 
 ## 3.5.0
 

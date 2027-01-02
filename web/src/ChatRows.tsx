@@ -1,7 +1,7 @@
 // 对话里的一行行（同电脑版 fr-chat 的 render.rs）：话、过程、回答、改动、出错。排成什么样由核心定（ChatRow），这里只管画。
 import { type ComponentChildren, Fragment } from "preact";
 import { useEffect, useRef, useState } from "preact/hooks";
-import type { ChatRow, DiffLine, FileView, ImageRef, LineView, StepDetail, StepIcon, StepView } from "./chat-types";
+import type { ChatRow, DiffLine, FileView, ImageRef, LineView, StepDetail, StepIcon, StepView, TodoView } from "./chat-types";
 import { fetchImage } from "./attach";
 import { bothStamp } from "./gitTime";
 import { fileIconOf, Icon } from "./icons";
@@ -72,9 +72,11 @@ function Line(props: { line: LineView; open?: boolean; onClick?: () => void }) {
   const body = (
     <>
       {line.verb && <span class="vb">{line.verb}</span>}
-      <span class={`tg ${line.mono ? "mono" : ""} ${line.path ? "path" : ""}`} title={line.target}>
-        {line.path ? <bdi>{line.target}</bdi> : line.target}
-      </span>
+      {line.target && (
+        <span class={`tg ${line.mono ? "mono" : ""} ${line.path ? "path" : ""}`} title={line.target}>
+          {line.path ? <bdi>{line.target}</bdi> : line.target}
+        </span>
+      )}
       <Counts added={line.added} removed={line.removed} />
       {line.note && <span class="nt">{line.note}</span>}
       {line.chip && <span class="chip">{line.chip}</span>}
@@ -137,6 +139,21 @@ function FileRow(props: { file: FileView; id: string; actions: RowActions }) {
           <Diff lines={file.lines} more={file.more} />
         </div>
       )}
+    </>
+  );
+}
+
+/** 待办的每一项（同电脑版 `todo_rows`）：做完的打勾，在做的是筷子，没做的是点，跳过的划掉，没做成的打叉。 */
+export function Todos(props: { todos: TodoView[] }) {
+  const mark = { done: <Icon name="check" />, failed: <Icon name="x" />, skipped: <Icon name="minus" />, active: <span class="spin" />, pending: null };
+  return (
+    <>
+      {props.todos.map((todo, index) => (
+        <div key={index} class={`todo ${todo.state}`}>
+          <i>{mark[todo.state]}</i>
+          <span>{todo.text}</span>
+        </div>
+      ))}
     </>
   );
 }
@@ -209,12 +226,7 @@ function Detail(props: { detail: StepDetail; id: string; name: string; actions: 
     case "todos":
       return (
         <div class="sheet todos">
-          {detail.todos.map((todo, index) => (
-            <div key={index} class={`todo ${todo.state}`}>
-              <i>{todo.state === "done" ? <Icon name="check" /> : todo.state === "active" ? <span class="spin" /> : null}</i>
-              <span>{todo.text}</span>
-            </div>
-          ))}
+          <Todos todos={detail.todos} />
         </div>
       );
   }

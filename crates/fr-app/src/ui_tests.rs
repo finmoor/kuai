@@ -64,6 +64,7 @@ mod shots;
 mod side;
 mod skills;
 mod starts;
+mod steps;
 mod subs;
 mod sync;
 mod tasks;

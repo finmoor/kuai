@@ -248,7 +248,7 @@ serve({
 - `title` 写成 `permissions`（要额外的权限）、`external_directory`（去项目外的目录）、`doom_loop`（反复做同一件事）的，问的不是做不做 `item` 那一条：各端照自己的语言问，范围写在 `detail`，定时任务不照规则替人答。
 - `guess`：`body` 是照屏幕拼的，和原文可能有出入（折行的地方分不清是不是它自己换的行），或者不知道命令在哪个目录里运行。记录里也没有这一条的，定时任务不照规则替人答。
 - `choices` 照屏幕上的先后。`id` 自己定；`key` 是按哪个键选它；`selected` 是指着的那一项；`checked` 勾上了；`hint` 是写在后面的说明；`current` 是现在用着的（`label` 里去掉打的勾、`(current)`）；`scope` 是「以后不再询问」放开到什么范围。
-- 选项的 `kind`：`allow` 允许、`session` 本会话不再询问、`always` 一直不再询问、`deny` 拒绝、`abort` 拒绝并停下、`cancel` 关掉、`other` 别的。`question`、`plan` 里另有 `text`（指着它能自己写，`label` 是已经写的字）和 `submit`（多选的「交」）。
+- 选项的 `kind`：`allow` 允许、`session` 本会话不再询问、`always` 一直不再询问、`deny` 拒绝、`abort` 拒绝并停下、`cancel` 关掉、`other` 别的。`question`、`plan` 里另有 `text`（指着它能自己写，`label` 是已经写的字）和 `submit`（多选的「交」）。选了要另开一屏才能写的那一项是 `other`，带 `write`：各端不列它，在题下直接写，kuaid 选它、在那一屏（有 `text`）写进去再确认。
 - 有的选项没有自己的键，写 `nav`：挪动的 `prev`、`next`，确认的 `confirm`，勾选的 `toggle`。
 
 ```json AskView
@@ -384,7 +384,7 @@ kuaid 每写一步都等屏幕上出现结果：屏幕动过以后又 3 秒没�
 - **立即发送**：`busy` 是 `yes` 时按 `push`（没有的按 `keys`），等排着的几句都从 `info.queued` 里去掉（见 [session.md](session.md#recordsread)）。
 - 有的程序停下来时把排着的话放回输入框：框原来空着、现在是它们的，替用户按回车。打断、立即发送都这样。
 - **回答**：选项有 `key` 的按它；没有的照 `nav` 挪到 `selected` 是它，再按 `confirm`。多选的把 `checked` 对上再按 `submit` 那一项；自己写的挪到 `text` 那一项打进去。最后等 `mark` 变了。
-- **换选项**：`cycle` 的一下一下按，看 `status`，转了一圈没有就报没有这一项。途中会经过「完全访问」的（照 `order`），程序在干活时不换。`open` 的先清空输入框，输入那句、回车，等 `panel`（或 `panels` 里）出现要换的那个，挪到要的值，按 `apply`，等面板关掉。程序在干活时也这样换，下一次请求起生效；这时没认出面板的不按 Esc，免得打断它。
+- **换选项**：`cycle` 的一下一下按，看 `status`，转了一圈没有就报没有这一项；窗口窄、`status` 里没有这一项的，临时改宽再看，所以看不到时不写，别猜。途中会经过「完全访问」的（照 `order`），程序在干活时不换。`open` 的先清空输入框，输入那句、回车，等 `panel`（或 `panels` 里）出现要换的那个，挪到要的值，按 `apply`，等面板关掉。程序在干活时也这样换，下一次请求起生效；这时没认出面板的不按 Esc，免得打断它。
 
 ### `act.send`
 

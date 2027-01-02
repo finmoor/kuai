@@ -7,7 +7,7 @@ use std::sync::{Arc, Mutex};
 use std::time::SystemTime;
 
 use fr_core::agent::{Body, Item};
-use fr_plugin::proto::{ReadMode, RecInfo, Records, RecordsAsk, RecordsState};
+use fr_plugin::proto::{ReadMode, RecInfo, Records, RecordsAsk, RecordsState, Stop};
 use fr_plugin::rpc::RpcError;
 use fr_plugin::serve::Reply;
 use serde::Deserialize;
@@ -77,6 +77,14 @@ impl Books {
             .filter(|agent| agent.log.starts_with("file:"))
             .filter_map(|agent| Some(sessions::local(&agent.log).parent()?.to_path_buf()))
             .collect()
+    }
+
+    /// 读到的最后一条是出错，这一轮还没写完：是哪一条、会算怎么停的。
+    pub fn failing(&self, file: &Path) -> Option<(String, Stop)> {
+        let book = self.book(file);
+        let book = book.lock().unwrap_or_else(|e| e.into_inner());
+        let (errors, stop) = book.reader.as_ref()?.failing.as_ref()?;
+        Some((errors.last()?.clone(), *stop))
     }
 
     /// 这一轮里还没做完的几条；读不成的是空的。
@@ -301,12 +309,15 @@ impl Book {
             at: meta.modified().ok(),
         };
         if self.stamp == Some(stamp) {
-            // 主对话没动，派出去的可能又做了几步
-            let subs = self.reader.as_mut().map(|one| one.going(&self.items));
-            if self.items.info.subs != subs && subs.is_some() {
-                self.items.info.subs = subs;
-                self.items.epoch += 1;
-                self.info_changed = self.items.epoch;
+            // 主对话没动，派出去的可能又做了几步、停掉了
+            self.items.epoch += 1;
+            let subs = (self.reader.as_mut()).map(|one| one.going(&mut self.items));
+            match self.items.info.subs != subs && subs.is_some() {
+                true => {
+                    self.items.info.subs = subs;
+                    self.info_changed = self.items.epoch;
+                }
+                false => self.items.epoch -= 1,
             }
             return Ok(());
         }
@@ -325,7 +336,7 @@ impl Book {
             reader.written(&mut self.items, at.as_millis() as u64);
         }
         if let Some(reader) = &mut self.reader {
-            self.items.info.subs = Some(reader.going(&self.items));
+            self.items.info.subs = Some(reader.going(&mut self.items));
             self.items.info.background = Some(reader.jobs(&self.items));
         }
         if self.items.info != info {

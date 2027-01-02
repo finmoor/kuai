@@ -691,7 +691,8 @@ fn commands_in(
 /// 程序 `starter` 起的 `shell` 是用来起 MCP 服务的，不是在跑命令。电脑忙、npx 要现下载时，它们比程序晚起
 /// 好几秒，只看时间会当成命令，终端就一直休眠不了、定时任务一直不算做完：
 ///
-/// - Windows 上 Claude Code、Codex、OpenCode 跑命令用 bash、PowerShell，`cmd` 只用来起 `.cmd` 的服务；
+/// - Windows 上 Claude Code、Codex、OpenCode、Antigravity CLI 跑命令用 bash、PowerShell，`cmd` 只用来起
+///   `.cmd`、`.bat` 的服务；
 /// - 别的程序经 `cmd /c npx …` 起的；
 /// - npx 自己为了运行装好的包再起的那个 shell。
 #[cfg(any(windows, target_os = "linux", test))]
@@ -702,7 +703,8 @@ fn serving(
     starter_args: impl Fn() -> Vec<String>,
 ) -> bool {
     let by_cmd = shell == "cmd"
-        && (matches!(starter, "claude" | "codex" | "opencode") || runs_package(&shell_args()));
+        && (matches!(starter, "claude" | "codex" | "opencode" | "agy")
+            || runs_package(&shell_args()));
     by_cmd || (starter == "node" || starter.starts_with("npm")) && runs_package(&starter_args())
 }
 
@@ -2082,10 +2084,16 @@ mod tests {
             (3, 2, "cmd", 9, tool),
             (4, 3, "pwsh", 9, "pwsh.exe -Command \"npm test\""),
         ]));
+        // Antigravity CLI 的插件带的服务是 .bat，起得晚；它跑命令用 PowerShell
+        let dart = r#"cmd.exe /c ""C:\flutter\bin\dart.bat" mcp-server""#;
+        let served: [Row; 2] = [(2, 1, "agy", 0, "agy"), (3, 2, "cmd", 24, dart)];
+        assert!(!run(&served));
+        let test = (4, 2, "pwsh", 60, r#"pwsh.exe -Command "npm test""#);
+        assert!(run(&[served[0], served[1], test]));
         // 不知道用哪种 shell 跑命令的程序：npx 的不算，别的照旧算
-        assert!(!run(&[(2, 1, "agy", 0, "agy"), (3, 2, "cmd", 9, npx)]));
+        assert!(!run(&[(2, 1, "goose", 0, "goose"), (3, 2, "cmd", 9, npx)]));
         let ping = "cmd /c ping -t 127.0.0.1";
-        assert!(run(&[(2, 1, "agy", 0, "agy"), (3, 2, "cmd", 9, ping)]));
+        assert!(run(&[(2, 1, "goose", 0, "goose"), (3, 2, "cmd", 9, ping)]));
         // Linux：npx 直接起，再起一个 sh
         assert!(!run(&[
             (2, 1, "claude", 0, "claude"),

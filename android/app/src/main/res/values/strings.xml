@@ -306,6 +306,7 @@
     <string name="stop_run_ask">Stop this run?</string>
     <string name="stop_run_note">The session ends, and the steps after the run are skipped.</string>
     <string name="redo_step">Retry step</string>
+    <string name="steps">Steps</string>
     <string name="stop_steps">Stop steps</string>
     <string name="cancel_retry">Cancel retry</string>
     <string name="run_waits">Starts after the steps before the run.</string>

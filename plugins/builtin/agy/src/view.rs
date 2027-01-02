@@ -1,11 +1,11 @@
 //! 认画面：一屏字 → 是哪种界面、在不在干活、输入框里的字、提问、状态行。纯函数；认不出就说认不出。
 //!
-//! Antigravity CLI 的界面（1.6.4）从下往上：状态行（左边 `? for shortcuts`、`esc to cancel`，右边
+//! Antigravity CLI 的界面（1.6.4、1.6.7）从下往上：状态行（左边 `? for shortcuts`、`esc to cancel`，右边
 //! `auto · Gemini Neon · low`，「每次询问」时没有前面的模式）、横线、输入框（`> ` 开头，续行缩进两格）、横线。
 //! 横线和窗口一样宽；对话里分隔用的短一截。干活时输入框上面有转圈的一行（`⣾ Generating...`）。
 //!
 //! 补全菜单、`/model` 这些面板画在输入框和状态行中间；要人批准、问人时整个输入框换成 `Command`、`Question`
-//! 这样的标题、横线、内容、按键提示。
+//! 这样的标题、横线、内容、按键提示。按键提示里的词，1.6.4 首字母大写，1.6.7 全是小写：都不分大小写地认。
 
 use fr_core::agent::{Body, FileEdit, Item};
 use fr_core::term_text::{cells, width};
@@ -23,6 +23,11 @@ use crate::re;
 const COPIED: usize = 20;
 /// 选项一项折开以后最多几行
 const FOLDS: usize = 6;
+/// 按键提示最多折成几行
+const WRAPPED: usize = 5;
+/// 转圈那行离输入框最多隔几行；下面列着步骤的最多隔几行（七步、头尾各省略一行，窄了会折）
+const NEAR: usize = 6;
+const LISTED: usize = 16;
 /// 「哪个子代理要批准什么」折开以后最多几行，连同下面那条横线
 const TITLE: usize = 5;
 
@@ -43,20 +48,46 @@ fn interrupted(row: &str) -> bool {
 
 /// 问人的那些框最底下的按键提示，补全菜单的不是
 fn asking(row: &str) -> bool {
-    match re!(r"^\s*↑/↓ Navigate\b").is_match(row) {
-        true => !completing(row),
-        false => re!(r"^\s*enter Submit\b.* · esc Back\b").is_match(row),
+    match re!(r"(?i)^\s*↑/↓ Navigate\b").is_match(row) {
+        // 子代理的一页另外认，见 [`managed`]
+        true => !completing(row) && !choosing(row),
+        false => re!(r"(?i)^\s*enter Submit\b.* · esc Back\b").is_match(row),
     }
+}
+
+/// 打开了要批准的那个子代理的一页，最底下的按键提示：1.6.4 写 `/ select`，1.6.7 写 `1/2 select`
+fn choosing(row: &str) -> bool {
+    re!(r"(?i)^\s*↑/↓ Navigate · [\d/]+ select · enter confirm\b").is_match(row)
 }
 
 /// 补全菜单最底下的按键提示
 fn completing(row: &str) -> bool {
-    re!(r"\btab Complete$").is_match(row)
+    re!(r"(?i)\btab Complete$").is_match(row)
 }
 
 /// 只有几个选项的一屏（信任目录、选登录方式）最底下的按键提示
 fn picks(row: &str) -> bool {
-    re!(r"^\s*↑/↓ Navigate · enter (Confirm|Select|Continue)$").is_match(row)
+    re!(r"(?i)^\s*↑/↓ Navigate · enter (Confirm|Select|Continue)$").is_match(row)
+}
+
+/// 最底下的按键提示（`last`：它的最后一行）从第几行起、写着什么。窄了 1.6.4 截掉后面的，1.6.7 折成几行：接成一行。
+/// 认不出开头的就是 `last` 那一行。
+fn hinted(rows: &[&str], last: usize) -> (usize, String) {
+    let start = re!(r"(?i)^\s*(↑/↓ Navigate|enter Submit)\b");
+    let from = (rows[..=last].iter().enumerate().rev())
+        .take(WRAPPED)
+        .take_while(|(_, row)| !row.is_empty())
+        .find(|(_, row)| start.is_match(row))
+        .map_or(last, |(at, _)| at);
+    (from, joined(&rows[from..=last]))
+}
+
+/// 折成几行的按键提示接成一行。
+fn joined(rows: &[&str]) -> String {
+    let parts: Vec<&str> = (rows.iter())
+        .map(|row| row.trim().trim_end_matches('·').trim_end())
+        .collect();
+    parts.join(" · ")
 }
 
 /// 面板最底下的按键提示（窄了会折行）
@@ -119,10 +150,12 @@ struct Foot {
 }
 
 /// 状态行：左边写着什么，右边的模型、思考深度、权限模式。不是状态行是 None。窄了先省掉右边，有提问时右边再多几段
-/// （`⚑ 1 needs you`）。
+/// （`⚑ 1 needs you`），再窄只剩这几段。
 fn footer(text: &str, names: &Names) -> Option<Foot> {
     let mut chunks: Vec<&str> = re!(r"\s{2,}").split(text.trim()).collect();
-    let known = re!(r"^(\? for shortcuts|esc to cancel|activated bash mode)").is_match(chunks[0]);
+    let known =
+        re!(r"^(\? for shortcuts|esc to cancel|activated bash mode|press ↑ to edit queued)")
+            .is_match(chunks[0]);
     let left = match known || chunks.len() > 1 {
         true => chunks.remove(0),
         false => "",
@@ -135,7 +168,8 @@ fn footer(text: &str, names: &Names) -> Option<Foot> {
     let plans = parts.next_if_eq(&"Orchestrator").is_some();
     let name = parts.next().unwrap_or_default();
     let effort = parts.next().filter(|effort| EFFORTS.contains(effort));
-    if !known && effort.is_none() {
+    let crowd = re!(r"^(?:(?:⚑ \d+ needs? you|\d+ subagents?|/agents|alt\+\[ agents)(?: · |$))+$");
+    if !known && effort.is_none() && !crowd.is_match(right) {
         return None;
     }
     let status = match name.starts_with(|one: char| one.is_ascii_uppercase()) {
@@ -204,7 +238,7 @@ fn draft_of(lines: &[Line], rows: &[&str], top: usize, bottom: usize) -> Draft {
         typed[0].insert(0, '!');
     }
     let over = top.checked_sub(1).map_or("", |at| rows[at]);
-    let images = (re!(r"^\s*▸ 📎 (\d+) media attached \(").captures(over))
+    let images = (re!(r"^\s*▸ 📎 (\d+) media attached\s+\(").captures(over))
         .and_then(|found| found[1].parse().ok())
         .unwrap_or(0);
     let text = typed.join("\n").trim().to_string();
@@ -771,7 +805,7 @@ fn blocked(rows: &[&str], rule: usize, cols: usize, foot: &Option<Foot>) -> Opti
     let ask = Blocked {
         tool: found[2].into(),
         who: found[1].into(),
-        body: unfold(within(&inside[line? + 1..]), cols.saturating_sub(5)),
+        body: unfold(within(&inside[line? + 1..]), cols.saturating_sub(6)),
         choices: vec![
             choice("allow", "allow", "approve", "ctrl+k"),
             choice("manage", "other", "manage", "alt+j"),
@@ -790,17 +824,17 @@ fn within<'a, 'b>(rows: &'a [&'b str]) -> &'a [&'b str] {
 /// 子代理的一页（`rows` 到按键提示为止）：是哪个子代理、提示上面的几行、提示。窗口窄时提示折成几行，接成一行。
 fn paged<'a, 'b>(rows: &'a [&'b str]) -> Option<(&'b str, &'a [&'b str], String)> {
     let who = rows.first()?.trim().strip_prefix("main › ")?;
-    let start = re!(r"^\s*↑/↓ (navigate|scroll) · ");
+    let start = re!(r"(?i)^\s*↑/↓ (navigate|scroll)\b");
     let from = (rows.iter()).rposition(|row| start.is_match(row))?;
-    let hint: Vec<&str> = rows[from..].iter().map(|row| row.trim()).collect();
-    (hint.len() < 5).then(|| (who, &rows[..from], hint.join(" · ")))
+    let hint = joined(&rows[from..]);
+    (rows.len() - from < 5).then(|| (who, &rows[..from], hint))
 }
 
 /// 打开了要批准的那个子代理的一页：`⚠ Approval Required`、`> Bash`、要做的事、编了号的选项，一条横线，
 /// 再下面是它做过的（`Trajectory — …`）。`rows` 到按键提示为止。
 fn managed(rows: &[&str], cols: usize, foot: &Option<Foot>) -> Option<View> {
     let (who, rows, hint) = paged(rows)?;
-    if !hint.starts_with("↑/↓ navigate · / select · enter confirm") {
+    if !choosing(&hint) {
         return None;
     }
     // 一页放不下，选项可能还在下面：`(1–29 of 79 lines)`
@@ -852,7 +886,7 @@ fn managed(rows: &[&str], cols: usize, foot: &Option<Foot>) -> Option<View> {
     let ask = Blocked {
         tool: tool.into(),
         who: who.into(),
-        body: unfold(within(said), cols.saturating_sub(6)),
+        body: unfold(within(said), cols.saturating_sub(10)),
         choices,
     };
     Some(ask.view(0, foot))
@@ -916,16 +950,13 @@ fn question(said: &[&str], options: &[Choice]) -> AskView {
     let mut choices = Vec::new();
     let mut own = false;
     for option in options {
-        if option.ticked.is_none() && re!(r"^Write-in\b").is_match(&option.label) {
-            own = option.pointed;
-            // 多选里自己写的那一项要另开一屏，勾选的对不上：只能到终端写
-            if many {
-                continue;
-            }
-        }
+        // 自己写的那一项要另开一屏；多选的写完连同勾上的一起交
+        let write = option.ticked.is_none() && re!(r"^Write-in\b").is_match(&option.label);
+        own |= write && option.pointed;
         choices.push(AskChoice {
             selected: option.pointed,
             checked: option.ticked == Some(true),
+            write,
             ..choice(&format!("o{}", option.number), "other", &option.label, "")
         });
     }
@@ -1011,9 +1042,14 @@ fn short(title: &str, foot: &Option<Foot>) -> View {
     }
 }
 
-/// 要人确认、问人的那一屏：`hint` 是按键提示那一行。不是的是 None。
-fn asked(rows: &[&str], cols: usize, hint: usize, foot: &Option<Foot>) -> Option<View> {
-    let (tall, keys, rows) = (rows.len(), rows[hint], &rows[..hint]);
+/// 要人确认、问人的那一屏：`hint` 是按键提示从哪一行起、写着什么。不是的是 None。
+fn asked(
+    rows: &[&str],
+    cols: usize,
+    (hint, keys): (usize, &str),
+    foot: &Option<Foot>,
+) -> Option<View> {
+    let (tall, rows) = (rows.len(), &rows[..hint]);
     let end = rows.iter().rposition(|row| !row.is_empty())?;
     if !rows.iter().any(|row| option_of(row).is_some())
         && !rows
@@ -1023,7 +1059,7 @@ fn asked(rows: &[&str], cols: usize, hint: usize, foot: &Option<Foot>) -> Option
         return None;
     }
     // 是哪种框照按键提示认：它在最底下，命令里的字到不了
-    let command = re!(r"· (tab Amend|ctrl\+g )").is_match(keys);
+    let command = re!(r"(?i)· (tab Amend|ctrl\+g )").is_match(keys);
     // 标题和它下面的横线
     let line = rows.iter().rposition(|row| rule(row, cols));
     let start = line.map_or(0, |line| line + 1);
@@ -1203,13 +1239,17 @@ pub fn view(screen: &Screen, names: &Names, read: impl Fn(&str) -> Option<Docume
         rows[last]
     };
 
-    if asking(under)
-        && let Some(found) = asked(&rows, cols, last, &foot)
+    let (from, hint) = match under {
+        "" => (last, String::new()),
+        _ => hinted(&rows, last),
+    };
+    if asking(&hint)
+        && let Some(found) = asked(&rows, cols, (from, &hint), &foot)
     {
         return found;
     }
-    if picks(under)
-        && let Some(found) = picking(&rows, last, &foot)
+    if picks(&hint)
+        && let Some(found) = picking(&rows, from, &foot)
     {
         return found;
     }
@@ -1314,6 +1354,27 @@ fn push(rows: &[&str]) -> String {
         .map_or_else(String::new, |found| found[1].to_string())
 }
 
+/// 输入框上面转圈的那一行写着什么（`⣾ Generating...`），没在转的是空的。`top` 是它下面头一行。模型列了步骤的，中间
+/// 还隔着清单，紧挨着往下排：
+///
+/// ```text
+/// ⣟ 4/11 steps · 1 skipped · 1 failed · Running command... 2s
+///   ⎿  ⋮ 4 earlier
+///      ✗ 第五步
+///      ● 第六步
+///      ⋮ 5 more
+/// ```
+fn spinning<'a>(rows: &[&'a str], top: usize) -> Option<&'a str> {
+    (rows[..top].iter().rev().enumerate())
+        .take_while(|(nth, row)| *nth < NEAR || (*nth < LISTED && !row.is_empty()))
+        .find_map(|(_, row)| {
+            let (first, text) = row.split_once(' ')?;
+            let mut first = first.chars();
+            let spins = matches!(first.next(), Some('\u{2801}'..='\u{28ff}'));
+            (spins && first.next().is_none() && !text.is_empty()).then_some(text)
+        })
+}
+
 /// 看得到输入框的一屏。`top`、`bottom` 是输入框的两条横线，`last` 是状态行上面最后有字的那一行。
 fn typing(
     screen: &Screen,
@@ -1371,20 +1432,10 @@ fn typing(
         return waits;
     }
     let queue = queued(rows, top);
-    let spinning = (rows[queue.saturating_sub(6)..queue].iter().rev())
-        .find_map(|row| {
-            let (first, text) = row.split_once(' ')?;
-            let mut first = first.chars();
-            let spins = matches!(first.next(), Some('\u{2801}'..='\u{28ff}'));
-            (spins && first.next().is_none() && !text.is_empty()).then_some(text)
-        })
-        .unwrap_or_default();
-    // 框里有字时左边是空的，只看得到转圈
-    let own = !spinning.is_empty()
-        || (!menu
-            && foot
-                .as_ref()
-                .is_some_and(|foot| foot.left == "esc to cancel"));
+    let spinning = spinning(rows, queue).unwrap_or_default();
+    // 框里有字时左边是空的，只看得到转圈。排着话的，手上的活没完
+    let held = |left: &str| left == "esc to cancel" || left.starts_with("press ↑ to edit queued");
+    let own = !spinning.is_empty() || (!menu && foot.as_ref().is_some_and(|foot| held(&foot.left)));
     let busy = own || helping;
     let compact = spinning.starts_with("Compacting conversation");
     let secs = (spinning.split_once('('))
@@ -1412,6 +1463,18 @@ fn typing(
         status: status_of(foot),
         ..View::default()
     }
+}
+
+/// 输入框下面列着在后台跑的命令（`● [17:42:11] npm run dev running`），或者状态行上写着有几条。
+pub fn jobs(screen: &Screen) -> bool {
+    let rows: Vec<&str> = (screen.lines.iter())
+        .map(|line| line.text.trim_end())
+        .collect();
+    let Some((_, bottom)) = input_box(&rows, usize::from(screen.cols)) else {
+        return false;
+    };
+    let job = re!(r"^\s*\S \[\d+:\d+:\d+\] |\b\d+ task\(s\)");
+    rows[bottom + 1..].iter().any(|row| job.is_match(row))
 }
 
 /// 这一轮是怎么停的。

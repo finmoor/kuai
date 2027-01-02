@@ -10,13 +10,14 @@ import type {
   ChatSettings,
   ChoiceView,
   ScreenView,
+  StepsView,
   SubRow,
   AwaitRow,
   ImageRef,
 } from "./chat-types";
 import { Aside } from "./ChatAside";
 import { ChatFind } from "./ChatFind";
-import { CopyButton, Diff, Markdown, Row, topSpace, type RowActions, type RowKind } from "./ChatRows";
+import { CopyButton, Diff, Markdown, Row, Todos, topSpace, type RowActions, type RowKind } from "./ChatRows";
 import { AttachStrip, dropDraft, fetchImage, Gallery, prepare, toDrafts, Zoom, type Draft, type Shown } from "./attach";
 import { ask_said, Chat, past_command } from "./core/fr_web";
 import { Icon } from "./icons";
@@ -299,14 +300,48 @@ export function ChatPane(props: Omit<Parameters<typeof Pane>[0], "onSub" | "over
   );
 }
 
-/** 输入框上面列着的几个还在跑的子会话，点了看它的对话（同电脑版 `render_subs`）。 */
-function Subs(props: { rows: SubRow[]; awaits: AwaitRow[]; onSub: OnSub }) {
-  const { rows, awaits } = props;
+/** 程序列的步骤，这一轮做到哪了：一行，点开是整份清单（同电脑版 `render_steps`）。 */
+function StepsRow(props: { steps: StepsView; open: boolean; onToggle: () => void }) {
+  const { steps, open } = props;
+  const list = useRef<HTMLDivElement>(null);
+  const at = steps.todos.findIndex((todo) => todo.state === "active");
+  // 换了一步、刚点开时滚到正在做的那步，上面留一步，下面是接着要做的
+  useLayoutEffect(() => {
+    const first = list.current?.children[Math.max(at - 1, 0)] as HTMLElement | undefined;
+    if (at >= 0 && first) list.current!.scrollTop = first.offsetTop;
+  }, [open, at]);
+  return (
+    <>
+      <button aria-expanded={open} onClick={props.onToggle}>
+        <Icon name="listTodo" class="lead" />
+        {/* 点开的清单里标着正在做的那步，这里不再写一遍 */}
+        <span class="nm only" title={steps.now}>
+          {open ? t("步骤") : steps.now}
+        </span>
+        {steps.note && <small>{steps.note}</small>}
+        <small>{steps.count}</small>
+        <Icon name={open ? "down" : "right"} />
+      </button>
+      {open && (
+        <div class="steps" ref={list}>
+          <Todos todos={steps.todos} />
+        </div>
+      )}
+    </>
+  );
+}
+
+/** 输入框上面的卡片：这一轮做到哪一步了，几个还在跑的子会话（点了看它的对话），在等的回复（同电脑版
+ *  `render_subs`）。 */
+function Subs(props: { steps: StepsView | null; rows: SubRow[]; awaits: AwaitRow[]; onSub: OnSub }) {
+  const { steps, rows, awaits } = props;
   const [all, setAll] = useState(false);
-  if (rows.length === 0 && awaits.length === 0) return null;
+  const [listed, setListed] = useState(false);
+  if (!steps && rows.length === 0 && awaits.length === 0) return null;
   const shown = all || rows.length <= SUBS_FIRST + 1 ? rows : rows.slice(0, SUBS_FIRST);
   return (
     <div class="stasks">
+      {steps && <StepsRow steps={steps} open={listed} onToggle={() => setListed(!listed)} />}
       {shown.map((row) => (
         <button key={row.id} onClick={() => props.onSub(row.id, row.name, row.title)}>
           <i class="spin sm" />
@@ -1531,7 +1566,7 @@ function Composer(props: {
   const compact = commands.some((command) => command.name === "compact" && !command.skill);
   return (
     <div class="cdock" ref={dock}>
-      <Subs rows={info.subs} awaits={info.awaits} onSub={props.onSub} />
+      <Subs steps={info.steps} rows={info.subs} awaits={info.awaits} onSub={props.onSub} />
       <UsageBanner info={info} session={session} />
       {uploading && (
         <div class="csay up">

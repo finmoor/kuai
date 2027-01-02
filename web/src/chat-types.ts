@@ -53,7 +53,7 @@ export interface FileView {
 
 export interface TodoView {
   text: string;
-  state: "pending" | "active" | "done";
+  state: "pending" | "active" | "done" | "skipped" | "failed";
 }
 
 export type StepDetail =
@@ -207,6 +207,14 @@ export interface AsideBox {
   fork: boolean;
 }
 
+/** 程序列的步骤，这一轮做到哪了。`count`：`4/11`；`now`：正在做的一步；`note`：「1 项已跳过」 */
+export interface StepsView {
+  count: string;
+  now: string;
+  note: string;
+  todos: TodoView[];
+}
+
 export interface ChatInfo {
   status: "starting" | "idle" | "running" | "waiting" | "stopped" | "failed";
   agent: string;
@@ -224,6 +232,7 @@ export interface ChatInfo {
   busy: boolean;
   steer: boolean;
   activity: Activity | null;
+  steps: StepsView | null;
   /** 派出去、还在跑的子会话，列在输入框上面 */
   subs: SubRow[];
   /** 发给别的会话、在等回复的，和 `subs` 列在一起 */

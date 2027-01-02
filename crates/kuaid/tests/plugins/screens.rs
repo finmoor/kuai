@@ -6,15 +6,23 @@ use super::*;
 
 const COLS: u16 = 100;
 
-/// 在 `term` 里换大小。这个接口不回话：看到会话的大小变了就行。
 fn resize(home: &Home, term: &str, rows: u16) {
-    let ask = json!({ "term": term, "cols": COLS, "rows": rows }).to_string();
+    resize_to(home, term, COLS, rows);
+}
+
+/// 在 `term` 里换大小。这个接口不回话：看到会话的大小变了就行。
+pub(super) fn resize_to(home: &Home, term: &str, cols: u16, rows: u16) {
+    let ask = json!({ "term": term, "cols": cols, "rows": rows }).to_string();
     let mut child = (home.command().args(["api", "term.resize", &ask]))
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .spawn()
         .unwrap();
-    home.wait("换大小", || (size(home, term) == rows).then_some(()));
+    let size = || {
+        let shown = home.json(&["session", "show", term]);
+        (shown["cols"] == cols && shown["rows"] == rows).then_some(())
+    };
+    home.wait("换大小", size);
     let _ = child.kill();
     let _ = child.wait();
 }

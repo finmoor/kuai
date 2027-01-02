@@ -235,6 +235,8 @@ pub struct Term {
     pub command_vars: &'static [&'static str],
     /// 往终端报状态（[`crate::term_status`]）的：终端认、却答不了它问的，设上这个环境变量照样报
     pub tell: Option<(&'static str, &'static str)>,
+    /// 它报的「在干活」连同转到后台的命令（开发服务器不算）、派出去的子任务：报了停下就是都停了
+    pub tells_all: bool,
     /// Windows 上收不到粘贴标记、照按键来得快不快认粘贴的（Codex）：几行的话，行与行之间按这个键（见
     /// [`crate::keys::type_pastes`]）。它没认出是粘贴时，回车会当成发送，换行符（到它那里是 Ctrl+回车）会丢
     pub newline: Option<&'static str>,
@@ -1291,6 +1293,7 @@ const fn only(id: &'static str, name: &'static str, bins: &'static [&'static str
             service: &[],
             command_vars: &[],
             tell: None,
+            tells_all: false,
             newline: None,
             attach: false,
             veil: HIDDEN,
@@ -1337,6 +1340,7 @@ const NO_TERM: Term = Term {
     service: &[],
     command_vars: &[],
     tell: None,
+    tells_all: false,
     newline: None,
     attach: false,
     veil: HIDDEN,
@@ -1435,6 +1439,7 @@ static SPECS: [Spec; 14] = [
             service: &[],
             command_vars: &["CLAUDECODE"],
             tell: None,
+            tells_all: false,
             newline: None,
             attach: true,
             veil: SPACE,
@@ -1554,6 +1559,7 @@ static SPECS: [Spec; 14] = [
             service: &[],
             command_vars: &["CODEX_THREAD_ID"],
             tell: None,
+            tells_all: false,
             newline: Some("alt+enter"),
             attach: true,
             veil: HIDDEN,
@@ -1651,6 +1657,7 @@ static SPECS: [Spec; 14] = [
             service: &["serve"],
             command_vars: &["OPENCODE_SESSION_ID"],
             tell: None,
+            tells_all: false,
             newline: None,
             attach: true,
             veil: HIDDEN,
@@ -1763,6 +1770,7 @@ static SPECS: [Spec; 14] = [
             service: &["server", "run"],
             command_vars: &["ANTIGRAVITY_CONVERSATION_ID"],
             tell: Some(("AGY_CLI_OSC7501", "on")),
+            tells_all: true,
             newline: None,
             attach: true,
             veil: HIDDEN,

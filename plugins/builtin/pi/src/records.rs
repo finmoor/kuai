@@ -618,7 +618,10 @@ impl Reader {
                 (!text.is_empty()).then(|| text.to_string())
             };
             let said = match part["type"].as_str() {
-                Some("thinking") => text("thinking").map(|text| Body::Reasoning { text }),
+                Some("thinking") => text("thinking").map(|text| Body::Reasoning {
+                    text,
+                    folded: false,
+                }),
                 Some("text") => text("text").map(|text| Body::Assistant { text }),
                 Some("toolCall") => {
                     let call = text("id").unwrap_or(id);

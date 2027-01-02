@@ -280,6 +280,35 @@ fn 画面上看到打断_这一轮_还在跑的子代理都停下_记录里再�
 }
 
 #[test]
+fn 打断以后往前翻_旧的那页不补停下() {
+    let entries = [
+        user(0, "一", 1),
+        reply(1, 2, json!({ "content": "好" })),
+        user(2, "二", 3),
+    ];
+    let home = Home::new("older", &[("c1", &entries, 3)]);
+    let at = home.open(1, &[]);
+    home.locate(&at, Some("c1"));
+    let ask = |more: RecordsAsk| {
+        let at = Some(at.clone());
+        home.agy.records_read(RecordsAsk { at, ..more }).unwrap()
+    };
+    let last = ask(RecordsAsk {
+        limit: 1,
+        ..RecordsAsk::default()
+    });
+    home.view(&at, "interrupted");
+    let older = ask(RecordsAsk {
+        mode: ReadMode::Before,
+        r#gen: Some(last.r#gen),
+        head: Some(last.head),
+        ..RecordsAsk::default()
+    });
+    let stops: Vec<_> = older.items.iter().map(|one| one.stop).collect();
+    assert_eq!(stops, [None, None, Some(Stop::Done)]);
+}
+
+#[test]
 fn 画面上看到出错_原话写进这一轮_说了下一句也留着() {
     use fr_core::agent::{Body, Fail};
     let home = Home::new("error", &[("c1", &[user(0, "写", 1)], 1)]);

@@ -315,6 +315,7 @@
     <string name="stop_run_ask">Arrêter cette exécution ?</string>
     <string name="stop_run_note">La session se termine et les étapes suivantes sont ignorées.</string>
     <string name="redo_step">Réessayer l’étape</string>
+    <string name="steps">Étapes</string>
     <string name="stop_steps">Arrêter les étapes</string>
     <string name="cancel_retry">Annuler la nouvelle tentative</string>
     <string name="run_waits">Démarre une fois les étapes préalables terminées.</string>

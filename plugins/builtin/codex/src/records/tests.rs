@@ -341,7 +341,7 @@ fn 改文件_mcp_图片_搜网页_压缩() {
     assert!(
         matches!(bodies[4], Body::Tool { class: ToolClass::Web, target, .. } if target == "rust fmt")
     );
-    assert!(matches!(bodies[5], Body::Reasoning { text } if text == "先看\n\n再改"));
+    assert!(matches!(bodies[5], Body::Reasoning { text, .. } if text == "先看\n\n再改"));
     assert!(matches!(bodies[6], Body::Notice { .. }));
 }
 

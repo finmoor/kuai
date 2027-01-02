@@ -4,6 +4,8 @@
 //! 高着的时候对外的大小还是原来的，客户端收不到输出；改回去、程序重画好了，给它们补一份画面（见
 //! [`catch_up`]）。有客户端接上来、改大小，会话要归档、kuaid 要换程序，都马上改回去。
 //!
+//! 状态行窄得没写全的（Antigravity 的权限模式），要看着它换的时候临时改宽，同一套办法。
+//!
 //! 程序可能正忙着，过好一阵才重画，来回改了两次它也可能只看到最后那个大小。所以改回去时先放回原来的那一屏，
 //! 相邻两次改的高度也不一样。
 
@@ -136,6 +138,15 @@ impl State {
 impl Session {
     /// 临时改成 `rows` 行高（见模块的说明）。`asked`：人在对话里点的，有人正在终端里操作也改。
     pub(crate) fn stretch(&self, rows: u16, asked: bool) -> Result<Stretch<'_>, Unstretched> {
+        self.enlarge(rows, 0, asked)
+    }
+
+    /// 临时改成 `cols` 列宽，别的同 [`Self::stretch`]。
+    pub(crate) fn widen(&self, cols: u16, asked: bool) -> Result<Stretch<'_>, Unstretched> {
+        self.enlarge(0, cols, asked)
+    }
+
+    fn enlarge(&self, rows: u16, cols: u16, asked: bool) -> Result<Stretch<'_>, Unstretched> {
         static TURNS: AtomicU64 = AtomicU64::new(0);
         let mut state = self.state.locked();
         let base = state.screen.size();
@@ -145,15 +156,19 @@ impl Session {
         if !asked && state.handled(HANDS) || state.tall.is_some() {
             return Err(Unstretched::Busy);
         }
-        if base.rows >= rows {
+        if base.rows >= rows && base.cols >= cols {
             return Err(Unstretched::Never);
         }
         let turn = TURNS.fetch_add(1, Ordering::Relaxed);
         let kept = state.screen.keep();
         state.tall = Some(Tall { base, kept, turn });
-        let rows = height(rows, state.odd);
+        let rows = match base.rows < rows {
+            true => height(rows, state.odd),
+            false => base.rows,
+        };
         state.odd = !state.odd;
-        self.set_size(&mut state, Size { rows, ..base }, None);
+        let cols = base.cols.max(cols);
+        self.set_size(&mut state, Size { cols, rows }, None);
         Ok(Stretch {
             session: self,
             turn,

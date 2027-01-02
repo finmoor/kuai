@@ -1,4 +1,5 @@
-//! 子会话：输入框上面列着派出去、还在跑的几个（[`fr_core::agent::Info::subs`]），点进去看它自己的那个对话，
+//! 子会话：输入框上面列着派出去、还在跑的几个（[`fr_core::agent::Info::subs`]；这张卡片最上面是步骤，见
+//! `steps.rs`），点进去看它自己的那个对话，
 //! 边做边更新，程序让的话能给它发话、停下它（[`fr_core::agent::Info::side`]）；做完的从起它的那一步点进去，只看。
 //! 看着时整页换成它，左上角「返回」（Esc 也是）。
 
@@ -186,11 +187,12 @@ impl ChatView {
         )
     }
 
-    /// 输入框上面列着的几个还在跑的子会话。
-    pub(super) fn render_subs(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+    /// 输入框上面的卡片：这一轮做到哪一步了，几个还在跑的子会话，在等的回复。
+    pub(super) fn render_subs(&mut self, cx: &mut Context<Self>) -> Option<AnyElement> {
         let rows = fr_front::chat::sub_rows(&self.state, self.host_now());
         let awaits = fr_front::chat::await_rows(&self.state, self.host_now());
-        if rows.is_empty() && awaits.is_empty() {
+        let steps = self.render_steps(cx);
+        if rows.is_empty() && awaits.is_empty() && steps.is_none() {
             return None;
         }
         let all = rows.len() <= FIRST + 1 || self.is_open(REST, false);
@@ -306,6 +308,7 @@ impl ChatView {
                 .p(px(5.))
                 .rounded(px(14.))
                 .card_face(cx)
+                .children(steps)
                 .children(shown)
                 .children(more)
                 .children(awaits)

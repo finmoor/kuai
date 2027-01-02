@@ -6,7 +6,8 @@ const CONVERSATION: &str = "0f52a339-3cb6-42ce-a2ba-2dff222bdbf8";
 
 /// 替身的 agy 1.6.4：照它的样子画屏、写记录和启动日志（会话号从那里认）。画在主屏上，放不下的只画最下面一屏，改了大小连
 /// 往回翻的记录一起重画（那时的行数记进 `rows.log`）。说一句答一句；「跑一下」「跑一长串」要人批准一条命令，「慢慢来」
-/// 一直干活、按 Esc 停下，「坏了」画上出错的原话。
+/// 一直干活、按 Esc 停下，「坏了」画上出错的原话，「问配料」问一题多选（1.6.7 的样子），「后台跑」起一条后台命令：
+/// 按 Ctrl+K 停掉，和人在 `/tasks` 里停一样不写进记录。「派一个」派一个子代理，往终端报着在干活；按 Ctrl+L 停掉，只报做完了。
 const AGY: &str = r#"
 const fs = require("node:fs"), path = require("node:path");
 const home = path.join(__dirname, "..", "..", "..");
@@ -44,7 +45,9 @@ setTimeout(() => {
   draw();
 }, LATE);
 const modes = () => ["plan", "", "accept-edits", ...(ready ? ["auto"] : [])];
-let draft = "", pasting = false, state = "idle", shown = [], command = "";
+let draft = "", pasting = false, state = "idle", shown = [], command = "", jobs = [];
+const TOPPINGS = ["奶酪", "火腿"];
+let quiz = { at: 0, on: [], own: null };
 const submit = (text) => {
   draft = "";
   shown.push(`> ${text}`, "");
@@ -55,14 +58,46 @@ const submit = (text) => {
     command = text === "跑一下" ? "echo built" : Array.from({ length: 12 }, (_, at) => `echo row${at + 1}`).join("\n");
     say({ tool_calls: [{ name: "run_command", args: { CommandLine: command, Cwd: process.cwd(), toolSummary: "Build" } }] });
     state = "ask";
+  } else if (text === "问配料") {
+    say({ tool_calls: [{ name: "ask_question", args: { questions: [{ question: "加哪些配料？" }] } }] });
+    quiz = { at: 0, on: [], own: null };
+    state = "pick";
+  } else if (text === "后台跑") {
+    say({ tool_calls: [{ name: "run_command", args: { CommandLine: "npm run build", Cwd: process.cwd() } }] });
+    result(`Tool is running as a background task with task id: ${id}/task-${step}\n`);
+    jobs.push("npm run build");
+    answer("在后台了");
+  } else if (text === "派一个") {
+    say({ tool_calls: [{ name: "invoke_subagent", args: { Role: "Runner", Prompt: "跑" } }] });
+    result(`Created the following subagent:\n${JSON.stringify({ conversationId: "sub-1", logAbsoluteUri: "" }, null, 2)}\n`);
+    tell("working");
+    answer("派了");
   } else if (text === "坏了") {
     step++;
     shown.push("⚠ agent executor error: request failed: Bad Gateway", "Error ID: 0-1", "");
   } else answer(`收到：${text}`);
 };
+const tell = (state) => process.stdout.write(`\x1b]7501;state=${state}\x07`);
 const answer = (text) => {
   say({ content: text });
   shown.push(`  ${text}`, "");
+};
+const pick = (key) => {
+  const own = quiz.at === TOPPINGS.length;
+  const done = () => {
+    const picked = [...TOPPINGS.filter((_, nth) => quiz.on.includes(nth)), quiz.own].filter(Boolean).join(", ");
+    state = "idle";
+    result(`A1: ${picked}`);
+    answer(`选了 ${picked}`);
+  };
+  if (quiz.own !== null) {
+    if (key === "\x1b") quiz.own = null;
+    else if (key === "\r") quiz.own && done();
+    else if (key >= " ") quiz.own += key;
+  } else if (key === "\x1b[A") quiz.at = Math.max(quiz.at - 1, 0);
+  else if (key === "\x1b[B") quiz.at = Math.min(quiz.at + 1, TOPPINGS.length);
+  else if (key === " " && !own) quiz.on = quiz.on.includes(quiz.at) ? quiz.on.filter((nth) => nth !== quiz.at) : [...quiz.on, quiz.at];
+  else if (key === "\r") own ? (quiz.own = "") : done();
 };
 const press = (key) => {
   if (key === "\x03") process.exit(0);
@@ -72,6 +107,9 @@ const press = (key) => {
   }
   if (/^\x1b\[20[01]~$/.test(key)) return void (pasting = key === "\x1b[200~");
   if (pasting) return void (draft += key.replace("\r", "\n"));
+  if (state === "pick") return pick(key);
+  if (key === "\x0b") return void (jobs = []);
+  if (key === "\x0c") return void tell("done");
   if (state === "ask") {
     if (key !== "1" && key !== "4") return;
     state = "idle";
@@ -90,7 +128,9 @@ const press = (key) => {
 const cols = () => process.stdout.columns;
 const rule = () => "─".repeat(cols());
 const foot = (left) => {
-  const right = `${mode ? `${mode} · ` : ""}Gemini Neon · ${effort}`;
+  let right = `${mode ? `${mode} · ` : ""}Gemini Neon · ${effort}`;
+  // 放不下的整段不写
+  if (left.length + right.length + 3 > cols()) right = "";
   return `\x1b[2m${left.padEnd(cols() - right.length - 1)}${right}\x1b[0m`;
 };
 const body = () => {
@@ -101,23 +141,33 @@ const body = () => {
     const options = ["> 1. Yes, run command", `  2. Yes, and always allow in this conversation ${start}`, `  3. Yes, and always allow ${start} (Persist to settings.json)`, "  4. No, cancel"];
     return ["Command", rule(), "", "Requesting permission for:", ...lines, "", "Run this command?", ...options.join("\n").split("\n"), "", "  ↑/↓ Navigate · tab Amend · ctrl+g edit/expand command · ctrl+r Review", foot("esc to cancel")];
   }
+  if (state === "pick") {
+    const point = (nth) => (nth === quiz.at ? ">" : " ");
+    const options = [...TOPPINGS.map((name, nth) => `${point(nth)} ${nth + 1}. [${quiz.on.includes(nth) ? "x" : " "}] ${name}`), `${point(TOPPINGS.length)} ${TOPPINGS.length + 1}. Write-in...`];
+    const keys = quiz.own === null ? ["  ↑/↓ navigate · space toggle · enter submit · esc skip"] : ["  Your answer:", `  ${quiz.own}`, "", "  enter submit · esc back"];
+    return ["Question", rule(), "", "Question 1/1: 加哪些配料？", "", ...options, "", ...keys, foot("esc to cancel")];
+  }
   const busy = state === "busy";
-  return [...(busy ? ["⣯ Generating... 4s"] : []), rule(), ...draft.split("\n").map((line, at) => `${at ? " " : ">"} ${line}`), rule(), foot(busy ? "esc to cancel" : draft ? "" : "? for shortcuts")];
+  const below = jobs.length > 0 ? [...jobs.map((line) => `  ● [12:00:00] ${line} running`), rule()] : [];
+  return [...(busy ? ["⣯ Generating... 4s"] : []), rule(), ...draft.split("\n").map((line, at) => `${at ? " " : ">"} ${line}`), rule(), ...below, foot(busy ? "esc to cancel" : draft ? "" : "? for shortcuts")];
 };
 const draw = () => {
   const [seen, rows] = [shown.slice(-8), body()];
   const at = seen.length + (state === "busy" ? 3 : 2) + draft.split("\n").length - 1;
   const lines = [...seen, ...rows].slice(-process.stdout.rows).map((line) => `${line}\x1b[K`).join("\r\n");
-  process.stdout.write(`\x1b[H${lines}\x1b[J${state === "ask" ? "\x1b[?25l" : `\x1b[?25h\x1b[${at};3H`}`);
+  process.stdout.write(`\x1b[H${lines}\x1b[J${state === "ask" || state === "pick" ? "\x1b[?25l" : `\x1b[?25h\x1b[${at};3H`}`);
 };
 process.stdout.write("\x1b[?2004h");
 const first = value("-i");
 if (first) submit(first);
 draw();
+let redraw;
 process.stdout.on("resize", () => {
   fs.appendFileSync(path.join(home, "rows.log"), `${process.stdout.rows}\n`);
-  process.stdout.write("\x1b[2J\x1b[3J");
-  draw();
+  // 和真的一样：清了屏，过一下才从头画
+  process.stdout.write("\x1b[2J\x1b[3J\x1b[H");
+  clearTimeout(redraw);
+  redraw = setTimeout(draw, 200);
 });
 process.stdin.setRawMode(true);
 process.stdin.setEncoding("utf8");
@@ -256,6 +306,111 @@ fn 随_kuai_提供的_agy_说话_批准_打断_出错() {
     // 能选的模型：从插件进程里请常驻进程去问的
     let models = home.kuai(&["models", "agy", "-q"]);
     assert!(models.contains("gemini-helium"), "{models}");
+}
+
+/// 勾了一项又自己写：「自己写」不当选项列，直接写在题下；写的连同勾上的一起交。
+#[test]
+fn 随_kuai_提供的_agy_多选的提问_勾了一项再自己写() {
+    let Some(desk) = Desk::new() else { return };
+    let home = &desk.home;
+    let term = desk.open("一", json!({ "mode": "edits" }));
+    let events = Events::new(home, &term);
+    desk.send(&term, "问配料");
+    let ask = events.asked();
+    let question = &ask["questions"][0];
+    let options = question["options"].as_array().unwrap().iter();
+    let options: Vec<&str> = options.map(|one| one["label"].as_str().unwrap()).collect();
+    assert_eq!(options, ["奶酪", "火腿"], "{ask}");
+    assert_eq!(
+        json!([question["text"], question["multi"], question["other"]]),
+        json!(["加哪些配料？", true, true])
+    );
+    let answers = json!([["火腿", "香菜 多放"]]);
+    let answer = json!({ "id": term, "ask": ask["id"], "answers": answers });
+    home.api("chat.answer", answer);
+    desk.said(&term, "选了 火腿, 香菜 多放");
+}
+
+/// 人在程序的界面上停掉后台命令，记录里不写：画面上没有了就不算在干活。
+#[test]
+fn 随_kuai_提供的_agy_停掉了后台命令_不再算在干活() {
+    let Some(desk) = Desk::new() else { return };
+    let home = &desk.home;
+    let term = desk.open("一", json!({ "mode": "edits" }));
+    desk.send(&term, "后台跑");
+    desk.said(&term, "在后台了");
+    let shown = || home.json(&["session", "show", &term]);
+    let going = |want: bool| {
+        home.wait_or(
+            &format!("后台命令在跑：{want}"),
+            || {
+                let talk = &shown()["talk"];
+                (talk["status"] == "idle" && (talk["jobs"] == true) == want).then_some(())
+            },
+            || format!("{}\n{}", shown(), json!(desk.items(&term))),
+        )
+    };
+    going(true);
+    // 画面上列着的一直算
+    std::thread::sleep(Duration::from_secs(4));
+    going(true);
+    home.kuai(&["session", "keys", &term, "Ctrl+K"]);
+    let since = Instant::now();
+    going(false);
+    // 没看画面的话，照进程核对要过 20 秒
+    let took = since.elapsed();
+    assert!(took < Duration::from_secs(15), "{took:?}");
+}
+
+/// 在程序的界面上停掉子代理，记录里当时不写：它自己报都停了，就不算在跑。
+#[test]
+fn 随_kuai_提供的_agy_停掉了子代理_照它报的不算在跑() {
+    let Some(desk) = Desk::new() else { return };
+    let home = &desk.home;
+    let term = desk.open("一", json!({ "mode": "edits" }));
+    desk.send(&term, "派一个");
+    desk.said(&term, "派了");
+    let shown = || home.json(&["session", "show", &term]);
+    let going = |want: bool| {
+        home.wait_or(
+            &format!("子代理在跑：{want}"),
+            || ((shown()["talk"]["subs"] == true) == want).then_some(()),
+            || shown().to_string(),
+        )
+    };
+    going(true);
+    std::thread::sleep(Duration::from_secs(3));
+    going(true);
+    home.kuai(&["session", "keys", &term, "Ctrl+L"]);
+    let since = Instant::now();
+    going(false);
+    let took = since.elapsed();
+    assert!(took < Duration::from_secs(10), "{took:?}");
+}
+
+/// 窗口窄，状态行放不下「自动接受修改」：临时改宽看着换。换完大小是原来的，没写着也知道是它。
+#[test]
+fn 随_kuai_提供的_agy_窗口窄得没写着权限模式_也换得了() {
+    let Some(desk) = Desk::new() else { return };
+    let home = &desk.home;
+    let term = desk.open("一", json!({ "mode": "plan" }));
+    screens::resize_to(home, &term, 44, 30);
+    let foot = |has: &str| {
+        let screen = || home.kuai(&["session", "capture", &term, "--area", "screen"]);
+        home.wait_or(has, || screen().contains(has).then_some(()), screen);
+    };
+    foot("plan · Gemini");
+    for mode in ["edits", "supervised", "edits", "plan"] {
+        home.api("chat.set", json!({ "id": term, "mode": mode }));
+        Events::new(home, &term).info("mode", mode);
+        let size = home.json(&["session", "show", &term]);
+        assert_eq!((&size["cols"], &size["rows"]), (&json!(44), &json!(30)));
+    }
+    foot("plan · Gemini");
+    // 人在终端里换成看不到的那种：不知道是哪种就空着，不写成原来的
+    home.kuai(&["session", "keys", &term, "Shift+Tab", "Shift+Tab"]);
+    let blank = |event: &Value| event["ev"] == "info" && event["mode"].is_null();
+    Events::new(home, &term).until("模式空着", blank);
 }
 
 /// 命令有十几行的批准框比窗口高，程序只画最下面一屏：临时改高看全，全文照记录里的，答完大小还是原来的。停在上面时换了

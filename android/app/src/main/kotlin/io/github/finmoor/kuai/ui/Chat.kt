@@ -100,6 +100,7 @@ import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.Dp
@@ -138,8 +139,10 @@ import io.github.finmoor.kuai.front.LineView
 import io.github.finmoor.kuai.front.StepDetail
 import io.github.finmoor.kuai.front.StepIcon
 import io.github.finmoor.kuai.front.StepView
+import io.github.finmoor.kuai.front.StepsView
 import io.github.finmoor.kuai.front.SubRow
 import io.github.finmoor.kuai.front.TodoMark
+import io.github.finmoor.kuai.front.TodoView
 import io.github.finmoor.kuai.front.Tool
 import java.time.format.DateTimeFormatter
 import kotlinx.coroutines.CoroutineScope
@@ -877,7 +880,7 @@ fun ChatBody(
                 }
                 upload?.let { SendingStrip(it.now.collectAsState().value, side = 0.dp) { it.cancel() } }
                 val now = info
-                if (live && ask == null && !WindowInsets.isImeVisible) now?.let { Subs(it.subs, it.awaits) { one -> watching = Side(one.id, one.name, one.title) } }
+                if (live && ask == null && !WindowInsets.isImeVisible) now?.let { Subs(it.steps, it.subs, it.awaits) { one -> watching = Side(one.id, one.name, one.title) } }
                 if (live && main && !headerHidden()) now?.aside?.let {
                     AsideCard(it, ask?.id.orEmpty(), Modifier.weight(1f, fill = false), { word -> draft = word }) { fork -> handle.asideDone(fork) }
                 }
@@ -1024,16 +1027,50 @@ private val SideSaver = listSaver<Side?, String>(
 /** 打开一个子会话。 */
 private val LocalSide = compositionLocalOf<(Side) -> Unit> { {} }
 
-/** 输入框上面列着的几个还在跑的子会话，点了看它的对话（同电脑版）。 */
+/** 程序列的步骤，这一轮做到哪了：一行，点开是整份清单（同电脑版）。 */
 @Composable
-private fun Subs(rows: List<SubRow>, awaits: List<AwaitRow>, onOpen: (SubRow) -> Unit) {
-    if (rows.isEmpty() && awaits.isEmpty()) return
+private fun StepsRow(steps: StepsView, open: Boolean, onToggle: () -> Unit) {
+    val p = kuai
+    Row(
+        Modifier.fillMaxWidth().tap(onClick = onToggle).heightIn(min = 42.dp).padding(horizontal = 16.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(10.dp),
+    ) {
+        Ico(R.drawable.ic_list_todo, p.mute, size = 18.dp)
+        // 点开的清单里标着正在做的那步，这里不再写一遍
+        val title = if (open) stringResource(R.string.steps) else steps.now
+        Text(title, color = p.fg, fontSize = 14.5.sp, lineHeight = 20.sp, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
+        if (steps.note.isNotEmpty()) Text(steps.note, color = p.mute, fontSize = 13.sp, lineHeight = 18.sp, maxLines = 1)
+        Text(steps.count, color = p.mute, fontSize = 13.sp, lineHeight = 18.sp, maxLines = 1)
+        Ico(if (open) R.drawable.ic_chevron_down else R.drawable.ic_chevron_right, p.mute, size = 15.dp)
+    }
+    if (!open) return
+    val list = rememberLazyListState()
+    val at = steps.todos.indexOfFirst { it.state == TodoMark.ACTIVE }
+    // 做到下一步了、刚点开：正在做的那步滚到看得见的地方，上面留一步
+    LaunchedEffect(at) { if (at >= 0) list.animateScrollToItem((at - 1).coerceAtLeast(0)) }
+    LazyColumn(
+        Modifier.fillMaxWidth().heightIn(max = 200.dp).padding(horizontal = 16.dp),
+        state = list,
+        verticalArrangement = Arrangement.spacedBy(9.dp),
+        contentPadding = PaddingValues(top = 4.dp, bottom = 8.dp),
+    ) {
+        items(steps.todos) { TodoRow(it) }
+    }
+}
+
+/** 输入框上面的卡片：这一轮做到哪一步了，几个还在跑的子会话（点了看它的对话），在等的回复（同电脑版）。 */
+@Composable
+private fun Subs(steps: StepsView?, rows: List<SubRow>, awaits: List<AwaitRow>, onOpen: (SubRow) -> Unit) {
+    var listed by rememberSaveable { mutableStateOf(false) }
+    if (steps == null && rows.isEmpty() && awaits.isEmpty()) return
     val p = kuai
     val go = LocalGo.current
     var all by remember { mutableStateOf(false) }
     // 只多一个的直接列出来
     val shown = if (all || rows.size <= SUBS_FIRST + 1) rows else rows.take(SUBS_FIRST)
     Column(Modifier.fillMaxWidth().padding(bottom = 8.dp).glass(RoundedCornerShape(22.dp)).padding(vertical = 4.dp)) {
+        steps?.let { StepsRow(it, listed) { listed = !listed } }
         shown.forEach { row ->
             Row(
                 Modifier.fillMaxWidth().tap { onOpen(row) }.heightIn(min = 42.dp).padding(horizontal = 16.dp),
@@ -1647,7 +1684,7 @@ private fun LineRow(line: LineView, expandable: Boolean, expanded: Boolean, onTa
         horizontalArrangement = Arrangement.spacedBy(10.dp),
     ) {
         if (line.verb.isNotEmpty()) Text(line.verb, color = color, fontSize = 14.5.sp, lineHeight = 22.sp, maxLines = 1)
-        Box(Modifier.weight(1f, fill = false)) {
+        if (line.target.isNotEmpty()) Box(Modifier.weight(1f, fill = false)) {
             Text(
                 line.target,
                 color = if (onTarget != null && !line.waiting) p.act else color,
@@ -1713,24 +1750,32 @@ private fun Detail(detail: StepDetail, key: String, name: String, open: MutableM
         }
         is StepDetail.Lines -> Column(inner) { detail.lines.forEach { LineRow(it, expandable = false, expanded = false) {} } }
         is StepDetail.Todos -> Column(Modifier.padding(top = 4.dp, bottom = 12.dp), verticalArrangement = Arrangement.spacedBy(9.dp)) {
-            detail.todos.forEach { todo ->
-                Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                    Box(Modifier.size(18.dp, with(LocalDensity.current) { 24.sp.toDp() }), contentAlignment = Alignment.Center) {
-                        when (todo.state) {
-                            TodoMark.DONE -> Ico(R.drawable.ic_check, p.mute, size = 18.dp)
-                            TodoMark.ACTIVE -> Sticks(18.dp)
-                            TodoMark.PENDING -> Dot(p.dim, size = 6.dp)
-                        }
-                    }
-                    val color = when (todo.state) {
-                        TodoMark.DONE -> p.mute
-                        TodoMark.ACTIVE -> p.fg
-                        TodoMark.PENDING -> p.dim
-                    }
-                    Text(todo.text, color = color, fontSize = 15.5.sp, lineHeight = 24.sp)
-                }
+            detail.todos.forEach { TodoRow(it) }
+        }
+    }
+}
+
+/** 待办的一项（同电脑版）：做完的打勾，在做的是筷子，没做的是点，跳过的划掉，没做成的打叉。 */
+@Composable
+private fun TodoRow(todo: TodoView) {
+    val p = kuai
+    Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+        Box(Modifier.size(18.dp, with(LocalDensity.current) { 24.sp.toDp() }), contentAlignment = Alignment.Center) {
+            when (todo.state) {
+                TodoMark.DONE -> Ico(R.drawable.ic_check, p.mute, size = 18.dp)
+                TodoMark.ACTIVE -> Sticks(18.dp)
+                TodoMark.PENDING -> Dot(p.dim, size = 6.dp)
+                TodoMark.SKIPPED -> Ico(R.drawable.ic_minus, p.mute, size = 18.dp)
+                TodoMark.FAILED -> Ico(R.drawable.ic_x, p.bad, size = 18.dp)
             }
         }
+        val color = when (todo.state) {
+            TodoMark.DONE, TodoMark.SKIPPED, TodoMark.FAILED -> p.mute
+            TodoMark.ACTIVE -> p.fg
+            TodoMark.PENDING -> p.dim
+        }
+        val line = if (todo.state == TodoMark.SKIPPED) TextDecoration.LineThrough else null
+        Text(todo.text, color = color, fontSize = 15.5.sp, lineHeight = 24.sp, textDecoration = line)
     }
 }
 

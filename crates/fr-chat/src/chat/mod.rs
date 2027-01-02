@@ -30,6 +30,7 @@ pub mod picker;
 mod recent;
 mod render;
 mod side;
+mod steps;
 mod strip;
 
 use std::collections::{HashMap, HashSet};
@@ -487,6 +488,8 @@ pub struct ChatView {
     list: ListState,
     /// 点开、收起过的行（按 key），和默认的相反
     toggled: HashSet<String>,
+    /// 输入框上面点开的步骤清单
+    steps: steps::List,
     input: Entity<TextareaState>,
     drafts: Entity<Drafts>,
     /// 输入框现在的占位字；还没设过是 None
@@ -850,6 +853,7 @@ impl ChatView {
             shown: Vec::new(),
             list,
             toggled: HashSet::new(),
+            steps: steps::List::default(),
             input,
             drafts,
             placeholder: None,

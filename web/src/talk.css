@@ -96,7 +96,10 @@ button.ln:not(.wt):hover { color: var(--fg); }
 .todo i svg { width: 15px; height: 15px; }
 .todo i .spin { width: 16px; height: 16px; }
 .todo.pending i::after { content: ""; width: 6px; height: 6px; border-radius: 50%; background: var(--dim); }
-.todo.done { color: var(--mute); }
+.todo.pending { color: var(--dim); }
+.todo.done, .todo.skipped, .todo.failed { color: var(--mute); }
+.todo.skipped span { text-decoration: line-through; }
+.todo.failed i { color: var(--bad); }
 /* 点开后列出来的几行：左边一道线 */
 .sdt { min-width: 0; margin: 0 0 6px 22px; font-size: var(--t); }
 .sdt.sub { margin: 0 0 0 7px; padding-left: 15px; border-left: 1px solid var(--line); }
@@ -252,6 +255,8 @@ button.ln:not(.wt):hover { color: var(--fg); }
 .stasks button:hover { background: var(--hov); }
 .stasks button > .spin, .stasks button > svg { flex: none; }
 .stasks button > svg { width: 13px; height: 13px; color: var(--mute); }
+.stasks button > svg.lead { width: 15px; height: 15px; }
+.stasks .steps { position: relative; max-height: 162px; margin-bottom: 4px; padding: 0 10px; overflow-y: auto; font-size: calc(13px * var(--k)); }
 .stasks .nm, .stasks .ti, .csubh .nm, .csubh .ti { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .stasks .ti, .stasks .nm.only, .csubh .ti { flex: 1; }
 .stasks .ti, .stasks small, .stasks .rest, .csubh .ti { color: var(--mute); }

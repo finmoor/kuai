@@ -315,6 +315,7 @@
     <string name="stop_run_ask">Diese Ausführung stoppen?</string>
     <string name="stop_run_note">Die Sitzung wird beendet, und die Schritte danach entfallen.</string>
     <string name="redo_step">Schritt wiederholen</string>
+    <string name="steps">Schritte</string>
     <string name="stop_steps">Schritte stoppen</string>
     <string name="cancel_retry">Erneuten Versuch abbrechen</string>
     <string name="run_waits">Startet, sobald die Schritte vor der Ausführung abgeschlossen sind.</string>

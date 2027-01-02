@@ -597,11 +597,11 @@ bins = ["pi"]
 |---|---|---|
 | `user` | 用户说的 | `text`，附的图 `images` |
 | `assistant` | 程序说的，Markdown | `text` |
-| `reasoning` | 思考，Markdown | `text`：开头的标题（整行加粗）或第一行直接露出来 |
+| `reasoning` | 思考，Markdown | `text`：直接显示，只有标题（整行加粗）的收成一行；写给模型自己看的写 `folded`，只显示「思考」，点开看全文 |
 | `command` | 运行命令 | `command`、`output`；`cwd`、一句说明 `detail`、退出码 `exit`、放到后台的 `background` |
 | `edit` | 改文件 | `files`；出错时程序说的 `output` |
 | `tool` | 用别的工具 | `class`、工具名 `name`、对什么做 `target`、`output`；次要的参数 `detail`、参数原文 `input`、结果里的图 `images`、子任务做的事 `sub` |
-| `todo` | 待办清单 | `todos`：`text` 和 `state`（`pending`、`active`、`done`） |
+| `todo` | 待办清单 | `todos`：`text` 和 `state`（`pending`、`active`、`done`、不用做了的 `skipped`、没做成的 `failed`）。干活时，这一轮最后那份显示在输入框上方 |
 | `plan` | 提出的计划，Markdown | `text` |
 | `sent` | 发给用户的文件 | `files`：绝对路径 `path`、字节数 `size`，直接显示的图片写 `image`（同 `images` 的一项）；说明 `text` |
 | `notice` | 提示：换了模型、压缩了对话 | `text`；要人留意的 `warn`；自己写的提示另给一份英文 `text_en` |

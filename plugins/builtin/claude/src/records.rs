@@ -1122,6 +1122,7 @@ impl Reader {
                     }
                     let body = Body::Reasoning {
                         text: text.to_string(),
+                        folded: false,
                     };
                     self.push(Some(id), at, ItemStatus::Done, body);
                 }

@@ -253,6 +253,24 @@ pub enum TodoMark {
     Pending,
     Active,
     Done,
+    /// 不用做了
+    Skipped,
+    /// 没做成
+    Failed,
+}
+
+pub fn todo_views(todos: &[agent::Todo]) -> Vec<TodoView> {
+    let view = |todo: &agent::Todo| TodoView {
+        text: todo.text.clone(),
+        state: match todo.state {
+            TodoState::Done => TodoMark::Done,
+            TodoState::Active => TodoMark::Active,
+            TodoState::Skipped => TodoMark::Skipped,
+            TodoState::Failed => TodoMark::Failed,
+            TodoState::Pending | TodoState::Other => TodoMark::Pending,
+        },
+    };
+    todos.iter().map(view).collect()
 }
 
 /// 对话里附的一张图。
@@ -488,6 +506,8 @@ pub struct ChatInfo {
     /// 干活时说的话插进这一轮（不是排队到本轮结束后）
     pub steer: bool,
     pub activity: Option<Activity>,
+    /// 程序列的步骤，这一轮做到哪了，写在输入框上面
+    pub steps: Option<StepsView>,
     /// 派出去、还在跑的子会话，列在输入框上面
     pub subs: Vec<SubRow>,
     /// 发给别的会话、在等回复的，和 `subs` 列在一起
@@ -1356,7 +1376,10 @@ fn step_view(ctx: &Ctx, linker: &Linker, step: &Step) -> StepView {
             let item = &items[*at];
             match &item.body {
                 Body::Reasoning { .. } if view::titled(item) => line(None),
-                Body::Assistant { text } | Body::Reasoning { text } => StepView::Say {
+                Body::Reasoning { text, folded: true } => line(Some(StepDetail::Markdown {
+                    md: linker.md(&item.id, text),
+                })),
+                Body::Assistant { text } | Body::Reasoning { text, .. } => StepView::Say {
                     key,
                     md: linker.md(&item.id, text),
                 },
@@ -1383,20 +1406,8 @@ fn step_view(ctx: &Ctx, linker: &Linker, step: &Step) -> StepView {
                     warn: false,
                     error: true,
                 },
-                Body::Todo { todos } => line((!todos.is_empty()).then(|| {
-                    StepDetail::Todos {
-                        todos: todos
-                            .iter()
-                            .map(|todo| TodoView {
-                                text: todo.text.clone(),
-                                state: match todo.state {
-                                    TodoState::Done => TodoMark::Done,
-                                    TodoState::Active => TodoMark::Active,
-                                    _ => TodoMark::Pending,
-                                },
-                            })
-                            .collect(),
-                    }
+                Body::Todo { todos } => line((!todos.is_empty()).then(|| StepDetail::Todos {
+                    todos: todo_views(todos),
                 })),
                 Body::Tool {
                     class: ToolClass::Agent,
@@ -1641,6 +1652,7 @@ fn info_of(state: &ChatState) -> ChatInfo {
         busy: live(state) && info.status != Status::Starting,
         steer: chat.caps.steer,
         activity: activity(state, &ctx),
+        steps: steps_of(&state.chat).filter(|_| !state.archived),
         subs: sub_rows(&state.chat, host_now(state)),
         awaits: await_rows(&state.chat, host_now(state)),
         aside: aside_box(&state.chat),
@@ -1809,6 +1821,41 @@ fn activity(state: &ChatState, ctx: &Ctx) -> Option<Activity> {
 /// 主机上现在的时刻（Unix 毫秒）。
 fn host_now(state: &ChatState) -> u64 {
     (now_ms() as i64 + state.skew).max(0) as u64
+}
+
+/// 输入框上面写着的步骤：一行，点开是整份清单。
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
+pub struct StepsView {
+    /// `4/11`
+    pub count: String,
+    /// 正在做的一步；没有在做的写「待办」
+    pub now: String,
+    /// 「1 项已跳过，1 项失败」；都没有是空的
+    pub note: String,
+    pub todos: Vec<TodoView>,
+}
+
+/// 程序列的步骤，这一轮做到哪了：干活时才有，都做完了就收走。干活时插了话的还是同一轮。
+pub fn steps_of(chat: &agent::State) -> Option<StepsView> {
+    if !working(chat) {
+        return None;
+    }
+    let this = (chat.items.iter().rev()).take_while(|item| !matches!(item.body, Body::Turn { .. }));
+    let todos = this.into_iter().find_map(|item| match &item.body {
+        Body::Todo { todos } => Some(todos),
+        _ => None,
+    })?;
+    let now = view::progress(todos);
+    now.going.then(|| StepsView {
+        count: now.count,
+        now: match now.now.is_empty() {
+            true => tr("步骤").to_string(),
+            false => now.now,
+        },
+        note: now.note,
+        todos: todo_views(todos),
+    })
 }
 
 /// 输入框上面列着的一个还在跑的子会话。
@@ -2740,6 +2787,59 @@ mod tests {
             ("读取", "src/a.rs")
         );
         assert!(detail.is_some());
+    }
+
+    #[test]
+    fn 输入框上面的步骤_照这一轮最后那份清单_做完了_停下了就收走() {
+        use super::{TodoMark, steps_of};
+        use fr_core::agent::{Status, Todo, TodoState};
+        let list = |id: &str, states: &[TodoState]| {
+            let one = |(nth, state): (usize, &TodoState)| Todo {
+                text: format!("第 {} 步", nth + 1),
+                state: *state,
+            };
+            let todos = states.iter().enumerate().map(one).collect();
+            item(id, Body::Todo { todos })
+        };
+        let user = |id: &str| {
+            item(
+                id,
+                Body::User {
+                    text: "做".into(),
+                    images: Vec::new(),
+                },
+            )
+        };
+        let end = item(
+            "k1",
+            Body::Turn {
+                ms: 9,
+                outcome: TurnEnd::Done,
+            },
+        );
+        let of = |items: &[Item], status: Status| {
+            let mut state = state(items.to_vec());
+            state.chat.info.status = status;
+            steps_of(&state.chat)
+        };
+        let (done, active, pending) = (TodoState::Done, TodoState::Active, TodoState::Pending);
+        let first = list("a", &[active, pending]);
+        let mut items = vec![user("u1"), first, list("b", &[done, active])];
+        let now = of(&items, Status::Running).unwrap();
+        assert_eq!((&*now.count, &*now.now), ("1/2", "第 2 步"));
+        assert_eq!(now.todos[1].state, TodoMark::Active);
+        assert!(of(&items, Status::Waiting).is_some(), "等确认时也在");
+        assert_eq!(of(&items, Status::Idle), None);
+        // 干活时插了话，还是这一轮的
+        items.push(user("u2"));
+        assert!(of(&items, Status::Running).is_some());
+        items.push(list("c", &[done, pending]));
+        assert_eq!(of(&items, Status::Running).unwrap().now, "步骤");
+        // 都做完了；上一轮留下的不算
+        items.push(list("d", &[done, done]));
+        assert_eq!(of(&items, Status::Running), None);
+        let next = [user("u1"), list("a", &[active]), end, user("u3")];
+        assert_eq!(of(&next, Status::Running), None);
     }
 
     #[test]

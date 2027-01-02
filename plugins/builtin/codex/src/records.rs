@@ -872,7 +872,8 @@ fn item_body(item: &Value) -> Option<(Body, ItemStatus)> {
             if text.trim().is_empty() {
                 return None;
             }
-            (Body::Reasoning { text }, ItemStatus::Done)
+            let folded = false;
+            (Body::Reasoning { text, folded }, ItemStatus::Done)
         }
         "CommandExecution" => {
             let exit = item["exit_code"].as_i64().map(|code| code as i32);

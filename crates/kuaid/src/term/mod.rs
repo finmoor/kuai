@@ -378,6 +378,8 @@ struct Launch {
     /// 客户端敲进来的键（不含终端的应答，见 [`is_keystroke`]）：等的时候有人敲了键就不再替他输入，
     /// 免得命令敲进他打了一半的那一行
     keys: std::sync::atomic::AtomicU64,
+    /// 见 [`Session::back_tabs`]
+    back_tabs: std::sync::atomic::AtomicU64,
     /// 见 [`Session::said`]
     said: std::sync::atomic::AtomicU64,
     /// 见 [`Session::posing`]
@@ -1125,6 +1127,9 @@ impl Session {
         if is_keystroke(&bytes) {
             self.launch.keys.fetch_add(1, Ordering::SeqCst);
         }
+        if bytes.ends_with(b"\x1b[Z") {
+            self.launch.back_tabs.fetch_add(1, Ordering::SeqCst);
+        }
         self.input(bytes);
     }
 
@@ -1680,6 +1685,16 @@ impl Session {
         self.launch.keys.load(Ordering::SeqCst)
     }
 
+    /// 多少列宽；临时改宽的照原来的。
+    pub(crate) fn cols(&self) -> u16 {
+        self.state.locked().size().cols
+    }
+
+    /// 按过几次 Shift+Tab：几家程序都用它换权限模式。
+    pub(crate) fn back_tabs(&self) -> u64 {
+        self.launch.back_tabs.load(Ordering::SeqCst)
+    }
+
     /// 连着的对话里，用户最近一句话是什么时候说的（1970 年以来的毫秒数）；还没有是 0。替人交的话发没发
     /// 出去照它（见 `crate::deliver`）：答得快的，屏幕上来不及看到程序在干活。
     pub(crate) fn said(&self) -> u64 {
@@ -1711,6 +1726,13 @@ impl Session {
     pub(crate) fn told(&self) -> Option<term_status::Record> {
         let state = self.state.locked();
         state.told().and_then(|told| told.mine.clone())
+    }
+
+    /// 程序往终端报着在做什么，连着对话的也给；没报、说不准是哪一条的是 None。
+    pub(crate) fn reports(&self) -> Option<HookState> {
+        let state = self.state.locked();
+        let told = state.told.as_ref().filter(|told| told.mine.is_some());
+        told.map(|told| told.state)
     }
 
     /// 最后几行里有 AI 程序干活时、弹出确认框时写的提示（见 [`interrupt_hints`]）。

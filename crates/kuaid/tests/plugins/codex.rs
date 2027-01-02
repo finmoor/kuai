@@ -263,7 +263,7 @@ fn 问了不等的几题_只答几题_终端里跳过_做完以后再答() {
     home.wait_or("终端里也没了", clear, screen);
 }
 
-/// 答提问要打开几页：这一轮没断过，计时接着数。
+/// 答提问要打开几页：这一轮没断过，计时接着数；做完了又开的一轮从头算。
 #[test]
 fn 答着提问_这一轮的计时不断() {
     let Some(desk) = Desk::new(false) else { return };
@@ -271,33 +271,35 @@ fn 答着提问_这一轮的计时不断() {
     let term = desk.open("备份");
     let events = Events::new(home, &term);
     desk.run(&term, "/ask");
-    let mut start = Value::Null;
+    let mut last = Value::Null;
     for round in 0..6 {
         let ask = events.until("提问", |event| {
             event["ev"] == "ask" && event["questions"].as_array().is_some_and(|q| q.len() == 3)
         });
         std::thread::sleep(std::time::Duration::from_secs(3));
+        let now = Events::new(home, &term);
+        let start = now.until("现在", |event| event["ev"] == "snapshot")["info"]["turn"].clone();
+        assert_ne!(start, last, "第 {round} 轮");
         let answers = match round % 2 {
             0 => json!([["网络硬盘"], ["中午"], ["七天"]]),
             _ => json!([]),
         };
         home.api("chat.answer", json!({ "id": term, "ask": ask["id"], "choice": "", "message": "", "answers": answers }));
         let seen = std::cell::RefCell::new(Vec::new());
-        events.until("收掉", |event| {
+        now.until("收掉", |event| {
             if event["ev"] == "info" {
                 seen.borrow_mut()
                     .push((event["status"].clone(), event["turn"].clone()));
             }
             event["ev"] == "answered"
         });
+        events.until("收掉", |event| event["ev"] == "answered");
         desk.run(&term, "/again");
         for (status, turn) in seen.into_inner() {
-            if start.is_null() {
-                start = turn.clone();
-            }
             assert_eq!(status, "running", "第 {round} 轮");
             assert_eq!(turn, start, "第 {round} 轮");
         }
+        last = start;
     }
 }
 

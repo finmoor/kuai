@@ -249,7 +249,7 @@ pub fn markdown(items: &[Item], meta: &Meta) -> String {
                 push(&mut out, true, &block, false);
             }
             Body::Assistant { text } => push(&mut out, false, text, false),
-            Body::Reasoning { text } if !text.trim().is_empty() => {
+            Body::Reasoning { text, .. } if !text.trim().is_empty() => {
                 let block = format!(
                     "<details><summary>{}</summary>\n\n{}\n\n</details>",
                     tr("思考"),
@@ -347,6 +347,10 @@ pub fn markdown(items: &[Item], meta: &Meta) -> String {
                 let lines: Vec<String> = (todos.iter())
                     .map(|todo| match todo.state {
                         TodoState::Done => format!("- [x] {}", todo.text),
+                        TodoState::Skipped => format!("- [ ] ~~{}~~", todo.text),
+                        TodoState::Failed => {
+                            format!("- [ ] {}（{}）", todo.text, tr("失败"))
+                        }
                         _ => format!("- [ ] {}", todo.text),
                     })
                     .collect();

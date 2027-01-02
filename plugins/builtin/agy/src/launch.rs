@@ -1,6 +1,6 @@
 //! 启动、恢复的参数表，能选什么。
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::time::Duration;
 
@@ -10,7 +10,8 @@ use fr_plugin::proto::{Ctx, LaunchAsk, Plan, Refused, WithPrompt};
 use fr_plugin::rpc::RpcError;
 use fr_plugin::run::{Output, output};
 use fr_plugin::serve::Reply;
-use serde_json::{Value, json};
+use serde_json::{Map, Value, json};
+use sha2::{Digest as _, Sha256};
 
 use crate::models::{EFFORTS, Models, group, split, split_name};
 use crate::{data, re, sessions};
@@ -63,14 +64,47 @@ const COMMANDS: [(&str, &str); 9] = [
     ("context", "Visualize current context usage"),
 ];
 
-/// 「每次询问」：程序没有这样的参数，用 `--settings` 只给这一次的设置。写成文件，免得引号过不了命令行。
-fn supervised() -> Reply<PathBuf> {
-    const TEXT: &str = r#"{"agentMode":""}"#;
+/// 命令里自己写的 `--settings`：直接写着的 JSON，或者一个文件。没写是空的，读不出来是 `None`。
+fn own_settings(ctx: &Ctx) -> Option<Map<String, Value>> {
+    // 写了几份的，程序只认最后一份
+    let mut from = (0..ctx.argv.len()).rev();
+    let own = from.find_map(
+        |at| match sessions::flag(&ctx.argv[at..], &["--settings"]) {
+            "" => None,
+            own => Some(own),
+        },
+    );
+    let Some(own) = own else {
+        return Some(Map::new());
+    };
+    let text = match own.trim_start().starts_with('{') {
+        true => own.to_string(),
+        false => {
+            let own = fr_core::clone::expand_home(own, &ctx.home);
+            std::fs::read_to_string(Path::new(&ctx.cwd).join(own)).ok()?
+        }
+    };
+    serde_json::from_str(&text).ok()
+}
+
+/// 「每次询问」：程序没有这样的参数，用 `--settings` 只给这一次的设置。写成文件，免得引号过不了命令行。命令里自己写的
+/// 那份（`own`）并进来：程序只认最后一份。
+fn supervised(own: Map<String, Value>) -> Reply<PathBuf> {
+    let mut settings = own;
+    settings.insert("agentMode".into(), "".into());
+    // 平时设成命令不用问的（`always-proceed`），这一次也要问
+    let asks = |value: &Value| matches!(value.as_str(), Some("request-review" | "strict"));
+    if !settings.get("toolPermission").is_some_and(asks) {
+        settings.insert("toolPermission".into(), "request-review".into());
+    }
+    let text = Value::from(settings).to_string();
+    let hash = Sha256::digest(&text);
+    let name: String = hash[..4].iter().map(|byte| format!("{byte:02x}")).collect();
     let file = data()
         .unwrap_or_else(std::env::temp_dir)
-        .join("supervised.json");
-    if !std::fs::read(&file).is_ok_and(|text| text == TEXT.as_bytes()) {
-        std::fs::write(&file, TEXT)
+        .join(format!("supervised-{name}.json"));
+    if !std::fs::read(&file).is_ok_and(|now| now == text.as_bytes()) {
+        std::fs::write(&file, text)
             .map_err(|err| RpcError::other(format!("{}: {err}", file.display())))?;
     }
     Ok(file)
@@ -117,8 +151,17 @@ pub fn plan(ask: &LaunchAsk, resume: bool) -> Reply<Plan> {
         refused.push(Refused::new("effort", why, "Unknown effort level"));
     }
     if mode == "supervised" {
-        let file = supervised()?.to_string_lossy().into_owned();
-        argv.extend(["--settings".to_string(), file]);
+        match own_settings(&ask.ctx) {
+            Some(own) => {
+                let file = supervised(own)?.to_string_lossy().into_owned();
+                argv.extend(["--settings".to_string(), file]);
+            }
+            None => refused.push(Refused::new(
+                "mode",
+                "无法读取命令中的 --settings，未能使用「每次询问」",
+                "Could not read --settings in the command, so the permission mode was not changed",
+            )),
+        }
     } else if let Some((_, args)) = MODES.iter().find(|(id, _)| *id == mode) {
         argv.extend(args.iter().map(|arg| arg.to_string()));
     } else if !mode.is_empty() {
@@ -302,8 +345,37 @@ mod tests {
         let ask = asked(json!({ "ctx": {}, "options": { "mode": "supervised" } }));
         let argv = plan(&ask, false).unwrap().argv;
         assert_eq!(argv[..2], ["agy", "--settings"]);
-        let written: Value = serde_json::from_slice(&std::fs::read(&argv[2]).unwrap()).unwrap();
-        assert_eq!(written, json!({ "agentMode": "" }));
+        let written = |file: &str| -> Value {
+            serde_json::from_slice(&std::fs::read(file).unwrap()).unwrap()
+        };
+        let asks = json!({ "agentMode": "", "toolPermission": "request-review" });
+        assert_eq!(written(&argv[2]), asks);
+
+        // 命令里自己写了的并进来，文件、直接写着的都行；比「要问」还严的照旧
+        let dir = crate::tests::temp("own-settings");
+        let own = json!({ "toolPermission": "strict", "model": "x" });
+        std::fs::write(dir.join("own.json"), own.to_string()).unwrap();
+        let made = |own: &[&str]| {
+            let argv = [&["agy"], own].concat();
+            let ctx = json!({ "argv": argv, "cwd": dir });
+            plan(
+                &asked(json!({ "ctx": ctx, "options": { "mode": "supervised" } })),
+                false,
+            )
+            .unwrap()
+        };
+        let merged = json!({ "agentMode": "", "toolPermission": "strict", "model": "x" });
+        for own in [
+            &["--settings", "own.json"][..],
+            &["--settings={}", "--settings", &own.to_string()],
+        ] {
+            let argv = made(own).argv;
+            assert_eq!(argv[argv.len() - 2], "--settings");
+            assert_eq!(written(argv.last().unwrap()), merged, "{own:?}");
+        }
+        let odd = made(&["--settings", "none.json"]);
+        assert_eq!(odd.argv, ["agy", "--settings", "none.json"]);
+        assert_eq!(refused(&odd), ["mode"]);
     }
 
     #[test]

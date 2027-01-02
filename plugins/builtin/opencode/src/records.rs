@@ -818,6 +818,7 @@ impl Maker {
             "reasoning" if !text.trim().is_empty() => {
                 let body = Body::Reasoning {
                     text: text.to_string(),
+                    folded: false,
                 };
                 self.push(id, created, done.or(Some(created)), ItemStatus::Done, body);
             }

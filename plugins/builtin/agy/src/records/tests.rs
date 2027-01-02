@@ -457,6 +457,104 @@ fn 转到后台的命令_结果写回原来那一条() {
     );
 }
 
+/// 起一条后台命令，答一句；后面再接 `more`。回还列着的、那条命令的状态、各条的种类。
+fn after_background(name: &str, more: &[Value]) -> (Vec<String>, Value, Vec<Value>) {
+    let going = "Tool is running as a background task with task id: c1/task-2\n";
+    let mut back = result(2, 3, 13, going);
+    back["status"] = "RUNNING".into();
+    let rows = [
+        user(0, "跑", 1),
+        reply(1, 2, json!({ "tool_calls": command("npm run dev") })),
+        back,
+        reply(3, 14, json!({ "content": "在跑" })),
+    ];
+    let answer = load(name, &[&rows, more].concat());
+    let jobs = (answer.info.as_ref().unwrap().background.iter().flatten())
+        .map(|job| job.id.clone())
+        .collect();
+    let items = json(&answer);
+    let status = items[1]["status"].clone();
+    (jobs, status, items)
+}
+
+#[test]
+fn 后台的命令停掉了_怎么停的都不再列着() {
+    // 模型、人停掉的，和跑完的写法不一样
+    let canceled =
+        "Task id \"c1/task-2\" was canceled with result:\nDuration: 14s\nCommand output:\nhalf\n";
+    let (jobs, status, items) =
+        after_background("canceled", &[system(4, 20, "c1/task-2", canceled)]);
+    assert_eq!((jobs.len(), &status), (0, &json!("stopped")));
+    // 原话不另写一条
+    assert!(items.iter().all(|item| item["kind"] != "notice"));
+
+    // 用工具停的：编号前面可能不写会话号
+    for id in ["c1/task-2", "task-2"] {
+        let kill = json!([{ "name": "manage_task", "args": { "Action": "kill", "TaskId": id } }]);
+        let more = [
+            reply(4, 15, json!({ "tool_calls": kill })),
+            result(5, 15, 16, "Task killed"),
+        ];
+        let (jobs, status, items) = after_background("killed", &more);
+        assert_eq!((jobs.len(), &status), (0, &json!("stopped")), "{id}");
+        let kill = (items.iter().find(|item| item["name"] == "manage_task.kill")).unwrap();
+        assert_eq!(
+            (&kill["target"], &kill["status"]),
+            (&json!("Say hi"), &json!("done"))
+        );
+    }
+    // 没停成的、只是看一眼的，还在跑
+    let other = json!([{ "name": "manage_task", "args": { "Action": "kill", "TaskId": "task-22" } },
+        { "name": "manage_task", "args": { "Action": "status", "TaskId": "task-2" } }]);
+    let more = [
+        reply(4, 15, json!({ "tool_calls": other })),
+        result(5, 15, 16, "No such task"),
+        result(6, 15, 16, "RUNNING"),
+    ];
+    assert_eq!(after_background("status", &more).0, ["c1/task-2"]);
+
+    // 程序说都停了；只说一声还在跑的不算
+    let notice = |text: &str| {
+        let told = system(4, 20, "system", &format!("[Notice] {text}"));
+        after_background("notice", &[told]).0
+    };
+    for text in [
+        "All your subagents and background tasks have been stopped due to a restart.",
+        "All your background tasks have been stopped due to a restart. Interrupted subagents are being resumed automatically",
+    ] {
+        assert!(notice(text).is_empty(), "{text}");
+    }
+    let idle =
+        "The conversation has been idle for 30m with background tasks or subagents still running.";
+    assert_eq!(notice(idle), ["c1/task-2"]);
+}
+
+/// 后台的命令停了、有的子代理自己接着跑：子代理还等着回话。
+#[test]
+fn 只说后台命令停了的_子代理还在跑() {
+    let born = "Created the following subagent:\n{\"conversationId\": \"sub-1\", \"logAbsoluteUri\": \"\"}";
+    let calls = json!([{ "name": "invoke_subagent", "args": { "Role": "Runner" } }]);
+    let notice = |text: &str| {
+        let rows = [
+            user(0, "派", 1),
+            reply(1, 2, json!({ "tool_calls": calls })),
+            result(2, 2, 3, born),
+            reply(3, 4, json!({ "content": "派了" })),
+            system(4, 20, "system", &format!("[Notice] {text}")),
+        ];
+        let answer = load("notice-sub", &rows);
+        answer.info.unwrap().subs.map_or(0, |subs| subs.len())
+    };
+    assert_eq!(
+        notice("All your background tasks have been stopped due to a restart."),
+        1
+    );
+    assert_eq!(
+        notice("All your subagents and background tasks have been stopped due to a restart."),
+        0
+    );
+}
+
 #[test]
 fn 插件的钩子说给模型听的_不显示() {
     let mut told = system(1, 2, "x", "");
@@ -513,6 +611,72 @@ fn 子代理的回话写进派出去的那一条_带上它做的几步() {
         fields(&answer, &["kind"]),
         json!([["user"], ["tool"], ["assistant"], ["turn"]])
     );
+}
+
+#[test]
+fn 人停掉_拒绝了的子代理_当时就不算在跑_说下一句时写的那条不显示() {
+    let log = temp("dropped").join("transcript.jsonl");
+    let ends = |status: &str, error: &str| {
+        let mut end = result(1, 3, 6, "Step was canceled");
+        (end["status"], end["error"]) = (status.into(), error.into());
+        end
+    };
+    let denied = "permission check failed: user denied permission to run command:\necho";
+    for end in [ends("CANCELED", ""), ends("ERROR", denied)] {
+        write(
+            &log,
+            &[reply(0, 3, json!({ "tool_calls": command("echo sub") }))],
+        );
+        let born = json!({ "conversationId": "sub-1", "logAbsoluteUri": url(&log) });
+        let born = format!("Created the following subagent:\n{born:#}\n");
+        let calls = json!([{ "name": "invoke_subagent", "args": { "Role": "Runner" } }]);
+        let kept = Kept::new(
+            "dropped-main",
+            &[
+                user(0, "派一个", 1),
+                reply(1, 2, json!({ "tool_calls": calls })),
+                result(2, 2, 3, &born),
+                reply(3, 4, json!({ "content": "派了" })),
+            ],
+        );
+        let subs = |answer: &Records| {
+            let info = answer.info.as_ref().unwrap();
+            info.subs.as_ref().unwrap().len()
+        };
+        let one = kept.open();
+        assert_eq!(subs(&one), 1);
+        append(&log, &lines(&[end]));
+        // 主对话的记录没动
+        let two = kept.tail(&one);
+        assert_eq!(subs(&two), 0);
+        assert_eq!(fields(&two, &["id", "status"]), json!([["1.0", "stopped"]]));
+        assert!(kept.tail(&two).items.is_empty(), "说过了");
+        let told = "Subagent \"sub-1\" has been explicitly canceled by the user and will be idle until you send a message to it directly.";
+        append(
+            &kept.file,
+            &lines(&[user(4, "再来", 9), system(5, 9, "system", told)]),
+        );
+        assert_eq!(fields(&kept.tail(&two), &["kind"]), json!([["user"]]));
+    }
+}
+
+#[test]
+fn 停掉的子代理_读不到它的记录_照说下一句时写的() {
+    let born = "Created the following subagent:\n{\"conversationId\": \"sub-1\", \"logAbsoluteUri\": \"\"}";
+    let calls = json!([{ "name": "invoke_subagent", "args": { "Role": "Runner" } }]);
+    let told = "Subagent \"sub-1\" has been explicitly canceled by the user.";
+    let rows = [
+        user(0, "派", 1),
+        reply(1, 2, json!({ "tool_calls": calls })),
+        result(2, 2, 3, born),
+        reply(3, 4, json!({ "content": "派了" })),
+        user(4, "再来", 9),
+        system(5, 9, "system", told),
+    ];
+    let answer = load("dropped-blind", &rows);
+    assert_eq!(json(&answer)[1]["status"], "stopped");
+    assert!(json(&answer).iter().all(|item| item["kind"] != "notice"));
+    assert_eq!(answer.info.unwrap().subs.unwrap().len(), 0);
 }
 
 #[test]
@@ -600,12 +764,95 @@ fn 出错的一行按原话归类() {
     let failed = json!({
         "step_index": 1, "type": "ERROR_MESSAGE", "status": "ERROR", "created_at": at(2),
         "error": "Quota limit reached" });
-    let answer = load("failed", &[user(0, "跑", 1), failed]);
+    let rows = [user(0, "跑", 1), failed];
+    let answer = load("failed", &rows);
     let items = json(&answer);
     assert_eq!(items[1]["text"], "Quota limit reached");
     assert_eq!(items[1]["fail"], "limit");
-    assert_eq!(items[2]["stop"], "limit");
-    assert!(!answer.open_turn);
+    // 还会不会重试，要看画面；说了下一句的，就是停在这里了
+    assert!(answer.open_turn);
+    let kept = Kept::new("failed-last", &rows);
+    kept.open();
+    assert_eq!(
+        kept.books.failing(&kept.file),
+        Some(("1.e".into(), Stop::Limit))
+    );
+    for step in [2, 3] {
+        let next = [rows[0].clone(), rows[1].clone(), user(step, "再来", 9)];
+        assert_eq!(
+            fields(&load("failed-next", &next), &["kind", "stop"]),
+            json!([
+                ["user", null],
+                ["error", null],
+                ["turn", "limit"],
+                ["user", null]
+            ])
+        );
+    }
+}
+
+/// 出错的多半自己重试：接着说的还是这一轮，那几条收走。
+#[test]
+fn 出了错自己重试成了_还是同一轮_不留出错的字() {
+    let error = |step: i64, text: &str| json!({ "step_index": step, "type": "ERROR_MESSAGE", "status": "DONE", "created_at": at(step), "content": text });
+    let mut broken = reply(1, 2, json!({}));
+    broken["status"] = "ERROR".into();
+    broken["error"] = "model output error".into();
+    let rows = [
+        user(0, "跑", 1),
+        broken,
+        error(2, "model output error: model output must contain text"),
+        error(3, "API error (attempt 1): request failed"),
+        reply(4, 9, json!({ "content": "好了" })),
+    ];
+    let kept = Kept::new("retried", &rows[..4]);
+    let before = kept.open();
+    assert!(before.open_turn);
+    let shown = |answer: &Records| -> Vec<String> {
+        let texts = json(answer).into_iter().skip(1);
+        let texts = texts.filter_map(|item| item["text"].as_str().map(str::to_string));
+        texts.filter(|text| !text.is_empty()).collect()
+    };
+    assert_eq!(shown(&before), ["API error (attempt 1): request failed"]);
+    append(&kept.file, &lines(&rows[4..]));
+    let after = kept.tail(&before);
+    assert_eq!(shown(&after), ["好了"]);
+    let whole = kept.open();
+    let turns = fields(&whole, &["kind", "stop", "turn"]);
+    let turns: Vec<_> = (turns.as_array().unwrap().iter())
+        .filter(|row| row[0] == "turn")
+        .collect();
+    assert_eq!(json!(turns), json!([["turn", "done", 1]]));
+    assert_eq!(kept.books.failing(&kept.file), None);
+}
+
+#[test]
+fn 参数不对没有做的调用算失败_步骤分得出跳过和没做成() {
+    let calls = json!([
+        { "name": "update_steps", "args": { "steps": [
+            { "title": "一", "status": "done" }, { "title": "二", "status": "skipped" },
+            { "title": "三", "status": "failed" }, { "title": "四", "status": "in_progress" },
+            { "title": "五", "status": "pending" }] } },
+        { "name": "read_file", "args": { "Path": "a" } }]);
+    let mut wrong = result(3, 2, 3, "Error invalid tool call: invalid arguments");
+    wrong["status"] = "INVALID".into();
+    let rows = [
+        user(0, "跑", 1),
+        reply(1, 2, json!({ "tool_calls": calls })),
+        result(2, 2, 3, "ok"),
+        wrong,
+    ];
+    let items = json(&load("invalid", &rows));
+    let states = items[1]["todos"].as_array().unwrap().iter();
+    let states: Vec<_> = states.map(|todo| todo["state"].clone()).collect();
+    assert_eq!(
+        json!(states),
+        json!(["done", "skipped", "failed", "active", "pending"])
+    );
+    assert_eq!(
+        (&items[1]["status"], &items[2]["status"]),
+        (&json!("done"), &json!("failed"))
+    );
 }
 
 #[test]

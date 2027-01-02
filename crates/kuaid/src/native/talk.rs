@@ -667,6 +667,8 @@ struct Core {
     view_at: Option<Instant>,
     /// 状态行上最近一次写着的权限模式；还没看到过是空的
     mode: String,
+    /// 看到它的时候窗口多宽、按过几次 Shift+Tab
+    mode_seen: (u16, u64),
     /// 状态行上最近一次写着的速度档（编号）；还没看到过是空的
     tier: String,
     /// 问画面连着几次没问出来（插件慢、报错），和到什么时候再问（[`Core::missed`]）
@@ -686,6 +688,8 @@ struct Core {
     unseen: Option<Instant>,
     busy_at: Option<Instant>,
     working_since: Option<u64>,
+    /// `working_since` 算的是记录里的第几轮；这一轮还没写进记录的是 None
+    working_turn: Option<u32>,
     /// 程序最近在哪个目录里干活（改的文件、命令的工作目录）
     last_dir: PathBuf,
     /// 实际在改的工作树（[`Info::work`]）
@@ -1118,6 +1122,7 @@ impl Talk {
                 view_rev: 0,
                 view_at: None,
                 mode: String::new(),
+                mode_seen: (0, 0),
                 tier: String::new(),
                 misses: 0,
                 ask_again: None,
@@ -1129,6 +1134,7 @@ impl Talk {
                 unseen: None,
                 busy_at: None,
                 working_since: None,
+                working_turn: None,
                 last_dir: PathBuf::new(),
                 work: String::new(),
                 ask_mark: String::new(),
@@ -1965,6 +1971,11 @@ impl Talk {
             && view.screen == ScreenKind::Input
             && !away
         {
+            let cols = match core.mode == *mode {
+                true => core.mode_seen.0.min(ask.screen.cols),
+                false => ask.screen.cols,
+            };
+            core.mode_seen = (cols, session.back_tabs());
             core.mode.clone_from(mode);
         }
         core.view = Some(view);
@@ -2315,12 +2326,16 @@ impl Talk {
                 .and_then(|progress| progress.secs);
             let seen = core.view_at.map_or(0, |at| at.elapsed().as_millis() as u64);
             let since = core.working_since;
+            let last = core.state.items.last().map(|item| item.turn);
+            let turn = last.filter(|_| core.open_turn);
+            let another = another(core.working_turn, turn);
+            core.working_turn = turn.or(core.working_turn);
             core.working_since = Some(match written {
                 Some(secs) => began(since, secs, now_ms().saturating_sub(seen)),
-                None => since.unwrap_or_else(now_ms),
+                None => since.filter(|_| !another).unwrap_or_else(now_ms),
             });
         } else if status != Status::Waiting {
-            core.working_since = None;
+            (core.working_since, core.working_turn) = (None, None);
         }
         let compacting = (view.as_ref())
             .and_then(|view| view.progress.as_ref())
@@ -2388,6 +2403,18 @@ impl Talk {
         let push = status == Status::Running
             && queued.iter().any(|one| !one.is_first())
             && self.can_push(&core, view.as_ref());
+        let rests = self.rests();
+        // 状态行上没写权限模式：被别的盖着、窗口比上次看到时窄的，没人按过换它的键，就还是上次看到的。说不准的空着，
+        // 不拿启动时选的顶上
+        let covered = (view.as_ref()).is_none_or(|view| view.screen != ScreenKind::Input);
+        let same = self.session.upgrade().is_some_and(|session| {
+            (covered || session.cols() < core.mode_seen.0)
+                && session.back_tabs() == core.mode_seen.1
+        });
+        let mode = match core.mode.is_empty() {
+            true => picked_mode,
+            false => same.then(|| core.mode.clone()),
+        };
         let info = Info {
             agent: self.program,
             status,
@@ -2411,7 +2438,7 @@ impl Talk {
                 .unwrap_or_default(),
             // 状态行上写的是现在的；看不到状态行时用记录里的
             mode: (shown.and_then(|status| status.mode.clone()))
-                .or(picked_mode)
+                .or(mode)
                 .or_else(|| core.info.mode.clone())
                 .unwrap_or_default(),
             tier: core.tier.clone(),
@@ -2435,7 +2462,7 @@ impl Talk {
             limits: crate::quota::limits(&self.login),
             queued,
             subs: (core.info.subs.iter().flatten())
-                .filter(|sub| sub.last >= self.started)
+                .filter(|sub| sub.last >= self.started && !rests)
                 .map(|sub| sub.talk.clone())
                 .collect(),
             push,
@@ -2843,7 +2870,7 @@ impl Talk {
         let since = |at: u64| at >= self.started;
         let waiting = core.stage == Status::Waiting;
         core.bound == LocateState::Bound
-            && ((core.info.subs.iter().flatten()).any(|sub| since(sub.last))
+            && ((core.info.subs.iter().flatten()).any(|sub| since(sub.last)) && !self.rests()
                 || (core.info.background.iter().flatten()).any(|job| since(job.at))
                 || !waiting
                     && (core.state.items.iter())
@@ -2932,6 +2959,7 @@ impl Talk {
             }),
             "watched": core.watched,
             "hook": core.hook.map(|(state, _)| state),
+            "reports": self.session.upgrade().and_then(|session| session.reports()),
             "by": core.state.info.by,
             "status": core.state.info.status,
             "asks": core.state.asks.len(),
@@ -3150,14 +3178,14 @@ fn card(id: &str, view: &View, items: &[Item]) -> Ask {
                 header: ask.detail.clone(),
                 text: ask.title.clone(),
                 options: (ask.choices.iter())
-                    .filter(|one| one.kind == "other")
+                    .filter(|one| one.kind == "other" && !one.write)
                     .map(|one| QuestionOption {
                         label: one.label.clone(),
                         detail: one.hint.clone(),
                     })
                     .collect(),
                 multi: has("submit"),
-                other: has("text"),
+                other: has("text") || ask.choices.iter().any(|one| one.write),
             }],
         },
         "plan" => AskKind::Plan {
@@ -3431,6 +3459,12 @@ fn began(since: Option<u64>, secs: u64, seen: u64) -> u64 {
         .unwrap_or(start)
 }
 
+/// 中间没停又开了一轮（排着的话、后台命令叫醒的），用时从头算。`counted`：正在算的是第几轮；`open`：记录里没说完的
+/// 是第几轮。头一回在记录里看到的就是正在算的那一轮。
+fn another(counted: Option<u32>, open: Option<u32>) -> bool {
+    counted.is_some() && open > counted
+}
+
 /// 这一条是在哪个目录里干的：改的文件所在的目录、命令的工作目录。
 fn item_dir(item: &Item, cwd: &str) -> Option<PathBuf> {
     match &item.body {
@@ -3606,5 +3640,15 @@ mod tests {
         );
         // 写的比开机还久也不溢出
         assert_eq!(began(None, u64::MAX, seen), 0);
+    }
+
+    #[test]
+    fn 中间没停又开了一轮的_用时从头算() {
+        // 刚看到它在干活，这一轮才写进记录
+        assert!(!another(None, Some(4)));
+        assert!(!another(Some(4), Some(4)));
+        // 说完了、下一轮还没写进来
+        assert!(!another(Some(4), None));
+        assert!(another(Some(4), Some(5)));
     }
 }

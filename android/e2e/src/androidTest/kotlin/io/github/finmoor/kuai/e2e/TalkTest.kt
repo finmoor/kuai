@@ -139,6 +139,20 @@ class TalkTest : Flow() {
         holds("子任务停下了") { "interrupted" in Host.side(term, "kuaihelper") }
     }
 
+    /** 程序列的步骤：输入框上面写着做到哪一步，点开是整份清单，停下了就收走。 */
+    @Test
+    fun 步骤写在输入框上面_点开是清单_停下了收走() {
+        Host.chat("endless steps", "列步骤")
+        open()
+        tap("列步骤")
+        see("1/3")
+        check(!shows("写说明")) { "没点就展开了" }
+        tap("补测试")
+        see("写说明")
+        tap("停止")
+        holds("收走了") { !shows("1/3") && !shows("写说明") }
+    }
+
     /** 顶栏上有会话号；发给另一个会话的，那边是一张卡片，答完送回来，点会话号到对方那里。 */
     @Test
     fun 会话之间发消息_卡片上点会话号过去() {

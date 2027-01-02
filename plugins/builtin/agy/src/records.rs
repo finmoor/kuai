@@ -1,6 +1,6 @@
 //! 读 Antigravity CLI 存的会话记录（`transcript_full.jsonl`、`transcript.jsonl`，一行一步 JSON），出对话的条目。
 //!
-//! 记录的写法（1.6.4 上核对过）：每行有 `step_index source type status created_at content`。
+//! 记录的写法（1.6.4、1.6.7 上核对过）：每行有 `step_index source type status created_at content`。
 //!
 //! - `USER_INPUT`：用户的话在 `<USER_REQUEST>` 里，后面跟着时间、换过的设置这些元数据；附的图在 `media`。
 //!   规划模式下程序在话前面加 `/plan `。
@@ -10,14 +10,17 @@
 //!   `ERROR`，被打断的是 `CANCELED`，这两样以后没有别的行，这一轮就停下。模型正说着时打断的什么都不写，由画面认
 //!   （见 [`crate::halt`]）；出错的也不写，只是空着一个步号。命令跑过十来秒转到后台，`status` 是 `RUNNING`，内容里有
 //!   任务号。
-//! - `SYSTEM_MESSAGE`：子代理的回话、后台命令的结果。它会在回答以后把模型叫醒，接着干。
+//! - `SYSTEM_MESSAGE`：子代理的回话、后台命令的结果（跑完的写 `finished`，停掉的写 `was canceled`）。它会在回答以后
+//!   把模型叫醒，接着干。程序闲着时人在 `/tasks` 里停掉的不写；停掉的子代理到说下一句时才写（`Subagent "…" has been
+//!   explicitly canceled`），它自己的记录里当时就有（见 [`dropped`]）。
+//! - `ERROR_MESSAGE`：请求出错、回答不合规矩、被拦下。多半自己重试，接着说的还是这一轮。
 //! - `CHECKPOINT`：压缩了对话。
 //!
 //! 回退对话（`/rewind`）不改前面的，从退到的那一步起接着写，步号又小回去：后写的算数，见 [`Reader::add`]。
 //!
 //! `transcript.jsonl` 里长的内容截断了，调用的参数是再编码一次的 JSON；`transcript_full.jsonl` 是全的，参数是原样的。
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::time::SystemTime;
 
@@ -55,6 +58,8 @@ const SPEAK_MAX: u64 = 10 * 60 * 1000;
 const IMAGE_MAX: u64 = 32 << 20;
 /// 生成图片的工具
 const DRAW: &str = "generate_image";
+/// 看、停后台命令的工具
+const MANAGE: &str = "manage_task";
 
 fn tail(text: &str, max: usize) -> String {
     match text.char_indices().rev().nth(max.saturating_sub(1)) {
@@ -294,12 +299,25 @@ fn tool_body(name: &str, args: Map<String, Value>) -> Body {
                 .map(|one| Todo {
                     text: text_of(&one["title"]).unwrap_or_default(),
                     state: match one["status"].as_str() {
-                        Some("done" | "skipped") => TodoState::Done,
+                        Some("done") => TodoState::Done,
+                        Some("skipped") => TodoState::Skipped,
+                        Some("failed") => TodoState::Failed,
                         Some("in_progress") => TodoState::Active,
                         _ => TodoState::Pending,
                     },
                 })
                 .collect(),
+        },
+        // 看、停后台的命令：是哪一条由 [`Reader::answered`] 填
+        MANAGE => Body::Tool {
+            class: ToolClass::Other,
+            name: format!("{MANAGE}.{}", arg(&["Action"]).to_lowercase()),
+            target: String::new(),
+            detail: String::new(),
+            input: String::new(),
+            output: String::new(),
+            images: Vec::new(),
+            sub: None,
         },
         DRAW => tool(
             ToolClass::Other,
@@ -348,6 +366,18 @@ fn result_of(entry: &Value) -> Outcome {
         text: rest.into(),
         began,
         ended,
+    }
+}
+
+/// 一次调用做成了没有。`text` 是它的结果。
+fn status_of(entry: &Value, text: &str) -> ItemStatus {
+    let error = entry["error"].as_str().unwrap_or(text);
+    match entry["status"].as_str() {
+        Some("ERROR") if re!(r"\buser denied permission\b").is_match(error) => ItemStatus::Declined,
+        // `INVALID`：参数不对，没有做
+        Some("ERROR" | "INVALID") => ItemStatus::Failed,
+        Some("CANCELED" | "INTERRUPTED") => ItemStatus::Stopped,
+        _ => ItemStatus::Done,
     }
 }
 
@@ -446,6 +476,15 @@ fn steps(id: &str, log: &str, turn: u32) -> Option<Sub> {
         total: total as u32,
         steps: calls.split_off(total.saturating_sub(SUB_STEPS)),
     })
+}
+
+/// 人停掉了、拒绝了它的子代理停在那里：记录（`log`）的最后一步写着，是什么时候停的。主对话的记录要到下一句话才写。
+fn dropped(log: &str) -> Option<u64> {
+    let file = log.starts_with("file:").then(|| sessions::local(log))?;
+    let last = peek(&file, SUB_PEEK, true).pop()?;
+    let Outcome { text, ended, .. } = result_of(&last);
+    let status = status_of(&last, &text);
+    matches!(status, ItemStatus::Declined | ItemStatus::Stopped).then_some(ended)
 }
 
 /// 子代理生成的图（模型派专门的一个去画，图记在它自己的记录里）：编号前面写着是哪个子代理的。
@@ -612,8 +651,12 @@ struct Reader {
     waiting: Vec<String>,
     /// 还没回话的子代理
     agents: Vec<Agent>,
-    /// 在后台跑的命令：任务号 → 是哪一条
+    /// 转到过后台的命令：任务号 → 是哪一条
     tasks: HashMap<String, String>,
+    /// 其中还在跑的
+    going: HashSet<String>,
+    /// 停后台命令的调用：结果在第几步 → 停哪个（任务号，不一定写全）
+    kills: HashMap<i64, String>,
     last: i64,
     /// 上一轮是说完第几步做完的
     done: i64,
@@ -628,6 +671,8 @@ struct Reader {
     parent: String,
     /// 刚读到的是命令转到了后台
     parked: bool,
+    /// 出错了，还没接着说：是哪几条、这一轮会算怎么停的
+    failing: Option<(Vec<String>, Stop)>,
 }
 
 impl Reader {
@@ -637,6 +682,8 @@ impl Reader {
             waiting: Vec::new(),
             agents: Vec::new(),
             tasks: HashMap::new(),
+            going: HashSet::new(),
+            kills: HashMap::new(),
             last: -1,
             done: -1,
             skipped: false,
@@ -646,6 +693,7 @@ impl Reader {
             fresh: String::new(),
             parent: String::new(),
             parked: false,
+            failing: None,
         }
     }
 
@@ -685,22 +733,23 @@ impl Reader {
 
     /// 转到后台、还没跑完的命令，先起的在前。
     fn jobs(&self, items: &Items) -> Vec<RecBackground> {
-        let listed = |(task, item): (&String, &String)| {
-            let at = items.get(item)?.at;
+        let listed = |task: &String| {
+            let at = items.get(self.tasks.get(task)?)?.at;
             Some(RecBackground {
                 id: task.clone(),
                 at,
             })
         };
-        let mut jobs: Vec<_> = self.tasks.iter().filter_map(listed).collect();
+        let mut jobs: Vec<_> = self.going.iter().filter_map(listed).collect();
         jobs.sort_by(|a, b| (a.at, &a.id).cmp(&(b.at, &b.id)));
         jobs
     }
 
-    /// 还在跑的子代理。它的记录变了的重新数一遍做了几步。
-    fn going(&mut self, items: &Items) -> Vec<RecSub> {
+    /// 还在跑的子代理。它的记录变了的重新数一遍做了几步，停在那里的收掉。
+    fn going(&mut self, items: &mut Items) -> Vec<RecSub> {
         let turn = self.turn;
-        let listed = |agent: &mut Agent| {
+        let mut over = Vec::new();
+        let mut listed = |agent: &mut Agent| {
             let item = items.get(&agent.item)?;
             let Body::Tool { target, input, .. } = &item.body else {
                 return None;
@@ -713,6 +762,7 @@ impl Reader {
             {
                 let made = steps(&agent.id, &agent.log, turn).map_or(0, |sub| sub.total);
                 agent.seen = Some((wrote, made));
+                over.extend(dropped(&agent.log).map(|at| (agent.id.clone(), at)));
             }
             let since = |at: SystemTime| at.duration_since(SystemTime::UNIX_EPOCH).ok();
             let last = wrote.and_then(since).map_or(0, |at| at.as_millis() as u64);
@@ -728,7 +778,26 @@ impl Reader {
                 last: last.max(item.at),
             })
         };
-        self.agents.iter_mut().filter_map(listed).collect()
+        let mut subs: Vec<_> = self.agents.iter_mut().filter_map(&mut listed).collect();
+        for (id, at) in over {
+            self.dismissed(items, &id, at);
+            subs.retain(|sub| sub.talk.id != id);
+        }
+        subs
+    }
+
+    /// 子代理 `id` 停掉了。
+    fn dismissed(&mut self, items: &mut Items, id: &str, at: u64) {
+        let Some(found) = self.agents.iter().position(|agent| agent.id == id) else {
+            return;
+        };
+        let agent = self.agents.remove(found);
+        // 一次派了几个的，都停了才算
+        if self.agents.iter().all(|one| one.item != agent.item) {
+            items.change(&agent.item, |item| {
+                (item.status, item.end) = (ItemStatus::Stopped, Some(at));
+            });
+        }
     }
 
     fn put(&self, items: &mut Items, id: String, at: u64, body: Body) {
@@ -740,6 +809,26 @@ impl Reader {
             status: ItemStatus::Done,
             body,
         });
+    }
+
+    /// 后台的命令停掉了。已经跑完的不算。
+    fn halted(&mut self, items: &mut Items, task: &str, at: u64) {
+        if self.going.remove(task)
+            && let Some(id) = self.tasks.get(task)
+        {
+            items.change(id, |item| {
+                (item.status, item.end) = (ItemStatus::Stopped, Some(at));
+            });
+        }
+    }
+
+    /// `name` 说的是哪一条后台命令：可能没写前面的会话号。
+    fn task(&self, name: &str) -> Option<String> {
+        let same = |task: &&String| {
+            (task.strip_suffix(name)).is_some_and(|rest| rest.is_empty() || rest.ends_with('/'))
+        };
+        let found = self.tasks.keys().find(same).filter(|_| !name.is_empty());
+        found.cloned()
     }
 
     fn start(&mut self, items: &mut Items, at: u64) {
@@ -771,6 +860,7 @@ impl Reader {
         }
         items.put_rec(RecItem::turn(self.turn, end, end - self.began, stop));
         items.open = false;
+        self.failing = None;
     }
 
     /// 读到了末尾，文件是 `at` 时写的：上一轮最后的回答就是那时说完的，用时照它算。看不到这个时刻的（再往后又写了
@@ -797,7 +887,8 @@ impl Reader {
             return;
         }
         // 上一轮没写完就说了下一句：空着一个步号的是出错了，没空的是模型正说着时被打断的
-        if items.open && self.skipped {
+        let failed = self.failing.take().map(|(_, stop)| stop);
+        if items.open && self.skipped && failed.is_none() {
             let lost = Body::Error {
                 text: "本轮出错，记录中没有原因".into(),
                 text_en: "This turn failed. The record does not say why".into(),
@@ -809,6 +900,7 @@ impl Reader {
             self.put(items, format!("e{}", self.turn), self.latest, lost);
         }
         let stop = match self.skipped {
+            _ if failed.is_some() => failed.unwrap_or(Stop::Error),
             true => Stop::Error,
             // 排着的话马上交了出去：在跑的命令转到后台接着跑，不是停了
             false if self.parked => Stop::Done,
@@ -833,6 +925,13 @@ impl Reader {
         if !items.open {
             self.start(items, at);
         }
+        let broken = entry["status"] == "ERROR";
+        // 出过错、自己重试成了：那几条不写了
+        if let Some((errors, _)) = self.failing.take_if(|_| !broken) {
+            for id in errors {
+                items.change(&id, |item| item.body = Body::notice("", false));
+            }
+        }
         let (model, effort) = split(entry["model"].as_str().unwrap_or_default());
         if !model.is_empty() {
             items.info.model = Some(model.into());
@@ -850,7 +949,9 @@ impl Reader {
             text.map(str::to_string)
         };
         if let Some(text) = text("thinking") {
-            self.put(items, format!("{step}.r"), at, Body::Reasoning { text });
+            // 写的是英文的摘要，和对话不是一种语言
+            let body = Body::Reasoning { text, folded: true };
+            self.put(items, format!("{step}.r"), at, body);
         }
         if let Some(text) = text("content") {
             self.put(items, step.to_string(), at, Body::Assistant { text });
@@ -865,20 +966,30 @@ impl Reader {
                 self.put(items, id, at, Body::Assistant { text });
                 continue;
             }
+            let args = args_of(call, whole);
+            let task = (name == MANAGE).then(|| arg(&args, ["TaskId"]));
+            let stops = args.get("Action").and_then(Value::as_str) == Some("kill");
+            let mut body = tool_body(name, args);
+            if let (Some(task), Body::Tool { target, .. }) = (&task, &mut body) {
+                *target = self.command(items, task);
+            }
+            if let Some(task) = task.filter(|_| stops) {
+                self.kills.insert(step + made, task);
+            }
             items.put(Item {
                 id: id.clone(),
                 turn: self.turn,
                 at,
                 end: None,
                 status: ItemStatus::Running,
-                body: tool_body(name, args_of(call, whole)),
+                body,
             });
             self.calls.insert(step + made, id.clone());
             self.waiting.push(id);
         }
         match entry["status"].as_str() {
             Some("CANCELED" | "INTERRUPTED") => self.close(items, at, Stop::Interrupted),
-            Some("ERROR") => self.failed(items, entry, step, at),
+            _ if broken => self.failed(items, entry, step, at),
             _ if made == 0 => {
                 self.done = step;
                 let spoken = items.spoken.get(&step).copied().unwrap_or(0);
@@ -886,6 +997,21 @@ impl Reader {
             }
             _ => {}
         }
+    }
+
+    /// 一条后台命令是做什么的：它的说明，没写的是命令头一行。
+    fn command(&self, items: &Items, task: &str) -> String {
+        let item = self
+            .task(task)
+            .and_then(|task| items.get(self.tasks.get(&task)?));
+        let Some(Body::Command {
+            command, detail, ..
+        }) = item.map(|item| &item.body)
+        else {
+            return String::new();
+        };
+        let first = |text: &str| text.trim().lines().next().map(str::to_string);
+        (first(detail).or_else(|| first(command))).unwrap_or_default()
     }
 
     /// 子代理用 `send_message` 回派它的那个对话的话，就是它的回答。
@@ -906,15 +1032,12 @@ impl Reader {
         let Outcome { text, began, ended } = result_of(entry);
         self.latest = self.latest.max(ended);
         (item.at, item.end) = (began, Some(ended));
-        let error = entry["error"].as_str().unwrap_or(&text);
-        item.status = match entry["status"].as_str() {
-            Some("ERROR") if re!(r"\buser denied permission\b").is_match(error) => {
-                ItemStatus::Declined
-            }
-            Some("ERROR") => ItemStatus::Failed,
-            Some("CANCELED" | "INTERRUPTED") => ItemStatus::Stopped,
-            _ => ItemStatus::Done,
-        };
+        item.status = status_of(entry, &text);
+        if item.status == ItemStatus::Done
+            && let Some(task) = self.kills.remove(&step).and_then(|name| self.task(&name))
+        {
+            self.halted(items, &task, ended);
+        }
         // 没做成的、停下的，写着的不是它的输出
         let cut = matches!(item.status, ItemStatus::Declined | ItemStatus::Stopped);
         let failed = item.status == ItemStatus::Failed;
@@ -931,6 +1054,7 @@ impl Reader {
                     .and_then(|code| code.try_into().ok());
                 match (done.task, done.exit.or(code)) {
                     (Some(task), _) => {
+                        self.going.insert(task.clone());
                         self.tasks.insert(task, item.id.clone());
                         *background = true;
                         self.parked = true;
@@ -1064,15 +1188,28 @@ impl Reader {
             let text = said.to_string();
             return self.put(items, step.to_string(), at, Body::User { text, images });
         }
-        // 恢复对话时程序告诉模型的：原来在跑的子代理、后台命令都停了
+        // 程序告诉模型的：恢复对话时，原来在跑的都停了（子代理有的会自己接着跑）；闲了很久还有在跑的，也说一声
         if said.starts_with("[Notice]") {
-            for agent in self.agents.drain(..) {
-                items.change(&agent.item, |item| {
-                    (item.status, item.end) = (ItemStatus::Stopped, Some(at));
-                });
+            let stopped =
+                re!(r"^\[Notice\] All your (subagents and )?background tasks have been stopped\b");
+            let Some(found) = stopped.captures(said) else {
+                return;
+            };
+            for task in self.going.clone() {
+                self.halted(items, &task, at);
             }
-            self.tasks.clear();
+            let agents = self.agents.iter().filter(|_| found.get(1).is_some());
+            let agents: Vec<String> = agents.map(|agent| agent.id.clone()).collect();
+            for id in agents {
+                self.dismissed(items, &id, at);
+            }
             return;
+        }
+        // 人停掉的子代理，说下一句时才写
+        if let Some(found) =
+            re!(r#"^Subagent "([^"]+)" has been explicitly cancell?ed\b"#).captures(said)
+        {
+            return self.dismissed(items, &found[1], at);
         }
         // 没写是谁发来的：插件的钩子、程序自己说给模型听的
         if found.is_none() {
@@ -1081,10 +1218,14 @@ impl Reader {
         if !items.open {
             self.start(items, at);
         }
-        // 后台的命令跑完了：结果写回那一条
-        let done = re!(r#"^Task id "([^"]+)" finished with result:\n((?s:.*))$"#).captures(said);
-        let back = done.and_then(|done| Some((self.tasks.remove(&done[1])?, ran(&done[2]))));
-        let Some((id, done)) = back else {
+        // 后台的命令跑完了、停掉了：结果写回那一条
+        let done = re!(r#"^Task id "([^"]+)" ([^\n]*)\n?((?s:.*))$"#).captures(said);
+        let back = done.and_then(|done| {
+            let id = self.tasks.get(&done[1])?.clone();
+            self.going.remove(&done[1]);
+            Some((id, done[2].starts_with("finished"), ran(&done[3])))
+        });
+        let Some((id, finished, done)) = back else {
             let note = Body::notice(head(said, TOLD_MAX), false);
             return self.put(items, step.to_string(), at, note);
         };
@@ -1092,6 +1233,7 @@ impl Reader {
         items.change(&id, |item| {
             item.end = Some(if sent > 0 { sent } else { at });
             item.status = match done.exit {
+                _ if !finished => ItemStatus::Stopped,
                 Some(0) => ItemStatus::Done,
                 _ => ItemStatus::Failed,
             };
@@ -1102,7 +1244,7 @@ impl Reader {
         });
     }
 
-    /// 出错了：重试以后模型接着说的，另算一轮。
+    /// 出错了。多半自己重试，这一轮先不算完；不再重试的，画面停下（[`crate::halt`]）、说了下一句才算。
     fn failed(&mut self, items: &mut Items, entry: &Value, step: i64, at: u64) {
         let text = match &entry["error"] {
             Value::Null | Value::Bool(false) => result_of(entry).text,
@@ -1115,8 +1257,19 @@ impl Reader {
         if !items.open {
             self.start(items, at);
         }
-        self.put(items, format!("{step}.e"), at, Body::failure(text, fail));
-        self.close(items, at, stop);
+        self.latest = self.latest.max(at);
+        let id = format!("{step}.e");
+        self.put(items, id.clone(), at, Body::failure(text, fail));
+        // 接连几次的只留最后一次
+        let mut errors = self
+            .failing
+            .take()
+            .map_or_else(Vec::new, |(errors, _)| errors);
+        for id in &errors {
+            items.change(id, |item| item.body = Body::notice("", false));
+        }
+        errors.push(id);
+        self.failing = Some((errors, stop));
     }
 }
 

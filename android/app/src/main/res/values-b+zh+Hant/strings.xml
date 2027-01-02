@@ -311,6 +311,7 @@
     <string name="stop_run_ask">停止此次執行？</string>
     <string name="stop_run_note">工作階段將結束，執行後的步驟不再進行。</string>
     <string name="redo_step">重試步驟</string>
+    <string name="steps">步驟</string>
     <string name="stop_steps">停止步驟</string>
     <string name="cancel_retry">取消重試</string>
     <string name="run_waits">執行前的步驟完成後開始。</string>

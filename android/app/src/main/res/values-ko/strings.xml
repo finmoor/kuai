@@ -311,6 +311,7 @@
     <string name="stop_run_ask">이 실행을 중지할까요?</string>
     <string name="stop_run_note">세션이 종료되고 실행 후 단계는 진행되지 않습니다.</string>
     <string name="redo_step">단계 다시 시도</string>
+    <string name="steps">단계</string>
     <string name="stop_steps">단계 실행 중지</string>
     <string name="cancel_retry">재시도 취소</string>
     <string name="run_waits">실행 전 단계가 끝나면 시작합니다.</string>
