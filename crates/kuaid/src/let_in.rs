@@ -525,8 +525,10 @@ pub fn pass(
         }
         Ok(())
     };
-    // 刚添加、还没连上的：先记着
-    if listed.is_some() && ask.machine.is_empty() {
+    // 刚添加、还没连上的，和连上了还没交换完公钥的：先记着，交换完再办（[`fulfil`]）
+    let met = (shared.workspaces.kept().replica.members).contains_key(&ask.machine);
+    let early = ask.machine.is_empty() || (ask.state == PassState::Login && !met);
+    if listed.is_some() && early {
         wish(ask.state == PassState::Login)?;
         return Ok(None);
     }

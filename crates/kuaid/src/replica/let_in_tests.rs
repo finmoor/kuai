@@ -471,6 +471,33 @@ fn 添加时就允许_连上以后才生效() {
     );
 }
 
+/// 说晚了一步：已经连上、认出是哪台机器，公钥还没拿到。照样记着，不能丢了。
+#[test]
+fn 添加时就允许_正在交换公钥时才说的也算() {
+    let dir = TempDir::new();
+    let [desk, server] = named(&dir, ["desk", "server"]);
+    let entry = Server {
+        id: "s1".into(),
+        destination: "dev@10.0.0.5".into(),
+        ..Default::default()
+    };
+    let add = Op::AddServer {
+        server: entry.clone(),
+    };
+    desk.workspaces.apply(&[add]).unwrap();
+    seen(&desk, &entry, &id(&server), &[]).unwrap();
+    let wish = PassAsk {
+        server: "s1".into(),
+        state: PassState::Login,
+        ..PassAsk::default()
+    };
+    pass(&desk, wish).unwrap();
+    assert_eq!(desk.replica.status(&desk).wishes, ["s1"]);
+    enter(&desk, &server).unwrap();
+    let_in::fulfil(&desk, "s1", &id(&server)).unwrap();
+    assert!(lets(&desk, &server) && desk.replica.status(&desk).wishes.is_empty());
+}
+
 /// 笔记本上用「添加主机」添加了台式机：台式机本来就能登录别的，不照默认关掉它；笔记本自己放不放行它另说。
 #[test]
 fn 添加本来就能登录别处的主机_不断它的权限() {

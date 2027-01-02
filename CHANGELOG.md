@@ -143,6 +143,7 @@
 - Fixed skills in a Git repository that were never pushed, or that Git ignores, being listed for other hosts without ever reaching them. Those not pushed yet are marked Not pushed and reach the other hosts after you push.
 - Choosing Other in a question now lets you type the answer right below it.
 - Windows hosts delete the login key of a removed host on their own while another host is connected to them. Otherwise, the notice names the host whose key still needs administrator rights.
+- Fixed "Can connect to other hosts" sometimes not taking effect when turned on while adding a host.
 - An MCP server's page shows how it does on each host, such as a missing command or a sign-in that is still needed. Sign in on all hosts in one go.
 - When an AI lists its steps, the chat shows the current step and how many are done above the message box. Click it to see all steps.
 - Antigravity's thinking is now collapsed to one line. Click it to read the full text.
