@@ -3,6 +3,7 @@
 # 测过的代码不再测（见 tools/ci/state.mjs）：只改版本号、安卓、说明文档的，半分钟内就过。
 # 同一个分支又推了新的，旧的那次停掉；main 上的都跑完：标签指着的那个提交要等它的结果（见 release.yml）。
 # 一共 14 台，加上同时编安装包的 6 台，正好是 GitHub 让同时用的 20 台。
+# 只有调试版才编的代码（cfg(debug_assertions)）被别处用到，这里看不出来：推 main 时编安装包（release.yml）会报。
 name: CI
 
 on:

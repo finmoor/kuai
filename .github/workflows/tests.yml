@@ -93,7 +93,3 @@ jobs:
       # 插件的 Python SDK 在 Windows 上读写标准输入输出的办法不一样
       - if: matrix.group == 'lib'
         run: python plugins/sdk/test.py
-      # 只有调试版才编的代码（cfg(debug_assertions)）被别处用到，测试看不出来，发版才编不过
-      - name: 照发布版检查
-        if: inputs.name == 'linux' && env.FIRST == 'true'
-        run: cargo check --release -p kuaid -p fr-app
