@@ -1,15 +1,18 @@
 //! Claude Code 用的那一份（`~/.kuai/memory/<编号>/claude/`，`autoMemoryDirectory` 指到这里）和正本对齐。
 //!
 //! 每条记着上次对齐时两边的样子（[`Base`]）：只有一边变了照变的那边；都变了留正本，它那份另存成一条，标出冲突。
-//! 它删掉的是归档，不是删除。像有密钥的留在它那份里，不收。`MEMORY.md` 每次重新生成，它自己多写的行收成一条。
+//! 它删掉的是归档，不是删除。像有密钥的留在它那份里，不收。`MEMORY.md` 每次重新生成，开头写明不用它改：它自己的说明要它
+//! 写完一条再加一行，照着做白费几步；它自己多写的行收成一条。
 //!
-//! 它正写着的时候不动：最近一次写入过了 [`super::QUIET`] 才收；起会话以前、这边刚改过的不等。
+//! 它正写着的时候不动：最近一次写入过了 [`super::QUIET`] 才收；起会话以前、这边刚改过的、有人要看时不等。
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
 
 use anyhow::Result;
-use fr_core::memory::{INDEX, Note, Wrong, is_name, secret_line, without_far};
+use fr_core::memory::{
+    INDEX, Note, Reader, TEXT_MOST, Wrong, is_name, is_said, secret_line, without_far,
+};
 use serde::{Deserialize, Serialize};
 
 use super::{Memory, One, QUIET, files, mended, now, short, write};
@@ -54,6 +57,69 @@ impl Memory {
                 Err(err) => crate::daemon::log(&format!("Memory for {}: {err:#}", one.name)),
             }
         }
+    }
+
+    /// 有人要看：它刚写的不等静下来，先收进来。
+    pub(super) fn gather(&self, one: &One) {
+        if !one.on || !self.claude_dir(one).is_dir() {
+            return;
+        }
+        match self.align(one, true) {
+            Ok(true) => self.changed(),
+            Ok(false) => {}
+            Err(err) => crate::daemon::log(&format!("Memory for {}: {err:#}", one.name)),
+        }
+    }
+
+    /// 3.6.0-preview.14 及以前，超过 [`TEXT_MOST`] 的正文收进来时截断了：原文还在的接上后面的。
+    pub(super) fn heal(&self) {
+        for mut one in self.live() {
+            match self.heal_one(&mut one) {
+                Ok(true) => self.touched(&one),
+                Ok(false) => {}
+                Err(err) => crate::daemon::log(&format!("Memory for {}: {err:#}", one.name)),
+            }
+        }
+    }
+
+    fn heal_one(&self, one: &mut One) -> Result<bool> {
+        // 断在一个字中间的退到那个字前面，末尾的空白存的时候去掉了
+        let cut = TEXT_MOST - 64..=TEXT_MOST;
+        let mut done = false;
+        let work = self.work.locked();
+        for note in self.whole(one).notes {
+            if !cut.contains(&note.text.len()) {
+                continue;
+            }
+            // 导入时的原文件，和它写在自己那份里的
+            let took = (one.took.iter()).filter(|(_, took)| took.name == note.name);
+            let took = took.map(|(path, _)| PathBuf::from(path));
+            let own = self.claude_dir(one).join(format!("{}.md", note.name));
+            let whole = took.chain([own]).find_map(|path| {
+                let mut read = Note::read(&note.name, &std::fs::read_to_string(path).ok()?);
+                read.text = without_far(&read.text).to_string();
+                let text = mended(read, note.at).text;
+                let more = text.len() > note.text.len() && text.starts_with(&note.text);
+                let made = Note {
+                    text,
+                    ..note.clone()
+                };
+                (more && made.wrong().is_none_or(|wrong| wrong == Wrong::Quote)).then_some(made)
+            });
+            if let Some(made) = whole {
+                self.write_note(one, &made)?;
+                // 这样接上的不算这边改过
+                for took in one.took.values_mut().filter(|took| took.rev == note.rev()) {
+                    took.rev = made.rev();
+                }
+                done = true;
+            }
+        }
+        drop(work);
+        if done {
+            self.keep(one)?;
+        }
+        Ok(done)
     }
 
     /// 它写了、像有密钥没收的：文件名、第几行。
@@ -122,25 +188,26 @@ impl Memory {
                 }
                 continue;
             }
-            // 刚建出来还没写的、像有密钥的：留着
-            if text.trim().is_empty() || secret_line(&text).is_some() {
+            let fit = (!text.trim().is_empty() && secret_line(&text).is_none()).then(|| {
+                let mut read = Note::read(&stem, &text);
+                read.text = without_far(&read.text).to_string();
+                Note {
+                    host: self.around.projects.machine().to_string(),
+                    // 文件里写着的是上一版是谁、什么时候写的
+                    by: "claude".into(),
+                    at,
+                    ..mended(read, at)
+                }
+            });
+            let fit = fit.filter(|note| note.wrong().is_none_or(|wrong| wrong == Wrong::Quote));
+            // 刚建出来还没写的、像有密钥的、太长的：留着
+            let Some(mut note) = fit else {
                 seen.insert(stem.clone());
                 if let Some(known) = known {
                     next.notes.insert(stem, known.clone());
                 }
                 continue;
-            }
-            let mut read = Note::read(&stem, &text);
-            read.text = without_far(&read.text).to_string();
-            let mut note = mended(read, at);
-            note.host = self.around.projects.machine().to_string();
-            if note.by != "claude" {
-                note.by = "claude".into();
-                note.at = at;
-            }
-            if note.wrong().is_some_and(|wrong| wrong != Wrong::Quote) {
-                continue;
-            }
+            };
             // 只用于别的主机的那条占着这个名称：它没看过，换一个
             if whole
                 .get(&note.name)
@@ -196,18 +263,29 @@ impl Memory {
                     hash(&text)
                 }
             };
-            self.write_note(one, &note)?;
-            whole.state.archived.remove(&note.name);
             next.notes.insert(note.name.clone(), (kept, note.rev()));
-            whole.notes.retain(|old| old.name != note.name);
-            saved.push(note.name.clone());
-            whole.notes.push(note);
+            let back = whole.state.archived.remove(&note.name);
+            // 和正本一样的（上次对齐的记录丢了）不算它写的
+            let same = mine.is_some_and(|mine| mine.rev() == note.rev());
+            if back || !same {
+                saved.push(note.name.clone());
+            }
+            if !same {
+                self.write_note(one, &note)?;
+                whole.notes.retain(|old| old.name != note.name);
+                whole.notes.push(note);
+            }
         }
-        // 它删掉的归档；这边改过的放回去
-        for (name, (_, rev)) in &base.notes {
-            if !seen.contains(name)
-                && !whole.state.archived.contains(name)
-                && whole.get(name).is_some_and(|note| note.rev() == *rev)
+        // 它删掉的归档；这边改过的放回去。文件还在、没读出来的（正被占着、太大）不算删，留着
+        for (name, known) in &base.notes {
+            if seen.contains(name) {
+                continue;
+            }
+            if dir.join(format!("{name}.md")).exists() {
+                seen.insert(name.clone());
+                next.notes.insert(name.clone(), known.clone());
+            } else if !whole.state.archived.contains(name)
+                && whole.get(name).is_some_and(|note| note.rev() == known.1)
             {
                 whole.state.pinned.remove(name);
                 whole.state.archived.insert(name.clone());
@@ -237,7 +315,7 @@ impl Memory {
         if whole.state != was {
             self.keep_state(one, &whole.state)?;
         }
-        let (text, ..) = whole.index();
+        let text = whole.index(Reader::Files).text;
         next.index = match text.is_empty() {
             true => String::new(),
             false => text + "\n",
@@ -254,12 +332,12 @@ impl Memory {
         Ok(taken)
     }
 
-    /// 它在索引里自己多写的行：不是标题、不指着哪个文件的。
+    /// 它在索引里自己多写的行：不是标题、不指着哪个文件的，也不是这边生成的那几句（它会去改里面的数目）。
     fn lines_of(&self, index: &str, before: &str) -> Vec<String> {
         let old: BTreeSet<&str> = before.lines().map(str::trim).collect();
         (index.lines().map(str::trim))
             .filter(|line| !line.is_empty() && !line.starts_with('#') && !old.contains(line))
-            .filter(|line| !line.contains("](") && !line.starts_with("---"))
+            .filter(|line| !line.contains("](") && !line.starts_with("---") && !is_said(line))
             .map(|line| line.trim_start_matches(['-', '*', ' ']).to_string())
             .filter(|line| line.chars().count() > 3 && secret_line(line).is_none())
             .collect()

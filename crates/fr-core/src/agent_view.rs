@@ -496,7 +496,11 @@ pub fn sig(item: &Item) -> u64 {
             }
         }
         Body::Plan { text } => (6u8, text.len()).hash(&mut h),
-        Body::Noted { name, about } => (13u8, name, about).hash(&mut h),
+        Body::Noted {
+            name,
+            about,
+            project,
+        } => (13u8, name, about, project).hash(&mut h),
         Body::Sent { text, files } => {
             (12u8, text.len()).hash(&mut h);
             for file in files {

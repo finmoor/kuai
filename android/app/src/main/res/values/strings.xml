@@ -801,6 +801,7 @@
     <string name="mem_see">View</string>
     <string name="mem_live">Active</string>
     <string name="mem_not_found">No results for “%1$s”</string>
+    <string name="mem_gone">This memory doesn\'t exist</string>
     <string name="mem_none_kept">No archived memories</string>
     <string name="mem_last_result">Last tidying results</string>
     <string name="mem_files">Open in Files</string>

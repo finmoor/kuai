@@ -638,7 +638,7 @@ pub struct MemItem {
     pub about: String,
     pub by: MemBy,
     pub when: String,
-    /// 「内容冲突」「有其他版本」「未放入索引」；搜出来的归档了的是「已归档」
+    /// 「内容冲突」「有其他版本」「未放入索引」「仅列名称」；搜出来的归档了的是「已归档」
     pub mark: String,
     pub warn: bool,
     pub pinned: bool,
@@ -663,7 +663,7 @@ pub struct MemGroup {
 #[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
 pub struct MemBook {
     pub project: MemProject,
-    /// 「36 条记忆 · 索引 1,860/3,000 token」
+    /// 「36 条记忆 · 索引 1,860/3,000 token」，写不下说明的另有「12 条仅列名称」
     pub note: String,
     /// 「上次整理：12-29 22:10」；没整理过的空着
     pub last: String,
@@ -705,6 +705,7 @@ fn item(item: &Item, across: bool, searching: bool, clock: Clock) -> MemItem {
         _ if searching && item.archived => tr("已归档").into(),
         _ if item.out => tr("未放入索引").into(),
         _ if !item.only.is_empty() && across => only_text(&item.only_name),
+        _ if item.named => tr("仅列名称").into(),
         _ => String::new(),
     };
     MemItem {
@@ -785,7 +786,11 @@ pub fn book(book: &Book, clock: Clock) -> MemBook {
     let place = &book.place;
     let project = project(place, book.range == Range::All, book.run.as_ref());
     MemBook {
-        note: joined([tf!("{n} 条记忆", n = place.count), index_text(place)]),
+        note: joined([
+            tf!("{n} 条记忆", n = place.count),
+            index_text(place),
+            some(place.named, |n| tf!("{n} 条仅列名称", n)),
+        ]),
         last: match place.tidied {
             0 => String::new(),
             at => tf!("上次整理：{time}", time = clock.when(at * 1000)),
@@ -1873,6 +1878,17 @@ mod tests {
         assert_eq!(page.holds, ["k.md：第 3 行"]);
         let titles: Vec<_> = page.lives.iter().map(|group| &*group.title).collect();
         assert_eq!(titles, ["已置顶", "你的要求", "项目"]);
+        // 只是写不下说明的不算满：名称在索引里，会话看得到
+        let mut named = whole.clone();
+        (named.place.left, named.place.named) = (0, 1);
+        (named.items[2].out, named.items[2].named) = (false, true);
+        let named = book(&named, CLOCK);
+        assert_eq!(
+            named.note,
+            "36 条记忆 · 索引 1,860/3,000 token · 1 条仅列名称"
+        );
+        assert_eq!((&*named.full, &*named.project.full), ("", ""));
+        assert_eq!(named.lives[2].items[0].mark, "仅列名称");
         assert_eq!(page.lives[0].items[0].by.text, "手动添加");
         let codex = &page.lives[1].items[0].by;
         assert!(codex.text == "Codex" && !codex.logo.is_empty());

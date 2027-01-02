@@ -9,7 +9,7 @@ import { fullPath } from "./filesState";
 import { Icon } from "./icons";
 import { t, tf } from "./i18n";
 import { MoreButton } from "./lay";
-import { bookMain, bookPlace, bookView, memoryUrl, moreItems, Pane, putToUse, tidyBook, useBook } from "./ManageMemory";
+import { bookHas, bookMain, bookPlace, bookView, memoryUrl, moreItems, Pane, putToUse, tidyBook, useBook } from "./ManageMemory";
 import { openPath } from "./openPath";
 import { PastDialog } from "./PastDialog";
 import { call, can, go, link, narrow, route } from "./state";
@@ -28,7 +28,7 @@ export function SideDialogs() {
     case "memory":
       return <MemoryDialog id={now.id} onClose={close} />;
     case "mind":
-      return <MindDialog key={now.note} id={now.id} name={now.name} title={now.title} dir={now.dir} note={now.note} onClose={close} />;
+      return <MindDialog key={now.note} {...now} onClose={close} />;
     case "server":
       return <ServerDialog id={now.id} name={now.name} onClose={close} />;
     case "past":
@@ -152,22 +152,32 @@ function RulesDialog(props: { id: string; onClose: () => void }) {
 
 // ---------- 项目记忆 ----------
 
-/** 会话所在项目的记忆：和「设置 › 记忆」里的是同一个部件。`note`：先看哪一条。 */
-function MindDialog(props: { id: string; name: string; title: string; dir: string; note?: string; onClose: () => void }) {
-  const { onClose } = props;
-  const at = { dir: props.dir };
+/** 会话所在项目的记忆：和「设置 › 记忆」里的是同一个部件。`note`：先看哪一条，已经删掉的说一声，不看别的。 */
+function MindDialog(props: { id: string; name: string; title: string; dir: string; project?: string; note?: string; onClose: () => void }) {
+  const { onClose, note } = props;
+  const at = props.project ? { key: props.project } : { dir: props.dir };
   const from = props.id ? { id: props.id, title: props.title } : undefined;
   const book = useBook(at);
   const adding = useRef<() => void>(() => undefined);
   const view = book.raw ? bookView(book.raw) : null;
   const off = link.value.phase !== "live";
+  // 只在头一次读到时看有没有：开着的时候在这里删掉它，框不关
+  const looked = useRef(!note);
+  useEffect(() => {
+    if (looked.current || !book.raw) return;
+    looked.current = true;
+    if (bookHas(book.raw, note!)) return;
+    onClose();
+    fail(t("没有这条记忆"));
+  }, [book.raw]);
+  const name = view?.project.name || props.name;
   const manage = () => {
     onClose();
     go(memoryUrl(bookPlace(book.raw).key));
   };
   return (
-    <Dialog title={props.name || view ? tf("{name} 的记忆", { name: props.name || view!.project.name }) : t("记忆")} class="sdd mind" onClose={onClose}>
-      <Pane at={at} book={book} from={from} adding={adding} note={props.note} />
+    <Dialog title={name ? tf("{name} 的记忆", { name }) : t("记忆")} class="sdd mind" onClose={onClose}>
+      <Pane at={at} book={book} from={from} adding={adding} note={note} />
       <div class="dbtns">
         <button class="btn ghost mem-left" disabled={!view} onClick={manage}>
           {t("在管理页中打开")}

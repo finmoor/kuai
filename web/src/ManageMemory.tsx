@@ -758,6 +758,8 @@ export const bookView = (book: string) => read<BookView>(mem_book(book, ...now()
 /** 右侧栏那一行写的 */
 export const bookSeat = (book: string) => mem_seat(book);
 export const bookPlace = (book: string) => read<RawBook>(book).place;
+/** 有没有名叫 `name` 的一条 */
+export const bookHas = (book: string, name: string) => read<RawBook>(book).items.some((one) => one.name === name);
 
 /** 停手多久（毫秒）才去搜 */
 const PAUSE = 250;

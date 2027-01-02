@@ -6,6 +6,7 @@ use fr_core::i18n::tr;
 use fr_core::protocol::{CAP_SIDE, FsExpect, FsStat, FsWrite, TermOpen};
 use fr_core::task::{next_number, term_key};
 use fr_core::textfile::{self, Decoded, Encoding};
+use fr_front::board::Board;
 use fr_front::mods::{self, AboutView, ContextView, MemoryPage, ModTree};
 use serde::{Deserialize, Serialize};
 
@@ -20,12 +21,15 @@ pub struct PaneDraw {
     pub tree: ModTree,
 }
 
-/// 会话的目录：名字、上一层（写给人看的，主目录是 `~`）、完整路径。
+/// 会话的目录。
 #[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
 pub struct SidePlace {
+    /// 在哪里干活（[`Board::work_of`]）：名字、上一层（写给人看的，主目录是 `~`）、完整路径
     pub name: String,
     pub above: String,
     pub dir: String,
+    /// 启动时的目录，不跟着 `cd` 变：带哪个项目的记忆照它定
+    pub home: String,
 }
 
 /// 一份指令、一条记忆的原文。
@@ -179,11 +183,10 @@ impl Core {
         Ok(runtime().block_on(conn.chat_reconnect(&session, &name))?)
     }
 
-    /// 会话现在在哪个目录；不知道是 None。
+    /// 会话在哪个目录；不在列表里的是 None。
     pub fn session_place(&self, host: String, session: String) -> Option<SidePlace> {
-        let (_, dir) = self.inner.session_dirs(&host, &session);
         (self.inner)
-            .read_board(&host, |board| place(&dir, board.home(), board.windows()))
+            .read_board(&host, |board| place(board, &session))
             .flatten()
     }
 
@@ -278,24 +281,23 @@ impl Core {
     }
 }
 
-/// 目录 `dir` 怎么写；没有的是 None。
-fn place(dir: &str, home: &str, windows: bool) -> Option<SidePlace> {
+/// 会话 `id` 的目录怎么写；没有的是 None。
+fn place(board: &Board, id: &str) -> Option<SidePlace> {
+    let dir = board.work_of(id).filter(|dir| !dir.is_empty())?;
     let trimmed = dir.trim_end_matches(['/', '\\']);
-    if dir.is_empty() {
-        return None;
-    }
-    let shown = fr_core::dir::spell(trimmed, home, windows);
+    let shown = fr_core::dir::spell(trimmed, board.home(), board.windows());
     let (above, name) = match shown.rfind(['/', '\\']) {
         Some(at) if at + 1 < shown.len() => (&shown[..at.max(1)], &shown[at + 1..]),
         _ => ("", shown.as_str()),
     };
     Some(SidePlace {
         name: match name.is_empty() {
-            true => dir.to_string(),
+            true => dir.clone(),
             false => name.to_string(),
         },
         above: above.to_string(),
-        dir: dir.to_string(),
+        home: board.info(id)?.cwd.clone(),
+        dir,
     })
 }
 
@@ -327,6 +329,9 @@ pub fn mod_block(glyph: String) -> Option<ModBlock> {
 
 #[cfg(test)]
 mod tests {
+    use fr_core::agent::Brief;
+    use fr_core::protocol::TermInfo;
+
     use super::*;
 
     #[test]
@@ -375,10 +380,23 @@ mod tests {
         textfile::encode(text, Encoding::Gb18030, false, true)
     }
 
+    /// 一个开在 `cwd` 的会话 `t1`。
+    fn board(cwd: &str, home: &str, windows: bool) -> Board {
+        let mut board = Board::new(windows);
+        board.set_home(home.into());
+        board.set_sessions(vec![TermInfo {
+            term: "t1".into(),
+            key: term_key(cwd, 1),
+            cwd: cwd.into(),
+            ..TermInfo::default()
+        }]);
+        board
+    }
+
     #[test]
     fn 目录写名字和上一层() {
         let said = |dir: &str, home: &str, windows: bool| {
-            let place = place(dir, home, windows).unwrap();
+            let place = place(&board(dir, home, windows), "t1").unwrap();
             (place.name, place.above)
         };
         let pair = |a: &str, b: &str| (a.to_string(), b.to_string());
@@ -392,6 +410,24 @@ mod tests {
             pair("api", "C:\\work")
         );
         assert_eq!(said("/", "/home/me", false), pair("/", ""));
-        assert_eq!(place("", "/home/me", false), None);
+        assert_eq!(place(&board("", "/home/me", false), "t1"), None);
+        assert_eq!(place(&board("/srv", "/home/me", false), "t2"), None);
+    }
+
+    /// 写在哪里干活；记忆照启动时的目录找，和它干活的工作树、AI `cd` 到哪都没有关系。
+    #[test]
+    fn 在工作树里干活的_目录写那个_记忆照启动时的() {
+        let mut one = board("/src/app", "/home/me", false)
+            .info("t1")
+            .unwrap()
+            .clone();
+        one.talk = Some(Brief {
+            work: "/src/app-fix".into(),
+            ..Brief::default()
+        });
+        let mut board = Board::new(false);
+        board.set_sessions(vec![one]);
+        let place = place(&board, "t1").unwrap();
+        assert_eq!((&*place.dir, &*place.home), ("/src/app-fix", "/src/app"));
     }
 }

@@ -363,7 +363,7 @@ function Details(props: { row: SessionRow }) {
             {t("指令")}
           </Line>
         )}
-        {about && <MemoryLine row={row} own={about.memories ?? undefined} dir={dir} awake={awake} />}
+        {about && <MemoryLine row={row} own={about.memories ?? undefined} dir={info?.cwd || dir} awake={awake} />}
       </Part>
       {!!about?.servers.length && (
         <Part title={t("MCP 服务")}>

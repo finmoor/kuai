@@ -539,8 +539,9 @@ fn 正写着的不收_静下来再收() {
     bench.open("none");
     let dir = bench.theirs();
     let one = bench.memory.on(&bench.app()).unwrap();
+    let has = || bench.memory.whole(&one).get("new").is_some();
     std::fs::write(dir.join("new.md"), file("New", "project", "Text")).unwrap();
-    assert!(!bench.memory.align(&one, false).unwrap() && bench.item("new").is_none());
+    assert!(!bench.memory.align(&one, false).unwrap() && !has());
     let file = std::fs::File::options()
         .write(true)
         .open(dir.join("new.md"))
@@ -548,8 +549,179 @@ fn 正写着的不收_静下来再收() {
     file.set_modified(std::time::SystemTime::now() - Duration::from_secs(60))
         .unwrap();
     drop(file);
-    assert!(bench.memory.align(&one, false).unwrap() && bench.item("new").is_some());
+    assert!(bench.memory.align(&one, false).unwrap() && has());
     assert!(!bench.memory.align(&one, false).unwrap());
+}
+
+/// 对话里刚出来「已写入记忆」就点开：那一条已经在了。
+#[test]
+fn 有人要看时_刚写的不等静下来() {
+    let bench = Bench::new();
+    let key = bench.open("none").key;
+    let root = bench.home.join(".kuai/memory").join(&key);
+    assert!(bench.book().items.is_empty() && !root.join("claude").exists());
+    let dir = bench.theirs();
+    std::fs::write(dir.join("new.md"), file("New", "project", "Text")).unwrap();
+    assert_eq!(bench.item("new").unwrap().about, "New");
+    std::fs::write(dir.join("other.md"), file("Other", "project", "Text")).unwrap();
+    let pick = json!({ "key": key, "name": "other" });
+    assert!(bench.ask(method::READ, pick).is_ok());
+    assert_eq!(bench.heard(), ["save new", "save other"]);
+}
+
+#[test]
+fn 它改过的_时间照改的时候() {
+    let bench = Bench::new();
+    std::fs::write(bench.own().join("a.md"), file("A", "project", "One")).unwrap();
+    bench.open("copy");
+    let path = bench.theirs().join("a.md");
+    let back = |secs: u64| {
+        let file = std::fs::File::options().write(true).open(&path).unwrap();
+        file.set_modified(std::time::UNIX_EPOCH + Duration::from_secs(secs))
+            .unwrap();
+    };
+    // 头上写着上一版是谁、什么时候写的，它改正文时照旧留着
+    let text = std::fs::read_to_string(&path).unwrap();
+    assert!(text.contains("by: claude") && text.contains("at: "));
+    std::fs::write(&path, text.replace("One", "Two")).unwrap();
+    back(2_000_000_000);
+    assert_eq!(bench.item("a").unwrap().at, 2_000_000_000);
+    // 只是又写了一遍、内容没变的不算
+    bench.heard();
+    std::fs::write(&path, text.replace("One", "Two") + "\n").unwrap();
+    back(2_000_000_100);
+    assert_eq!(bench.item("a").unwrap().at, 2_000_000_000);
+    assert!(bench.heard().is_empty());
+}
+
+/// Claude Code 自己的说明要它写完一条再去索引里加一行：写明不用，它改了这几句也不当成新的一条。
+#[test]
+fn 给它的索引_写明不用改_不提它没有的工具() {
+    let bench = Bench::new();
+    bench.open("none");
+    for nth in 0..60 {
+        let args = json!({
+            "name": format!("note-{nth}"), "description": "很长的一句说明".repeat(12), "type": "project", "text": "Text"
+        });
+        assert!(!bench.tool("memory_save", args).error);
+    }
+    let dir = bench.theirs();
+    let index = std::fs::read_to_string(dir.join("MEMORY.md")).unwrap();
+    let made = index.lines().next().unwrap();
+    assert!(is_said(made) && !index.contains("memory_"), "{index}");
+    let names = index.lines().last().unwrap();
+    assert!(is_said(names) && names.contains("note-0"), "{index}");
+    let place = bench.book().place;
+    assert!(place.left == 0 && place.named > 0 && place.named < 60);
+    let named = bench.book().items.into_iter().filter(|item| item.named);
+    assert_eq!(named.count(), place.named);
+
+    let changed = index
+        .replace(made, &format!("{made} Updated."))
+        .replace(names, &format!("{names}, deploy"))
+        + "- [deploy](deploy.md) — Tag first\n";
+    std::fs::write(dir.join("MEMORY.md"), changed).unwrap();
+    std::fs::write(dir.join("deploy.md"), file("Tag first", "project", "Tag")).unwrap();
+    assert_eq!(bench.book().items.len(), 61);
+    let index = std::fs::read_to_string(dir.join("MEMORY.md")).unwrap();
+    assert!(index.contains("[deploy](deploy.md)") && !index.contains("Updated."));
+
+    // 别家的说用工具读；存的这条只列名称的说一声
+    let told = bench.tool("memory_index", json!({})).text;
+    assert!(told.contains("memory_read") && !told.contains(made));
+    let rev = bench.item("note-0").unwrap().rev;
+    let args = json!({
+        "name": "zz", "description": "d", "type": "reference", "text": "Text", "rev": rev
+    });
+    let told = bench.tool("memory_save", args);
+    assert!(told.text.contains("by name only"), "{}", told.text);
+    // 找到的比列得下的多
+    let told = bench.tool("memory_search", json!({ "query": "note" })).text;
+    assert_eq!(told.lines().count(), 21);
+    assert!(told.ends_with("40 more. Add words to narrow the search."));
+    let ask = json!({ "dir": bench.app(), "query": "note" });
+    let found: Book = serde_json::from_value(bench.ask(method::BOOK, ask).unwrap()).unwrap();
+    assert_eq!(found.items.len(), 60, "界面上全列");
+}
+
+#[test]
+fn 长的正文_收进来不截断_新写的才有上限() {
+    let bench = Bench::new();
+    let long: String = (0..4000).map(|nth| format!("第 {nth} 行\n")).collect();
+    let long = long.trim_end();
+    assert!(long.len() > 3 * TEXT_MOST);
+    let own = bench.own();
+    std::fs::write(own.join("plan.md"), file("Plan", "project", long)).unwrap();
+    let key = bench.open("copy").key;
+    let read = |name: &str| {
+        let pick = json!({ "key": key, "name": name });
+        let note = bench.ask(method::READ, pick).unwrap();
+        serde_json::from_value::<Note>(note).unwrap()
+    };
+    assert_eq!(read("plan").text, long);
+    let dir = bench.theirs();
+    std::fs::write(dir.join("log.md"), file("Log", "project", long)).unwrap();
+    assert_eq!(read("log").text, long);
+
+    // 人、AI 写的：新的有上限，原来就长的照样能改
+    let save = |name: &str, rev: String, text: &str| {
+        let args = json!({ "name": name, "description": "d", "type": "project", "text": text, "rev": rev });
+        bench.tool("memory_save", args)
+    };
+    let told = save("new", String::new(), long);
+    assert!(told.error && told.text.contains("limited"));
+    let text = long.replace("第 9 行", "改了");
+    assert!(!save("plan", read("plan").rev(), &text).error);
+    assert_eq!(read("plan").text, text);
+
+    // 以前截断过的补上，导入的和它写的都是：正本是短的，它那份、原文件是全的，记着的是这两个对得上。别的不动
+    let mut one = bench.memory.on(&bench.app()).unwrap();
+    let base = bench
+        .home
+        .join(".kuai/memory")
+        .join(&key)
+        .join("claude.json");
+    let mut known: Value = private::load(&base);
+    let mut mine = read("log");
+    for (name, about) in [("plan", "Plan"), ("log", "Log")] {
+        let mut note = read(name);
+        note.text = long[..long.floor_char_boundary(TEXT_MOST)].to_string();
+        bench.memory.write_note(&one, &note).unwrap();
+        let text = file(about, "project", long);
+        known["notes"][name] = json!([fr_core::mcp::digest_of(&text), note.rev()]);
+        std::fs::write(dir.join(format!("{name}.md")), text).unwrap();
+        for took in one.took.values_mut().filter(|took| took.name == name) {
+            took.rev = note.rev();
+        }
+    }
+    private::save(&base, Some(&known)).unwrap();
+    bench.memory.keep(&one).unwrap();
+    (mine.name, mine.text) = ("mine".into(), "b".repeat(TEXT_MOST));
+    bench.memory.write_note(&one, &mine).unwrap();
+    bench.memory.heal();
+    assert!(read("plan").text == long && read("log").text == long);
+    assert_eq!(read("mine").text, mine.text);
+    // 太长收不了的、大得不读的：它那份照留，正本还是上次的，不当成它删了
+    for size in [TEXT_KEPT + 1, FILE_MOST as usize + 1] {
+        let huge = file("Log", "project", &"a".repeat(size));
+        std::fs::write(dir.join("log.md"), &huge).unwrap();
+        assert!(read("log").text == long && !bench.item("log").unwrap().archived);
+        assert!(std::fs::read_to_string(dir.join("log.md")).unwrap() == huge);
+    }
+    // 最长的收进来以后，加上头上几行也读得回来
+    let most = "b".repeat(TEXT_KEPT);
+    std::fs::write(dir.join("log.md"), file("Log", "project", &most)).unwrap();
+    assert!(read("log").text == most);
+    bench.align();
+    assert!(read("log").text == most && dir.join("log.md").exists());
+    // 补过的照旧算没改过：再导入不多出一条
+    assert_eq!(bench.book().place.fresh, 0);
+    let count = bench.book().items.len();
+    std::fs::write(own.join("plan.md"), file("Plan", "project", "Short")).unwrap();
+    bench
+        .ask(method::IMPORT, json!({ "dir": bench.app() }))
+        .unwrap();
+    assert!(bench.book().items.len() == count && read("plan").text == "Short");
 }
 
 #[test]
@@ -1717,11 +1889,18 @@ fn 对话里写了记忆的那一步_换成一行() {
         };
         bench.memory.noted(&mut item);
         match item.body {
-            Body::Noted { name, about } => Some((name, about)),
+            Body::Noted {
+                name,
+                about,
+                project,
+            } => Some((name, about, project)),
             _ => None,
         }
     };
-    let some = |name: &str, about: &str| Some((name.to_string(), about.to_string()));
+    let some = |name: &str, about: &str| {
+        let project = String::new();
+        Some((name.to_string(), about.to_string(), project))
+    };
 
     // 别家用工具写：名称照写成的那个
     let args = json!({
@@ -1776,6 +1955,8 @@ fn 对话里写了记忆的那一步_换成一行() {
         "+description: \"Tag first\"",
         "+---",
     ];
+    let some =
+        |name: &str, about: &str| Some((name.to_string(), about.to_string(), place.key.clone()));
     assert_eq!(wrote("deploy.md", &head), some("deploy", "Tag first"));
     // 只改了正文的找正本；都没有的写名称
     assert_eq!(
@@ -1783,6 +1964,15 @@ fn 对话里写了记忆的那一步_换成一行() {
         some("build", "Build with make")
     );
     assert_eq!(wrote("new.md", &["+x"]), some("new", "new"));
+    // 照编号找得到。AI 这时 `cd` 在嵌着的仓库里的话，照目录找的是另一个项目，空的
+    std::fs::create_dir_all(bench.home.join("app/docs/.git")).unwrap();
+    let book = |ask: Value| -> Book {
+        serde_json::from_value(bench.ask(method::BOOK, ask).unwrap()).unwrap()
+    };
+    assert_eq!(book(json!({ "key": place.key })).items.len(), 1);
+    let docs = bench.home.join("app/docs").to_string_lossy().into_owned();
+    let docs = book(json!({ "dir": docs }));
+    assert!(docs.place.key != place.key && docs.items.is_empty());
     assert_eq!(wrote("MEMORY.md", &["+- [a](a.md)"]), None, "索引");
     assert_eq!(wrote("../notes/build.md", &["+x"]), None);
     // 删了的、在对话里搜到这句话的不算

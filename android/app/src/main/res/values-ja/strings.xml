@@ -816,6 +816,7 @@
     <string name="mem_see">表示</string>
     <string name="mem_live">使用中</string>
     <string name="mem_not_found">「%1$s」は見つかりません</string>
+    <string name="mem_gone">このメモリ項目は存在しません</string>
     <string name="mem_none_kept">アーカイブはありません</string>
     <string name="mem_last_result">前回の整理の結果</string>
     <string name="mem_files">「ファイル」で開く</string>

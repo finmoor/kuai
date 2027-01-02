@@ -444,7 +444,7 @@ impl Memory {
                 ..other.note
             };
             self.leave(one, now, "history");
-            self.put(one, note, &now.rev()).map_err(Denied::said)?;
+            self.put_any(one, note, &now.rev()).map_err(Denied::said)?;
         }
         // 内容一样的几份一起了结
         for (id, one) in all.iter().filter(|(_, one)| content(&one.note) == same) {

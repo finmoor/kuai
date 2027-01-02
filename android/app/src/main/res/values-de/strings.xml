@@ -831,6 +831,7 @@
     <string name="mem_see">Anzeigen</string>
     <string name="mem_live">Aktiv</string>
     <string name="mem_not_found">Keine Ergebnisse für „%1$s“</string>
+    <string name="mem_gone">Dieser Speichereintrag ist nicht vorhanden</string>
     <string name="mem_none_kept">Keine archivierten Erinnerungen</string>
     <string name="mem_last_result">Letztes Aufräumergebnis</string>
     <string name="mem_files">In „Dateien“ öffnen</string>

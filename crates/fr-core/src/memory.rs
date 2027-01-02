@@ -8,12 +8,18 @@ use serde::{Deserialize, Serialize};
 
 use crate::i18n::Lang;
 
-/// 正文、说明、一个项目最多多少
+/// 正文最多多少：新写的。从文件收进来的更长的照留，见 [`Note::overlong`]
 pub const TEXT_MOST: usize = 16 << 10;
+/// 收进来的最多多少。比 [`FILE_MOST`] 小一截：存的时候头上还要加几行，超过它就读不回来了
+pub const TEXT_KEPT: usize = 192 << 10;
+/// 更大的文件不读
+pub const FILE_MOST: u64 = 256 << 10;
+/// 说明、一个项目最多多少
 pub const ABOUT_MOST: usize = 120;
 pub const COUNT_MOST: usize = 1000;
-/// 索引最多大约多少 token
+/// 索引最多大约多少 token，其中只列名称的最多占多少
 pub const INDEX_MOST: usize = 3000;
+pub const NAMES_MOST: usize = 750;
 pub const INDEX: &str = "MEMORY.md";
 
 /// 哪一类。
@@ -310,7 +316,7 @@ impl Note {
         if self.about.trim().is_empty() || self.text.trim().is_empty() {
             return Some(Wrong::Empty);
         }
-        if self.about.chars().count() > ABOUT_MOST || self.text.len() > TEXT_MOST {
+        if self.about.chars().count() > ABOUT_MOST || self.text.len() > TEXT_KEPT {
             return Some(Wrong::Long);
         }
         if self.kind.personal() && self.quote.trim().is_empty() {
@@ -320,6 +326,11 @@ impl Note {
         (all.iter())
             .find_map(|text| secret_line(text))
             .map(Wrong::Secret)
+    }
+
+    /// 人、AI 写的超过了 [`TEXT_MOST`]。`old` 本来就超过的不管：改一个字也不让存，说不清为什么。
+    pub fn overlong(&self, old: Option<&Note>) -> bool {
+        self.text.len() > TEXT_MOST && old.is_none_or(|old| old.text.len() <= TEXT_MOST)
     }
 }
 
@@ -500,9 +511,8 @@ pub fn index_line(note: &Note) -> String {
     )
 }
 
-/// 放进索引的几条（在 `notes` 里的位置），和放不下的几条：先置顶的，再用户的要求、关于用户，再项目、资料，各自
-/// 新的在前。放不下的后面短的也不插队，好说得清为什么。
-pub fn pick(notes: &[Note], pinned: &BTreeSet<String>) -> (Vec<usize>, Vec<usize>) {
+/// 索引里谁在前（在 `notes` 里的位置）：先置顶的，再用户的要求、关于用户，再项目、资料，各自新的在前。
+fn ranked(notes: &[Note], pinned: &BTreeSet<String>) -> Vec<usize> {
     let mut order: Vec<usize> = (0..notes.len()).collect();
     order.sort_by_key(|at| {
         let note = &notes[*at];
@@ -519,6 +529,12 @@ pub fn pick(notes: &[Note], pinned: &BTreeSet<String>) -> (Vec<usize>, Vec<usize
             note.name.clone(),
         )
     });
+    order
+}
+
+/// 都写全时放得下的几条，和放不下的：导入时照它定归档哪些，给以后新增的留出地方。
+pub fn pick(notes: &[Note], pinned: &BTreeSet<String>) -> (Vec<usize>, Vec<usize>) {
+    let mut order = ranked(notes, pinned);
     let mut used = 0;
     let mut cut = order.len();
     for (nth, at) in order.iter().enumerate() {
@@ -532,19 +548,118 @@ pub fn pick(notes: &[Note], pinned: &BTreeSet<String>) -> (Vec<usize>, Vec<usize
     (order, rest)
 }
 
-/// 索引的正文；`left` 是没放进去的几条。
-pub fn index(notes: &[Note], picked: &[usize], left: usize, lang: Lang) -> String {
-    let mut lines: Vec<String> = picked.iter().map(|at| index_line(&notes[*at])).collect();
-    if left > 0 {
-        lines.push(match lang.is_chinese() {
-            true => format!("另有 {left} 条未列出，用 memory_search 查找。"),
-            false => format!("{left} more not listed. Use memory_search to find them."),
+/// 索引里怎么列（在 `notes` 里的位置，按 [`ranked`] 排）：名称连说明的，只列名称的，没列出来的。
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Laid {
+    pub full: Vec<usize>,
+    pub named: Vec<usize>,
+    pub left: Vec<usize>,
+}
+
+/// 写不下的不整条丢掉：靠后的只列名称，会话里的 AI 才知道有它、要用时去读。名称一共最多占 [`NAMES_MOST`]，再多的才
+/// 不列。短的不插队，好说得清为什么。
+pub fn lay(notes: &[Note], pinned: &BTreeSet<String>) -> Laid {
+    /// 只列名称时多出来的几句
+    const AROUND: usize = 120;
+    let mut order = ranked(notes, pinned);
+    let line = |at: &usize| tokens(&index_line(&notes[*at])) + 1;
+    let name = |at: &usize| tokens(&notes[*at].name) + 1;
+    if order.iter().map(line).sum::<usize>() <= INDEX_MOST {
+        return Laid {
+            full: order,
+            ..Laid::default()
+        };
+    }
+    let mut rest: usize = order.iter().map(name).sum();
+    let (mut used, mut full) = (AROUND, 0);
+    for at in &order {
+        (used, rest) = (used + line(at), rest - name(at));
+        if used + rest.min(NAMES_MOST) > INDEX_MOST {
+            break;
+        }
+        full += 1;
+    }
+    let mut named = order.split_off(full);
+    let mut used = 0;
+    let fits = named.iter().take_while(|at| {
+        used += name(at);
+        used <= NAMES_MOST
+    });
+    let fits = fits.count();
+    let left = named.split_off(fits);
+    Laid {
+        full: order,
+        named,
+        left,
+    }
+}
+
+/// 谁读这份索引，照它有什么工具说。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Reader {
+    /// 用记忆的几个工具
+    Tools,
+    /// Claude Code：直接读写索引所在目录里的文件，没有那几个工具
+    Files,
+}
+
+/// [`index`] 在各条以外写的几句怎么开头。[`is_said`] 照它认，数目、名称都写在后面。
+const SAID: [[&str; 2]; 3] = [
+    [
+        "此文件由 Kuai 根据同一目录中的记忆自动生成",
+        "Kuai generates this file from the notes in this directory",
+    ],
+    ["以下记忆只列名称", "Listed by name only"],
+    ["未列出的记忆还有", "More notes not listed"],
+];
+
+/// 索引的正文。
+pub fn index(notes: &[Note], laid: &Laid, reader: Reader, lang: Lang) -> String {
+    if notes.is_empty() {
+        return String::new();
+    }
+    let zh = lang.is_chinese();
+    let [made, named, left] = SAID.map(|[zh_text, en]| if zh { zh_text } else { en });
+    let mut lines: Vec<String> = Vec::new();
+    if reader == Reader::Files {
+        lines.push(match zh {
+            true => format!("{made}，写入、修改、删除记忆文件后会自动更新，不必编辑此文件。"),
+            false => format!(
+                "{made} and updates it after you write, change or delete a note. Do not edit it."
+            ),
+        });
+    }
+    lines.extend(laid.full.iter().map(|at| index_line(&notes[*at])));
+    if !laid.named.is_empty() {
+        let names = laid.named.iter().map(|at| notes[*at].name.as_str());
+        let names = names.collect::<Vec<_>>().join(if zh { "、" } else { ", " });
+        lines.push(match (zh, reader) {
+            (true, Reader::Tools) => format!("{named}，正文用 memory_read 读：{names}"),
+            (true, Reader::Files) => format!("{named}，正文在同一目录的 <名称>.md：{names}"),
+            (false, Reader::Tools) => format!("{named}. Read them with memory_read: {names}"),
+            (false, Reader::Files) => {
+                format!("{named}. Each is <name>.md in this directory: {names}")
+            }
+        });
+    }
+    if !laid.left.is_empty() {
+        let n = laid.left.len();
+        lines.push(match (zh, reader) {
+            (true, Reader::Tools) => format!("{left} {n} 条，用 memory_search 查找。"),
+            (true, Reader::Files) => format!("{left} {n} 条，可在同一目录中搜索。"),
+            (false, Reader::Tools) => format!("{left}: {n}. Find them with memory_search."),
+            (false, Reader::Files) => format!("{left}: {n}. Search this directory for them."),
         });
     }
     lines.join("\n")
 }
 
-/// 会话开头带给各家的话；`index` 空着是还没有记忆。`own`：它用自己的工具读写（Claude Code），不提 MCP 工具。
+/// 索引里的这一行是 [`index`] 自己写的那几句，改过数目、名称的也算。
+pub fn is_said(line: &str) -> bool {
+    SAID.iter().flatten().any(|head| line.starts_with(head))
+}
+
+/// 会话开头带给各家的话；`index` 空着是还没有记忆。
 pub fn briefing(index: &str, lang: Lang) -> String {
     let (head, none) = match lang.is_chinese() {
         true => (ZH, "（还没有）"),
@@ -573,7 +688,7 @@ Do not save what the code or git history already records, what only matters now,
 
 // ---------- 搜 ----------
 
-/// 搜名称、说明、正文：几个词都要有，名称里的排前面。
+/// 搜名称、说明、正文：几个词都要有，名称里的排前面。有几条回几条，会话里的 AI 只看头 [`FOUND_MOST`] 条。
 pub fn search<'a>(notes: &'a [Note], query: &str) -> Vec<&'a Note> {
     let words: Vec<String> = query.split_whitespace().map(str::to_lowercase).collect();
     let mut found: Vec<(usize, &Note)> = (notes.iter())
@@ -596,8 +711,11 @@ pub fn search<'a>(notes: &'a [Note], query: &str) -> Vec<&'a Note> {
         })
         .collect();
     found.sort_by_key(|(score, note)| (*score, std::cmp::Reverse(note.at)));
-    found.into_iter().map(|(_, note)| note).take(20).collect()
+    found.into_iter().map(|(_, note)| note).collect()
 }
+
+/// 会话里的 AI 搜一次最多列几条
+pub const FOUND_MOST: usize = 20;
 
 // ---------- 接口 ----------
 
@@ -791,9 +909,11 @@ pub struct Place {
     /// 使用中的几条，归档的几条
     pub count: usize,
     pub archived: usize,
-    /// 索引大约多少 token，没放进索引的几条
+    /// 索引大约多少 token，没放进索引的几条，放了但只列名称的几条
     pub tokens: usize,
     pub left: usize,
+    #[serde(skip_serializing_if = "none_left")]
+    pub named: usize,
     /// Claude Code 自己的目录里有几条、索引大约多少 token
     pub own: usize,
     pub own_tokens: usize,
@@ -948,6 +1068,10 @@ fn none_left(count: &usize) -> bool {
     *count == 0
 }
 
+fn is_false(on: &bool) -> bool {
+    !on
+}
+
 /// 一条，不带正文。
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
@@ -963,6 +1087,9 @@ pub struct Item {
     pub archived: bool,
     /// 没放进索引：会话开始时不加载
     pub out: bool,
+    /// 放了，只列名称
+    #[serde(skip_serializing_if = "is_false")]
+    pub named: bool,
     /// 两边都改了、另存的一份
     pub clash: bool,
     /// 在这台上改的、被别的主机较新的盖掉的有几份
@@ -1563,12 +1690,85 @@ mod tests {
             .collect();
         let (picked, left) = pick(&many, &BTreeSet::new());
         assert_eq!(picked.len() + left.len(), 400);
-        assert_eq!(many[picked[0]].at, 399);
-        let text = index(&many, &picked, left.len(), Lang::En);
-        assert!(tokens(&text) <= INDEX_MOST + 40 && !left.is_empty());
-        assert!(text.ends_with("to find them."));
+        assert!(many[picked[0]].at == 399 && !left.is_empty());
         assert_eq!(index_line(&notes[2]), "- [ask](ask.md) — about ask");
         assert!(briefing("", Lang::En).ends_with("(none yet)\n"));
+    }
+
+    /// 要求多的项目，「项目」一类以前一条也进不了索引，会话里的 AI 不知道有它们。
+    #[test]
+    fn 索引写不下的_只列名称_再多的才不列() {
+        let long = |name: &str, kind: Kind, at: u64| Note {
+            about: "每次改界面以前先出可以点的原型，给用户看过、选定了再写代码，不要直接动手改"
+                .into(),
+            ..note(name, kind, at)
+        };
+        let asks = (0..70).map(|at| long(&format!("ask-{at}"), Kind::Feedback, at));
+        let facts = (0..20).map(|at| long(&format!("fact-{at}"), Kind::Project, at));
+        let notes: Vec<Note> = asks.chain(facts).collect();
+        let laid = lay(&notes, &BTreeSet::from(["fact-3".to_string()]));
+        assert_eq!(notes[laid.full[0]].name, "fact-3", "置顶的照旧写全");
+        assert!(laid.full.len() > 40 && laid.left.is_empty());
+        assert_eq!(laid.full.len() + laid.named.len(), 90);
+        let last = laid.named.iter().map(|at| &notes[*at]);
+        assert_eq!(last.filter(|note| note.kind == Kind::Project).count(), 19);
+
+        for (reader, lang, read) in [
+            (Reader::Tools, Lang::Zh, "memory_read"),
+            (Reader::Files, Lang::Zh, "<名称>.md"),
+            (Reader::Tools, Lang::En, "memory_read"),
+            (Reader::Files, Lang::En, "<name>.md"),
+        ] {
+            let text = index(&notes, &laid, reader, lang);
+            assert!(tokens(&text) <= INDEX_MOST, "{}", tokens(&text));
+            assert!(text.contains("fact-19") && text.contains(read), "{text}");
+            // Claude Code 没有那几个工具
+            assert_eq!(text.contains("memory_"), reader == Reader::Tools, "{text}");
+            let said = text.lines().filter(|line| is_said(line)).count();
+            let rest = text.lines().filter(|line| line.starts_with("- [")).count();
+            assert_eq!(said, if reader == Reader::Files { 2 } else { 1 });
+            assert_eq!(said + rest, text.lines().count(), "每一行都认得出是谁写的");
+        }
+
+        // 全都写得下的不提名称：导入时照 [`pick`] 留下的正好这么多
+        let (picked, _) = pick(&notes, &BTreeSet::new());
+        let picked: Vec<Note> = picked.iter().map(|at| notes[*at].clone()).collect();
+        assert!(lay(&picked, &BTreeSet::new()).named.is_empty());
+        let few = lay(&notes[..5], &BTreeSet::new());
+        assert!(few.full.len() == 5 && few.named.is_empty());
+        assert!(!index(&notes, &few, Reader::Tools, Lang::En).contains("name only"));
+
+        // 名称也列不下的：说还有几条，写全的不被名称挤没
+        let many: Vec<Note> = (0..900)
+            .map(|at| long(&format!("some-long-name-{at}"), Kind::Project, at))
+            .collect();
+        let laid = lay(&many, &BTreeSet::new());
+        assert!(laid.full.len() > 30 && laid.named.len() > 60 && laid.left.len() > 600);
+        for (reader, how) in [
+            (Reader::Tools, "memory_search"),
+            (Reader::Files, "Search this"),
+        ] {
+            let text = index(&many, &laid, reader, Lang::En);
+            assert!(tokens(&text) <= INDEX_MOST && text.contains(how));
+            let last = format!("More notes not listed: {}.", laid.left.len());
+            assert!(text.lines().last().unwrap().starts_with(&last));
+        }
+        assert_eq!(index(&[], &Laid::default(), Reader::Files, Lang::En), "");
+    }
+
+    #[test]
+    fn 新写的不能太长_原来就长的不管() {
+        let long = |size: usize| Note {
+            text: "a".repeat(size),
+            ..note("a", Kind::Project, 1)
+        };
+        assert!(!long(TEXT_MOST).overlong(None) && long(TEXT_MOST + 1).overlong(None));
+        assert!(long(TEXT_MOST + 1).overlong(Some(&long(TEXT_MOST))));
+        let old = long(TEXT_MOST * 3);
+        assert!(!long(TEXT_MOST * 3 + 1).overlong(Some(&old)));
+        // 收进来的、别的主机同步来的照存
+        assert_eq!(old.wrong(), None);
+        assert_eq!(long(TEXT_KEPT + 1).wrong(), Some(Wrong::Long));
     }
 
     #[test]
@@ -1586,5 +1786,9 @@ mod tests {
         assert_eq!(found("linux"), ["linux-vm", "release"]);
         assert_eq!(found("LINUX release"), ["release"]);
         assert!(found("mac").is_empty());
+        let many: Vec<Note> = (0..50)
+            .map(|at| note(&format!("n{at}"), Kind::Project, at))
+            .collect();
+        assert_eq!(search(&many, "about").len(), 50, "截多少由用的人定");
     }
 }

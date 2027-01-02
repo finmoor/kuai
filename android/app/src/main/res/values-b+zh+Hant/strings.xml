@@ -816,6 +816,7 @@
     <string name="mem_see">檢視</string>
     <string name="mem_live">使用中</string>
     <string name="mem_not_found">找不到「%1$s」</string>
+    <string name="mem_gone">沒有這則記憶</string>
     <string name="mem_none_kept">暫無封存</string>
     <string name="mem_last_result">上次整理的結果</string>
     <string name="mem_files">在檔案頁中開啟</string>

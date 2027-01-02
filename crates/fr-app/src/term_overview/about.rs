@@ -132,12 +132,8 @@ impl TermOverview {
             let talk = row.talk.as_ref()?;
             let conn = self.board.read(cx).conn(&row.id.machine)?;
             let busy = talk.status.busy();
-            let dir = match row.tree.is_empty() {
-                true => row.entry.path.clone(),
-                false => row.tree.clone(),
-            };
             conn.can(fr_core::protocol::CAP_SIDE)
-                .then(|| (row.id.clone(), conn, busy, dir))
+                .then(|| (row.id.clone(), conn, busy, row.cwd.clone()))
         });
         let Some((id, conn, busy, dir)) = found else {
             self.about.conn = None;

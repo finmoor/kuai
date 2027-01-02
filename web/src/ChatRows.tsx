@@ -34,7 +34,7 @@ export interface RowActions {
   /** 看子任务的完整对话 */
   sub: (id: string, name: string) => void;
   /** 看写下的那条项目记忆 */
-  note: (name: string) => void;
+  note: (name: string, project: string) => void;
   /** 对着一条回复的插件命令，一条都没有的不给 */
   more?: (item: string) => MenuEntry[];
 }
@@ -517,7 +517,7 @@ export function Row(props: { row: ChatRow; actions: RowActions }) {
       return <Markdown text={row.md} item={row.key} />;
     case "noted":
       return (
-        <button class="memln" onClick={() => actions.note(row.name)}>
+        <button class="memln" onClick={() => actions.note(row.name, row.project)}>
           <Icon name="brain" />
           <span>{t("已写入记忆")}</span>
           <b>{row.about}</b>

@@ -58,7 +58,7 @@ impl TermOverview {
     ) {
         let (machine, finder) = {
             let chat = chat.read(cx);
-            (chat.id().machine.clone(), chat.past(query))
+            (chat.id().machine.clone(), chat.past(query, cx))
         };
         let Some(conn) = self.app.read(cx).live_conn(&machine) else {
             let host = self.app.read(cx).machine_name(&machine);

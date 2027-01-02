@@ -2,7 +2,8 @@
 //! 常驻进程（[`Memory::tool`]），这里只转话。哪个项目、谁写的由凭条决定，不听程序自己说的。
 
 use fr_core::memory::{
-    INSTRUCTIONS, Kind, Note, Told, Tool, WIRE, Wrong, briefing, method, named, without_far,
+    FOUND_MOST, INSTRUCTIONS, Kind, Note, Reader, Told, Tool, WIRE, Wrong, briefing, method, named,
+    without_far,
 };
 use fr_core::memory::{index_line, search, tools};
 use serde_json::{Value, json};
@@ -113,16 +114,24 @@ impl Memory {
         let missing = |name: &str| wrong(format!("There is no note named {name}."));
         let whole = self.whole(&one).here();
         match name {
-            "memory_index" => told(briefing(&whole.index().0, fr_core::i18n::lang())),
+            "memory_index" => {
+                let index = whole.index(Reader::Tools).text;
+                told(briefing(&index, fr_core::i18n::lang()))
+            }
             "memory_search" => {
                 let query = word("query");
-                let found: Vec<String> = (search(&whole.notes, &query).into_iter())
+                let found = search(&whole.notes, &query);
+                let more = found.len().saturating_sub(FOUND_MOST);
+                let mut found: Vec<String> = (found.into_iter().take(FOUND_MOST))
                     .map(|note| {
                         let gone = whole.state.archived.contains(&note.name);
                         let mark = if gone { " (archived)" } else { "" };
                         format!("{}{mark}", index_line(note))
                     })
                     .collect();
+                if more > 0 {
+                    found.push(format!("{more} more. Add words to narrow the search."));
+                }
                 match found.is_empty() {
                     true => told("Nothing found."),
                     false => told(found.join("\n")),
@@ -193,10 +202,13 @@ impl Memory {
                 match self.put(&one, note, &word("rev")) {
                     Ok(note) => {
                         self.touched(&one);
-                        let (_, picked, _) = self.whole(&one).index();
-                        let full = match picked.contains(&note.name) {
-                            true => "",
-                            false => {
+                        let listed = self.whole(&one).index(Reader::Tools);
+                        let full = match () {
+                            _ if listed.full.contains(&note.name) => "",
+                            _ if listed.named.contains(&note.name) => {
+                                " The index is full, so it lists this note by name only."
+                            }
+                            _ => {
                                 " The index is full, so sessions will not see it until older notes are archived."
                             }
                         };

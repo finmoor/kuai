@@ -174,11 +174,12 @@ impl Core {
         query: String,
         listener: Arc<dyn TalksListener>,
     ) -> Arc<PastSearch> {
-        let (_, cwd) = self.inner.session_dirs(&host, &session);
-        let conversation = (self.inner)
+        // 启动时的目录：程序照它存对话，AI `cd` 到别处不变
+        let (cwd, conversation) = (self.inner)
             .read_board(&host, |board| {
-                let talk = board.info(&session)?.talk.as_ref()?;
-                Some(talk.session.clone())
+                let info = board.info(&session)?;
+                let talk = info.talk.as_ref().map(|talk| talk.session.clone());
+                Some((info.cwd.clone(), talk.unwrap_or_default()))
             })
             .flatten()
             .unwrap_or_default();

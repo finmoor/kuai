@@ -58,6 +58,7 @@
 - If tidying memory is canceled or stops partway, finished batches are kept and you can continue with the rest. It no longer times out while the model is still working, and sessions that do not fit in one run are left for the next.
 - The details of a session show how much is remembered about its project, and open it from there.
 - When an AI saves something to the project's memory, the chat shows it in one line. Click it to view the entry.
+- When a project has more memories than the index holds, the rest are listed by name, so sessions still know they exist.
 - The Memory page tells you when Antigravity cannot use memory yet, and asks before writing to its settings file.
 - Every host keeps the memory of all your projects, so you can read and edit it from any of them, even while the host a project is on is offline. The same repository on different hosts shares memory by itself, and you can share or separate any projects, whatever their names and folders.
 - Set a memory entry to apply to one host only, such as a local path or address. Other hosts list it without giving it to their AI programs.
@@ -117,6 +118,11 @@
 - Fixed saved passwords being lost when a host was renamed because its name was already in use on another host.
 - Fixed skills from private sources not being checked for updates, and kept skills no longer being updated after their source was removed.
 - Fixed a memory entry kept to one host being overwritten or deleted by an entry with the same name on another host.
+- Fixed opening a memory from a chat, and resuming sessions, going to another project after the AI moved into a repository inside the session's own, such as a submodule.
+- Fixed Claude Code memories longer than 16 KB losing the rest when imported. Entries already cut short are completed from the original files.
+- Fixed a memory Claude Code had just saved taking several seconds to appear, keeping its old date after an edit, and Claude Code repeatedly editing the index that Kuai maintains.
+- Searching a project's memory lists every match instead of the first 20.
+- Android: Fixed a session's folder, branch and changes switching to another repository when the AI moved to a different directory.
 - Fixed a check of an older MCP server (SSE) never finishing, and programs in the same directory losing their MCP servers when another session started.
 - Fixed very small numbers in Excel files being previewed as 0, and comparisons of SQLite files missing recent changes.
 - `kuai session new --chat … --wait` no longer loses the message when the program first asks whether to trust the folder.

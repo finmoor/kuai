@@ -816,6 +816,7 @@
     <string name="mem_see">보기</string>
     <string name="mem_live">사용 중</string>
     <string name="mem_not_found">“%1$s” 결과 없음</string>
+    <string name="mem_gone">이 메모리 항목이 없습니다</string>
     <string name="mem_none_kept">보관된 메모리 없음</string>
     <string name="mem_last_result">마지막 정리 결과</string>
     <string name="mem_files">‘파일’에서 열기</string>

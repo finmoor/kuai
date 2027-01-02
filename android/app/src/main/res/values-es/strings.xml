@@ -831,6 +831,7 @@
     <string name="mem_see">Ver</string>
     <string name="mem_live">Activas</string>
     <string name="mem_not_found">Sin resultados para «%1$s»</string>
+    <string name="mem_gone">Esta entrada de memoria no existe</string>
     <string name="mem_none_kept">No hay memorias archivadas</string>
     <string name="mem_last_result">Resultado del último orden</string>
     <string name="mem_files">Abrir en Archivos</string>

@@ -1,5 +1,8 @@
 //! 对话里写记忆的那一步：程序用 `memory_save`，或者 Claude Code 往 [`super::claude`] 那个目录里写，都换成一条「已写入
 //! 记忆」（[`Body::Noted`]），界面上画成一行，点开看那一条。
+//!
+//! 点开时照写着的项目找，不照 AI 现在的目录：它 `cd` 进别的仓库（子模块、嵌套的仓库）以后，那里是另一个项目。Claude Code
+//! 写的从路径看得出；别家的由界面照会话启动时的目录找，凭条就是照它定的。这里拿着会话的锁，不能去问 [`crate::projects`]。
 
 use fr_core::agent::{Body, EditOp, FileEdit, Item, ItemStatus, ToolClass};
 use fr_core::memory::{INDEX, Note, WIRE, is_name};
@@ -20,24 +23,29 @@ impl Memory {
                 input,
                 output,
                 ..
-            } => saved(&[name, target], input, output),
+            } => saved(&[name, target], input, output)
+                .map(|(name, about)| (name, about, String::new())),
             // 一次只写一条
             Body::Edit { files, .. } if files.len() == 1 && files[0].op != EditOp::Delete => {
                 self.wrote(&files[0])
             }
             _ => None,
         };
-        if let Some((name, about)) = found {
+        if let Some((name, about, project)) = found {
             let about = match about.trim() {
                 "" => name.clone(),
                 about => about.to_string(),
             };
-            item.body = Body::Noted { name, about };
+            item.body = Body::Noted {
+                name,
+                about,
+                project,
+            };
         }
     }
 
-    /// Claude Code 写进它那份目录里的一条；索引、别处的文件不算。
-    fn wrote(&self, file: &FileEdit) -> Option<(String, String)> {
+    /// Claude Code 写进它那份目录里的一条：名称、说明、哪个项目。索引、别处的文件不算。
+    fn wrote(&self, file: &FileEdit) -> Option<(String, String, String)> {
         let plain = |text: &str| {
             let text = text.replace('\\', "/");
             match cfg!(windows) {
@@ -66,7 +74,7 @@ impl Memory {
             Some(line) => line.trim().trim_matches(['"', '\'']).to_string(),
             None => note().unwrap_or_default(),
         };
-        is_name(&name).then_some((name, about))
+        is_name(&name).then(|| (name, about, id.to_string()))
     }
 }
 

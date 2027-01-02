@@ -728,11 +728,15 @@ fun ChatBody(
     }
     val noting = rememberCoroutineScope()
     SideEffect {
-        details?.seeNote = { name ->
+        details?.seeNote = { row ->
             noting.launch {
-                val place = details.place ?: call { core.sessionPlace(host, id) }.getOrNull() ?: return@launch
-                details.place = place
-                details.page = DetailPage.Mind(place.dir, name)
+                details.page = if (row.project.isNotEmpty()) {
+                    DetailPage.Mind(project = row.project, note = row.name)
+                } else {
+                    val place = details.place ?: call { core.sessionPlace(host, id) }.getOrNull() ?: return@launch
+                    details.place = place
+                    DetailPage.Mind(dir = place.home, note = row.name)
+                }
             }
         }
     }
@@ -742,7 +746,7 @@ fun ChatBody(
         is DetailPage.Mind -> {
             val board = (LocalContext.current.applicationContext as Kuai).board
             val from = remember(id) { MemFrom(id, board.titleOf(host, id).orEmpty()) }
-            return MindScreen(core, host, from, page.dir, live, page.note) { details.page = null }
+            return MindScreen(core, host, from, page, live) { details.page = null }
         }
         is DetailPage.Diff -> return DiffScreen(core, host, page.dir, page.file) { details.page = null }
         null -> {}

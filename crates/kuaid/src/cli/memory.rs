@@ -373,6 +373,7 @@ fn state(item: &Item) -> String {
         _ if !item.only.is_empty() => tf!("仅 {name}", name = item.only_name),
         _ if item.pinned => tr("已置顶").into(),
         _ if item.out => tr("未放入索引").into(),
+        _ if item.named => tr("仅列名称").into(),
         _ => String::new(),
     }
 }

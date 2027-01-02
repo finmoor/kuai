@@ -901,7 +901,13 @@ pub enum Body {
         files: Vec<SentFile>,
     },
     /// 写了一条项目记忆（kuaid 从工具调用换来的）：名称、说明
-    Noted { name: String, about: String },
+    Noted {
+        name: String,
+        about: String,
+        /// 写进了哪个项目（编号）；说不出的是空的，照会话启动时的目录找
+        #[serde(default, skip_serializing_if = "String::is_empty")]
+        project: String,
+    },
     /// 提示：换了模型、压缩了对话
     Notice {
         text: String,

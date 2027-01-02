@@ -316,7 +316,7 @@ internal fun NotedLine(row: ChatRow.Noted) {
     val p = kuai
     val details = LocalDetails.current?.takeIf { it.ready }
     Row(
-        Modifier.face(RoundedCornerShape(14.dp)).clickable(details != null) { details?.seeNote?.invoke(row.name) }.padding(horizontal = 14.dp, vertical = 10.dp),
+        Modifier.face(RoundedCornerShape(14.dp)).clickable(details != null) { details?.seeNote?.invoke(row) }.padding(horizontal = 14.dp, vertical = 10.dp),
         horizontalArrangement = Arrangement.spacedBy(10.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {

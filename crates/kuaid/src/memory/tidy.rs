@@ -606,7 +606,7 @@ impl Memory {
         });
         let mut made = Tidied {
             at: now(),
-            before: tokens(&self.whole(one).index().0),
+            before: tokens(&self.whole(one).index(Reader::Tools).text),
             left: marks.len(),
             ..Tidied::default()
         };
@@ -747,7 +747,7 @@ impl Memory {
             }
             self.keep_state(one, &whole.state)?;
             self.told_all(one, did);
-            made.after = tokens(&self.whole(one).index().0);
+            made.after = tokens(&self.whole(one).index(Reader::Tools).text);
             self.keep_tidied(one, made)?;
         }
         self.edit(one, |one| {
@@ -906,7 +906,7 @@ impl Memory {
             self.keep_state(one, &whole.state)?;
             self.told_all(one, did);
         }
-        made.after = tokens(&self.whole(one).index().0);
+        made.after = tokens(&self.whole(one).index(Reader::Tools).text);
         self.keep_tidied(one, &made)?;
         self.touched(one);
         Ok(made)

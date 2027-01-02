@@ -4,8 +4,10 @@
 //!
 //! 学的是 2.1.353 的样子：输入框上下两条线、底下一行权限模式；交一句话就干 `FAKE_CLAUDE_WORK` 毫秒
 //! （默认 1500）再回一句；话里有 `ask` 的先弹确认框，有 `slow` 的干 8 秒，有 `endless` 的一直干到叫停，有
-//! `steps` 的列三步、做到第二步，有 `touch <路径>` 的记一次改那个文件；有 `spawn <名字>` 的派一个子任务到后台，
-//! 它的记录是会话目录下的 `subagents/agent-<名字>.jsonl`，写了派它的那句，之后的由测试接着写。还在跑的子任务列在输入框底下：空着的框按 ↓ 进列表，回车看它，框里的话就是给它的（写进它的
+//! `steps` 的列三步、做到第二步，有 `touch <路径>` 的记一次改那个文件，有 `cd <路径>` 的换到那里去（之后记的是那个目录，
+//! 记录文件照真的不换地方）；有 `spawn <名字>` 的派一个子任务到后台，它的记录是会话目录下的
+//! `subagents/agent-<名字>.jsonl`，写了派它的那句，之后的由测试接着写。还在跑的子任务列在输入框底下：空着的框按 ↓ 进
+//! 列表，回车看它，框里的话就是给它的（写进它的
 //! 记录），Esc 停下它。写成几行（或用 ` // ` 隔开）`run: <命令>`、`edit: <路径>` 的依次要批准，批了哪些、拒绝了哪些
 //! 写在配置目录的 `acts.log`（并不真的做）；`full` 一行是额度用完了。问它额度的，照配置目录的
 //! `usage.json` 回。配置目录里有 `garble` 的，输入框里画的比打的少头一个字；有 `snow` 的，还没说过话时框上面
@@ -432,7 +434,9 @@ fn acts(text: &str) -> std::collections::VecDeque<Option<Act>> {
 
 struct Fake {
     dir: PathBuf,
+    /// 启动时的目录，记录文件照它放；现在在哪
     cwd: String,
+    at: String,
     session: String,
     /// 屏幕上的对话（一行一项）
     log: Vec<String>,
@@ -580,6 +584,7 @@ impl Fake {
         let overlay = (dir.join("boxed").exists()).then_some(Overlay::Model(0));
         Fake {
             dir,
+            at: cwd.clone(),
             cwd,
             session: resume.or(given).cloned().unwrap_or_else(|| uuid(0)),
             log: Vec::new(),
@@ -689,7 +694,7 @@ impl Fake {
         value["uuid"] = id.clone().into();
         value["parentUuid"] = self.last.clone().map_or(Value::Null, Value::from);
         value["sessionId"] = self.session.clone().into();
-        value["cwd"] = self.cwd.clone().into();
+        value["cwd"] = self.at.clone().into();
         value["version"] = VERSION.into();
         value["timestamp"] = stamp().into();
         self.last = Some(id);
@@ -727,6 +732,10 @@ impl Fake {
             self.log.push(String::new());
             self.asking = Some(text);
             return;
+        }
+        let mut words = text.split_whitespace();
+        if let Some(dir) = words.find(|word| *word == "cd").and_then(|_| words.next()) {
+            self.at = dir.to_string();
         }
         let touched = (text.split("touch ").nth(1))
             .and_then(|rest| rest.split_whitespace().next())

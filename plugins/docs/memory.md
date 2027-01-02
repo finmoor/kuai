@@ -78,7 +78,7 @@ serve({
 {"jsonrpc": "2.0", "id": 4, "result": {"name": "release-steps", "about": "发版前先跑 Linux 测试", "kind": "feedback", "by": "remember", "at": 1798690000, "quote": "发版前先在 Linux 上跑一遍", "text": "每次发版前先在 Linux 上跑一遍测试，再打标签。", "rev": "1c02d7be55aa"}}
 ```
 
-- `name`：a-z、0-9 和 `-`，最多 64 个字。`about` 一行，最多 120 个字；`text` 最多 16 KB。
+- `name`：a-z、0-9 和 `-`，最多 64 个字。`about` 一行，最多 120 个字；`text` 最多 16 KB，原来就超过的不限。
 - `kind`：`feedback` 用户对做法的要求，`user` 用户本人的情况，`project` 项目的情况，`reference` 资料在哪。前两种要有 `quote`，用户的原话。
 - 改已有的一条，`rev` 写读到的那个；新加的不写。
 - 存下的写明是哪个插件，会话里的 AI 程序和「设置 › 记忆」都看得到。

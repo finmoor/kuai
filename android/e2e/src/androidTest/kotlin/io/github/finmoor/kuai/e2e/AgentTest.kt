@@ -67,6 +67,42 @@ class AgentTest : Flow() {
         gone("使用范围")
     }
 
+    /** 仓库里嵌着另一个仓库，AI 干活时 `cd` 了进去：那里是另一个项目，空的。写的记忆、「详情」里的目录和记了几条还是原来的。 */
+    @Test
+    fun 进了嵌着的仓库_写的记忆照样点得开() {
+        Host.kuai("repo", "add", "shop")
+        Host.kuai("api", "memory.switch", JSONObject().put("on", true).toString())
+        remember("code/shop", "压测用 64 个协程", "压测用 64 个协程。")
+        Host.write("code/shop/nested/.git/config", "")
+        val term = Host.chat("你好", "嵌着的")
+        open()
+        see(Host.name(), 30)
+        tap("嵌着的", 30)
+        see("收到：你好", 30)
+        val book = JSONObject(Host.kuai("api", "memory.book", JSONObject().put("dir", Host.place("code/shop")).toString()))
+        val own = ".kuai" + book.getString("files").replace('\\', '/').substringAfter("/.kuai").removeSuffix("/notes") + "/claude/tag-first.md"
+        Host.write("home/$own", "---\nname: tag-first\ndescription: 发版先打标签\nmetadata:\n  type: project\n---\n\n先打标签。\n")
+        Host.enter(term, "cd ${Host.place("code/shop/nested")} touch ${Host.place("home/$own")}")
+        tap("tag-first", 30)
+        see("先打标签。", 30)
+        back()
+        back()
+        tap("详情")
+        reads("shop", 30)
+        gone("nested")
+        tap("记忆")
+        see("压测用 64 个协程", 30)
+        see("发版先打标签")
+        back()
+        back()
+        // 已经删掉的说一声，不打开别的
+        val gone = JSONObject().put("key", book.getJSONObject("place").getString("key")).put("names", JSONArray().put("tag-first")).put("act", "remove")
+        Host.kuai("api", "memory.change", gone.toString())
+        tap("tag-first")
+        see("没有这条记忆", 30)
+        see("收到：你好")
+    }
+
     @Test
     fun 整理记忆_看得到做到哪_回去照样做_做完换成结果() {
         Host.kuai("preset", "set", "替身整理", "--hosts", "all")

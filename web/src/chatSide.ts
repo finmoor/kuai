@@ -28,8 +28,9 @@ export function tellSide(id: string, side: TalkSide | null): void {
 type SideDialog =
   | { kind: "rules"; id: string }
   | { kind: "memory"; id: string }
-  /** 由 Kuai 管理的项目记忆：`name` 是项目，`title` 是会话的标题，`dir` 是它所在的目录，`note` 是先看哪一条 */
-  | { kind: "mind"; id: string; name: string; title: string; dir: string; note?: string }
+  /** 由 Kuai 管理的项目记忆：`name` 是项目，`title` 是会话的标题，`dir` 是它启动时的目录，`project` 是哪个项目（没有的照 `dir` 找），
+   * `note` 是先看哪一条 */
+  | { kind: "mind"; id: string; name: string; title: string; dir: string; project?: string; note?: string }
   | { kind: "server"; id: string; name: string }
   | { kind: "past"; id: string; program: string; cwd: string; query: string };
 export const sideDialog = signal<SideDialog | null>(null);
@@ -60,7 +61,7 @@ export async function askAbout(id: string): Promise<void> {
 export const minds = signal<Record<string, string>>({});
 const minding: Record<string, number> = {};
 
-/** 会话 `id` 在目录 `dir` 里：读它那个项目的。没读成的照手上的。 */
+/** 会话 `id` 是在目录 `dir` 里启动的：读它那个项目的。没读成的照手上的。 */
 export async function askMind(id: string, dir: string): Promise<void> {
   const live = connection();
   if (!live) return;

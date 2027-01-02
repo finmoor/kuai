@@ -556,6 +556,92 @@ async fn 右侧栏_没开的先确认再开_开了点开看(cx: &mut TestAppCont
     ui.finish(cx);
 }
 
+/// 仓库里嵌着另一个仓库，AI 干活时 `cd` 了进去：那里是另一个项目，空的。写的记忆、记了几条、「恢复会话」列哪些，都还是
+/// 会话启动时那个目录的。
+#[gpui_kit::test]
+async fn 进了嵌着的仓库_记忆和恢复会话还是原来的项目(cx: &mut TestAppContext) {
+    let mut ui = Ui::new(cx);
+    ui.isolate_shell();
+    ui.own_home();
+    let repo = changed_repo(&ui, "outer");
+    let docs = repo.join("docs");
+    std::fs::create_dir_all(&docs).unwrap();
+    git(&docs, &["init", "-q"]);
+    let config = super::side::prepare(&ui);
+    super::side::old_talk(&config, &repo, "限流换令牌桶");
+    filled(&ui, &repo, &[("load", "压测用 64 个协程")]);
+    let (handle, ws) = open_changes(&ui, super::side::settings(), &repo, cx).await;
+    let id = super::side::talk(&ui, handle, &ws, &repo, cx).await;
+
+    // 它写进 Kuai 给它的那份目录，刚写完就点开
+    let notes = PathBuf::from(book(&ui, &repo).files);
+    let file = notes.with_file_name("claude").join("tag-first.md");
+    let text = "---\nname: tag-first\ndescription: 发版先打标签\nmetadata:\n  type: project\n---\n\n先打标签。\n";
+    std::fs::write(&file, text).unwrap();
+    let said = format!("cd {} touch {}", docs.display(), file.display());
+    ui.kuai(&["session", "send", &id, &said]);
+    let card = "已写入记忆 tag-first";
+    until(cx, handle, "写了记忆的那一行", move |window, _| {
+        find_label(window, card).is_some()
+    })
+    .await;
+    in_window(cx, handle, |window, cx| click_label(window, card, cx));
+    until(cx, handle, "点开的就是那一条", |window, _| {
+        let on = window.try_find(("mem-item", 0usize));
+        items(window) == ["发版先打标签", "压测用 64 个协程"]
+            && on.is_some_and(|item| item.selected() == Some(true))
+    })
+    .await;
+    in_window(cx, handle, |window, cx| window.press("escape", cx));
+    shut(cx, handle, "mem-manage").await;
+    until(cx, handle, "右侧栏写着几条", |window, _| {
+        label(window, "details-memory") == "记忆 2"
+    })
+    .await;
+
+    // 已经删掉的说一声，不打开别的
+    let all = book(&ui, &repo);
+    let gone = Change {
+        key: all.place.key.clone(),
+        names: vec!["tag-first".into()],
+        act: Act::Remove,
+        ..Change::default()
+    };
+    let _: Shelf = api(&ui, method::CHANGE, json!(gone));
+    in_window(cx, handle, |window, cx| {
+        assert!(window.try_find("notification").is_none());
+        click_label(window, card, cx);
+    });
+    until(cx, handle, "说一声没有了", |window, _| {
+        window.try_find("notification").is_some()
+    })
+    .await;
+    in_window(cx, handle, |window, _| {
+        assert!(!shown(window, "mem-manage"));
+    });
+
+    let hint = "输入消息 · @ 文件 · / 命令";
+    until(cx, handle, "输入框", move |window, _| {
+        find_label(window, hint).is_some()
+    })
+    .await;
+    in_window(cx, handle, |window, cx| {
+        click_label(window, hint, cx);
+        window.input("/resume", cx);
+        window.press("escape", cx);
+        window.press("enter", cx);
+    });
+    until(
+        cx,
+        handle,
+        "列的是启动时那个目录的",
+        super::side::past_ready("限流换令牌桶"),
+    )
+    .await;
+    ui.kuai(&["session", "close", &id, "-y"]);
+    ui.finish(cx);
+}
+
 #[gpui_kit::test]
 async fn 要先同意写配置文件的程序_允许以后不再提(cx: &mut TestAppContext) {
     let mut ui = Ui::new(cx);

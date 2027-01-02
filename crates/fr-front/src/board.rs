@@ -469,6 +469,18 @@ impl Board {
         Some(repo.cloned().unwrap_or(dir))
     }
 
+    /// 会话在哪个目录里干活：对话实际在改的工作树，没有就是它开在的工作树、仓库、目录。AI 自己 `cd` 到哪不算：进一下
+    /// 子目录、嵌套的仓库，看到的分支、改动就换成别处的了。
+    pub fn work_of(&self, id: &str) -> Option<String> {
+        let info = self.info(id)?;
+        let work = info.talk.as_ref().map(|talk| &talk.work);
+        let tree = work.filter(|work| !work.is_empty()).unwrap_or(&info.tree);
+        match tree.is_empty() {
+            true => self.root_of(id),
+            false => Some(tree.clone()),
+        }
+    }
+
     /// 会话、归档开在的目录：名字（`key`）里的路径。Windows 上名字里是改成小写、正斜杠的，工作目录就是
     /// 那里的话用工作目录的写法（同电脑版 `term_board::owner`）。
     fn dir_of(&self, key: &str, cwd: &str) -> String {
@@ -1454,6 +1466,32 @@ mod tests {
             repos: list.iter().map(|repo| repo.to_string()).collect(),
             ..Store::default()
         }
+    }
+
+    #[test]
+    fn 在哪个目录里干活_先看对话在改的工作树() {
+        let mut board = Board::new(true);
+        board.set_store(repos(&[r"C:\src\App"]));
+        let dir = |board: &mut Board, tree: &str, work: &str| {
+            let talk = fr_core::agent::Brief {
+                work: work.into(),
+                ..Default::default()
+            };
+            board.set_sessions(vec![TermInfo {
+                cwd: r"C:\src\App\web".into(),
+                tree: tree.into(),
+                talk: Some(talk),
+                ..session("t1", "c:/src/app")
+            }]);
+            board.work_of("t1").unwrap()
+        };
+        assert_eq!(dir(&mut board, "", ""), r"C:\src\App");
+        assert_eq!(dir(&mut board, "C:/src/app-a", ""), "C:/src/app-a");
+        assert_eq!(
+            dir(&mut board, "C:/src/app-a", "C:/src/app-b"),
+            "C:/src/app-b"
+        );
+        assert_eq!(board.work_of("t2"), None);
     }
 
     /// 选仓库时的分组：空着的工作区、没有的「未加入」都不列；一个工作区都没用上就不分组。

@@ -420,7 +420,11 @@ impl ChatView {
             Body::Assistant { text } => self.render_said(&item.id, text, cx),
             Body::Plan { text } => self.render_plan(&item.id, text, cx),
             Body::Sent { text, files } => self.render_sent(&item.id, text, files, cx),
-            Body::Noted { name, about } => self.render_noted(&item.id, name, about, cx),
+            Body::Noted {
+                name,
+                about,
+                project,
+            } => self.render_noted(&item.id, name, about, project, cx),
             _ => self.render_note(at, cx),
         }
     }
@@ -473,12 +477,12 @@ impl ChatView {
         id: &str,
         name: &str,
         about: &str,
+        project: &str,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let theme = cx.theme();
         let (muted, hover) = (theme.muted_foreground, theme.list_hover);
-        let (machine, dir) = (self.id.machine.clone(), self.cwd().to_string());
-        let name = name.to_string();
+        let (name, project) = (name.to_string(), project.to_string());
         let row = h_flex()
             .id(SharedString::from(format!("chat-noted-{id}")))
             .test_support()
@@ -501,9 +505,14 @@ impl ChatView {
             )
             .child(div().flex_none().text_color(muted).child(tr("已写入记忆")))
             .child(div().min_w_0().truncate().child(about.to_string()))
-            .on_click(move |_, window, cx| {
-                fr_ui::hooks::memory_note(&machine, &dir, &name, window, cx)
-            });
+            .on_click(cx.listener(move |this, _, window, cx| {
+                let note = fr_ui::hooks::NoteAt {
+                    project: project.clone(),
+                    dir: this.home(cx),
+                    name: name.clone(),
+                };
+                fr_ui::hooks::memory_note(&this.id.machine, note, window, cx)
+            }));
         h_flex().w_full().child(row).into_any_element()
     }
 
@@ -1023,7 +1032,11 @@ impl ChatView {
             Body::Assistant { text } => self.render_said(&item.id, text, cx),
             Body::Plan { text } => self.render_plan(&item.id, text, cx),
             Body::Sent { text, files } => self.render_sent(&item.id, text, files, cx),
-            Body::Noted { name, about } => self.render_noted(&item.id, name, about, cx),
+            Body::Noted {
+                name,
+                about,
+                project,
+            } => self.render_noted(&item.id, name, about, project, cx),
             Body::Notice { .. } | Body::Error { .. } => self.render_note(at, cx),
             Body::User { .. } => self.render_user(at, &mut None, cx),
             Body::Edit { .. } => self.render_edits(key, &[at], cx),

@@ -368,6 +368,8 @@ pub enum ChatRow {
         key: String,
         name: String,
         about: String,
+        /// 在哪个项目里（编号）；空的照会话启动时的目录找
+        project: String,
     },
     /// 一轮的最下面：几点做完的，右边是复制
     End {
@@ -1274,10 +1276,15 @@ fn plain_row(state: &ChatState, at: usize, linker: &Linker) -> Option<ChatRow> {
             key: item.id.clone(),
             md: linker.md(&item.id, text),
         }),
-        Body::Noted { name, about } => Some(ChatRow::Noted {
+        Body::Noted {
+            name,
+            about,
+            project,
+        } => Some(ChatRow::Noted {
             key: item.id.clone(),
             name: name.clone(),
             about: about.clone(),
+            project: project.clone(),
         }),
         Body::Sent { text, files } => Some(ChatRow::Sent {
             key: item.id.clone(),

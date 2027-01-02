@@ -732,14 +732,24 @@ impl ChatView {
         self.state.info.parts
     }
 
-    /// 「恢复会话」照这个会话列：它的程序、目录、现在的对话。
-    pub fn past(&self, query: &str) -> fr_front::past::PastFinder {
-        let info = &self.state.info;
-        let cwd = match info.cwd.is_empty() {
-            true => &self.entry.path,
-            false => &info.cwd,
+    /// 会话启动时的目录，不跟着程序里的 `cd` 变：带哪个项目的记忆、程序把对话存在哪个目录名下都照它。
+    fn home(&self, cx: &App) -> String {
+        let id = TermId {
+            machine: self.id.machine.clone(),
+            term: main_of(&self.id.term).to_string(),
         };
-        fr_front::past::PastFinder::new(&self.id.term, info.agent.id, cwd, &info.session, query)
+        let board = cx.try_global::<fr_term::term_board::BoardHandle>();
+        let row = board.and_then(|board| board.0.read(cx).row(&id));
+        row.map(|row| row.cwd)
+            .filter(|cwd| !cwd.is_empty())
+            .unwrap_or_else(|| self.entry.path.clone())
+    }
+
+    /// 「恢复会话」照这个会话列：它的程序、目录、现在的对话。
+    pub fn past(&self, query: &str, cx: &App) -> fr_front::past::PastFinder {
+        let info = &self.state.info;
+        let (term, cwd) = (&self.id.term, self.home(cx));
+        fr_front::past::PastFinder::new(term, info.agent.id, &cwd, &info.session, query)
     }
 
     /// 读出来了、有内容（[`Self::transcript`] 建的）：没读到、读不出时外面照旧显示终端存下的画面。

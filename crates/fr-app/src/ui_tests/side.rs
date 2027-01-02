@@ -361,7 +361,7 @@ async fn 右侧栏写出由_kuai_提供的服务_没带上的写原因_更改后
 }
 
 /// 一个不是在 Kuai 里开的对话。
-fn old_talk(config: &Path, cwd: &Path, title: &str) {
+pub(super) fn old_talk(config: &Path, cwd: &Path, title: &str) {
     let (mut rows, mut parent) = (String::new(), Value::Null);
     for (id, kind, text) in [("q", "user", title), ("r", "assistant", "好了")] {
         let message = json!({"role": kind, "content": [{"type": "text", "text": text}]});
@@ -375,7 +375,7 @@ fn old_talk(config: &Path, cwd: &Path, title: &str) {
     std::fs::write(dir.join(format!("{OLD}.jsonl")), rows).unwrap();
 }
 
-fn past_ready(title: &'static str) -> impl FnMut(&mut Window, &mut App) -> bool {
+pub(super) fn past_ready(title: &'static str) -> impl FnMut(&mut Window, &mut App) -> bool {
     move |window, _| label(window, ("past-row", 0usize)) == title && ready(window, "past-resume")
 }
 

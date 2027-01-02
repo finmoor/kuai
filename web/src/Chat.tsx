@@ -565,11 +565,11 @@ function Pane(props: { source: ChatSource; onSub: OnSub; over: { current: (() =>
     pushing,
     goOn: (on) => void call("chat.go_on", { id, on }).catch((err) => fail(tf("设置失败：{err}", { err: reason(err) }))),
     sub: props.onSub,
-    note: (name) => {
+    note: (name, project) => {
       const at = source.kind === "live" ? source.id : "";
       const book = minds.value[at];
       const title = rowOf(at)?.title ?? "";
-      sideDialog.value = { kind: "mind", id: at, name: book ? bookPlace(book).name : "", title, dir: source.cwd, note: name };
+      sideDialog.value = { kind: "mind", id: at, name: book ? bookPlace(book).name : "", title, dir: source.cwd, project, note: name };
     },
     more: plugged ? (item) => commandItems({ kind: "message", session: at!, item }).slice(1) : undefined,
   };

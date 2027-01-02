@@ -204,11 +204,15 @@ pub fn start(memory: Arc<Memory>) {
     let _ = HERE.set(memory);
     std::thread::spawn(move || {
         let mut live = None;
+        let mut healed = false;
         loop {
             std::thread::sleep(TICK);
             let Some(memory) = watch.upgrade() else {
                 return;
             };
+            if !std::mem::replace(&mut healed, true) {
+                memory.heal();
+            }
             if memory.restless.swap(false, Ordering::Relaxed) {
                 memory.admit_all();
                 // 各家的配置文件跟着改
@@ -274,7 +278,7 @@ fn read<T: serde::de::DeserializeOwned>(params: Value) -> Result<T> {
         .map_err(|err| refuse(ErrorCode::BadRequest, tf!("参数无效：{err}", err = err)))
 }
 
-/// 目录里的各条：文件名（不带 `.md`）、正文、改动的时候。链接、太大的不看。
+/// 目录里的各条：文件名（不带 `.md`）、正文、改动的时候。链接、超过 [`FILE_MOST`] 的不看。
 fn files(dir: &Path) -> Vec<(String, String, u64)> {
     let mut made: Vec<(String, String, u64)> = (std::fs::read_dir(dir).into_iter().flatten())
         .flatten()
@@ -282,7 +286,7 @@ fn files(dir: &Path) -> Vec<(String, String, u64)> {
             let name = entry.file_name().into_string().ok()?;
             let stem = name.strip_suffix(".md")?.to_string();
             let meta = entry.path().symlink_metadata().ok()?;
-            if !meta.is_file() || meta.len() > 256 << 10 || stem.eq_ignore_ascii_case("memory") {
+            if !meta.is_file() || meta.len() > FILE_MOST || stem.eq_ignore_ascii_case("memory") {
                 return None;
             }
             let bytes = std::fs::read(entry.path()).ok()?;
@@ -318,13 +322,15 @@ fn short(text: &str, most: usize) -> String {
     }
 }
 
-/// 别处写的（Claude Code 的文件）补齐成能存的一条：没有说明的取正文头一行，太长的说明截短、全文留在正文里。
+/// 别处写的（Claude Code 的文件）补齐成能存的一条：没有说明的取正文头一行，太长的说明截短、全文留在正文里。正文多长
+/// 都照留。
 fn mended(mut note: Note, at: u64) -> Note {
     if note.name.is_empty() {
         let sum = fr_core::mcp::digest_of(&format!("{}{}", note.title, note.text));
         note.name = format!("note-{}", &sum[..8]);
     }
-    if note.about.trim().is_empty() {
+    let bare = note.about.trim().is_empty();
+    if bare {
         let first = note.text.lines().find(|line| !line.trim().is_empty());
         note.about = first
             .unwrap_or(&note.name)
@@ -333,18 +339,13 @@ fn mended(mut note: Note, at: u64) -> Note {
             .to_string();
     }
     if note.about.chars().count() > ABOUT_MOST {
-        note.text = format!("{}\n\n{}", note.about, note.text);
+        if !bare {
+            note.text = format!("{}\n\n{}", note.about, note.text);
+        }
         note.about = short(&note.about, ABOUT_MOST);
     }
     if note.text.trim().is_empty() {
         note.text = note.about.clone();
-    }
-    while note.text.len() > TEXT_MOST {
-        let mut cut = TEXT_MOST;
-        while !note.text.is_char_boundary(cut) {
-            cut -= 1;
-        }
-        note.text.truncate(cut);
     }
     if note.by.is_empty() {
         note.by = "claude".into();
@@ -371,6 +372,16 @@ struct Whole {
     at: String,
 }
 
+/// 排好的索引，里面是名称。
+struct Listed {
+    text: String,
+    /// 名称连说明都写着的、只有名称的
+    full: BTreeSet<String>,
+    named: BTreeSet<String>,
+    /// 没列出来的几条
+    left: usize,
+}
+
 impl Whole {
     /// 那台主机上正用着的。
     fn live(&self) -> Vec<Note> {
@@ -391,13 +402,16 @@ impl Whole {
         self.notes.iter().find(|note| note.name == name)
     }
 
-    /// 索引的正文、放进去的几条的名称、没放进去几条。
-    fn index(&self) -> (String, BTreeSet<String>, usize) {
+    fn index(&self, reader: Reader) -> Listed {
         let live = self.live();
-        let (picked, rest) = pick(&live, &self.state.pinned);
-        let text = index(&live, &picked, rest.len(), i18n::lang());
-        let names = picked.iter().map(|at| live[*at].name.clone()).collect();
-        (text, names, rest.len())
+        let laid = lay(&live, &self.state.pinned);
+        let names = |list: &[usize]| list.iter().map(|at| live[*at].name.clone()).collect();
+        Listed {
+            text: index(&live, &laid, reader, i18n::lang()),
+            full: names(&laid.full),
+            named: names(&laid.named),
+            left: laid.left.len(),
+        }
     }
 
     /// 没有人用的名字：`name`、`name-2`……
@@ -907,7 +921,7 @@ impl Memory {
 
     fn place(&self, one: &One, configs: &[PathBuf], view: &View) -> Place {
         let whole = self.whole(one);
-        let (text, _, left) = whole.index();
+        let listed = whole.index(Reader::Tools);
         let own = self.own(one, configs);
         let fresh = |(path, text, _): &&(PathBuf, String, u64)| {
             let took = one.took.get(&*path.to_string_lossy());
@@ -931,8 +945,9 @@ impl Memory {
             used: self.kept.locked().get().covers(&one.all),
             count: whole.live().len(),
             archived: whole.notes.len() - whole.live().len(),
-            tokens: tokens(&text),
-            left,
+            tokens: tokens(&listed.text),
+            left: listed.left,
+            named: listed.named.len(),
             own: own.len(),
             own_tokens: own_index,
             fresh: match one.opened {
@@ -1025,7 +1040,7 @@ impl Memory {
                 })
                 .unwrap_or_default()
         };
-        let (_, picked, _) = whole.index();
+        let listed = whole.index(Reader::Tools);
         let mut notes: Vec<Note> = match query.trim().is_empty() {
             true => whole.notes.clone(),
             false => api::search(&whole.notes, query)
@@ -1062,11 +1077,14 @@ impl Memory {
             items: (notes.into_iter())
                 .map(|note| {
                     let archived = whole.state.archived.contains(&note.name);
+                    let named = listed.named.contains(&note.name);
+                    let shown = named || listed.full.contains(&note.name);
                     Item {
                         rev: note.rev(),
                         pinned: whole.state.pinned.contains(&note.name),
                         archived,
-                        out: !archived && !picked.contains(&note.name) && note.suits(&whole.at),
+                        out: !archived && !shown && note.suits(&whole.at),
+                        named,
                         clash: whole.state.clash.contains(&note.name),
                         others: (seats.iter().filter(|seat| seat.name == note.name))
                             .map(|seat| self.others(&seat.id, &seat.file).len())
@@ -1091,8 +1109,16 @@ impl Memory {
 
     // ---------- 改 ----------
 
-    /// 写进去一条。`rev`：照着哪一版改的，对不上、名字已有人用的不写。
+    /// 人、AI、插件写的一条，不能太长（[`Note::overlong`]）。
     fn put(&self, one: &One, note: Note, rev: &str) -> Result<Note, Denied> {
+        match note.overlong(self.whole(one).get(&note.name)) {
+            true => Err(Denied::Wrong(Wrong::Long)),
+            false => self.put_any(one, note, rev),
+        }
+    }
+
+    /// 写进去一条。`rev`：照着哪一版改的，对不上、名字已有人用的不写。
+    fn put_any(&self, one: &One, note: Note, rev: &str) -> Result<Note, Denied> {
         if let Some(wrong) = note.wrong().filter(|wrong| *wrong != Wrong::Quote) {
             return Err(Denied::Wrong(wrong));
         }
@@ -1447,11 +1473,13 @@ impl Memory {
                 if ask.on != self.machine() {
                     one.far = ask.on;
                 }
+                self.gather(&one);
                 return Ok(serde_json::to_value(self.book(&one, &ask.query))?);
             }
             m::READ => {
                 let ask: Pick = read(params)?;
                 let one = self.find(&ask.key, "")?;
+                self.gather(&one);
                 return Ok(serde_json::to_value(self.opened(&one, &ask.name)?)?);
             }
             m::SETTLE => {

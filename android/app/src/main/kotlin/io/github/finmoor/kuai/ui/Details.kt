@@ -51,6 +51,7 @@ import io.github.finmoor.kuai.core.memBook
 import io.github.finmoor.kuai.core.memSeat
 import io.github.finmoor.kuai.front.AboutView
 import io.github.finmoor.kuai.front.ChatInfo
+import io.github.finmoor.kuai.front.ChatRow
 import io.github.finmoor.kuai.front.ModTree
 import io.github.finmoor.kuai.front.PaneTab
 import io.github.finmoor.kuai.front.ServerRow
@@ -77,8 +78,8 @@ internal val LocalGo = compositionLocalOf<Go?> { null }
 internal sealed interface DetailPage {
     data object Rules : DetailPage
     data object Memories : DetailPage
-    /** 目录所在项目的记忆（由 Kuai 管理的） */
-    class Mind(val dir: String, val note: String = "") : DetailPage
+    /** 一个项目的记忆（由 Kuai 管理的）：给它的编号，或者里面的目录；[note]：先看哪一条 */
+    class Mind(val project: String = "", val dir: String = "", val note: String = "") : DetailPage
     class Diff(val dir: String, val file: ChangedView) : DetailPage
 }
 
@@ -91,7 +92,7 @@ internal class Details(val onPanel: (ViewTab) -> Unit) {
     var page by mutableStateOf<DetailPage?>(null)
 
     /** 点了对话里写记忆的那一行：看那一条 */
-    var seeNote: (String) -> Unit = {}
+    var seeNote: (ChatRow.Noted) -> Unit = {}
 
     /** 看着的面板，空的是「详情」 */
     var tab by mutableStateOf("")
@@ -188,10 +189,10 @@ private fun ColumnScope.DetailsBody(core: Core, host: String, id: String, info: 
     }
     val scope = rememberCoroutineScope()
     val desk = remember(core, host) { MemDesk(core, host, scope) }
-    val dir = details.place?.dir
-    LaunchedEffect(live, dir, syncTurn(host), desk.turn) {
-        if (!live || dir == null || !core.canMemory(host)) return@LaunchedEffect
-        call { core.memoryBook(host, "", dir, "", "") }.onSuccess { details.mind = it }
+    val home = details.place?.home
+    LaunchedEffect(live, home, syncTurn(host), desk.turn) {
+        if (!live || home == null || !core.canMemory(host)) return@LaunchedEffect
+        call { core.memoryBook(host, "", home, "", "") }.onSuccess { details.mind = it }
     }
     var folder by remember { mutableStateOf(false) }
     var server by remember { mutableStateOf<String?>(null) }
@@ -270,7 +271,7 @@ private fun MemoryLine(details: Details, desk: MemDesk, own: UInt?) {
     val text = if (mind != null && (on || own == null || own == 0u)) memSeat(mind) else own?.toString() ?: return
     RowItem(stringResource(R.string.memories), icon = R.drawable.ic_brain, onClick = {
         when {
-            mind != null && on -> details.place?.let { details.page = DetailPage.Mind(it.dir) }
+            mind != null && on -> details.place?.let { details.page = DetailPage.Mind(dir = it.home) }
             mind != null && (own == null || own == 0u) -> desk.putToUse(mind) { said?.say(used) }
             else -> details.page = DetailPage.Memories
         }

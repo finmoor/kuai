@@ -17,6 +17,7 @@ use fr_ui::ui::Faces as _;
 use gpui_kit::component::checkbox::Checkbox;
 use gpui_kit::component::dialog::DialogFooter;
 use gpui_kit::component::input::TextareaState;
+use gpui_kit::component::notification::Notification;
 
 use super::*;
 use crate::mcp_page::rolling;
@@ -1409,19 +1410,25 @@ pub(crate) fn from_session(
     show(pane, place, window, cx);
 }
 
-/// 对话里写的那一条 `name`：在主机 `key` 上、会话开在 `dir`。项目不用记忆了的说一声。
-pub(crate) fn note_of(key: &str, dir: &str, name: &str, window: &mut Window, cx: &mut App) {
+/// 对话里写的那一条，在主机 `key` 上。已经删掉的说一声，不打开别的。
+pub(crate) fn note_of(key: &str, note: fr_ui::hooks::NoteAt, window: &mut Window, cx: &mut App) {
     let Some(app) = fr_ui::hooks::app(cx) else {
         return;
     };
     let host = Host::new(app, key);
-    let at = pane::At::Dir(dir.to_string());
+    let at = match note.project.is_empty() {
+        true => pane::At::Dir(note.dir),
+        false => pane::At::Key(note.project),
+    };
     let ask = host.call::<Book>(method::BOOK, at.ask("", ""), cx);
-    let name = name.to_string();
+    let name = note.name;
     window
         .spawn(cx, async move |cx| {
             let got = ask.await;
             cx.update(|window, cx| match got {
+                Ok(book) if !book.items.iter().any(|item| item.name == name) => {
+                    window.push_notification(Notification::warning(tr("没有这条记忆")), cx)
+                }
                 Ok(book) => {
                     let title = book.place.name.clone();
                     let pane = cx.new(|cx| {

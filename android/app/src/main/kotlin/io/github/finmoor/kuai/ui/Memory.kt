@@ -258,13 +258,27 @@ private fun rememberMemDesks(core: Core, hub: String, scope: CoroutineScope): Li
     return desks
 }
 
-/** 对话「详情」里点开的：会话 [from] 所在的目录 [dir] 是哪个项目。[note]：从对话里写记忆的那一行来的，先看它。 */
+/** 会话 [from] 的「详情」里、对话里写记忆的那一行点开的。后一种先看那一条，已经删掉的说一声，不看别的。 */
 @Composable
-internal fun MindScreen(core: Core, host: String, from: MemFrom, dir: String, live: Boolean, note: String = "", onBack: () -> Unit) {
+internal fun MindScreen(core: Core, host: String, from: MemFrom, page: DetailPage.Mind, live: Boolean, onBack: () -> Unit) {
     val scope = rememberCoroutineScope()
     val desk = remember(core, host) { MemDesk(core, host, scope, from) }
-    val view = remember(dir, note) { MemView().apply { open = note } }
-    MemFrame(desk, live) { MemProjectPage(desk, view, "", dir, live, onBack) }
+    val view = remember(page) { MemView().apply { open = page.note } }
+    val said = LocalDesk.current
+    val gone = stringResource(R.string.mem_gone)
+    // 只看头一次读到的：在这里删掉它以后留在列表上
+    var looked by remember(page) { mutableStateOf(page.note.isEmpty()) }
+    LaunchedEffect(view.book) {
+        val book = view.book ?: return@LaunchedEffect
+        if (looked) return@LaunchedEffect
+        looked = true
+        val one = memBook(book, 0)
+        if ((one.lives + one.keeps).none { group -> group.items.any { it.name == page.note } }) {
+            said?.say(gone)
+            onBack()
+        }
+    }
+    MemFrame(desk, live) { MemProjectPage(desk, view, page.project, page.dir, live, onBack) }
 }
 
 /** 整理的进度、结果盖住一整页，别的弹层叠在上面。 */
