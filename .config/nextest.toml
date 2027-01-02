@@ -1,0 +1,30 @@
+# 测试用 cargo-nextest 跑：每条一个进程，同时跑好几条（`cargo test` 照样能用，慢得多）。
+#   cargo nextest run --workspace -E 'package(fr-app) & test(memory)'
+# 总带上 --workspace，用 -E 挑：写成 -p 的，依赖的特性和整个工作区编时不同，要另编一套。
+nextest-version = { recommended = "0.9.130" }
+
+[profile.default]
+fail-fast = false
+# 卡住的三分钟后结束：最慢的也不到一分钟
+slow-timeout = { period = "60s", terminate-after = 3 }
+status-level = "slow"
+failure-output = "final"
+
+[profile.ci]
+# 偶尔挂一次的重跑，过了不算挂，列在最后（FLAKY）；头一次为什么挂，输出当场打在日志里
+retries = 2
+failure-output = "immediate"
+final-status-level = "flaky"
+
+# 慢的先跑：排在后面的话，别的都完了还要等它一条
+[[profile.default.overrides]]
+filter = 'test(/终端休眠_闲置|命令行_逐条|选由谁做|会话额度用完|_休眠_归档_列表|定时任务_ai_|插件_预设_通知跟着过去|出成提问_挪到要的那项|用密码加入_拨开关|要密钥的先填|整理_看进度/)'
+priority = 100
+
+[[profile.default.overrides]]
+filter = 'package(kuaid) & kind(test)'
+priority = 50
+
+[[profile.default.overrides]]
+filter = 'package(kuaid) & test(/^native::|^conn::/) | package(fr-app) & test(/^ui_tests::/)'
+priority = 20

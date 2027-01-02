@@ -148,7 +148,7 @@ These commands build `kuaid` only for the current operating system. To connect a
 
 To embed the web client, follow the web job in CI and run `node web/scripts/all.mjs` before building `kuaid`.
 
-Development builds use a separate profile by default. Install Node.js 22 and Python 3 to run all plugin tests with `cargo test --workspace`. See also [desktop packaging](.github/workflows/release.yml) and the [Android build](.github/workflows/android.yml).
+Development builds use a separate profile by default. To run the tests, install Node.js 22, Python 3 and [cargo-nextest](https://nexte.st). `node tools/check.mjs` tests what you changed; `node tools/check.mjs all` runs everything. See also [desktop packaging](.github/workflows/release.yml) and the [Android build](.github/workflows/android.yml).
 
 </details>
 

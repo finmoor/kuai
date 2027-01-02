@@ -148,7 +148,7 @@ cargo run --release -p fr-app
 
 要内嵌网页端，请先按 CI 的 web 步骤运行 `node web/scripts/all.mjs`，再编译 `kuaid`。
 
-开发版默认使用独立配置。要用 `cargo test --workspace` 运行全部插件测试，需安装 Node.js 22 和 Python 3。另见[桌面端打包](.github/workflows/release.yml)和[安卓构建](.github/workflows/android.yml)。
+开发版默认使用独立配置。运行测试需安装 Node.js 22、Python 3 和 [cargo-nextest](https://nexte.st)：`node tools/check.mjs` 只测改动的部分，`node tools/check.mjs all` 测全部。另见[桌面端打包](.github/workflows/release.yml)和[安卓构建](.github/workflows/android.yml)。
 
 </details>
 
