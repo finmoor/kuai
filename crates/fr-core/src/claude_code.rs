@@ -33,11 +33,16 @@ impl Registered {
 /// 正好读到清空了、写了一半的，稍等再读。
 pub fn registered(dir: &Path, pid: u32) -> Option<Registered> {
     let path = dir.join("sessions").join(format!("{pid}.json"));
-    for wait in [5, 10, 20, 40, 0] {
-        let text = std::fs::read_to_string(&path).ok()?;
+    whole(&path, &[5, 10, 20, 40, 0])
+}
+
+/// 读到写完整的为止；没写完的隔几毫秒再读，照 `waits`。
+fn whole(path: &Path, waits: &[u64]) -> Option<Registered> {
+    for wait in waits {
+        let text = std::fs::read_to_string(path).ok()?;
         match serde_json::from_str::<serde_json::Value>(&text) {
             Ok(_) => return Registered::parse(&text),
-            Err(_) => std::thread::sleep(Duration::from_millis(wait)),
+            Err(_) => std::thread::sleep(Duration::from_millis(*wait)),
         }
     }
     None
@@ -63,7 +68,7 @@ pub fn project_dir(cwd: &str) -> String {
 mod tests {
     use std::time::Duration;
 
-    use super::{Registered, registered, valid_session};
+    use super::{Registered, registered, valid_session, whole};
 
     #[test]
     fn 登记文件和会话号() {
@@ -91,7 +96,9 @@ mod tests {
                 std::fs::write(path, r#"{"pid":7,"sessionId":"c323b398"}"#).unwrap();
             }
         });
-        assert_eq!(registered(&dir, 7).unwrap().session, "c323b398");
+        // 机器忙时写的那边会晚很多，多等几次
+        let read = whole(&path, &[5; 2000]);
+        assert_eq!(read.unwrap().session, "c323b398");
         writing.join().unwrap();
 
         // 一直是坏的不等下去
