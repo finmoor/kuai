@@ -2,9 +2,10 @@
 //!
 //! `--safe-mode` 不读 CLAUDE.md、技能、插件、钩子、MCP、自动记忆，登录和模型照用户的设置；
 //! `--tools ""` 一个工具也不给，MCP 再照 [`probe::no_mcp_args`] 关一遍。
+//!
+//! `--include-partial-messages`：答案边写边出；想的时候每一两秒也有一行，不知道想了什么，但知道它还在做。
 
-use std::time::{Duration, Instant};
-
+use fr_plugin::oneshot::{STILL, Said};
 use fr_plugin::proto::{Oneshot, OneshotAsk};
 use fr_plugin::rpc::RpcError;
 use fr_plugin::run::{Launch, Lines};
@@ -13,8 +14,6 @@ use serde_json::Value;
 
 use crate::probe;
 
-/// 比 kuaid 的时限（5 分钟）早一点，好说得出原因
-const WAIT: Duration = Duration::from_secs(290);
 /// 换掉平时的系统提示词：那份讲怎么用工具改代码，用不上
 const SYSTEM: &str = "You answer a single request. Reply with the answer only.";
 
@@ -24,6 +23,7 @@ fn args(model: &str, effort: &str) -> Vec<String> {
         "--output-format",
         "stream-json",
         "--verbose",
+        "--include-partial-messages",
         "--safe-mode",
         "--no-session-persistence",
         "--no-chrome",
@@ -54,11 +54,15 @@ pub fn ask(ask: &OneshotAsk) -> Reply<Oneshot> {
     lines.finish(ask.prompt.clone());
     // 出错时先有一行 `assistant`，写着是哪一种
     let mut kind = String::new();
-    let result = lines.wait(Instant::now() + WAIT, |value| {
-        if let Some(error) = value["error"].as_str() {
-            kind = error.into();
-        }
-        value["type"] == "result"
+    let said = Said::new(&ask.key);
+    let result = said.during(|| {
+        lines.follow(STILL, |value| {
+            if let Some(error) = value["error"].as_str() {
+                kind = error.into();
+            }
+            said.heard(piece(value));
+            value["type"] == "result"
+        })
     });
     match result {
         Some(result) => {
@@ -70,6 +74,15 @@ pub fn ask(ask: &OneshotAsk) -> Reply<Oneshot> {
             err if err.is(RpcError::TIMEOUT) => RpcError::timeout(),
             err => err,
         }),
+    }
+}
+
+/// 这一行里答案新写出来的一段；别的是空的。
+fn piece(value: &Value) -> &str {
+    let delta = &value["event"]["delta"];
+    match (value["type"].as_str(), delta["type"].as_str()) {
+        (Some("stream_event"), Some("text_delta")) => delta["text"].as_str().unwrap_or_default(),
+        _ => "",
     }
 }
 
@@ -119,6 +132,20 @@ mod tests {
         let plain = super::args("", "high");
         assert!(!plain.contains(&"--model".to_string()));
         assert!(plain.windows(2).any(|pair| pair == ["--effort", "high"]));
+    }
+
+    #[test]
+    fn 答案边写边出_想的不算() {
+        let event = |delta: Value| json!({ "type": "stream_event", "event": { "type": "content_block_delta", "delta": delta } });
+        let text = event(json!({ "type": "text_delta", "text": "[{" }));
+        assert_eq!(piece(&text), "[{");
+        for other in [
+            event(json!({ "type": "thinking_delta", "thinking": "Hm" })),
+            json!({ "type": "system", "subtype": "thinking_tokens" }),
+            json!({ "type": "result", "result": "[]" }),
+        ] {
+            assert_eq!(piece(&other), "", "{other}");
+        }
     }
 
     #[test]

@@ -79,6 +79,8 @@ pub(super) struct Pane {
     reading: Option<Task<()>>,
     /// 疑似含有密钥的几个展开着
     holds: bool,
+    /// 正在整理的每秒重画
+    tick: Option<Task<()>>,
     _heard: [Subscription; 2],
 }
 
@@ -119,6 +121,7 @@ impl Pane {
             other: None,
             reading: None,
             holds: false,
+            tick: None,
             _heard: heard,
         };
         pane.follow(cx);
@@ -175,6 +178,12 @@ impl Pane {
         if let Some(item) = self.coming.as_deref().and_then(item) {
             (self.on, self.kept) = (item.name.clone(), item.archived);
             self.coming = None;
+        }
+        let going = memory::progress(&book, clock()).is_some();
+        match (going, self.tick.is_some()) {
+            (true, false) => self.tick = Some(dialogs::ticking(cx)),
+            (false, true) => self.tick = None,
+            _ => {}
         }
         self.book = Some(book);
         self.error = None;
@@ -494,15 +503,24 @@ impl Pane {
             let icon = mark(IconName::Info, look.muted);
             made.push(self.strip("mem-off", icon, text, Some(button), cx));
         }
-        if !project.run.is_empty() {
+        let result = |id: &'static str, label: &'static str, cx: &mut Context<Self>| {
+            prefs::button(id, label)
+                .disabled(off)
+                .on_click(cx.listener(|this, _, window, cx| {
+                    dialogs::result(this.host.clone(), &this.key(), window, cx)
+                }))
+        };
+        let running = self.book.as_ref();
+        if let Some(run) = running.and_then(|book| memory::progress(book, clock())) {
             let cancel = prefs::button("mem-pane-cancel", tr("取消"))
                 .disabled(off)
                 .on_click(cx.listener(|this, _, window, cx| {
                     let host = this.host.clone();
                     host.send(method::CANCEL, json!({}), window, cx);
                 }));
+            let buttons = [result("mem-pane-progress", tr("查看进度"), cx), cancel];
             let sticks = fr_ui::marks::sticks(16.);
-            made.push(self.strip("mem-pane-run", sticks, &project.run, Some(cancel), cx));
+            made.push(self.strip("mem-pane-run", sticks, &run.line, buttons, cx));
         }
         if !view.full.is_empty() {
             let tidy = prefs::button("mem-pane-full-tidy", memory::tidy_label())
@@ -511,7 +529,18 @@ impl Pane {
             made.push(self.strip("mem-pane-full", warn(), &view.full, Some(tidy), cx));
         }
         if !project.trouble.is_empty() {
-            made.push(self.strip("mem-pane-trouble", warn(), &project.trouble, None, cx));
+            let icon = match project.warn {
+                true => warn(),
+                false => mark(IconName::Info, look.muted),
+            };
+            let see = (project.halted).then(|| result("mem-pane-halted", tr("查看结果"), cx));
+            let again = (!project.tidy.is_empty()).then(|| {
+                prefs::button("mem-pane-again", project.tidy.clone())
+                    .disabled(off || view.busy)
+                    .on_click(cx.listener(|this, _, window, cx| this.tidy(window, cx)))
+            });
+            let buttons = see.into_iter().chain(again);
+            made.push(self.strip("mem-pane-trouble", icon, &project.trouble, buttons, cx));
         }
         // 做完了、还有没采用的：看结果
         let news = match (project.news, project.asked.is_empty()) {
@@ -520,11 +549,7 @@ impl Pane {
             (false, true) => "",
         };
         if !news.is_empty() {
-            let see = prefs::button("mem-pane-news", tr("查看结果"))
-                .disabled(off)
-                .on_click(cx.listener(|this, _, window, cx| {
-                    dialogs::result(this.host.clone(), &this.key(), window, cx)
-                }));
+            let see = result("mem-pane-news", tr("查看结果"), cx);
             let icon = mark(IconName::Sparkles, look.muted);
             made.push(self.strip("mem-pane-done", icon, news, Some(see), cx));
         }

@@ -54,6 +54,8 @@
 - Turning memory on can import what Claude Code already remembers about your projects. The original files are kept.
 - Read, search, add, edit, pin, archive and delete what is remembered, and see which program wrote each entry. Entries that appear to contain a password or key are left out.
 - Tidy up memory from recent sessions, by hand or automatically: duplicates are merged, outdated entries are archived and the index stays short. Every change is listed with its reason and can be undone.
+- See the progress while memory is being tidied: the sessions in each batch and the changes written so far. Close the window to let it continue in the background.
+- If tidying memory is canceled or stops partway, finished batches are kept and you can continue with the rest. It no longer times out while the model is still working, and sessions that do not fit in one run are left for the next.
 - The details of a session show how much is remembered about its project, and open it from there.
 - When an AI saves something to the project's memory, the chat shows it in one line. Click it to view the entry.
 - The Memory page tells you when Antigravity cannot use memory yet, and asks before writing to its settings file.
@@ -66,6 +68,7 @@
 - Plugins can read and write project memory once you allow it. The new Remember plugin saves a message from a chat.
 - Plugins can list your team's skills and MCP servers to search and add, give AI sessions background such as team guidelines when they start, and be told when a session starts, a project's memory changes or an MCP server requires sign-in. View the background with `kuai plugin context`.
 - Android: View and edit project memory from the host page or a session's details, tidy it up and undo changes.
+- Android: See the progress while memory is being tidied.
 - Android: Install, update, turn on or off and delete skills from the host page, and read their files.
 - Android: Add, edit and check MCP servers from the host page, sign in to them in the phone's browser, let Kuai manage ones already set up, and browse sources.
 - Choose the AI program, model, thinking level and speed in one place, wherever Kuai asks: starting a session, in a chat, scheduled tasks, commit messages and tidying memory. Presets slide sideways when there are many, and each remembers what you last chose.

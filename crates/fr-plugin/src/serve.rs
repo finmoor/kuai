@@ -37,6 +37,11 @@ pub struct Builtin {
 pub struct Host(Arc<Peer>);
 
 impl Host {
+    /// 现在这个线程做的请求是哪个 kuaid 发来的；不是在做请求的没有。
+    pub fn here() -> Option<Host> {
+        HOST.with_borrow(Clone::clone)
+    }
+
     /// 写一行日志（进 kuaid 的日志）。
     pub fn log(&self, text: &str) {
         self.0.notify("host.log", json!({ "text": text }));
@@ -99,6 +104,13 @@ impl Host {
         if !text.is_empty() {
             self.0.notify("step.output", json!(StepSaid { key, text }));
         }
+    }
+
+    /// 一次性问答（`oneshot`）的答案新写出来的一段；还在想的给空的。一般用 [`crate::oneshot::Said`]。
+    pub fn oneshot_output(&self, key: &str, text: &str) {
+        let (key, text) = (key.to_string(), text.to_string());
+        self.0
+            .notify("oneshot.output", json!(OneshotSaid { key, text }));
     }
 
     /// 自己存着的密钥 `id`；没存过是 None。
@@ -523,6 +535,8 @@ fn notified(agent: &dyn Agent, method: &str, params: Value) {
 thread_local! {
     /// 这个线程做的请求 kuaid 还等不等
     static STOPPED: RefCell<Option<Arc<AtomicBool>>> = const { RefCell::new(None) };
+    /// 现在这个线程做的请求是谁发来的
+    static HOST: RefCell<Option<Host>> = const { RefCell::new(None) };
 }
 
 /// 现在这个线程做的请求 kuaid 不等了（超时、用户取消、发起的那一端断开）：做得久的看着它停手。
@@ -584,6 +598,7 @@ pub fn serve_on(agent: Arc<dyn Agent>, input: impl BufRead, output: impl Write +
             let (agent, peer, working) = (agent.clone(), peer.clone(), working.clone());
             std::thread::spawn(move || {
                 STOPPED.set(Some(stopped));
+                HOST.set(Some(Host(peer.clone())));
                 // panic 的也要答：不答的话 kuaid 等满时限才知道。原因由 panic 的钩子写进日志
                 let reply = catch_unwind(AssertUnwindSafe(|| {
                     request(agent.as_ref(), &method, params)
@@ -658,6 +673,31 @@ mod tests {
         assert_eq!(next()["error"], json!(broken()));
         writeln!(write, r#"{{"id":2,"method":"ok"}}"#).unwrap();
         assert_eq!(next()["result"], 1);
+    }
+
+    #[test]
+    fn 一次性问答写出的字_不等下一段也按时报() {
+        struct Slow;
+        impl Agent for Slow {
+            fn other(&self, _: &str, _: Value) -> Reply<Value> {
+                let said = crate::oneshot::Said::new("k");
+                said.during(|| {
+                    said.heard("一");
+                    std::thread::sleep(std::time::Duration::from_millis(900));
+                });
+                Ok(json!(1))
+            }
+        }
+        let (answers, out) = std::io::pipe().unwrap();
+        let (read, mut write) = std::io::pipe().unwrap();
+        std::thread::spawn(move || serve_on(Arc::new(Slow), BufReader::new(read), out));
+        writeln!(write, r#"{{"id":1,"method":"ask"}}"#).unwrap();
+        let mut lines = BufReader::new(answers).lines();
+        let mut next = || serde_json::from_str::<Value>(&lines.next().unwrap().unwrap()).unwrap();
+        let told = next();
+        assert_eq!(told["method"], "oneshot.output");
+        assert_eq!(told["params"], json!({ "key": "k", "text": "一" }));
+        assert_eq!(next()["result"], 1, "没写字的不报");
     }
 
     #[test]

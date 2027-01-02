@@ -203,18 +203,29 @@ pub fn memory(ctx: &Ctx, args: MemoryArgs) -> Result<()> {
                     ..Tidy::default()
                 }),
             )?;
+            let mut nth = 0;
             let shelf = loop {
                 std::thread::sleep(Duration::from_millis(700));
                 let shelf: Shelf = client.call_as(m::LIST, json!({}))?;
-                if shelf.run.is_none() {
+                let Some(run) = &shelf.run else {
                     break shelf;
+                };
+                // 一批要几分钟：写着做到第几批
+                if run.all > 0 && run.done >= nth && !ctx.json && !ctx.quiet {
+                    nth = run.done + 1;
+                    let n = nth.min(run.all);
+                    errln!("{}", tf!("正在整理… {n}/{all}", n, all = run.all));
                 }
             };
+            let after: Tidied = client.call_as(m::TIDIED, json!(ask))?;
             let place = shelf.projects.iter().find(|place| place.key == key);
             if let Some(place) = place.filter(|place| !place.trouble.is_empty()) {
+                // 做完的几批已经存下了
+                if after != before {
+                    tidied(ctx, &after)?;
+                }
                 anyhow::bail!("{}", place.trouble);
             }
-            let after: Tidied = client.call_as(m::TIDIED, json!(ask))?;
             if after == before && !ctx.json {
                 errln!("{}", tr("没有需要整理的内容"));
                 return Ok(());

@@ -2,11 +2,13 @@
 //!
 //! 配置照用户的（模型、自己接的服务都写在那里），只把用不上的逐样关掉。不用 `--ignore-user-config`：
 //! 自己接的服务就没了；写到命令行里又会露出密钥。`~/.codex/AGENTS.md` 没有开关，还是会读。
+//!
+//! 它想完才一次写出来，中间多半没有动静。
 
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
-use std::time::{Duration, Instant};
 
+use fr_plugin::oneshot::{self, BLIND};
 use fr_plugin::proto::{Oneshot, OneshotAsk};
 use fr_plugin::rpc::RpcError;
 use fr_plugin::run::{Launch, Lines};
@@ -14,9 +16,6 @@ use fr_plugin::serve::{Reply, cancelled};
 use serde_json::Value;
 
 use crate::config;
-
-/// 比 kuaid 的时限（5 分钟）早一点，好说得出原因
-const WAIT: Duration = Duration::from_secs(290);
 
 /// 不留会话、不看规则，在空目录里跑
 const ARGS: [&str; 9] = [
@@ -122,7 +121,7 @@ pub fn ask(ask: &OneshotAsk) -> Reply<Oneshot> {
     .map_err(RpcError::other)?;
     lines.finish(ask.prompt.clone());
     let mut said = Said::default();
-    let done = lines.wait(Instant::now() + WAIT, |event| said.take(event));
+    let done = oneshot::Said::new(&ask.key).blind(|| lines.follow(BLIND, |event| said.take(event)));
     match said.failed.or(done.is_none().then(String::new)) {
         None => {
             lines.leave();
@@ -131,13 +130,17 @@ pub fn ask(ask: &OneshotAsk) -> Reply<Oneshot> {
             })
         }
         Some(_) if cancelled() => Err(RpcError::cancelled()),
-        Some(why) => match [why, said.error, lines.complaint()]
-            .into_iter()
-            .find(|text| !text.is_empty())
-        {
-            Some(why) => Err(refused(&why)),
-            None => Err(RpcError::timeout()),
-        },
+        Some(why) => {
+            let why = [why, said.error].into_iter().find(|text| !text.is_empty());
+            Err(match why {
+                Some(why) => refused(&why),
+                None if done.is_some() => refused(&lines.complaint()),
+                None => match lines.silent() {
+                    err if err.is(RpcError::TIMEOUT) => RpcError::timeout(),
+                    err => refused(&err.said()),
+                },
+            })
+        }
     }
 }
 

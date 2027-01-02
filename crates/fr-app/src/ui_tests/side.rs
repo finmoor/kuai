@@ -35,7 +35,7 @@ pub(super) fn prepare(ui: &Ui) -> PathBuf {
 }
 
 /// `cwd` 的记录放在哪个目录。
-fn project(config: &Path, cwd: &Path) -> PathBuf {
+pub(super) fn project(config: &Path, cwd: &Path) -> PathBuf {
     let name: String = (cwd.to_string_lossy().chars())
         .map(|c| if c.is_ascii_alphanumeric() { c } else { '-' })
         .collect();

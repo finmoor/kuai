@@ -42,7 +42,11 @@ const fs = require("node:fs");
 const path = require("node:path");
 const prompt = fs.readFileSync(0, "utf8");
 fs.writeFileSync(path.join(__dirname, "asked.json"), JSON.stringify({ args: process.argv.slice(2), prompt }));
-console.log("pi 写的");
+const say = (value) => console.log(JSON.stringify(value));
+const words = { role: "assistant", content: [{ type: "text", text: "pi 写的" }], stopReason: "stop" };
+say({ type: "message_update", message: words, assistantMessageEvent: { type: "text_delta", delta: "pi 写的" } });
+say({ type: "message_end", message: words });
+say({ type: "agent_settled" });
 "#;
 
 /// 装着三家替身的一台，和里面的一个仓库。
@@ -404,7 +408,8 @@ fn 一次性问答_pi() {
     let asked = std::fs::read(home.dir.join("bin/node_modules/fake-pi/asked.json")).unwrap();
     let asked: Value = serde_json::from_slice(&asked).unwrap();
     for args in [
-        &["-p", "--no-session", "--no-tools", "--no-mcp"][..],
+        &["-p", "--mode", "json", "--no-session"][..],
+        &["--no-tools", "--no-mcp"],
         &["--model", "openai/m"],
     ] {
         assert!(has(&asked, args), "{asked}");

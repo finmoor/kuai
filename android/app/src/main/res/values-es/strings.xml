@@ -839,6 +839,7 @@
     <string name="mem_restore">Desarchivar</string>
     <string name="mem_start">Empezar a ordenar</string>
     <string name="mem_result">Resultado del orden</string>
+    <string name="mem_run_stop">Cancelar el orden</string>
     <string name="mem_undo_all">Deshacer todo</string>
     <string name="mem_undo">Deshacer</string>
     <string name="mem_accept">Aplicar</string>

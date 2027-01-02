@@ -1,13 +1,14 @@
 //! 问一句、答一句（`oneshot`）：`agy -p`，提示词走标准输入。在 1.6.7 上核对过。
 //!
 //! 它没有不留会话、不加载 MCP 的开关：另给一个配置目录（插件自己的），里面没有用户的 MCP、插件、规则；问完把这次的
-//! 会话从里面删掉。登录照平时的那份，工具用规则全拦下。
+//! 会话从里面删掉。登录照平时的那份，工具用规则全拦下。答案边写边出，想的时候没有动静。
 
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use fr_core::program::Program;
+use fr_plugin::oneshot::{BLIND, Said};
 use fr_plugin::proto::{Oneshot, OneshotAsk};
 use fr_plugin::rpc::RpcError;
 use fr_plugin::run::{Launch, Lines};
@@ -17,8 +18,6 @@ use serde_json::{Value, json};
 use crate::models::{Models, split_name};
 use crate::{PROGRAM, data, records, sessions};
 
-/// 比 kuaid 的时限（5 分钟）早一点，好说得出原因
-const WAIT: Duration = Duration::from_secs(290);
 /// 换不掉它的系统提示词，写在问题前面
 const LEAD: &str = "Reply with the answer only. Do not use any tools.\n\n";
 /// 只管这一次的设置：什么都不让它动
@@ -166,7 +165,13 @@ pub fn ask(ask: &OneshotAsk, models: &Models) -> Reply<Oneshot> {
     let content = format!("{LEAD}{}", ask.prompt);
     let said = json!({ "event": "user", "message": { "role": "user", "content": content } });
     lines.finish(format!("{said}\n"));
-    let result = lines.wait(Instant::now() + WAIT, |value| value["event"] == "result");
+    let said = Said::new(&ask.key);
+    let result = said.blind(|| {
+        lines.follow(BLIND, |value| {
+            said.heard(piece(value));
+            value["event"] == "result"
+        })
+    });
     let answer = match &result {
         Some(result) => read(&result["result"], || lines.complaint()),
         None if cancelled() => Err(RpcError::cancelled()),
@@ -184,6 +189,15 @@ pub fn ask(ask: &OneshotAsk, models: &Models) -> Reply<Oneshot> {
         }
     }
     answer
+}
+
+/// 这一行里答案新写出来的一段；别的是空的。
+fn piece(value: &Value) -> &str {
+    let step = &value["step_update"];
+    match step["step_type"].as_str() {
+        Some("agent_response") => step["text_delta"].as_str().unwrap_or_default(),
+        _ => "",
+    }
 }
 
 /// 没答成的：照它的原话归类。

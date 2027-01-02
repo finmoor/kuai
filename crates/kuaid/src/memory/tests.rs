@@ -1,4 +1,6 @@
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+
+use std::time::Instant;
 
 use serde_json::json;
 
@@ -574,7 +576,7 @@ fn 整理_问完核对过一起写_能撤销_答不对的什么都不动() {
         json!({ "name": "old", "description": "Old", "type": "project", "text": "Old text" });
     bench.tool("memory_save", args);
     let find = || bench.memory.find(&key, "").unwrap();
-    let stop = std::sync::atomic::AtomicBool::new(false);
+    let stop = Arc::new(AtomicBool::new(false));
     let work = |auto: bool| bench.memory.work_out(&find(), &Scope::New, auto, &stop);
     work(false).unwrap();
     assert!(asked.locked().len() == 2 && asked.locked()[0].contains("please run the tests first"));
@@ -591,9 +593,11 @@ fn 整理_问完核对过一起写_能撤销_答不对的什么都不动() {
     assert!(undone.iter().all(|step| step.state == StepState::Undone) && undone.len() == 2);
 
     // 模型答不对：不写，也不算整理过
-    let mut one = find();
-    (one.marks, one.tidied) = (BTreeMap::new(), 0);
-    bench.memory.keep(&one).unwrap();
+    bench.memory.kept.locked().apply(|kept| {
+        for one in &mut kept.projects {
+            (one.marks, one.seen, one.tidied) = (BTreeMap::new(), 0, 0);
+        }
+    });
     assert!(work(false).is_err());
     assert!(find().marks.is_empty() && find().tidied == 0);
     stop.store(true, Ordering::Relaxed);
@@ -626,7 +630,7 @@ fn 整理的撤销和采用_又改过的不动() {
     save("old", "Old text");
     assert_eq!(bench.heard(), ["save old"]);
     let one = bench.memory.find(&key, "").unwrap();
-    let stop = std::sync::atomic::AtomicBool::new(false);
+    let stop = Arc::new(AtomicBool::new(false));
     // 自动的：用户的要求只建议
     bench
         .memory
@@ -1303,6 +1307,315 @@ fn 整理时连别的主机上的会话一起() {
     let one = there.memory.find("", &there.app()).unwrap();
     assert_eq!((one.marks.len(), one.tidied > 0), (1, true));
     assert_eq!(there.memory.tidying.waiting(&one.id), 0);
+}
+
+/// 一批一条的回答。
+fn adds(name: &str) -> String {
+    json!([{ "op": "add", "name": name, "type": "project", "description": format!("About {name}"),
+             "text": name, "why": "asked" }])
+    .to_string()
+}
+
+impl Bench {
+    /// 整理新的会话，等它做完（`then` 是开始以后做什么）。
+    fn tidy(&self, then: impl FnOnce()) -> Place {
+        let ask = fr_core::memory::Tidy {
+            dir: self.app(),
+            scope: Scope::New,
+            ..Default::default()
+        };
+        self.memory.launch(ask, false, false).unwrap();
+        then();
+        self.until("做完", |run| run.is_none());
+        self.book().place
+    }
+
+    /// 做完以后在后台重新列过会话了。
+    fn caught_up(&self, past: u64) -> super::One {
+        let since = Instant::now();
+        loop {
+            let one = self.memory.find("", &self.app()).unwrap();
+            if one.seen > past {
+                return one;
+            }
+            assert!(since.elapsed() < Duration::from_secs(20), "{}", one.seen);
+            std::thread::sleep(Duration::from_millis(2));
+        }
+    }
+
+    fn until(&self, what: &str, is: impl Fn(Option<&Run>) -> bool) {
+        let since = Instant::now();
+        while !is(self.memory.tidying.run().as_ref()) {
+            assert!(since.elapsed() < Duration::from_secs(20), "没等到：{what}");
+            std::thread::sleep(Duration::from_millis(2));
+        }
+    }
+}
+
+/// 五个会话分三批，第二批没答成：第一批留着，会话各记各的，接着整理只看剩下的。
+#[test]
+fn 整理到一半没成_做完的批留着_下次接着整理剩下的() {
+    use super::tidy::tests::{Fake, long};
+    let _zh = i18n::scoped(Some(i18n::Lang::Zh));
+    let at = fr_core::store::now_ms();
+    let talks = (0..5).map(|n| long(&format!("codex/{n}"), at - n * 1000, &format!("said {n}")));
+    let fake = Fake {
+        talks: talks.collect(),
+        // 第二批答了两次都不成样子
+        answers: Mutex::new(
+            [&*adds("one"), "no", "no", &adds("two"), &adds("three")]
+                .map(String::from)
+                .into(),
+        ),
+        ..Fake::default()
+    };
+    let asked = fake.asked.clone();
+    let bench = Bench::with(fake);
+    bench.open("none");
+    let place = bench.tidy(|| ());
+    let why = "整理未完成：第 2 批，模型返回的内容无法识别。已完成的 1 批已保存。";
+    assert_eq!((&*place.trouble, place.halted, place.news), (why, true, 1));
+    assert!(bench.item("one").is_some() && place.tidied > 0);
+    let one = bench.memory.find("", &bench.app()).unwrap();
+    assert_eq!(one.marks.keys().collect::<Vec<_>>(), ["codex/0", "codex/1"]);
+    bench.caught_up(0);
+    assert_eq!(bench.memory.tidying.waiting(&one.id), 3);
+    // 结果里写着为什么停的；看过了也一直写着，接着整理完才不写
+    let result = |bench: &Bench| -> Tidied {
+        let made = bench
+            .ask(method::TIDIED, json!({ "dir": bench.app() }))
+            .unwrap();
+        serde_json::from_value(made).unwrap()
+    };
+    let made = result(&bench);
+    assert_eq!((&*made.trouble, made.left, made.steps.len()), (why, 3, 1));
+    let place = bench.book().place;
+    assert_eq!((&*place.trouble, place.halted, place.news), (why, true, 0));
+
+    let before = asked.locked().len();
+    let place = bench.tidy(|| ());
+    let prompts = asked.locked()[before..].to_vec();
+    assert_eq!(prompts.len(), 2);
+    assert!(
+        !prompts
+            .iter()
+            .any(|one| one.contains("said 0") || one.contains("said 1"))
+    );
+    assert!(prompts[0].contains("said 2") && prompts[1].contains("said 4"));
+    assert!(place.trouble.is_empty() && !place.halted);
+    assert!(result(&bench).trouble.is_empty() && bench.item("three").is_some());
+    // 剩几个不等重新列就减了；都看过了的以后不用再找以前的
+    assert_eq!(bench.memory.tidying.waiting(&one.id), 0);
+    bench.caught_up(at / 1000 - 1);
+}
+
+/// 第一批就没成的：什么都没写，上次的结果还在。
+#[test]
+fn 头一批就没成_上次的结果留着() {
+    use super::tidy::tests::{Fake, talk};
+    let _zh = i18n::scoped(Some(i18n::Lang::Zh));
+    let at = fr_core::store::now_ms();
+    let fake = Fake {
+        talks: vec![talk("codex/1", at, "one")],
+        answers: Mutex::new(vec![adds("one")]),
+        ..Fake::default()
+    };
+    let bench = Bench::with(fake);
+    bench.open("none");
+    bench.tidy(|| ());
+    bench.caught_up(0);
+    bench.memory.kept.locked().apply(|kept| {
+        for one in &mut kept.projects {
+            (one.marks, one.seen) = (BTreeMap::new(), 0);
+        }
+    });
+    let place = bench.tidy(|| ());
+    assert_eq!(
+        (&*place.trouble, place.halted),
+        ("整理未完成：no answer", false)
+    );
+    let one = bench.memory.find("", &bench.app()).unwrap();
+    assert!(one.marks.is_empty() && bench.memory.fresh_talks(&one).len() == 1);
+    let made = bench.memory.tidied(&one);
+    assert!(made.steps.len() == 1 && made.trouble.is_empty());
+}
+
+/// 在做的时候看得到：分几批、各看哪几个会话、写出了什么；取消马上停，做完的批留着。
+#[test]
+fn 整理时看得到做到哪_取消马上停() {
+    use super::tidy::tests::{Fake, long};
+    let _zh = i18n::scoped(Some(i18n::Lang::Zh));
+    let at = fr_core::store::now_ms();
+    let talks = (0..4).map(|n| long(&format!("codex/{n}"), at - n * 1000, "said"));
+    let fake = Fake {
+        talks: talks.collect(),
+        answers: Mutex::new(vec![adds("one"), adds("two")]),
+        hangs: 2,
+        ..Fake::default()
+    };
+    let bench = Bench::with(fake);
+    bench.open("none");
+    let place = bench.tidy(|| {
+        let wrote = |run: Option<&Run>| {
+            run.is_some_and(|run| run.parts.get(1).is_some_and(|part| !part.ops.is_empty()))
+        };
+        bench.until("第二批写出一处", wrote);
+        let run = bench.memory.tidying.run().unwrap();
+        assert!(run.since > 0 && run.called == "Codex" && run.using.is_some());
+        let [first, second] = &run.parts[..] else {
+            panic!("{run:?}")
+        };
+        assert_eq!((run.done, run.all), (1, 2));
+        assert_eq!(
+            (first.state, second.state),
+            (PartState::Done, PartState::Writing)
+        );
+        assert_eq!((first.talks.len(), first.talks[0].turns), (2, 14));
+        assert_eq!(&*first.talks[0].title, "Title");
+        let shown = |part: &Part| (part.ops[0].kind, part.ops[0].about.clone());
+        assert_eq!(shown(first), (StepKind::Add, "About one".into()));
+        assert_eq!(shown(second), (StepKind::Add, "About two".into()));
+        // 正在整理的不给撤销
+        let undo = json!({ "key": run.key });
+        let err = bench.ask(method::UNDO, undo).unwrap_err();
+        assert_eq!(ApiError::code_of(&err), Some(ErrorCode::Conflict));
+        bench.ask(method::CANCEL, json!({})).unwrap();
+    });
+    assert_eq!(
+        (&*place.trouble, place.halted),
+        ("整理已取消，已完成的 1 批已保存", true)
+    );
+    assert!(
+        bench.item("one").is_some() && bench.item("two").is_none(),
+        "没做完的不写"
+    );
+}
+
+/// 一次最多五批：排不进的下次还在，一直有会话在聊也不会漏。
+#[test]
+fn 排不进这一次的_下次还在() {
+    use super::tidy::tests::{Fake, long, talk};
+    let at = fr_core::store::now_ms();
+    let mut talks: Vec<_> = (0..13)
+        .map(|n| {
+            long(
+                &format!("codex/{n}"),
+                at - 60_000 - n * 1000,
+                &format!("said {n}."),
+            )
+        })
+        .collect();
+    // 排在最前面的一直在聊：看过以后又写了
+    talks.insert(0, talk("codex/now", at, "still talking"));
+    let fake = Fake {
+        talks,
+        answers: Mutex::new(vec!["[]".into(); 7]),
+        ..Fake::default()
+    };
+    let asked = fake.asked.clone();
+    let bench = Bench::with(fake);
+    bench.open("none");
+    bench.tidy(|| ());
+    assert_eq!(asked.locked().len(), 5);
+    let find = || bench.memory.find("", &bench.app()).unwrap();
+    let left: Vec<u64> = (bench.memory.fresh_talks(&find()).iter())
+        .map(|talk| talk.updated)
+        .collect();
+    assert!(!left.is_empty() && bench.memory.tidied(&find()).left == left.len());
+    let oldest = left.iter().min().unwrap() / 1000;
+    let seen = bench.caught_up(0).seen;
+    assert!(seen <= oldest, "{seen} {oldest}");
+    bench.tidy(|| ());
+    let rest = asked.locked()[5..].join("");
+    assert!(
+        rest.contains("said 12.") && !rest.contains("said 1."),
+        "只看剩下的"
+    );
+    assert!(bench.memory.fresh_talks(&find()).is_empty());
+    bench.caught_up(oldest);
+}
+
+/// 后一批看得到前一批写的，又改了同一条的并成一处：撤销回到原来的。
+#[test]
+fn 前后两批改了同一条_并成一处改动() {
+    use super::tidy::tests::{Fake, long};
+    let at = fr_core::store::now_ms();
+    let edit = |text: &str| {
+        json!([{ "op": "edit", "name": "release", "type": "project",
+                 "description": "How to release the app", "text": text, "why": text }])
+        .to_string()
+    };
+    let talks = (0..4).map(|n| {
+        long(
+            &format!("codex/{n}"),
+            at - n * 1000,
+            "how to release the app",
+        )
+    });
+    let fake = Fake {
+        talks: talks.collect(),
+        answers: Mutex::new(vec![edit("first"), edit("second")]),
+        ..Fake::default()
+    };
+    let asked = fake.asked.clone();
+    let bench = Bench::with(fake);
+    let key = bench.open("none").key;
+    let args = json!({ "name": "release", "description": "How to release the app", "type": "project", "text": "origin" });
+    assert!(!bench.tool("memory_save", args).error);
+    bench.tidy(|| ());
+    assert!(asked.locked()[1].contains("first"), "第二批看到的是改过的");
+    let one = bench.memory.find(&key, "").unwrap();
+    let made = bench.memory.tidied(&one);
+    let [step] = &made.steps[..] else {
+        panic!("{made:?}")
+    };
+    let text = |note: &Option<Note>| note.as_ref().unwrap().text.clone();
+    assert_eq!((&*text(&step.old), &*text(&step.new)), ("origin", "second"));
+    assert!(step.why.contains("first") && step.why.contains("second"));
+    bench.ask(method::UNDO, json!({ "key": key })).unwrap();
+    assert_eq!(
+        text(&bench.memory.whole(&one).get("release").cloned()),
+        "origin"
+    );
+}
+
+/// 停在半路的，也告诉借了会话的那台：看过的记下，没看的还在，它自己又能整理了。
+#[test]
+fn 别的主机的会话整理到一半_看过的才记下() {
+    use super::tidy::tests::{Fake, long};
+    let at = fr_core::store::now_ms();
+    let far = (0..4).map(|n| long(&format!("claude/{n}"), at - n * 1000, "said"));
+    let (mine, theirs) = (
+        Fake {
+            answers: Mutex::new(vec![adds("one")]),
+            ..Fake::default()
+        },
+        Fake {
+            talks: far.collect(),
+            ..Fake::default()
+        },
+    );
+    let (here, there) = (Bench::with(mine), Bench::on("m2", theirs));
+    for bench in [&here, &there] {
+        bench.remote("https://x.test/me/web");
+        bench.open("none");
+    }
+    here.reaches(&there);
+    there.tool("memory_index", json!({}));
+    let place = here.tidy(|| ());
+    assert!(place.halted && here.item("one").is_some());
+    let one = there.memory.find("", &there.app()).unwrap();
+    assert_eq!(
+        one.marks.keys().collect::<Vec<_>>(),
+        ["claude/0", "claude/1"]
+    );
+    assert_eq!(there.memory.fresh_talks(&one).len(), 2);
+    assert!(!there.memory.tidying.lent(&one.id));
+    // 一批都没成的：那台的什么都不记，也不再等
+    let place = here.tidy(|| ());
+    assert!(!place.halted && !place.trouble.is_empty());
+    let after = there.memory.find("", &there.app()).unwrap();
+    assert!(after.marks == one.marks && !there.memory.tidying.lent(&one.id));
 }
 
 /// 写 `名称.md`、大写的：认得是已有的那条，原来有的几样不丢。

@@ -81,6 +81,14 @@ impl Writer {
         memory::model_note(shelf, self.setting.as_ref())
     }
 
+    /// 想得深的提醒一句，一批要几分钟；不深的是空的。
+    pub(super) fn slow(&self) -> String {
+        match self.now {
+            Some(_) => self.view().slow,
+            None => String::new(),
+        }
+    }
+
     fn view(&self) -> MemSetup {
         let now = self.now.clone().unwrap_or_default();
         memory::setup(&now, self.setting.as_ref())

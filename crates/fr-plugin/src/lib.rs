@@ -17,6 +17,7 @@
 
 pub mod curl;
 pub mod manifest;
+pub mod oneshot;
 pub mod program;
 pub mod proto;
 pub mod recent;

@@ -103,11 +103,19 @@ struct One {
     /// 各个会话整理到第几轮、那时它最近一次写是什么时候（Unix 毫秒）
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     marks: BTreeMap<String, (usize, u64)>,
+    /// 这个时刻（Unix 秒）以前写的会话都整理过了，只找这以后的；0 是还没整理过
+    seen: u64,
+    /// 上次整理是什么时候
     tidied: u64,
     /// 上次整理改了几处，人还没看过
     news: usize,
+    /// 上次整理没成的原因
     #[serde(skip_serializing_if = "String::is_empty")]
     trouble: String,
+    /// 它停在半路，做完的几批写进去了，还有没看的
+    halted: bool,
+    /// 是用户取消的
+    cancelled: bool,
     /// 3.6.0-preview.4 存的：地址或目录，按项目一个个开的
     #[serde(skip_serializing)]
     key: String,
@@ -205,6 +213,12 @@ pub fn start(memory: Arc<Memory>) {
                 memory.admit_all();
                 // 各家的配置文件跟着改
                 (memory.around.changed)();
+                memory.tidying.uncounted.store(true, Ordering::Relaxed);
+            }
+            // 要问各家的插件，几秒：不在这里等
+            if memory.tidying.uncounted.swap(false, Ordering::Relaxed) {
+                let memory = memory.clone();
+                std::thread::spawn(move || memory.count_talks());
             }
             memory.watch();
             // 哪台连上了、断开了：页面上写着
@@ -669,7 +683,15 @@ impl Memory {
     fn keep(&self, one: &One) -> Result<()> {
         self.kept.locked().change(|kept| {
             match (kept.projects.iter_mut()).find(|old| old.id == one.id) {
-                Some(old) => *old = one.clone(),
+                // 整理到哪了照存着的：`one` 是先前读的，这阵整理可能往前走了
+                Some(old) => {
+                    *old = One {
+                        marks: std::mem::take(&mut old.marks),
+                        seen: old.seen,
+                        tidied: old.tidied,
+                        ..one.clone()
+                    }
+                }
                 None => kept.projects.push(one.clone()),
             }
         })
@@ -710,6 +732,7 @@ impl Memory {
         };
         one.opened = true;
         self.import(one, take)?;
+        self.tidying.uncounted.store(true, Ordering::Relaxed);
         Ok(())
     }
 
@@ -877,6 +900,7 @@ impl Memory {
             dir: spot.dir.clone(),
             talks: (report.and_then(|report| report.talks.get(&spot.id))).map_or(0, |n| *n),
             trouble: String::new(),
+            halted: false,
             ..self.place(one, &[], view)
         }
     }
@@ -922,6 +946,8 @@ impl Memory {
                 .filter(|step| step.state == StepState::Asked)
                 .count(),
             trouble: one.trouble.clone(),
+            halted: one.halted,
+            cancelled: one.cancelled,
             seats: self.seats_of(one, view),
         }
     }
@@ -1247,6 +1273,7 @@ impl Memory {
             }
         })?;
         self.admit_all();
+        self.tidying.uncounted.store(true, Ordering::Relaxed);
         self.changed();
         Ok(())
     }
@@ -1398,7 +1425,12 @@ impl Memory {
 
     // ---------- 接口 ----------
 
-    pub fn request(&self, method: &str, params: Value, by: Option<&str>) -> Result<Value> {
+    pub fn request(
+        self: &Arc<Self>,
+        method: &str,
+        params: Value,
+        by: Option<&str>,
+    ) -> Result<Value> {
         use api::method as m;
         let person = || match by {
             Some(_) => Err(refuse(ErrorCode::Denied, tr("只能由用户操作"))),
@@ -1490,7 +1522,8 @@ impl Memory {
             m::TIDIED => {
                 let ask: Ask = read(params)?;
                 let mut one = self.find(&ask.key, &ask.dir)?;
-                if by.is_none() && one.news > 0 {
+                // 停在半路的看过也一直写着，接着整理完才不写
+                if by.is_none() && one.news > 0 && !self.tidying.on(&one.all) {
                     one.news = 0;
                     self.keep(&one)?;
                     self.changed();

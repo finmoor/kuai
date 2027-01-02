@@ -686,7 +686,12 @@ pub fn oneshot_choice(setting: &Setting, now: &AiNow) -> Choice {
 /// 还没读到有哪些模型时写的：「Codex · gpt-6.2-sol · 低」。
 pub fn choice_text(setting: Option<&Setting>, choice: &Choice) -> String {
     let seat = setting.and_then(|setting| setting.seat(choice));
-    let name = match seat.map_or("", |seat| seat.name.as_str()) {
+    choice_line(seat.map_or("", |seat| seat.name.as_str()), choice)
+}
+
+/// 同 [`choice_text`]，`name` 是那个预设的名称；不知道的空着，写程序的。
+pub fn choice_line(name: &str, choice: &Choice) -> String {
+    let name = match name {
         "" => Program::by_id(&choice.program).map_or(choice.program.as_str(), |one| one.name),
         name => name,
     };

@@ -430,7 +430,14 @@ impl MemoryPage {
                     Some(line.into_any_element())
                 }
             })
-            .children(small("mem-trouble", &row.trouble, look.warning));
+            .children(small(
+                "mem-trouble",
+                &row.trouble,
+                match row.warn {
+                    true => look.warning,
+                    false => look.muted,
+                },
+            ));
         let cell = |id: &'static str, text: &str, color: Hsla| {
             (!text.is_empty()).then(|| {
                 lay::cell(look)
@@ -458,9 +465,14 @@ impl MemoryPage {
                     this.change(method::CANCEL, json!({}), window, cx);
                 }))
         });
-        let news = row.news.then(|| {
+        let news = match (running.is_some(), row.news || row.halted) {
+            (true, _) => Some(("mem-progress", tr("查看进度"))),
+            (false, true) => Some(("mem-news", tr("查看结果"))),
+            (false, false) => None,
+        };
+        let news = news.map(|(id, label)| {
             let key = row.key.clone();
-            prefs::button(("mem-news", at), tr("查看结果"))
+            prefs::button((id, at), label)
                 .flex_none()
                 .disabled(off)
                 .on_click(cx.listener(move |this, _, window, cx| {
@@ -468,9 +480,9 @@ impl MemoryPage {
                     dialogs::result(this.host.clone(), &key, window, cx);
                 }))
         });
-        let tidy = row.tidy.then(|| {
+        let tidy = (!row.tidy.is_empty()).then(|| {
             let key = row.key.clone();
-            prefs::button(("mem-tidy", at), memory::tidy_label())
+            prefs::button(("mem-tidy", at), row.tidy.clone())
                 .flex_none()
                 .disabled(off || busy)
                 .on_click(cx.listener(move |this, _, window, cx| {
@@ -978,7 +990,7 @@ impl MemoryPage {
                     buttons
                         .child(
                             lay::aside("mem-pane-tidy", memory::tidy_label())
-                                .disabled(off || view.busy || !view.project.tidy)
+                                .disabled(off || view.busy || view.project.tidy.is_empty())
                                 .on_click(move |_, window, cx| {
                                     tidy.update(cx, |pane, cx| pane.tidy(window, cx))
                                 }),

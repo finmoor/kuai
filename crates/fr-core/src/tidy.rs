@@ -9,9 +9,10 @@ use serde::{Deserialize, Serialize};
 use serde_json::json;
 
 use crate::agent::{Body, Item, ItemStatus};
-use crate::i18n::Lang;
+use crate::i18n::{Lang, tr};
 use crate::memory::{
-    ABOUT_MOST, Kind, Note, Step, StepKind, StepState, Wrong, index_line, is_name, masked, tokens,
+    ABOUT_MOST, Glimpse, Head, Kind, Note, Step, StepKind, StepState, Wrong, index_line, is_name,
+    masked, tokens,
 };
 
 /// 一个会话、一批、一次最多喂多少（token、批）。
@@ -33,6 +34,8 @@ pub struct Digest {
     pub turns: usize,
     /// 人说的话，核对原话用
     pub said: String,
+    /// 给人看的：标题、这一段有几轮、在哪台主机上（别处的才有）
+    pub head: Head,
 }
 
 fn clipped(text: &str, most: usize) -> String {
@@ -120,11 +123,16 @@ pub fn digest(title: &str, items: &[Item], from: usize) -> Option<Digest> {
         text: json!({ "title": clipped(&masked(title), 120), "turns": kept }).to_string(),
         turns: all,
         said,
+        head: Head {
+            title: clipped(&masked(title), 120),
+            turns: fresh.len(),
+            host: String::new(),
+        },
     })
 }
 
 impl Digest {
-    /// 写上是在哪台电脑上聊的。
+    /// 写上是在哪台电脑上聊的，给模型看。
     pub fn on(&mut self, computer: &str) {
         if let Ok(mut made) = serde_json::from_str::<serde_json::Value>(&self.text) {
             made["computer"] = json!(computer);
@@ -192,6 +200,18 @@ fn near(notes: &[Note], talks: &[Digest]) -> Vec<Note> {
             fits
         })
         .collect()
+}
+
+impl Batch {
+    /// 前几批改过各条了：给它看的换成现在的样子。
+    pub fn refresh(&mut self, notes: &[Note]) {
+        if !self.talks.is_empty() {
+            self.shown = near(notes, &self.talks);
+            return;
+        }
+        let now = |old: &Note| notes.iter().find(|note| note.name == old.name).cloned();
+        self.shown = self.shown.iter().filter_map(now).collect();
+    }
 }
 
 /// 会话分成几批，回没排进去的有几个。
@@ -320,6 +340,55 @@ pub fn ops(answer: &str) -> Option<Vec<Op>> {
     let mut ops: Vec<Op> = serde_json::from_str(answer.get(from..=to)?).ok()?;
     ops.truncate(OPS_MOST);
     Some(ops)
+}
+
+/// 回答还没写完时，已经写完整的几处。
+pub fn begun(answer: &str) -> Vec<Op> {
+    let Some(from) = answer.find('[') else {
+        return Vec::new();
+    };
+    let mut rest = &answer[from + 1..];
+    let mut made = Vec::new();
+    while made.len() < OPS_MOST {
+        rest = rest.trim_start_matches(|c: char| c == ',' || c.is_whitespace());
+        let mut read = serde_json::Deserializer::from_str(rest).into_iter::<Op>();
+        let Some(Ok(op)) = read.next() else {
+            break;
+        };
+        rest = &rest[read.byte_offset()..];
+        made.push(op);
+    }
+    made
+}
+
+/// 这一步给人看的一行。
+pub fn glimpse(step: &Step) -> Glimpse {
+    let note = step.new.as_ref().or(step.old.as_ref());
+    Glimpse {
+        kind: step.kind,
+        about: note.map_or(&step.name, |note| &note.about).clone(),
+    }
+}
+
+/// 后一批又改了同一条：并成一步，撤销时回到头一次改以前的。接不上的（改的不是这一版，一处做了、一处等人采用）是
+/// None。
+pub fn merged(first: &Step, next: &Step) -> Option<Step> {
+    let (made, base) = (first.new.as_ref()?, next.old.as_ref()?);
+    if next.new.is_none() || first.state != next.state || made.rev() != base.rev() {
+        return None;
+    }
+    let mut why = vec![first.why.as_str()];
+    why.extend((next.why != first.why).then_some(next.why.as_str()));
+    why.retain(|why| !why.is_empty());
+    Some(Step {
+        kind: match (first.kind, next.kind) {
+            (StepKind::Only, kind) => kind,
+            (kind, _) => kind,
+        },
+        why: why.join(tr("；")),
+        new: next.new.clone(),
+        ..first.clone()
+    })
 }
 
 /// 比原话时不看空白、标点。
@@ -479,6 +548,80 @@ mod tests {
         let made = digest("", &long, 0).unwrap();
         assert!(made.text.contains("skipped") && tokens(&made.text) < TALK_MOST * 5 / 4);
         assert!(made.text.contains("\"0 word") && made.text.contains("\"399 word"));
+    }
+
+    #[test]
+    fn 没写完的回答_写完整的几处先看得到() {
+        let whole =
+            r#"Here: [{"op":"add","name":"a","text":"[1] {x}"}, {"op":"archive","name":"b"}]"#;
+        let begun = |upto: &str| -> Vec<String> {
+            let end = whole.find(upto).unwrap() + upto.len();
+            begun(&whole[..end]).into_iter().map(|op| op.name).collect()
+        };
+        assert!(begun("Here").is_empty() && begun("{x}").is_empty());
+        assert_eq!(begun("}\"}"), ["a"]);
+        assert_eq!(begun("archive"), ["a"]);
+        assert_eq!(begun("}]"), ["a", "b"]);
+        assert!(super::begun("no list").is_empty() && super::begun("[oops").is_empty());
+    }
+
+    #[test]
+    fn 后一批又改了同一条_并成一步_接不上的不并() {
+        let _zh = crate::i18n::scoped(Some(Lang::Zh));
+        let text = |text: &str| Note {
+            text: text.into(),
+            ..note("one", Kind::Project, "")
+        };
+        let step = |old: Option<Note>, new: Option<Note>, kind: StepKind, why: &str| Step {
+            name: "one".into(),
+            why: why.into(),
+            kind,
+            old,
+            new,
+            ..Step::default()
+        };
+        let (a, b, c) = (Some(text("a")), Some(text("b")), Some(text("c")));
+        let first = step(None, a.clone(), StepKind::Add, "新的");
+        let next = step(a.clone(), b.clone(), StepKind::Edit, "补充");
+        let both = merged(&first, &next).unwrap();
+        assert_eq!(
+            (both.kind, &both.old, &both.new),
+            (StepKind::Add, &None, &b)
+        );
+        assert_eq!(both.why, "新的；补充");
+        // 改的不是这一版、后来归档了、一处等人采用
+        assert!(merged(&first, &step(b, c, StepKind::Edit, "")).is_none());
+        assert!(merged(&first, &step(a, None, StepKind::Archive, "")).is_none());
+        let asked = Step {
+            state: StepState::Asked,
+            ..next
+        };
+        assert!(merged(&first, &asked).is_none());
+    }
+
+    #[test]
+    fn 前几批改过以后_给它看现在的() {
+        let talk = digest("", &[user("release notes for the android build")], 0).unwrap();
+        let mut batch = Batch {
+            talks: vec![talk],
+            ..Batch::default()
+        };
+        let fresh = Note {
+            about: "release notes android".into(),
+            ..note("release-notes", Kind::Project, "")
+        };
+        batch.refresh(std::slice::from_ref(&fresh));
+        assert_eq!(batch.shown, std::slice::from_ref(&fresh));
+        // 只整理已有的：归档了的不再给它看
+        let mut own = Batch {
+            shown: vec![
+                note("gone", Kind::Project, ""),
+                note("release-notes", Kind::Project, ""),
+            ],
+            ..Batch::default()
+        };
+        own.refresh(std::slice::from_ref(&fresh));
+        assert_eq!(own.shown, [fresh]);
     }
 
     #[test]

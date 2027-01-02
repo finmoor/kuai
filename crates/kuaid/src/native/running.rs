@@ -49,6 +49,8 @@ const STRAY: usize = 200;
 pub fn limit(method: &str, params: &Value) -> Limit {
     Limit::Total(Duration::from_secs(match method {
         "files.get" | "files.put" | "files.remove" => return Limit::Still(Duration::from_secs(30)),
+        // 想得久的模型要好几分钟：还在做就接着等
+        "oneshot" => return Limit::Still(Duration::from_secs(300)),
         // 单元测试一起跑时电脑很忙，一秒回不来
         "view" if cfg!(test) => 20,
         "view" => 1,
@@ -65,7 +67,7 @@ pub fn limit(method: &str, params: &Value) -> Limit {
         "secret.get" | "secret.list" => 120,
         // 要起一次程序问
         "caps" | "quota" | "quota.reset" => 100,
-        "oneshot" | "act.aside" => 300,
+        "act.aside" => 300,
         "step.run" => 600,
         _ => 60,
     }))
@@ -116,7 +118,7 @@ struct Inbox {
     triggers: Mutex<Vec<TriggerNews>>,
     /// 开着的页面、面板：`key` → 变了的往哪放
     pages: Mutex<HashMap<String, Arc<Mail>>>,
-    /// 在做的步骤：`key` → 它的输出往哪放（`step.output`）
+    /// 在做的步骤、一次性问答：`key` → 它的输出往哪放（`step.output`、`oneshot.output`）
     said: Mutex<HashMap<String, super::steps::Said>>,
     /// 它的输出读完了
     ended: AtomicBool,
@@ -473,7 +475,7 @@ impl Running {
         };
     }
 
-    /// 步骤 `key` 的输出交给 `said`；None 是做完了，不再收。
+    /// 步骤、一次性问答 `key` 的输出交给 `said`；None 是做完了，不再收。
     pub fn listen(&self, key: &str, said: Option<super::steps::Said>) {
         let mut all = self.inbox.said.lock().unwrap_or_else(|e| e.into_inner());
         match said {
@@ -645,7 +647,7 @@ fn incoming(peer: &Arc<Peer>, inbox: &Inbox, host: &Arc<Host>, incoming: Incomin
                     mail.changed(params);
                 }
             }
-            "step.output" => {
+            "step.output" | "oneshot.output" => {
                 let key = params["key"].as_str().unwrap_or_default();
                 let said = (inbox.said.lock().unwrap_or_else(|e| e.into_inner()))
                     .get(key)

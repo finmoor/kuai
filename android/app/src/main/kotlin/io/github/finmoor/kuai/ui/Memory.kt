@@ -34,6 +34,7 @@ import io.github.finmoor.kuai.Kuai
 import io.github.finmoor.kuai.R
 import io.github.finmoor.kuai.core.Core
 import io.github.finmoor.kuai.core.HostStatus
+import io.github.finmoor.kuai.core.MemShown
 import io.github.finmoor.kuai.core.memBook
 import io.github.finmoor.kuai.core.memFound
 import io.github.finmoor.kuai.core.memHome
@@ -41,6 +42,7 @@ import io.github.finmoor.kuai.core.memHosts
 import io.github.finmoor.kuai.core.memMain
 import io.github.finmoor.kuai.core.memModelNote
 import io.github.finmoor.kuai.core.memPlaceOf
+import io.github.finmoor.kuai.core.memProgress
 import io.github.finmoor.kuai.core.memSetup
 import io.github.finmoor.kuai.core.memTidyLabel
 import io.github.finmoor.kuai.core.memTurningOff
@@ -53,6 +55,7 @@ import io.github.finmoor.kuai.front.MemNote
 import io.github.finmoor.kuai.front.MemPending
 import io.github.finmoor.kuai.front.MemPick
 import io.github.finmoor.kuai.front.MemProject
+import io.github.finmoor.kuai.front.MemRun
 import io.github.finmoor.kuai.front.MemSet
 import io.github.finmoor.kuai.front.Tool
 import kotlinx.coroutines.CoroutineScope
@@ -94,8 +97,8 @@ internal class MemDesk(val core: Core, val host: String, private val scope: Coro
     var sharing by mutableStateOf<String?>(null)
     var tidying by mutableStateOf<String?>(null)
     var asked by mutableStateOf<MemAsked?>(null)
-    /** 看哪个项目的整理结果 */
-    var result by mutableStateOf<String?>(null)
+    /** 看着哪个项目整理的进度、结果 */
+    var result by mutableStateOf<MemShown?>(null)
 
     /** 改动一个一个来：后点的不会先到 */
     private val order = Mutex()
@@ -158,8 +161,6 @@ internal class MemDesk(val core: Core, val host: String, private val scope: Coro
         val seen = shelf ?: return
         change { core.memorySet(host, seen, next) }
     }
-
-    fun cancel() = change { core.memoryCancel(host) }
 
     /** 只认自己配置文件的程序：先问能不能写（同「MCP」），同意了再读一遍清单。 */
     fun allow(one: MemPending) {
@@ -266,7 +267,7 @@ internal fun MindScreen(core: Core, host: String, from: MemFrom, dir: String, li
     MemFrame(desk, live) { MemProjectPage(desk, view, "", dir, live, onBack) }
 }
 
-/** 整理结果盖住一整页，别的弹层叠在上面。 */
+/** 整理的进度、结果盖住一整页，别的弹层叠在上面。 */
 @Composable
 private fun MemFrame(desk: MemDesk, live: Boolean, content: @Composable () -> Unit) {
     val result = desk.result
@@ -362,7 +363,7 @@ private fun MemProjects(desks: List<HostDesk<MemDesk>>, page: MemHome, query: St
 /** 清单的一行：名称下面是要留意的，平常的写有几条；没在用的右边是「使用」。 */
 @Composable
 private fun MemRow(row: MemProject, live: Boolean, onUse: () -> Unit, onOpen: () -> Unit) {
-    val warn = listOf(row.trouble, row.full, row.asked).firstOrNull { it.isNotEmpty() }
+    val warn = listOf(row.trouble.takeIf { row.warn }.orEmpty(), row.full, row.asked, row.trouble).firstOrNull { it.isNotEmpty() }
     val sub = when {
         row.run.isNotEmpty() -> row.run
         warn != null -> warn
@@ -373,7 +374,7 @@ private fun MemRow(row: MemProject, live: Boolean, onUse: () -> Unit, onOpen: ()
         row.name,
         sub = sub,
         subLines = 2,
-        subColor = if (warn != null && row.run.isEmpty()) kuai.wait else null,
+        subColor = if (warn != null && row.run.isEmpty() && (row.warn || warn != row.trouble)) kuai.wait else null,
         icon = R.drawable.ic_folder_git_2,
         onClick = if (row.open) onOpen else null,
     ) {
@@ -486,7 +487,9 @@ private fun MemBookPage(
     var menu by remember { mutableStateOf(false) }
     var held by remember { mutableStateOf(false) }
     LaunchedEffect(desk.error) { if (desk.error != null) view.scroll.animateScrollTo(0) }
+    val run = rememberRun(raw)
     val tidy = { desk.tidying = place }
+    val result = { desk.result = MemShown(project.key, 0uL) }
     Page(head = {
         TopBar(project.name, onBack, trail = if (!live) null else ({
             if (book.edit) BarButton(R.drawable.ic_plus, stringResource(R.string.mem_new)) { view.writing = MemWriting(project.key, null) }
@@ -501,17 +504,27 @@ private fun MemBookPage(
                     TextLink(stringResource(if (main) R.string.use else R.string.mem_turn_on), enabled = live) { desk.putToUse(raw) { said?.say(used) } }
                 }
             }
-            if (project.run.isNotEmpty()) {
-                Notice(0, project.run, spin = true) { TextLink(stringResource(R.string.cancel), enabled = live) { desk.cancel() } }
+            if (run != null) {
+                RowItem(project.run, size = 15.sp, sub = run.now, lead = { Sticks(20.dp) }, onClick = result) { Ico(R.drawable.ic_chevron_right, p.dim, 16.dp) }
             }
             if (book.full.isNotEmpty()) {
                 Notice(R.drawable.ic_triangle_alert, book.full) { TextLink(memTidyLabel(), enabled = live && !book.busy, onClick = tidy) }
             }
-            if (project.trouble.isNotEmpty()) Notice(R.drawable.ic_triangle_alert, project.trouble)
+            if (project.trouble.isNotEmpty()) {
+                val (icon, tint) = if (project.warn) R.drawable.ic_triangle_alert to p.wait else R.drawable.ic_info to p.mute
+                // 停在半路的，「继续整理…」在结果那一页上
+                Notice(icon, project.trouble, tint) {
+                    if (project.halted) {
+                        TextLink(stringResource(R.string.mem_see_result), enabled = live, onClick = result)
+                    } else if (project.tidy.isNotEmpty()) {
+                        TextLink(project.tidy, enabled = live && !book.busy, onClick = tidy)
+                    }
+                }
+            }
             val news = if (project.news) stringResource(R.string.mem_tidied) else project.asked
             if (news.isNotEmpty()) {
                 Notice(R.drawable.ic_sparkles, news, p.mute) {
-                    TextLink(stringResource(R.string.mem_see_result), enabled = live) { desk.result = project.key }
+                    TextLink(stringResource(R.string.mem_see_result), enabled = live, onClick = result)
                 }
             }
             if (book.held.isNotEmpty()) {
@@ -547,6 +560,20 @@ private fun MemBookPage(
     if (held) Sheet({ held = false }, book.held, scroll = true) { Mono(book.holds.joinToString("\n")) }
 }
 
+/** 正在整理的是 [book] 这个项目：做到哪了，写着用了多久，每秒重算；不是的是空的。 */
+@Composable
+internal fun rememberRun(book: String?): MemRun? {
+    var beat by remember { mutableIntStateOf(0) }
+    val run = remember(book, beat) { book?.let { memProgress(it, zoneMinutes()) } }
+    LaunchedEffect(run != null) {
+        if (run != null) while (true) {
+            delay(1000)
+            beat++
+        }
+    }
+    return run
+}
+
 /** 列表里的一条：说明，下面是谁记的、什么时候。 */
 @Composable
 private fun MemLine(one: MemItem, onClick: () -> Unit) {
@@ -571,9 +598,9 @@ private fun MemMenu(desk: MemDesk, view: MemView, book: MemBook, place: String, 
     Sheet(onDismiss, name) {
         if (book.edit) {
             MenuRow(R.drawable.ic_plus, stringResource(R.string.mem_new)) { pick { view.writing = MemWriting(book.project.key, null) } }
-            if (book.project.tidy && !book.busy) MenuRow(R.drawable.ic_sparkles, memTidyLabel()) { pick { desk.tidying = place } }
+            if (book.project.tidy.isNotEmpty() && !book.busy) MenuRow(R.drawable.ic_sparkles, book.project.tidy) { pick { desk.tidying = place } }
         }
-        if (book.tidied) MenuRow(R.drawable.ic_list_checks, stringResource(R.string.mem_last_result)) { pick { desk.result = book.project.key } }
+        if (book.tidied) MenuRow(R.drawable.ic_list_checks, stringResource(R.string.mem_last_result)) { pick { desk.result = MemShown(book.project.key, 0uL) } }
         if (book.fresh.isNotEmpty()) {
             MenuRow(R.drawable.ic_download, book.fresh) { pick { desk.change { desk.core.memoryImport(desk.host, book.project.key) } } }
         }

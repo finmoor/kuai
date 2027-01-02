@@ -804,6 +804,7 @@
     <string name="mem_restore">取消归档</string>
     <string name="mem_start">开始整理</string>
     <string name="mem_result">整理结果</string>
+    <string name="mem_run_stop">取消整理</string>
     <string name="mem_undo_all">全部撤销</string>
     <string name="mem_undo">撤销</string>
     <string name="mem_accept">采用</string>

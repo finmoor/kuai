@@ -5,12 +5,13 @@ use std::time::Duration;
 
 use fr_core::agent::{Caps, Model};
 use fr_core::worktree::same_path;
+use fr_plugin::oneshot::{BLIND, Said};
 use fr_plugin::proto::{
     Ctx, EnvPlan, LaunchAsk, Mount, Oneshot, OneshotAsk, Plan, Refused, WithPrompt,
 };
 use fr_plugin::rpc::RpcError;
-use fr_plugin::run::{Launch, Output, output, spawn};
-use fr_plugin::serve::Reply;
+use fr_plugin::run::{Launch, Lines, Output, output, spawn};
+use fr_plugin::serve::{Reply, cancelled};
 use serde_json::Value;
 
 use crate::sessions::{agent_dir, flag, moved_to, referred, settings};
@@ -23,11 +24,11 @@ const READY_MS: u64 = 60_000;
 const MODELS_WAIT: Duration = Duration::from_secs(60);
 /// 问版本最多等多久
 const VERSION_WAIT: Duration = Duration::from_secs(20);
-/// 问一句最多等多久：比 kuaid 的时限（5 分钟）早一点，好说得出原因
-const ANSWER_WAIT: Duration = Duration::from_secs(290);
-/// 问一句时关掉的：会话、工具、MCP、扩展、技能、模板、主题、说明文件、项目里的设置
-const BARE: [&str; 12] = [
+/// 问一句时关掉的：会话、工具、MCP、扩展、技能、模板、主题、说明文件、项目里的设置。输出一行一条事件，答案边写边出
+const BARE: [&str; 14] = [
     "-p",
+    "--mode",
+    "json",
     "--no-session",
     "--no-tools",
     "--no-mcp",
@@ -137,7 +138,7 @@ fn run(ctx: &Ctx, args: &[String], input: String, wait: Duration) -> Reply<Outpu
     output((tree, pipes), wait)
 }
 
-/// 问一句、答一句。提示词从标准输入给。
+/// 问一句、答一句。提示词从标准输入给。在 1.12.0 上核对过。
 pub fn oneshot(ask: OneshotAsk) -> Reply<Oneshot> {
     let mut args: Vec<String> = BARE.map(String::from).into();
     let effort = match EFFORTS.contains(&ask.effort.as_str()) {
@@ -148,17 +149,73 @@ pub fn oneshot(ask: OneshotAsk) -> Reply<Oneshot> {
     if !ask.model.is_empty() {
         args.extend(["--model".to_string(), ask.model]);
     }
-    told(run(&ask.ctx, &args, ask.prompt, ANSWER_WAIT)?)
+    let mut lines = Lines::start(&Launch {
+        ctx: &ask.ctx,
+        args: &args,
+        drop_env: &[],
+        env: &[],
+    })
+    .map_err(RpcError::other)?;
+    lines.finish(ask.prompt);
+    let (said, mut told) = (Said::new(&ask.key), Told::default());
+    // 有的模型想的时候没有动静
+    let done = said.blind(|| {
+        lines.follow(BLIND, |event| {
+            said.heard(piece(event));
+            told.take(event)
+        })
+    });
+    match told.0 {
+        _ if done.is_none() && cancelled() => Err(RpcError::cancelled()),
+        Some(answer) => {
+            lines.leave();
+            answer.map(|text| Oneshot { text })
+        }
+        // 没登录这些是还没开始就退出的，写在标准错误输出里
+        None => Err(match lines.silent() {
+            err if err.is(RpcError::TIMEOUT) => RpcError::timeout(),
+            _ => refused(&lines.errors()),
+        }),
+    }
 }
 
-/// 答的，或没答成的原因（它的原话）。
-fn told(done: Output) -> Reply<Oneshot> {
-    if done.code == Some(0) {
-        return Ok(Oneshot {
-            text: done.stdout.trim().into(),
-        });
+/// 这一行里答案新写出来的一段；别的是空的。
+fn piece(event: &Value) -> &str {
+    let piece = &event["assistantMessageEvent"];
+    match piece["type"].as_str() {
+        Some("text_delta") => piece["delta"].as_str().unwrap_or_default(),
+        _ => "",
     }
-    let said = done.stderr.trim();
+}
+
+/// 它最后答的，或没答成的原因；出了错它自己会再试，照后面的。
+#[derive(Default)]
+struct Told(Option<Reply<String>>);
+
+impl Told {
+    /// 收下一行；回真的是做完了。
+    fn take(&mut self, event: &Value) -> bool {
+        let message = &event["message"];
+        if event["type"] == "message_end" && message["role"] == "assistant" {
+            let why = message["errorMessage"].as_str().unwrap_or_default();
+            self.0 = Some(match message["stopReason"].as_str() {
+                Some("error" | "aborted") => Err(refused(why)),
+                Some("length") => Err(RpcError::other("回答过长，已被截断")
+                    .en("The answer was cut off: the model reached its output limit")),
+                _ => {
+                    let text = (message["content"].as_array().into_iter().flatten())
+                        .filter(|part| part["type"] == "text")
+                        .filter_map(|part| part["text"].as_str());
+                    Ok(text.collect::<Vec<_>>().join("\n").trim().to_string())
+                }
+            });
+        }
+        event["type"] == "agent_settled"
+    }
+}
+
+/// 它的原话；没登录、到了用量上限的分出来。
+fn refused(said: &str) -> RpcError {
     let code = if re!(r"No API key|No models available").is_match(said) {
         RpcError::LOGIN
     } else if re!(r"(?i)usage limit|rate limit|quota").is_match(said) {
@@ -166,13 +223,7 @@ fn told(done: Output) -> Reply<Oneshot> {
     } else {
         RpcError::OTHER
     };
-    Err(match said.lines().next() {
-        Some(line) => RpcError::new(code, line),
-        None => {
-            let exit = done.code.map_or("?".into(), |code| code.to_string());
-            RpcError::other(format!("pi 退出码 {exit}")).en(format!("pi exited with code {exit}"))
-        }
-    })
+    RpcError::new(code, said.trim().lines().next().unwrap_or_default())
 }
 
 /// 能选的模型、思考深度：各套配置登录的不一样。
@@ -350,15 +401,39 @@ mod tests {
 
     #[test]
     fn 问一句_答的_没答成的归类() {
-        assert_eq!(told(ran(0, " 好\n", "warn")).unwrap().text, "好");
-        for (stderr, code) in [
-            ("No API key found for acme.\n\nUse /login", RpcError::LOGIN),
-            ("429 Rate limit reached", RpcError::LIMIT),
-            ("boom", RpcError::OTHER),
-            ("", RpcError::OTHER),
-        ] {
-            assert!(told(ran(1, "", stderr)).unwrap_err().is(code), "{stderr}");
-        }
-        assert_eq!(told(ran(1, "", "")).unwrap_err().said(), "pi 退出码 1");
+        let end = |reason: &str, why: &str, text: &str| {
+            let content =
+                json!([{ "type": "thinking", "thinking": "想" }, { "type": "text", "text": text }]);
+            json!({ "type": "message_end", "message": { "role": "assistant", "content": content,
+                "stopReason": reason, "errorMessage": why } })
+        };
+        let user = json!({ "type": "message_end", "message": { "role": "user", "content": [] } });
+        let settled = json!({ "type": "agent_settled", "aborted": false });
+        let feed = |events: &[&Value]| {
+            let mut told = Told::default();
+            let done = events.iter().any(|event| told.take(event));
+            (done, told.0)
+        };
+        // 出过错、自己又试成了的照后面的
+        let failed = end("error", "overloaded", "");
+        let (done, got) = feed(&[&user, &failed, &end("stop", "", " 好\n"), &settled]);
+        assert!(done && got.unwrap().unwrap() == "好");
+        assert!(matches!(feed(&[&user]), (false, None)));
+        let (_, got) = feed(&[
+            &end("error", "429: {\"message\":\"usage limit\"}", ""),
+            &settled,
+        ]);
+        assert!(got.unwrap().unwrap_err().is(RpcError::LIMIT));
+        let (_, got) = feed(&[&end("length", "", "半句")]);
+        assert!(got.unwrap().unwrap_err().said().contains("截断"));
+        let login = refused("No API key found for acme.\nUse /login");
+        assert!(login.is(RpcError::LOGIN) && login.said() == "No API key found for acme.");
+        assert!(refused("boom").is(RpcError::OTHER) && refused("").said().is_empty());
+
+        let update =
+            |piece: Value| json!({ "type": "message_update", "assistantMessageEvent": piece });
+        let wrote = update(json!({ "type": "text_delta", "delta": "[{" }));
+        let thought = update(json!({ "type": "thinking_delta", "delta": "想" }));
+        assert_eq!((piece(&wrote), piece(&thought)), ("[{", ""));
     }
 }

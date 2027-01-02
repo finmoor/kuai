@@ -650,10 +650,21 @@ pub struct OneshotAsk {
     /// 速度档（`caps` 里的）；空的用程序设置里的。没有 `option:tier` 的不会给
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub tier: String,
+    /// 这一次的编号，报动静（`oneshot.output`）时带上
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub key: String,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct Oneshot {
+    pub text: String,
+}
+
+/// 通知 `oneshot.output`（插件发给 kuaid）：答案新写出来的一段，接在后面；还在想、没写字的给空的。
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct OneshotSaid {
+    pub key: String,
+    #[serde(default)]
     pub text: String,
 }
 

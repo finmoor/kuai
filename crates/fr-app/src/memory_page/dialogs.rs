@@ -1,15 +1,19 @@
-//! 记忆的几个对话框：开启（用在哪些项目、导不导入 Claude Code 已有的）、关闭、选项目、与其他项目共用、整理、整理结果、
-//! 新建和编辑一条，会话右侧栏点开的整个项目（[`from_session`]）。
+//! 记忆的几个对话框：开启（用在哪些项目、导不导入 Claude Code 已有的）、关闭、选项目、与其他项目共用、整理、整理的进度和
+//! 结果（[`result`]，同一个框）、新建和编辑一条，会话右侧栏点开的整个项目（[`from_session`]）。
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
+use std::time::Duration;
 
 use fr_core::memory::{Ask, Book, Note, Peers, Pick, Place, Scope, Take, Tidied, Tidy, Undo};
 use fr_core::tf;
-use fr_front::memory::{MemDraft, MemNote, MemOn, MemPeers, MemStep, MemWay};
+use fr_front::memory::{
+    MemDraft, MemNote, MemOn, MemPart, MemPeers, MemRun, MemStep, MemTidied, MemWay,
+};
 use fr_front::pick::LOOSE;
 use fr_ui::leave::{self, Filling, Leave};
 use fr_ui::machines::own_entry;
 use fr_ui::repo_pick::{self, RepoEvent, RepoGive, RepoPick};
+use fr_ui::ui::Faces as _;
 use gpui_kit::component::checkbox::Checkbox;
 use gpui_kit::component::dialog::DialogFooter;
 use gpui_kit::component::input::TextareaState;
@@ -40,6 +44,19 @@ fn small(text: impl Into<SharedString>, color: Hsla) -> Div {
         .line_height(px(20.))
         .text_color(color)
         .child(text.into())
+}
+
+/// 「新增」「修改」这样的小牌。
+fn tag(text: &str, look: Look) -> Div {
+    div()
+        .flex_none()
+        .mt(px(1.))
+        .px(px(7.))
+        .rounded(px(6.))
+        .bg(look.chip)
+        .text_size(ui::text_px(12.))
+        .text_color(look.muted)
+        .child(text.to_string())
 }
 
 /// 几种办法，画成单选的。
@@ -466,7 +483,7 @@ pub(super) fn tidy(
         })
     };
     let title = session.as_ref().map(|(_, title)| title.as_str());
-    let view = memory::tidying(&place, title, clock());
+    let view = memory::tidying(&place, title);
     let scope = (view.scopes.first()).map_or(String::new(), |way| way.code.clone());
     let form = cx.new(|_| TidyForm {
         host,
@@ -517,7 +534,12 @@ impl TidyForm {
         leave::wait(ask, window, cx, |form, got, window, cx| {
             form.waiting = false;
             match got {
-                Ok(_) => window.close_dialog(cx),
+                // 接着看进度
+                Ok(shelf) => {
+                    window.close_dialog(cx);
+                    let since = shelf.run.map_or(0, |run| run.since);
+                    watch(form.host.clone(), &form.place.key, since, window, cx);
+                }
                 Err(why) => form.bad = Some(why.into()),
             }
             cx.notify();
@@ -529,8 +551,16 @@ impl Render for TidyForm {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let look = Look::of(cx);
         let title = self.session.as_ref().map(|(_, title)| title.as_str());
-        let view = memory::tidying(&self.place, title, clock());
+        let view = memory::tidying(&self.place, title);
         let pick = |form: &mut TidyForm, code| form.scope = code;
+        let slow = self.writer.read(cx).slow();
+        let slow = (!slow.is_empty()).then(|| {
+            div()
+                .id("mem-slow")
+                .test_support()
+                .aria_label(slow.clone())
+                .child(small(slow, look.muted))
+        });
         v_flex()
             .w_full()
             .gap(px(16.))
@@ -547,81 +577,379 @@ impl Render for TidyForm {
                     .child(small(tr("使用的模型"), look.muted).flex_none())
                     .child(self.writer.clone()),
             )
+            .children(slow)
             .children(bad_line(&self.bad, cx))
     }
 }
 
-// ---------- 整理结果 ----------
+// ---------- 整理的进度、结果 ----------
 
+/// 每秒重画一次：写着用了多久。丢掉就停。
+pub(super) fn ticking<V: 'static>(cx: &mut Context<V>) -> Task<()> {
+    cx.spawn(async move |this, cx| {
+        loop {
+            cx.background_executor().timer(Duration::from_secs(1)).await;
+            if this.update(cx, |_, cx| cx.notify()).is_err() {
+                break;
+            }
+        }
+    })
+}
+
+/// 在做的写做到哪了，做完了换成结果。
 struct TidiedView {
     host: Host,
     key: String,
+    /// 在做的那一次；没在做的没有
+    doing: Option<Book>,
+    /// 看着它做的那一次什么时候开始的（Unix 秒），没做成的原因；直接来看结果的是 0、空的
+    since: u64,
+    trouble: String,
     got: Option<Result<Tidied, SharedString>>,
     /// 点开看着前后对比的
     open: BTreeSet<u32>,
+    /// 进度里点开、收起过的几批；没点过的只开着正在做的
+    flips: BTreeMap<usize, bool>,
+    /// 点了取消：什么都没存下的就关上
+    stopping: bool,
     waiting: bool,
     bad: Option<SharedString>,
+    order: Rc<Mutex<()>>,
+    queued: bool,
+    seen: Option<Turn>,
+    tick: Option<Task<()>>,
+    _heard: Subscription,
 }
 
+/// 看上次整理的结果；正在整理它的看进度。
 pub(super) fn result(host: Host, key: &str, window: &mut Window, cx: &mut App) {
-    let ask = pane::At::Key(key.to_string()).ask("", "");
-    let ask = host.call::<Tidied>(method::TIDIED, ask, cx);
+    watch(host, key, 0, window, cx);
+}
+
+/// 同上，`since` 是刚开始的那一次什么时候开始的。
+fn watch(host: Host, key: &str, since: u64, window: &mut Window, cx: &mut App) {
     let form = cx.new(|cx| {
-        cx.spawn(async move |this: WeakEntity<TidiedView>, cx| {
-            let got = ask.await.map_err(|err| err.message.into());
-            this.update(cx, |this, cx| {
-                this.got = Some(got);
-                cx.notify();
-            })
-            .ok();
-        })
-        .detach();
-        TidiedView {
+        let heard = cx.observe_in(&host.app, window, |this: &mut TidiedView, _, window, cx| {
+            this.follow(window, cx)
+        });
+        let mut view = TidiedView {
             host,
             key: key.to_string(),
+            doing: None,
+            since,
+            trouble: String::new(),
             got: None,
             open: BTreeSet::new(),
+            flips: BTreeMap::new(),
+            stopping: false,
             waiting: false,
             bad: None,
-        }
+            order: Rc::default(),
+            queued: false,
+            seen: None,
+            tick: None,
+            _heard: heard,
+        };
+        view.follow(window, cx);
+        view
     });
     let room = window.viewport_size().height;
     ui::cancel_pending_tip(window, cx);
     window.open_dialog(cx, move |dialog, _, cx| {
-        let all = form.clone();
-        let (undo, waiting) = {
-            let form = form.read(cx);
-            let made = form.got.as_ref().and_then(|got| got.as_ref().ok());
-            let undo = made.is_some_and(|made| memory::tidied(made).undo);
-            (undo, form.waiting)
+        let (title, foot) = {
+            let view = form.read(cx);
+            (view.title(), view.foot(&form))
         };
         dialog
-            .title(tr("整理结果"))
+            .title(title)
             .w(px(680.))
             .child(rolling("mem-tidied", room, form.clone()))
-            .footer(
-                DialogFooter::new()
-                    .child(
-                        Button::new("mem-undo-all")
-                            .ghost()
-                            .label(tr("全部撤销"))
-                            .disabled(!undo || waiting)
-                            .on_click(move |_, window, cx| {
-                                all.update(cx, |form, cx| form.undo(Vec::new(), false, window, cx))
-                            }),
-                    )
-                    .child(div().flex_1())
-                    .child(
-                        Button::new("mem-tidied-done")
-                            .primary()
-                            .label(tr("完成"))
-                            .on_click(|_, window, cx| window.close_dialog(cx)),
-                    ),
-            )
+            .footer(foot)
     });
 }
 
 impl TidiedView {
+    fn follow(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let turn = self.host.turn(cx);
+        // 结果读到了就不再变
+        if self.got.is_some() || turn.is_none() || self.seen == turn {
+            return;
+        }
+        self.seen = turn;
+        self.load(window, cx);
+    }
+
+    /// 读做到哪了；没在做的读结果。
+    fn load(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.queued {
+            return;
+        }
+        self.queued = true;
+        let order = self.order.clone();
+        cx.spawn_in(window, async move |this, cx| {
+            let one = order.lock().await;
+            let ask = this.update(cx, |this, cx| {
+                this.queued = false;
+                let ask = pane::At::Key(this.key.clone()).ask("", "");
+                this.host.call::<Book>(method::BOOK, ask, cx)
+            });
+            let Ok(ask) = ask else { return };
+            let book = ask.await;
+            let more = this.update(cx, |this, cx| this.came(book, cx));
+            if let Ok(Some(ask)) = more {
+                let got = ask.await;
+                this.update_in(cx, |this, window, cx| this.done(got, window, cx))
+                    .ok();
+            }
+            drop(one);
+        })
+        .detach();
+    }
+
+    /// 读到了那个项目：还在做的写进度，做完了的接着读结果。
+    fn came(
+        &mut self,
+        book: Result<Book, ApiError>,
+        cx: &mut Context<Self>,
+    ) -> Option<impl Future<Output = Result<Tidied, ApiError>> + 'static + use<>> {
+        cx.notify();
+        if self.got.is_some() {
+            return None;
+        }
+        match book {
+            Ok(book) => match memory::progress(&book, clock()) {
+                Some(run) => {
+                    (self.since, self.doing) = (run.since, Some(book));
+                    if self.tick.is_none() {
+                        self.tick = Some(ticking(cx));
+                    }
+                    return None;
+                }
+                None if self.since > 0 => self.trouble = book.place.trouble,
+                None => {}
+            },
+            // 看着进度时断开了：连上再读
+            Err(_) if self.doing.is_some() => return None,
+            Err(err) => {
+                self.got = Some(Err(err.message.into()));
+                return None;
+            }
+        }
+        let ask = pane::At::Key(self.key.clone()).ask("", "");
+        Some(self.host.call::<Tidied>(method::TIDIED, ask, cx))
+    }
+
+    fn done(&mut self, got: Result<Tidied, ApiError>, window: &mut Window, cx: &mut Context<Self>) {
+        (self.doing, self.tick) = (None, None);
+        self.got = Some(got.map_err(|err| err.message.into()));
+        // 取消的、没存下什么的：页上写着，不用再看
+        let none = self.view().is_none_or(|view| view.steps.is_empty());
+        if self.stopping && none {
+            window.close_dialog(cx);
+        }
+        cx.notify();
+    }
+
+    fn running(&self) -> Option<MemRun> {
+        memory::progress(self.doing.as_ref()?, clock())
+    }
+
+    /// 读到的结果。
+    fn view(&self) -> Option<MemTidied> {
+        let made = self.got.as_ref()?.as_ref().ok()?;
+        Some(memory::tidied(made, self.since, &self.trouble))
+    }
+
+    fn title(&self) -> SharedString {
+        match (self.running(), self.view()) {
+            (Some(run), _) => run.title.into(),
+            (None, Some(view)) => view.title.into(),
+            (None, None) => tr("整理结果").into(),
+        }
+    }
+
+    fn foot(&self, form: &Entity<Self>) -> DialogFooter {
+        let close = |id: &'static str, label: &'static str| {
+            (Button::new(id).label(label))
+                .on_click(|_, window: &mut Window, cx: &mut App| window.close_dialog(cx))
+        };
+        if self.doing.is_some() {
+            let form = form.clone();
+            let stop = (Button::new("mem-run-stop").ghost())
+                .label(match self.stopping {
+                    true => tr("正在取消…"),
+                    false => tr("取消整理"),
+                })
+                .disabled(self.stopping)
+                .on_click(move |_, window, cx| {
+                    form.update(cx, |form, cx| {
+                        form.stopping = true;
+                        let host = form.host.clone();
+                        host.send(method::CANCEL, json!({}), window, cx);
+                        cx.notify();
+                    })
+                });
+            return DialogFooter::new()
+                .child(stop)
+                .child(div().flex_1())
+                .child(close("mem-run-hide", tr("在后台继续")).primary());
+        }
+        let view = self.view().unwrap_or_default();
+        let (all, again) = (form.clone(), form.clone());
+        let undo = Button::new("mem-undo-all")
+            .ghost()
+            .label(tr("全部撤销"))
+            .disabled(!view.undo || self.waiting)
+            .on_click(move |_, window, cx| {
+                all.update(cx, |form, cx| form.undo(Vec::new(), false, window, cx))
+            });
+        let foot = DialogFooter::new().child(undo).child(div().flex_1());
+        if view.again.is_empty() {
+            return foot.child(close("mem-tidied-done", tr("完成")).primary());
+        }
+        let again = (Button::new("mem-tidied-again").primary())
+            .label(view.again.clone())
+            .on_click(move |_, window, cx| again.update(cx, |form, cx| form.again(window, cx)));
+        foot.child(close("mem-tidied-done", tr("关闭")).secondary())
+            .child(again)
+    }
+
+    /// 「继续整理…」：换成开始整理的框。
+    fn again(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let ask = pane::At::Key(self.key.clone()).ask("", "");
+        let ask = self.host.call::<Book>(method::BOOK, ask, cx);
+        cx.spawn_in(window, async move |this, cx| {
+            let got = ask.await;
+            this.update_in(cx, |this, window, cx| match got {
+                Ok(book) => {
+                    window.close_dialog(cx);
+                    tidy(this.host.clone(), book.place, None, window, cx);
+                }
+                Err(err) => {
+                    this.bad = Some(err.message.into());
+                    cx.notify();
+                }
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    /// 一批：看哪几个会话，做到哪了；点开是会话和写出的改动。
+    fn part_row(&self, at: usize, part: &MemPart, cx: &mut Context<Self>) -> Div {
+        let look = Look::of(cx);
+        let going = part.state == "run";
+        let open = self.flips.get(&at).copied().unwrap_or(going);
+        let mark = match &*part.state {
+            "done" => ui::icon(IconName::CircleCheck)
+                .size(px(15.))
+                .text_color(cx.theme().success)
+                .into_any_element(),
+            "run" => fr_ui::marks::sticks(15.).into_any_element(),
+            _ => h_flex()
+                .size(px(15.))
+                .justify_center()
+                .child(div().size(px(5.)).rounded_full().bg(look.muted))
+                .into_any_element(),
+        };
+        let chevron = match open {
+            true => IconName::ChevronDown,
+            false => IconName::ChevronRight,
+        };
+        let head = h_flex()
+            .id(("mem-part", at))
+            .test_support()
+            .aria_label(part.name.clone())
+            .aria_expanded(open)
+            .w_full()
+            .gap(px(8.))
+            .cursor_pointer()
+            .on_click(cx.listener(move |this, _, _, cx| {
+                this.flips.insert(at, !open);
+                cx.notify();
+            }))
+            .child((ui::icon(chevron).size(px(14.)).flex_none()).text_color(look.muted))
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .truncate()
+                    .text_size(ui::text_px(13.))
+                    .line_height(px(20.))
+                    .child(part.name.clone()),
+            )
+            .child(
+                div()
+                    .id(("mem-part-said", at))
+                    .test_support()
+                    .aria_label(part.said.clone())
+                    .flex_none()
+                    .text_size(ui::text_px(12.))
+                    .text_color(look.muted)
+                    .child(part.said.clone()),
+            )
+            .child(div().flex_none().child(mark));
+        v_flex()
+            .w_full()
+            .px(px(12.))
+            .py(px(8.))
+            .gap(px(7.))
+            .rounded(px(10.))
+            .card_face(cx)
+            .when(part.state == "wait", |row| row.opacity(0.6))
+            .child(head)
+            .when(open, |row| row.child(self.part_more(at, part, look)))
+    }
+
+    fn part_more(&self, at: usize, part: &MemPart, look: Look) -> Div {
+        let talks = part.talks.iter().map(|talk| {
+            h_flex()
+                .min_w_0()
+                .gap(px(5.))
+                .text_size(ui::text_px(12.5))
+                .line_height(px(20.))
+                .text_color(look.muted)
+                .child(ui::icon(IconName::MessageSquare).size(px(13.)).flex_none())
+                .child(div().min_w_0().truncate().child(talk.title.clone()))
+                .child((div().flex_none().text_size(ui::text_px(12.))).child(talk.note.clone()))
+        });
+        let ops = part.ops.iter().enumerate().map(|(nth, op)| {
+            h_flex()
+                .id(("mem-op", at * 100 + nth))
+                .test_support()
+                .aria_label(format!("{} {}", op.tag, op.about))
+                .w_full()
+                .items_start()
+                .gap(px(8.))
+                .child(tag(&op.tag, look))
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .whitespace_normal()
+                        .text_size(ui::text_px(13.))
+                        .line_height(px(20.))
+                        .child(op.about.clone()),
+                )
+        });
+        v_flex()
+            .pl(px(22.))
+            .gap(px(7.))
+            .when(!part.talks.is_empty(), |row| {
+                row.child(
+                    h_flex()
+                        .flex_wrap()
+                        .gap_x(px(14.))
+                        .gap_y(px(4.))
+                        .children(talks),
+                )
+            })
+            .children(ops)
+            .when(!part.none.is_empty(), |row| {
+                row.child(small(part.none.clone(), look.muted))
+            })
+    }
+
     /// 撤销做了的，采用等着的；`steps` 空着是全部。
     fn undo(
         &mut self,
@@ -656,15 +984,7 @@ impl TidiedView {
         let look = Look::of(cx);
         let (key, at) = (step.at, step.at as usize);
         let open = self.open.contains(&key);
-        let tag = div()
-            .flex_none()
-            .mt(px(1.))
-            .px(px(7.))
-            .rounded(px(6.))
-            .bg(look.chip)
-            .text_size(ui::text_px(12.))
-            .text_color(look.muted)
-            .child(step.tag.clone());
+        let tag = tag(&step.tag, look);
         let words = v_flex()
             .id(("mem-step-open", at))
             .test_support()
@@ -756,21 +1076,44 @@ impl Render for TidiedView {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let look = Look::of(cx);
         let body = v_flex().w_full().gap(px(14.));
-        let made = match &self.got {
-            None => return body.child(small(tr("正在读取…"), look.muted)),
-            Some(Err(why)) => return body.child(small(why.clone(), look.danger)),
-            Some(Ok(made)) => memory::tidied(made),
+        if let Some(run) = self.running() {
+            let parts: Vec<Div> = (run.parts.iter().enumerate())
+                .map(|(at, part)| self.part_row(at, part, cx))
+                .collect();
+            let about = div()
+                .id("mem-run-about")
+                .test_support()
+                .aria_label(run.about.clone())
+                .child(small(run.about.clone(), look.muted));
+            return body
+                .child(about)
+                .children(bad_line(&self.bad, cx))
+                .child(v_flex().w_full().gap(px(6.)).children(parts));
+        }
+        let made = match (&self.got, self.view()) {
+            (Some(Err(why)), _) => return body.child(small(why.clone(), look.danger)),
+            (_, Some(made)) => made,
+            (_, None) => return body.child(small(tr("正在读取…"), look.muted)),
         };
+        let trouble = (!made.trouble.is_empty()).then(|| {
+            div()
+                .id("mem-tidied-trouble")
+                .test_support()
+                .aria_label(made.trouble.clone())
+                .child(small(made.trouble.clone(), look.fg))
+        });
         let line = div()
             .id("mem-tidied-line")
             .test_support()
             .aria_label(made.line.clone())
             .child(small(made.line.clone(), look.fg));
+        let line = (!made.line.is_empty()).then_some(line);
         let left = (!made.left.is_empty()).then(|| small(made.left.clone(), look.muted));
         let steps: Vec<Div> = (made.steps.iter())
             .map(|step| self.step_row(step, cx))
             .collect();
-        body.child(v_flex().gap(px(2.)).child(line).children(left))
+        body.children(trouble)
+            .child(v_flex().gap(px(2.)).children(line).children(left))
             .children(bad_line(&self.bad, cx))
             .children(steps)
     }
@@ -1129,7 +1472,7 @@ fn show(pane: Entity<Pane>, place: &Place, window: &mut Window, cx: &mut App) {
                         Button::new("mem-dialog-tidy")
                             .secondary()
                             .label(memory::tidy_label())
-                            .disabled(off || view.busy || !view.project.tidy)
+                            .disabled(off || view.busy || view.project.tidy.is_empty())
                             .on_click(move |_, window, cx| {
                                 tidy.update(cx, |pane, cx| pane.tidy(window, cx))
                             }),

@@ -84,6 +84,23 @@
 .mem-step button[aria-expanded] > span { min-width: 0; overflow-wrap: anywhere; }
 .mem-step s { margin-left: 8px; color: var(--mute); }
 .mem-step button small { display: block; font-size: var(--s); line-height: calc(17px * var(--k)); color: var(--mute); }
+/* 正在整理：一批一行，点开是看的会话和写出的改动 */
+.mem-run, .mem-part > div:first-child > small { font-variant-numeric: tabular-nums; }
+.mem-part.wait { opacity: .6; }
+.mem-part > div:first-child > small { max-width: none; }
+.mem-part button[aria-expanded] > span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.mem-part > div:first-child > :is(svg, .mem-dot, .spin) { flex: none; width: 15px; height: 15px; }
+.mem-part > div:first-child > svg { color: var(--ga); }
+.mem-dot { position: relative; }
+.mem-dot::before { content: ""; position: absolute; inset: 5px; border-radius: 50%; background: var(--mute); }
+.mem-in { display: flex; flex-direction: column; gap: 7px; padding: 2px 0 4px 22px; }
+.mem-talks { display: flex; flex-wrap: wrap; gap: 4px 14px; font-size: calc(12.5px * var(--k)); line-height: calc(20px * var(--k)); color: var(--mute); }
+.mem-talks > span { min-width: 0; display: inline-flex; align-items: center; gap: 5px; }
+.mem-talks > span > span { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.mem-talks svg { flex: none; width: 13px; height: 13px; }
+.mem-talks small { flex: none; font-size: var(--s); }
+.mem-op { display: flex; align-items: baseline; gap: 8px; margin: 0; font-size: calc(13px * var(--k)); line-height: calc(20px * var(--k)); overflow-wrap: anywhere; }
+.mem-op > i { flex: none; padding: 0 7px; border-radius: 6px; background: var(--hov); font-style: normal; font-size: var(--s); color: var(--mute); }
 @media (max-width: 760px) {
   .mem-wrap { padding: 2px 12px 12px; }
   /* 名称、开关一行，个数、按钮在下面 */

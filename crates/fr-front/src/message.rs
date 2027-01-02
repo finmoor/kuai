@@ -307,8 +307,8 @@ mod tests {
             shown("生成失败：Codex 未安装", WritingAct::Programs)
         );
         assert_eq!(
-            failed(ErrorCode::Failed, "Codex 未响应", "timeout"),
-            shown("生成失败：Codex 未响应", WritingAct::Retry)
+            failed(ErrorCode::Failed, "Codex 响应超时", "timeout"),
+            shown("生成失败：Codex 响应超时", WritingAct::Retry)
         );
         assert_eq!(
             failed(ErrorCode::Conflict, "没有已暂存的改动", "nothing"),

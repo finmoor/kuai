@@ -148,24 +148,21 @@ pub fn mem_share(peers: &str, on: Vec<String>) -> Result<String, JsError> {
 
 /// 整理的对话框（[`front::MemTidy`]）；`session` 是从哪个会话点开的（标题）。
 #[wasm_bindgen]
-pub fn mem_tidying(
-    place: &str,
-    session: Option<String>,
-    now: f64,
-    offset: i32,
-) -> Result<String, JsError> {
-    let clock = clock(now, offset);
-    Ok(json(&front::tidying(
-        &read(place)?,
-        session.as_deref(),
-        clock,
-    )))
+pub fn mem_tidying(place: &str, session: Option<String>) -> Result<String, JsError> {
+    Ok(json(&front::tidying(&read(place)?, session.as_deref())))
 }
 
-/// 整理结果（[`front::MemTidied`]）。
+/// 正在整理的是 `book` 这个项目：做到哪了（[`front::MemRun`]），每秒重算；不是的是空的。
 #[wasm_bindgen]
-pub fn mem_tidied(made: &str) -> Result<String, JsError> {
-    Ok(json(&front::tidied(&read(made)?)))
+pub fn mem_progress(book: &str, now: f64, offset: i32) -> Result<String, JsError> {
+    let run = front::progress(&read(book)?, clock(now, offset));
+    Ok(run.map_or(String::new(), |run| json(&run)))
+}
+
+/// 整理结果（[`front::MemTidied`]）。看着它做完的，`since` 是那一次什么时候开始的，`trouble` 是没成的原因；直接来看的是 0、空的。
+#[wasm_bindgen]
+pub fn mem_tidied(made: &str, since: f64, trouble: &str) -> Result<String, JsError> {
+    Ok(json(&front::tidied(&read(made)?, since as u64, trouble)))
 }
 
 /// 「整理…」。

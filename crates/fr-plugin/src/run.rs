@@ -262,6 +262,21 @@ impl Lines {
         None
     }
 
+    /// 同 [`Self::wait`]，不定时限：又来了一行就接着等，连着 `still` 这么久一行都没有才不等。
+    pub fn follow(&self, still: Duration, mut pick: impl FnMut(&Value) -> bool) -> Option<Value> {
+        let mut heard = Instant::now();
+        while !cancelled() {
+            let left = still.checked_sub(heard.elapsed())?;
+            match self.incoming.recv_timeout(left.min(LOOK)) {
+                Ok(value) if pick(&value) => return Some(value),
+                Ok(_) => heard = Instant::now(),
+                Err(RecvTimeoutError::Timeout) => {}
+                Err(RecvTimeoutError::Disconnected) => return None,
+            }
+        }
+        None
+    }
+
     /// 答完了，它会自己退出：在后台等它收拾好（临时文件、数据库），等不到再结束它。
     pub fn leave(self) {
         self.leave_then(|| {});
@@ -281,24 +296,28 @@ impl Lines {
         });
     }
 
-    /// 没等到回答时报什么：程序退出了的报它自己说的，还在跑的是超时。还在跑的说过什么多半是不相干的警告，不能当
-    /// 成原因。
+    /// 没等到回答时报什么：程序退出了的报它自己说的（没说是空的），还在跑的是超时。还在跑的说过什么多半是不相干
+    /// 的警告，不能当成原因。
     pub fn silent(&self) -> RpcError {
         let gone = matches!(
             self.incoming.recv_timeout(LOOK),
             Err(RecvTimeoutError::Disconnected)
         );
-        match gone
-            .then(|| self.complaint())
-            .filter(|text| !text.is_empty())
-        {
-            Some(text) => RpcError::other(text),
-            None => RpcError::new(RpcError::TIMEOUT, ""),
+        match gone {
+            true => RpcError::other(self.complaint()),
+            false => RpcError::new(RpcError::TIMEOUT, ""),
         }
     }
 
     /// 程序报错的最后几行（没回答时给人看）；没有是空的。
     pub fn complaint(&self) -> String {
+        let all = self.errors();
+        let from = all.rmatch_indices('\n').nth(2).map_or(0, |(at, _)| at + 1);
+        all[from..].to_string()
+    }
+
+    /// 程序报的错，整段，去掉空行；没有是空的。
+    pub fn errors(&self) -> String {
         // 程序刚退出时报错可能还没读完
         std::thread::sleep(Duration::from_millis(200));
         let runner = runner();
@@ -308,14 +327,10 @@ impl Lines {
             .unwrap_or_else(|e| e.into_inner())
             .clone();
         let text = (runner.text)(&bytes);
-        let mut tail: Vec<&str> = text
-            .lines()
+        (text.lines())
             .filter(|line| !line.trim().is_empty() && !(runner.noise)(line))
-            .rev()
-            .take(3)
-            .collect();
-        tail.reverse();
-        tail.join("\n")
+            .collect::<Vec<_>>()
+            .join("\n")
     }
 }
 

@@ -824,6 +824,7 @@
     <string name="mem_restore">보관 취소</string>
     <string name="mem_start">정리 시작</string>
     <string name="mem_result">정리 결과</string>
+    <string name="mem_run_stop">정리 취소</string>
     <string name="mem_undo_all">모두 실행 취소</string>
     <string name="mem_undo">실행 취소</string>
     <string name="mem_accept">적용</string>

@@ -1,15 +1,21 @@
 package io.github.finmoor.kuai.ui
 
 import androidx.activity.compose.BackHandler
+import androidx.compose.foundation.background
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsFocusedAsState
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
@@ -21,28 +27,37 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshots.SnapshotStateMap
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import io.github.finmoor.kuai.R
 import io.github.finmoor.kuai.core.AiPast
+import io.github.finmoor.kuai.core.MemShown
 import io.github.finmoor.kuai.core.aiOneshotRule
+import io.github.finmoor.kuai.core.memBook
 import io.github.finmoor.kuai.core.memChosen
 import io.github.finmoor.kuai.core.memHome
 import io.github.finmoor.kuai.core.memKinds
 import io.github.finmoor.kuai.core.memPeers
+import io.github.finmoor.kuai.core.memPlaceOf
+import io.github.finmoor.kuai.core.memProgress
 import io.github.finmoor.kuai.core.memReady
 import io.github.finmoor.kuai.core.memSetup
 import io.github.finmoor.kuai.core.memSharing
+import io.github.finmoor.kuai.core.memStarted
 import io.github.finmoor.kuai.core.memTidying
 import io.github.finmoor.kuai.core.memTurningOn
 import io.github.finmoor.kuai.front.AiNow
 import io.github.finmoor.kuai.front.MemDraft
 import io.github.finmoor.kuai.front.MemNote
+import io.github.finmoor.kuai.front.MemPart
 import io.github.finmoor.kuai.front.MemTidied
 import io.github.finmoor.kuai.front.MemWay
 import io.github.finmoor.kuai.front.PickOffer
@@ -162,7 +177,7 @@ internal fun MemShareSheet(desk: MemDesk, key: String, live: Boolean, onDismiss:
 internal fun MemTidySheet(desk: MemDesk, place: String, live: Boolean, onDismiss: () -> Unit) {
     val scope = rememberCoroutineScope()
     val from = desk.from
-    val view = remember(place) { memTidying(place, from?.title, zoneMinutes()) }
+    val view = remember(place) { memTidying(place, from?.title) }
     var at by remember { mutableStateOf(view.scopes.first().code) }
     var busy by remember { mutableStateOf(false) }
     var writer by remember { mutableStateOf(false) }
@@ -180,15 +195,20 @@ internal fun MemTidySheet(desk: MemDesk, place: String, live: Boolean, onDismiss
         MemWays(view.scopes, at, !busy) { at = it }
         MenuSep()
         ValueRow(stringResource(R.string.mem_model), setup?.model.orEmpty(), onClick = if (setup == null || !live || busy) null else ({ writer = true }))
+        if (!setup?.slow.isNullOrEmpty()) Lead(setup.slow)
         ErrorLine(error)
         Btns {
             Btn(stringResource(R.string.cancel), Modifier.weight(1f), enabled = !busy, onClick = onDismiss)
             Btn(stringResource(R.string.mem_start), Modifier.weight(1f), Kind.MAIN, enabled = live, busy = busy) {
                 busy = true
                 scope.launch {
-                    error = desk.tried { desk.core.memoryTidy(desk.host, place, at, from?.id.orEmpty()) }
+                    var begun: MemShown? = null
+                    error = desk.tried { desk.core.memoryTidy(desk.host, place, at, from?.id.orEmpty()).also { begun = memStarted(place, it) } }
                     busy = false
-                    if (error == null) onDismiss()
+                    if (error != null) return@launch
+                    // 接着看进度
+                    desk.result = begun
+                    onDismiss()
                 }
             }
         }
@@ -236,13 +256,19 @@ internal fun MemWriterSheet(desk: MemDesk, live: Boolean, onDismiss: () -> Unit)
     }
 }
 
-// ---------------- 整理结果 ----------------
+// ---------------- 整理的进度、结果 ----------------
 
-/** 上次整理改了什么：逐条看前后、撤销、采用。 */
+/** 正在整理的写做到哪了，做完了同一页换成结果：逐条看前后、撤销、采用。 */
 @Composable
-internal fun MemResultPage(desk: MemDesk, key: String, live: Boolean, onBack: () -> Unit) {
+internal fun MemResultPage(desk: MemDesk, shown: MemShown, live: Boolean, onBack: () -> Unit) {
     val scope = rememberCoroutineScope()
-    var made by remember(key) { mutableStateOf<MemTidied?>(null) }
+    val key = shown.key
+    var raw by remember(shown) { mutableStateOf<String?>(null) }
+    var made by remember(shown) { mutableStateOf<MemTidied?>(null) }
+    // 看着它做的那一次什么时候开始的
+    var since by remember(shown) { mutableStateOf(shown.since) }
+    // 点了取消：什么都没存下的就回去
+    var stopping by remember(shown) { mutableStateOf(false) }
     var busy by remember { mutableStateOf(false) }
     var error by remember { mutableStateOf<String?>(null) }
     val open = remember { mutableStateMapOf<String, Boolean>() }
@@ -261,21 +287,61 @@ internal fun MemResultPage(desk: MemDesk, key: String, live: Boolean, onBack: ()
         onBack()
     }
     BackHandler(onBack = leave)
-    LaunchedEffect(key, live) { if (live && made == null) ask { desk.core.memoryTidied(desk.host, key) } }
+    val turn = syncTurn(desk.host)
+    LaunchedEffect(shown, live, turn) {
+        if (!live || made != null) return@LaunchedEffect
+        call {
+            val book = desk.core.memoryBook(desk.host, key, "", "", "") ?: return@call null
+            val run = memProgress(book, zoneMinutes())
+            val trouble = if (since > 0uL) memBook(book, zoneMinutes()).project.trouble else ""
+            Triple(book, run?.since, if (run == null) desk.core.memoryTidied(desk.host, key, since, trouble) else null)
+        }.fold({ got ->
+            error = null
+            if (got == null) return@fold leave()
+            raw = got.first
+            since = got.second ?: since
+            made = got.third
+            if (stopping && got.third?.steps?.isEmpty() == true) leave()
+        }, { error = it.reason() })
+    }
+    val run = rememberRun(if (made == null) raw else null)
     val view = made
+    val stop = {
+        stopping = true
+        scope.launch {
+            desk.tried { desk.core.memoryCancel(desk.host) }?.let {
+                error = it
+                stopping = false
+            }
+        }
+        Unit
+    }
     Page(
-        head = { TopBar(stringResource(R.string.mem_result), leave) },
-        foot = if (view?.undo != true) null else ({
-            Btn(stringResource(R.string.mem_undo_all), wide = true, enabled = live, busy = busy) { ask { desk.core.memoryUndo(desk.host, key, emptyList(), false) } }
-        }),
+        head = { TopBar(run?.title ?: view?.title ?: stringResource(R.string.mem_result), leave) },
+        foot = when {
+            run != null -> ({ Btn(stringResource(R.string.mem_run_stop), kind = Kind.SOFT, wide = true, enabled = live, busy = stopping, onClick = stop) })
+            view != null && (view.undo || view.again.isNotEmpty()) -> ({
+                FootColumn {
+                    if (view.again.isNotEmpty()) Btn(view.again, kind = Kind.MAIN, wide = true, enabled = live) { raw?.let { desk.tidying = memPlaceOf(it) } }
+                    if (view.undo) Btn(stringResource(R.string.mem_undo_all), wide = true, enabled = live, busy = busy) { ask { desk.core.memoryUndo(desk.host, key, emptyList(), false) } }
+                }
+            })
+            else -> null
+        },
     ) { pad ->
         Rolling(pad) {
             ErrorLine(error)
+            if (run != null) {
+                Lead(run.about)
+                run.parts.forEachIndexed { at, part -> MemPartRow(part, "part:$at", open) }
+                Spacer(Modifier.height(18.dp))
+                return@Rolling
+            }
             if (view == null) {
                 if (error == null && live) Waiting(stringResource(R.string.reading))
                 return@Rolling
             }
-            Lead(view.line, color = kuai.fg)
+            listOf(view.trouble, view.line).forEach { if (it.isNotEmpty()) Lead(it, color = kuai.fg) }
             if (view.left.isNotEmpty()) Lead(view.left)
             view.steps.forEach { step ->
                 RowItem(
@@ -292,6 +358,40 @@ internal fun MemResultPage(desk: MemDesk, key: String, live: Boolean, onBack: ()
             }
             Spacer(Modifier.height(18.dp))
         }
+    }
+}
+
+/** 整理的一批：看哪几个会话，做到哪了；点开是会话和写出的改动。没点过的只开着正在做的。 */
+@Composable
+private fun MemPartRow(part: MemPart, key: String, open: SnapshotStateMap<String, Boolean>) {
+    val p = kuai
+    val expanded = open[key] ?: (part.state == "run")
+    val mark = @Composable {
+        when (part.state) {
+            "done" -> Ico(R.drawable.ic_circle_check, p.ga, 20.dp)
+            "run" -> Sticks(20.dp)
+            else -> Box(Modifier.size(7.dp).background(p.dim, CircleShape))
+        }
+    }
+    RowItem(part.name, sub = part.said, lines = 2, off = part.state == "wait", lead = mark, onClick = { open[key] = !expanded }) {
+        Ico(if (expanded) R.drawable.ic_chevron_down else R.drawable.ic_chevron_right, p.dim, 16.dp)
+    }
+    if (!expanded) return
+    Column(Modifier.padding(start = EDGE + 36.dp, end = EDGE, bottom = 12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        part.talks.forEach { talk ->
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(7.dp)) {
+                Ico(R.drawable.ic_message_square, p.mute, 14.dp)
+                Text(talk.title, color = p.mute, fontSize = 14.sp, lineHeight = 20.sp, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f, fill = false))
+                Text(talk.note, color = p.dim, fontSize = 13.sp, lineHeight = 20.sp, maxLines = 1)
+            }
+        }
+        part.ops.forEach { op ->
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text(op.tag, color = p.mute, fontSize = 14.5.sp, lineHeight = 21.sp, maxLines = 1)
+                Text(op.about, color = p.fg, fontSize = 14.5.sp, lineHeight = 21.sp)
+            }
+        }
+        if (part.none.isNotEmpty()) Text(part.none, color = p.mute, fontSize = 14.sp, lineHeight = 20.sp)
     }
 }
 

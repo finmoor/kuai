@@ -97,7 +97,8 @@ kuaid 每 10 秒发一次，照抄 `n` 回去。连着 3 次没回算卡死了�
 | `notify.send`、`events.push`、`trigger.watch`、`trigger.unwatch`、`view.open` | 30 秒 |
 | `caps`、`quota`、`quota.reset` | 100 秒 |
 | `secret.get`、`secret.list` | 120 秒 |
-| `oneshot`、`act.aside` | 5 分钟 |
+| `act.aside` | 5 分钟 |
+| `oneshot` | 300 秒没报 [`oneshot.output`](session.md#oneshotoutput) |
 | `step.run` | 10 分钟 |
 | `files.get`、`files.put`、`files.remove` | 30 秒没报[进度](#hostprogress)；`files.get` 写的文件在变大也算 |
 | 别的，`records.read` 第一次读 | 60 秒 |
@@ -268,6 +269,7 @@ SDK 里是处理函数的第二个参数里的 `signal`（`AbortSignal`），直
 | `records.dirty`（通知） | 对话的记录变了，见 [session.md](session.md) |
 | `trigger.fired`（通知） | 触发器该运行了，见 [trigger.md](trigger.md) |
 | `step.output`（通知） | 任务步骤的输出，见 [step.md](step.md) |
+| `oneshot.output`（通知） | 一次性问答写出来的答案，见 [session.md](session.md#oneshotoutput) |
 | `trigger.state`（通知） | 触发器盯不了了、又好了，见 [trigger.md](trigger.md) |
 | `connect.state`（通知） | 打开着的连接断了、又连上了，见 [connect.md](connect.md#connectstate) |
 | `view.changed`（通知） | 页面、面板的内容变了，见 [page.md](page.md) |

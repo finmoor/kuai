@@ -9,7 +9,8 @@ use super::picks::tap;
 use super::*;
 use crate::testkit::{find_label, ready, shown, until};
 
-/// 照旁边 `mode.json` 答：`answer` 是要答的，`hang` 不答，`login` 说没登录；`models` 是有几个模型。
+/// 照旁边 `mode.json` 答：`answer` 是要答的，`hang` 不答，`login` 说没登录；`models` 是有几个模型。有 `part` 的（只有
+/// claude）先写出这一段就停住，等 `mode.json` 里有了 `answer` 再答。
 const FAKE: &str = r#"
 const fs = require("node:fs");
 const path = require("node:path");
@@ -34,6 +35,16 @@ if (args.includes("--input-format") || args.includes("app-server")) {
     say({ type: "assistant", error: "authentication_failed" });
     say({ type: "result", subtype: "success", is_error: true, result: "Not logged in" });
     process.exitCode = 1;
+  } else if (claude && mode.part) {
+    say({ type: "stream_event", event: { type: "content_block_delta", delta: { type: "text_delta", text: mode.part } } });
+    const wait = setInterval(() => {
+      let now = {};
+      // 正写着的读不全：下次再读
+      try { now = JSON.parse(fs.readFileSync(path.join(__dirname, "mode.json"), "utf8")); } catch {}
+      if (now.answer === undefined) return;
+      clearInterval(wait);
+      say({ type: "result", subtype: "success", is_error: false, result: now.answer });
+    }, 50);
   } else if (claude) say({ type: "result", subtype: "success", is_error: false, result: mode.answer });
   else {
     say({ type: "item.completed", item: { type: "agent_message", text: mode.answer } });

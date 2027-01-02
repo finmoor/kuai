@@ -14,7 +14,7 @@ use fr_core::protocol::{ApiError, CAP_MEMORY, ErrorCode};
 use fr_core::store::now_ms;
 use fr_front::memory::{
     self as front, MemAsk, MemBook, MemDraft, MemHome, MemItem, MemKind, MemNote, MemOn, MemPeers,
-    MemSet, MemSetup, MemSide, MemTidied, MemTidy,
+    MemRun, MemSet, MemSetup, MemSide, MemTidied, MemTidy,
 };
 use fr_front::pick::{self, AiSource, PickOffer};
 use fr_front::sync::Clock;
@@ -40,6 +40,14 @@ pub struct MemHost {
     pub machine: String,
     pub name: String,
     pub live: bool,
+}
+
+/// 看哪个项目整理的进度、结果。
+#[derive(Debug, Clone, Default, PartialEq, uniffi::Record)]
+pub struct MemShown {
+    pub key: String,
+    /// 刚开始的那一次什么时候开始的（Unix 秒）；直接来看的是 0
+    pub since: u64,
 }
 
 fn read<T: DeserializeOwned + Default>(text: &str) -> T {
@@ -170,8 +178,23 @@ pub fn mem_sharing(peers: String, on: Vec<String>) -> String {
 
 /// 整理的弹层；`session` 是从哪个会话点开的（标题），不是的是 None。
 #[uniffi::export]
-pub fn mem_tidying(place: String, session: Option<String>, offset: i32) -> MemTidy {
-    front::tidying(&read(&place), session.as_deref(), clock(offset))
+pub fn mem_tidying(place: String, session: Option<String>) -> MemTidy {
+    front::tidying(&read(&place), session.as_deref())
+}
+
+/// 刚开始整理 `place`，接着看它的进度。`shelf` 是 [`Core::memory_tidy`] 回的。
+#[uniffi::export]
+pub fn mem_started(place: String, shelf: String) -> MemShown {
+    MemShown {
+        key: read::<Place>(&place).key,
+        since: read::<Shelf>(&shelf).run.map_or(0, |run| run.since),
+    }
+}
+
+/// 正在整理的是 `book` 这个项目：做到哪了，每秒重算；不是的是 None。
+#[uniffi::export]
+pub fn mem_progress(book: String, offset: i32) -> Option<MemRun> {
+    front::progress(&read(&book), clock(offset))
 }
 
 /// 「整理…」。
@@ -433,10 +456,16 @@ impl Core {
         self.memory(&host, method::CANCEL, json!({}))
     }
 
-    /// 上次整理的结果。
-    pub fn memory_tidied(&self, host: String, key: String) -> Result<MemTidied, CoreError> {
+    /// 上次整理的结果。看着它做完的，`since` 是那一次什么时候开始的，`trouble` 是没成的原因；直接来看的是 0、空的。
+    pub fn memory_tidied(
+        &self,
+        host: String,
+        key: String,
+        since: u64,
+        trouble: String,
+    ) -> Result<MemTidied, CoreError> {
         let made: Tidied = self.memory_ask(&host, method::TIDIED, json!({ "key": key }))?;
-        Ok(front::tidied(&made))
+        Ok(front::tidied(&made, since, &trouble))
     }
 
     /// 撤销几条，空着是全部；`accept` 是采用等着的。
@@ -449,7 +478,7 @@ impl Core {
     ) -> Result<MemTidied, CoreError> {
         let ask = json!({ "key": key, "steps": steps, "accept": accept });
         let made: Tidied = self.memory_ask(&host, method::UNDO, ask)?;
-        Ok(front::tidied(&made))
+        Ok(front::tidied(&made, 0, ""))
     }
 
     /// 整理用得了的程序，给 [`mem_setup`]。
@@ -519,7 +548,7 @@ mod tests {
             ("m2//w", "/w · 同一仓库")
         );
         assert!(mem_sharing(peers, Vec::new()).starts_with("取消与 1 个项目共用"));
-        assert_eq!(mem_tidying(place, Some("修登录".into()), 0).scopes.len(), 2);
+        assert_eq!(mem_tidying(place, Some("修登录".into())).scopes.len(), 2);
         // 程序还没读到的，选程序那一处空着
         assert!(mem_setup(shelf, String::new()).seats.is_empty());
         let book =
@@ -527,6 +556,10 @@ mod tests {
         let book = book.to_string();
         assert_eq!(mem_book(book.clone(), 0).lives.len(), 1);
         assert_eq!(mem_found(book.clone(), 0).len(), 1);
+        assert!(mem_progress(book.clone(), 0).is_none());
+        let begun = json!({ "run": { "since": 7 } }).to_string();
+        let shown = mem_started(mem_place_of(book.clone()), begun);
+        assert_eq!((&*shown.key, shown.since), ("k", 7));
         assert_eq!(
             (mem_seat(book.clone()).as_str(), mem_main(book.clone())),
             ("1", false)

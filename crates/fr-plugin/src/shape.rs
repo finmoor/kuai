@@ -230,6 +230,7 @@ pub const FROM_PLUGIN: &[Method] = methods! {
     "trigger.fired" TriggerFired;
     "trigger.state" TriggerState;
     "step.output" StepSaid;
+    "oneshot.output" OneshotSaid;
     "connect.state" ConnectState;
     "view.changed" ViewChanged [blocks];
 };

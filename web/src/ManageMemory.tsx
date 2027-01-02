@@ -1,6 +1,6 @@
 // 设置 → 记忆（同电脑版 fr-app/src/memory_page.rs）：总开关、使用范围、各项目的记忆、自动整理的设置；一个项目的各条，
-// 会话右侧栏点开的是同一个部件；开启、选项目、与其他项目共用、整理、结果、新建和编辑的对话框。写什么字都由核心定（`fr_front::memory`），这里只画、只调
-// 接口。记忆变了、整理有进展，主机都推一次（`sync_turn`），照着重读。
+// 会话右侧栏点开的是同一个部件；开启、选项目、与其他项目共用、整理、整理的进度和结果（同一个）、新建和编辑的对话框。写什么字
+// 都由核心定（`fr_front::memory`），这里只画、只调接口。记忆变了、整理有进展，主机都推一次（`sync_turn`），照着重读。
 import { ByHost, type Desk, type Host, useHosts } from "./byHost";
 import { signal } from "@preact/signals";
 import type { ComponentChildren } from "preact";
@@ -15,6 +15,7 @@ import {
   mem_model_note,
   mem_note,
   mem_peers,
+  mem_progress,
   mem_ready,
   mem_removal,
   mem_save,
@@ -58,9 +59,13 @@ interface Project {
   talks: string;
   asked: string;
   trouble: string;
+  /** 是没成，要提醒；用户自己取消的不是 */
+  warn: boolean;
+  halted: boolean;
   run: string;
   news: boolean;
-  tidy: boolean;
+  /** 整理的按钮写什么；没有能整理的空着 */
+  tidy: string;
   open: boolean;
 }
 interface Home {
@@ -100,6 +105,7 @@ interface Setup {
   follows: boolean;
   seats: AiSeat[];
   now: AiNow;
+  slow: string;
 }
 interface By {
   text: string;
@@ -188,10 +194,31 @@ interface Step {
   view: FileView;
 }
 interface Tidied {
+  title: string;
+  trouble: string;
+  again: string;
   line: string;
   left: string;
   steps: Step[];
   undo: boolean;
+}
+
+/** 正在做的一次整理 */
+interface Run {
+  since: number;
+  line: string;
+  title: string;
+  about: string;
+  parts: Part[];
+}
+/** 其中一批 */
+interface Part {
+  name: string;
+  said: string;
+  state: "wait" | "run" | "done";
+  talks: { title: string; note: string }[];
+  ops: { tag: string; about: string }[];
+  none: string;
 }
 
 // 主机给的里面要直接看的几样，别的原样交给核心
@@ -201,6 +228,8 @@ export interface Place {
   name: string;
   dir: string;
   on: boolean;
+  /** 上次整理没做完的原因；做完了的没有 */
+  trouble?: string;
 }
 interface RawBook {
   /** 总开关 */
@@ -211,6 +240,7 @@ interface RawBook {
 interface RawShelf {
   projects: Place[];
   setup: object;
+  run?: { since: number };
   /** 共用设置的各台；没有别的主机时可能没有 */
   hosts?: { machine: string; live: boolean }[];
 }
@@ -246,7 +276,8 @@ type Open =
   | { kind: "names" }
   | { kind: "share"; key: string }
   | { kind: "tidy"; place: Place; from?: From }
-  | { kind: "result"; key: string }
+  /** 进度、结果；`since`：刚开始的那一次什么时候开始的 */
+  | { kind: "result"; key: string; since?: number }
   | { kind: "edit"; key: string; note?: Note; done: (name: string) => void }
   | null;
 const dialog = signal<Open>(null);
@@ -435,6 +466,29 @@ function Writer(props: { off: boolean }) {
   );
 }
 
+/** 整理用的程序想得深的，提醒一句一批要几分钟。 */
+function Slow() {
+  const setup = setupOf();
+  const slow = setup && oneshot.value ? read<Setup>(mem_setup(setup, oneshot.value)).slow : "";
+  return slow ? <p class="mem-said">{slow}</p> : null;
+}
+
+/** `going` 时每秒重画一次：写着用了多久。 */
+function useTicking(going: boolean): void {
+  const [, beat] = useState(0);
+  useEffect(() => {
+    if (!going) return;
+    const timer = window.setInterval(() => beat((n) => n + 1), 1000);
+    return () => window.clearInterval(timer);
+  }, [going]);
+}
+
+/** 正在整理的是 `book` 这个项目：做到哪了。 */
+const runOf = (book: string): Run | null => {
+  const run = book && mem_progress(book, ...now());
+  return run ? read<Run>(run) : null;
+};
+
 const waiting = () => error.value || (link.value.phase === "live" ? t("正在读取…") : t("主机未连接"));
 
 // ---------- 清单 ----------
@@ -462,7 +516,7 @@ function ProjectRow(props: { row: Project; busy: boolean; off: boolean; host?: H
         </b>
         <small title={row.mates || row.line}>{row.line}</small>
         {row.trouble && (
-          <small class="warn" title={row.trouble}>
+          <small class={row.warn ? "warn" : ""} title={row.trouble}>
             {row.trouble}
           </small>
         )}
@@ -481,14 +535,14 @@ function ProjectRow(props: { row: Project; busy: boolean; off: boolean; host?: H
           {t("取消")}
         </Btn>
       )}
-      {row.news && (
+      {(row.run || row.news || row.halted) && (
         <Btn disabled={off} onClick={alone(() => (dialog.value = { kind: "result", key: row.key }))}>
-          {t("查看结果")}
+          {row.run ? t("查看进度") : t("查看结果")}
         </Btn>
       )}
       {row.tidy && place && (
         <Btn disabled={off || props.busy} onClick={alone(() => (dialog.value = { kind: "tidy", place }))}>
-          {mem_tidy_label()}
+          {row.tidy}
         </Btn>
       )}
       {row.on ? (
@@ -761,6 +815,8 @@ export function Pane(props: { at: At; book: Book; from?: From; adding?: { curren
   const found = useFound(at, query.trim(), book.raw);
   const off = link.value.phase !== "live";
   const small = narrow.value;
+  const run = runOf(book.raw);
+  useTicking(!!run);
   if (!book.raw) return <p class="mem-said">{book.error || (off ? t("主机未连接") : t("正在读取…"))}</p>;
   const view = bookView(book.raw);
   const whole = read<RawBook>(book.raw);
@@ -779,6 +835,7 @@ export function Pane(props: { at: At; book: Book; from?: From; adding?: { curren
   const add = () => (dialog.value = { kind: "edit", key: whole.place.key, done: show });
   if (props.adding) props.adding.current = add;
   const { project } = view;
+  const result = () => (dialog.value = { kind: "result", key: project.key });
   const news = project.news ? t("整理完成") : project.asked;
   const tab = (now: boolean, text: string, count: number) => (
     <button
@@ -821,10 +878,13 @@ export function Pane(props: { at: At; book: Book; from?: From; adding?: { curren
           )}
         </div>
       )}
-      {project.run && (
+      {run && (
         <div class="ly-strip">
           <i class="spin sm" />
-          <span>{project.run}</span>
+          <span class="mem-run">{run.line}</span>
+          <Btn disabled={off} onClick={result}>
+            {t("查看进度")}
+          </Btn>
           <Btn disabled={off} onClick={cancel}>
             {t("取消")}
           </Btn>
@@ -839,14 +899,24 @@ export function Pane(props: { at: At; book: Book; from?: From; adding?: { curren
         </Strip>
       )}
       {project.trouble && (
-        <Strip icon="triangleAlert" tone="warn">
+        <Strip icon={project.warn ? "triangleAlert" : "info"} tone={project.warn ? "warn" : undefined}>
           <span>{project.trouble}</span>
+          {project.halted && (
+            <Btn disabled={off} onClick={result}>
+              {t("查看结果")}
+            </Btn>
+          )}
+          {project.tidy && (
+            <Btn disabled={off || view.busy} onClick={() => tidyBook(book.raw, props.from)}>
+              {project.tidy}
+            </Btn>
+          )}
         </Strip>
       )}
       {news && (
         <Strip icon="sparkles">
           <span>{news}</span>
-          <Btn disabled={off} onClick={() => (dialog.value = { kind: "result", key: project.key })}>
+          <Btn disabled={off} onClick={result}>
             {t("查看结果")}
           </Btn>
         </Strip>
@@ -1173,8 +1243,7 @@ function ShareDialog(props: { project: string; onClose: () => void }) {
 
 function TidyDialog(props: { place: Place; from?: From; onClose: () => void }) {
   const { place, from, onClose } = props;
-  const [[at, offset]] = useState(now);
-  const view = read<{ title: string; scopes: Way[] }>(mem_tidying(JSON.stringify(place), from?.title, at, offset));
+  const view = read<{ title: string; scopes: Way[] }>(mem_tidying(JSON.stringify(place), from?.title));
   const [scope, setScope] = useState(view.scopes[0]?.code ?? "own");
   const [busy, setBusy] = useState(false);
   const [bad, setBad] = useState("");
@@ -1182,8 +1251,10 @@ function TidyDialog(props: { place: Place; from?: From; onClose: () => void }) {
     setBusy(true);
     setBad("");
     try {
-      accept(await call("memory.tidy", { key: place.key, scope: scope === "session" && from ? { session: from.id } : scope }));
-      onClose();
+      const shelf = await call<RawShelf>("memory.tidy", { key: place.key, scope: scope === "session" && from ? { session: from.id } : scope });
+      accept(shelf);
+      // 接着看进度
+      dialog.value = { kind: "result", key: place.key, since: shelf.run?.since };
     } catch (err) {
       setBad(reason(err));
       setBusy(false);
@@ -1196,17 +1267,69 @@ function TidyDialog(props: { place: Place; from?: From; onClose: () => void }) {
         <span>{t("使用的模型")}</span>
         <Writer off={busy} />
       </div>
+      <Slow />
       {bad && <p class="dbad">{bad}</p>}
       <Foot busy={busy} label={t("开始整理|记忆")} onSend={() => void run()} />
     </Dialog>
   );
 }
 
-function ResultDialog(props: { project: string; onClose: () => void }) {
+/** 整理的一批：看哪几个会话，做到哪了；点开是会话和写出的改动。 */
+function PartRow(props: { part: Part; open: boolean; onFlip: () => void }) {
+  const { part, open } = props;
+  return (
+    <div class={`mem-step mem-part ${part.state}`}>
+      <div>
+        <button type="button" aria-expanded={open} onClick={props.onFlip}>
+          <Icon name={open ? "down" : "right"} />
+          <span>{part.name}</span>
+        </button>
+        <small>{part.said}</small>
+        {part.state === "done" ? <Icon name="circleCheck" /> : <i class={part.state === "run" ? "spin sm" : "mem-dot"} />}
+      </div>
+      {open && (
+        <div class="mem-in">
+          {part.talks.length > 0 && (
+            <div class="mem-talks">
+              {part.talks.map((talk, at) => (
+                <span key={at}>
+                  <Icon name="chat" />
+                  <span>{talk.title}</span>
+                  <small>{talk.note}</small>
+                </span>
+              ))}
+            </div>
+          )}
+          {part.ops.map((op, at) => (
+            <p key={at} class="mem-op">
+              <i>{op.tag}</i>
+              <span>{op.about}</span>
+            </p>
+          ))}
+          {part.none && <p class="mem-said">{part.none}</p>}
+        </div>
+      )}
+    </div>
+  );
+}
+
+/** 在做的写做到哪了，做完了换成结果。`since`：看着它做的那一次什么时候开始的；直接来看结果的没有。 */
+function ResultDialog(props: { project: string; since?: number; onClose: () => void }) {
+  const book = useBook({ key: props.project });
+  const since = useRef(props.since ?? 0);
   const [got, setGot] = useState("");
   const [open, setOpen] = useState<number[]>([]);
+  /** 进度里点开、收起过的几批；没点过的只开着正在做的 */
+  const [flips, setFlips] = useState<Record<number, boolean>>({});
+  /** 点了取消：什么都没存下的就关上 */
+  const [stopping, setStopping] = useState(false);
   const [busy, setBusy] = useState(false);
   const [bad, setBad] = useState("");
+  const off = link.value.phase !== "live";
+  const run = got ? null : runOf(book.raw);
+  useTicking(!!run);
+  if (run) since.current = run.since;
+  const going = !!run;
   const ask = async (method: string, params: object) => {
     setBusy(true);
     setBad("");
@@ -1217,14 +1340,47 @@ function ResultDialog(props: { project: string; onClose: () => void }) {
     }
     setBusy(false);
   };
-  useEffect(() => void ask("memory.tidied", {}), []);
-  const view = got ? read<Tidied>(mem_tidied(got)) : null;
+  useEffect(() => {
+    if (book.raw && !going && !got) void ask("memory.tidied", {});
+  }, [!!book.raw, going]);
+  const trouble = (since.current && book.raw && bookPlace(book.raw).trouble) || "";
+  const view = got ? read<Tidied>(mem_tidied(got, since.current, trouble)) : null;
+  // 取消的、没存下什么的：页上写着，不用再看
+  const nothing = stopping && view?.steps.length === 0;
+  useEffect(() => void (nothing && props.onClose()), [nothing]);
   const undo = (steps: number[], accept: boolean) => void ask("memory.undo", { steps, accept });
+  if (run) {
+    const stop = () => {
+      setStopping(true);
+      cancel();
+    };
+    return (
+      <Dialog title={run.title} onClose={props.onClose} width={680} class="mdlg mem-dlg">
+        <p class="mem-said mem-run">{run.about}</p>
+        <div class="mem-steps">
+          {run.parts.map((part, at) => {
+            const on = flips[at] ?? part.state === "run";
+            return <PartRow key={at} part={part} open={on} onFlip={() => setFlips({ ...flips, [at]: !on })} />;
+          })}
+        </div>
+        <div class="dbtns">
+          <button class="btn ghost mem-left" disabled={off || stopping} onClick={stop}>
+            {stopping ? t("正在取消…") : t("取消整理")}
+          </button>
+          <button class="btn pri" onClick={props.onClose}>
+            {t("在后台继续")}
+          </button>
+        </div>
+      </Dialog>
+    );
+  }
+  const failed = bad || (view ? "" : book.error);
   return (
-    <Dialog title={t("整理结果")} onClose={props.onClose} width={680} class="mdlg mem-dlg">
+    <Dialog title={view?.title ?? (since.current ? t("正在整理…") : t("整理结果"))} onClose={props.onClose} width={680} class="mdlg mem-dlg">
       <div class="mem-steps">
-        {!view && !bad && <p class="mem-said">{t("正在读取…")}</p>}
-        {view && <p class="mem-line">{view.line}</p>}
+        {!view && !failed && <p class="mem-said">{t("正在读取…")}</p>}
+        {view?.trouble && <p class="mem-line">{view.trouble}</p>}
+        {view?.line && <p class="mem-line">{view.line}</p>}
         {view?.left && <p class="mem-said">{view.left}</p>}
         {view?.steps.map((step) => {
           const on = open.includes(step.at);
@@ -1257,14 +1413,19 @@ function ResultDialog(props: { project: string; onClose: () => void }) {
           );
         })}
       </div>
-      {bad && <p class="dbad">{bad}</p>}
+      {failed && <p class="dbad">{failed}</p>}
       <div class="dbtns">
         <button class="btn ghost mem-left" disabled={busy || !view?.undo} onClick={() => undo([], false)}>
           {t("全部撤销")}
         </button>
-        <button class="btn pri" onClick={props.onClose}>
-          {t("完成")}
+        <button class={view?.again ? "btn" : "btn pri"} onClick={props.onClose}>
+          {view?.again ? t("关闭") : t("完成")}
         </button>
+        {view?.again && (
+          <button class="btn pri" disabled={off} onClick={() => tidyBook(book.raw)}>
+            {view.again}
+          </button>
+        )}
       </div>
     </Dialog>
   );
@@ -1352,7 +1513,7 @@ export function MemoryDialogs() {
     case "tidy":
       return <TidyDialog place={now.place} from={now.from} onClose={close} />;
     case "result":
-      return <ResultDialog project={now.key} onClose={close} />;
+      return <ResultDialog key={`${now.key} ${now.since ?? ""}`} project={now.key} since={now.since} onClose={close} />;
     case "edit":
       return <EditDialog project={now.key} note={now.note} onDone={now.done} onClose={close} />;
     default:

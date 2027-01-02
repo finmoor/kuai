@@ -258,6 +258,47 @@ def make_kit():
         make_skill(WORK / 'kit' / 'skills', name)
 
 
+TIDIER = '''"""替身 Claude Code 的一次性问答，照旁边的 tidy.json：先写出 part 这一段，等有了 answer 再答。"""
+import json, pathlib, sys, time
+sys.stdin.buffer.read()
+file = pathlib.Path(__file__).with_name('tidy.json')
+
+
+def say(one):
+    print(json.dumps(one), flush=True)
+
+
+told = False
+while True:
+    try:
+        mode = json.loads(file.read_text(encoding='utf-8'))
+    except (OSError, ValueError):  # 正写着
+        mode = {}
+    if 'answer' in mode:
+        say({'type': 'result', 'subtype': 'success', 'is_error': False, 'result': mode['answer']})
+        break
+    if 'part' in mode and not told:
+        told = True
+        say({'type': 'stream_event', 'event': {'type': 'content_block_delta', 'delta': {'type': 'text_delta', 'text': mode['part']}}})
+    time.sleep(0.1)
+'''
+
+
+def make_tidier():
+    """整理记忆用的程序。平时不列：要用的测试自己列出来、选上它。"""
+    script = FAKE / 'tidier.py'
+    script.write_text(TIDIER, encoding='utf-8', newline='\n')
+    command = FAKE / ('tidier.cmd' if os.name == 'nt' else 'tidier')
+    if os.name == 'nt':
+        command.write_text(f'@"{sys.executable}" "{script}"\r\n')
+    else:
+        command.write_text(f'#!/bin/sh\nexec "{sys.executable}" "{script}"\n')
+        command.chmod(0o755)
+    preset = kuai('preset', 'add', '--name', '替身整理', '--program', 'claude', '--command', command.as_posix())
+    if preset['code']:
+        sys.exit(f'加不了预设：{preset}')
+
+
 class Line:
     """手机连过来的那条线：假 sshd。断开就是结束它。"""
 
@@ -370,6 +411,7 @@ def start_host():
     preset = kuai('preset', 'add', '--name', '替身 Codex', '--program', 'codex', '--home', str(FAKE / 'codex-home'), '--command', f'{codex} fake-threads')
     if preset['code']:
         sys.exit(f'加不了预设：{preset}')
+    make_tidier()
     # 手机上新建会话默认用列着的头一个：别的都不列
     kuai('preset', 'default', '替身')
     for one in json.loads(kuai('preset', 'list', '--json')['out'])['items']:

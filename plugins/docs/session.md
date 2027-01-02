@@ -487,7 +487,7 @@ bins = ["pi"]
 
 ### `oneshot`
 
-问一句、答一句，不留下对话。写提交说明用它，用户没指定时由默认预设那家来答，它做不了的往后找。
+问一句、答一句，不留下对话。写提交说明、整理记忆用它，用户没指定时由默认预设那家来答，它做不了的往后找。
 
 ```json
 {"jsonrpc": "2.0", "id": 19, "method": "oneshot", "params": {
@@ -496,7 +496,7 @@ bins = ["pi"]
     "argv": ["pi"], "command": "pi", "env": {"PI_CODING_AGENT_DIR": "/home/me/.pi-work"}, "user": {"root": false}
   },
   "prompt": "Write the commit message for the changes below. …",
-  "model": "openai/gpt-6-mini", "effort": "medium"
+  "model": "openai/gpt-6-mini", "effort": "medium", "key": "9f2c…"
 }}
 {"jsonrpc": "2.0", "id": 19, "result": {"text": "登录失败时重试 2 次"}}
 ```
@@ -507,6 +507,20 @@ bins = ["pi"]
 - `model` 不写用程序自己的默认；写法同 `caps` 给的 `id`。
 - `effort` 是 `caps` 里的一档思考深度，不写用低的；模型没有这一档的照程序的默认，不要报错。`tier` 是速度档，清单里有 `option:tier` 的才会给，不写用程序设置里的。
 - 没登录回 `-32004`，用量到上限回 `-32015`，用户看到的话由 kuaid 写；别的错写程序的原话。
+- 整理记忆一次要想几分钟，中间用 [`oneshot.output`](#oneshotoutput) 报着。
+
+### `oneshot.output`
+
+插件发的通知：`oneshot` 的答案又写出来一段，接在后面。整理记忆的进度照它画。
+
+```json
+{"jsonrpc": "2.0", "method": "oneshot.output", "params": {"key": "9f2c…", "text": "登录失败时"}}
+```
+
+- `key` 是 `oneshot` 给的，没给的不用报。
+- kuaid 连着 5 分钟没听到就不等了。还在想、没写字的，每半分钟发一条 `text` 是空的。
+- 攒一攒再发，一秒几条就够。最后以 `oneshot` 的回答为准。
+- 程序中间看不出动静的，插件自己定一个总的时限，这阵替它报着。
 
 ### `handoff.path`
 
@@ -732,7 +746,7 @@ serve(
 
 ## 时限和出错
 
-- `locate`、`records.read`、`session.open` 10 秒，第一次读（`open`）60 秒，`caps` 100 秒，`oneshot` 5 分钟，别的 60 秒。
+- `locate`、`records.read`、`session.open` 10 秒，第一次读（`open`）60 秒，`caps` 100 秒，`oneshot` 5 分钟没报 `oneshot.output`，别的 60 秒。
 - `locate`、`records.read` 问得勤，问一次不要整份重读：记着读到哪了，从那里往后读。
 - 没做的方法回 `-32601`（SDK 替你回），这个版本做不了的回 `-32001`：都当没有这个功能。
 - `launch`、`resume` 报错的 `message` 直接给用户看。

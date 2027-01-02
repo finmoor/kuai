@@ -1,12 +1,14 @@
 //! 整理：从会话里记下以后用得着的，合并重复的，把索引缩短。规则在 [`fr_core::tidy`]。
 //!
-//! - 一次只整理一个项目，在后台做；几批都问完、核对过才一起写（[`Memory::commit`]）。写以前「取消」都管用。
-//! - 按会话记着整理到第几轮：旧会话又聊了的只看新的，写进去以后才往前推。
+//! - 一次只整理一个项目，在后台做，分几批问。做完一批写一批（[`Memory::commit`]）：没成的、取消的（马上停）不影响做完的
+//!   几批。做到哪了、模型写出了什么记在 [`Run`] 里。
+//! - 按会话记着整理到第几轮：旧会话又聊了的只看新的，写进去以后才往前推。一次排不下的、没做完的留到下次（[`One::seen`]）。
 //! - 改了什么记在 `tidied.json`，逐条能撤销；自动整理要改用户的要求、关于用户的，只列出来等人采用。
 //! - 自动的每小时看一次：到了间隔、有新的、没有会话在干活、额度够才做。各台只整理自己的会话。
 //! - 手动的连别的主机上的会话一起：摘录由那台算好了给（[`Memory::excerpts`]），借出去的那阵它自己不整理；写完告诉它整理到
 //!   哪了（[`Memory::told_reached`]）。没连着的不算。
 
+use std::cell::RefCell;
 use std::collections::{BTreeMap, HashMap};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
@@ -19,7 +21,7 @@ use fr_core::memory::*;
 use fr_core::oneshot::Choice;
 use fr_core::protocol::{ApiError, ErrorCode};
 use fr_core::tf;
-use fr_core::tidy::{self as rules, Batch};
+use fr_core::tidy as rules;
 
 use super::{Memory, One, now, refuse};
 use crate::private;
@@ -55,7 +57,16 @@ pub trait Talks: Send + Sync {
     fn items(&self, talk: &Talk) -> Result<Vec<Item>>;
     /// 终端里现在连着的
     fn of_term(&self, term: &str) -> Option<Talk>;
-    fn ask(&self, prompt: &str, using: Option<Choice>) -> Result<String>;
+    /// 问一句。`stop` 置位了马上不等；答案边写边把新的一段给 `heard`
+    fn ask(
+        &self,
+        prompt: &str,
+        using: Option<Choice>,
+        stop: &Arc<AtomicBool>,
+        heard: &dyn Fn(&str),
+    ) -> Result<String>;
+    /// 实际用哪家、哪个模型，和它叫什么
+    fn using(&self, using: Option<Choice>) -> Option<(Choice, String)>;
     /// 用的那家额度还剩百分之几；查不到是 None
     fn room(&self, using: Option<Choice>) -> Option<u8>;
     /// 有没有会话在干活
@@ -66,7 +77,9 @@ pub trait Talks: Send + Sync {
 pub(super) struct Tidying {
     now: Mutex<Option<(Run, Arc<AtomicBool>)>>,
     /// 各个项目还有几个会话没整理，什么时候数的
-    counts: Mutex<HashMap<String, (Instant, usize)>>,
+    pub(super) counts: Mutex<HashMap<String, (Instant, usize)>>,
+    /// 刚用上的项目还没数
+    pub(super) uncounted: AtomicBool,
     /// Claude Code 自己的目录里有几条还没导入
     own: AtomicUsize,
     /// 项目的会话借给别的主机整理了，什么时候借的
@@ -82,12 +95,60 @@ struct Said {
 /// 会话 → 整理到第几轮、那时它最近一次写。
 type Marks = Vec<(String, (usize, u64))>;
 
+/// 借了会话来的各台（机器标识）→ 整理到哪了。
+type Theirs = BTreeMap<String, Marks>;
+
+/// 停在半路：前面几批已经写进去了。
+#[derive(Debug)]
+pub(super) struct Halt {
+    /// 做完了几批
+    pub done: usize,
+    /// 后面还有没整理的会话
+    pub more: bool,
+    pub err: anyhow::Error,
+}
+
+impl From<anyhow::Error> for Halt {
+    fn from(err: anyhow::Error) -> Halt {
+        Halt {
+            done: 0,
+            more: false,
+            err,
+        }
+    }
+}
+
+impl Halt {
+    /// 写给人看的。`first`：刚导入的。
+    fn said(&self, stopped: bool, first: bool) -> String {
+        let err = format!("{:#}", self.err);
+        let err = err.trim_end_matches(['。', '.']);
+        match (stopped, self.done) {
+            (true, 0) if first => tr("已导入，未整理").into(),
+            (true, 0) => String::new(),
+            (true, n) => tf!("整理已取消，已完成的 {n} 批已保存", n),
+            (false, 0) => tf!("整理未完成：{err}", err),
+            (false, n) => tf!(
+                "整理未完成：第 {nth} 批，{err}。已完成的 {n} 批已保存。",
+                nth = n + 1,
+                err,
+                n
+            ),
+        }
+    }
+}
+
 /// 做了什么（[`super::Edited::did`]）、是哪几条。
 type Did = BTreeMap<&'static str, Vec<String>>;
 
 impl Tidying {
     pub fn run(&self) -> Option<Run> {
         self.now.locked().as_ref().map(|(run, _)| run.clone())
+    }
+
+    /// 正在整理编号是 `all` 的这个项目。
+    pub fn on(&self, all: &[String]) -> bool {
+        (self.now.locked().as_ref()).is_some_and(|(run, _)| all.contains(&run.key))
     }
 
     pub fn cancel(&self) {
@@ -100,7 +161,7 @@ impl Tidying {
         self.counts.locked().get(id).map_or(0, |(_, count)| *count)
     }
 
-    fn lent(&self, id: &str) -> bool {
+    pub(super) fn lent(&self, id: &str) -> bool {
         (self.lent.locked().get(id)).is_some_and(|at| at.elapsed() < LENT)
     }
 }
@@ -146,8 +207,8 @@ impl Memory {
     }
 
     /// 有新内容、还没整理的会话。
-    fn fresh_talks(&self, one: &One) -> Vec<Talk> {
-        let since = match one.tidied {
+    pub(super) fn fresh_talks(&self, one: &One) -> Vec<Talk> {
+        let since = match one.seen {
             0 => now().saturating_sub(FIRST),
             at => at,
         };
@@ -214,7 +275,7 @@ impl Memory {
         let Some(one) = self.mine(&ask.keys) else {
             return Ok(Vec::new());
         };
-        if (self.tidying.run()).is_some_and(|run| one.all.contains(&run.key)) {
+        if self.tidying.on(&one.all) {
             return Err(refuse(ErrorCode::Conflict, tr("正在整理")));
         }
         (self.tidying.lent.locked()).insert(one.id.clone(), Instant::now());
@@ -230,20 +291,27 @@ impl Memory {
             .collect())
     }
 
-    /// 借去整理的那台做完了。
-    pub(super) fn told_reached(&self, ask: &Reached) -> Result<()> {
+    /// 借去整理的那台做完了，或者停了。
+    pub(super) fn told_reached(self: &Arc<Self>, ask: &Reached) -> Result<()> {
         let Some(one) = self.mine(&ask.keys) else {
             return Ok(());
         };
-        self.reached(&one, ask.marks.clone())?;
         self.tidying.lent.locked().remove(&one.id);
-        self.tidying.counts.locked().remove(&one.id);
-        self.count_talks();
+        if !ask.marks.is_empty() {
+            self.reached(&one, ask.marks.clone())?;
+            self.edit(&one, |one| {
+                one.tidied = now();
+                one.trouble.clear();
+            })?;
+        }
+        // 那台等着回话，说它做完了：不让它等这里列会话
+        let memory = self.clone();
+        std::thread::spawn(move || memory.caught_up(&one));
         Ok(())
     }
 
-    /// 别的主机上这个项目没整理的会话。连不上的跳过；那台自己正整理着的，这次不做。
-    fn hear_others(&self, one: &One) -> Result<Vec<Said>> {
+    /// 别的主机上这个项目没整理的会话。连不上的跳过；那台自己正整理着的，这次不做。借了的记进 `theirs`。
+    fn hear_others(&self, one: &One, theirs: &mut Theirs) -> Result<Vec<Said>> {
         let view = self.around.projects.view();
         let has = |machine: &str| {
             let mut spots = view.spots.iter();
@@ -260,10 +328,13 @@ impl Memory {
             let got = (self.around.far)(&host.machine, method::EXCERPTS, ask.clone())
                 .and_then(|got| Ok(serde_json::from_value::<Vec<Heard>>(got)?));
             match got {
-                Ok(heard) => made.extend(heard.into_iter().map(|heard| Said {
-                    machine: host.machine.clone(),
-                    heard,
-                })),
+                Ok(heard) => {
+                    theirs.entry(host.machine.clone()).or_default();
+                    made.extend(heard.into_iter().map(|heard| Said {
+                        machine: host.machine.clone(),
+                        heard,
+                    }));
+                }
                 Err(err) if ApiError::code_of(&err) == Some(ErrorCode::Conflict) => {
                     return Err(refuse(
                         ErrorCode::Conflict,
@@ -286,13 +357,19 @@ impl Memory {
             if known.is_some_and(|(at, _)| at.elapsed() < COUNTED) {
                 continue;
             }
-            let count = self.fresh_talks(one).len();
-            let made = (Instant::now(), count);
-            self.tidying.counts.locked().insert(one.id.clone(), made);
-            if known.is_none_or(|(_, was)| was != count) {
-                self.changed();
-            }
+            self.recount(one);
         }
+    }
+
+    /// 列出项目没整理的会话，数目变了告诉界面。要问各家的插件，几秒到几十秒。
+    fn recount(&self, one: &One) -> Vec<Talk> {
+        let left = self.fresh_talks(one);
+        let made = (Instant::now(), left.len());
+        let was = (self.tidying.counts.locked()).insert(one.id.clone(), made);
+        if was.is_none_or(|(_, was)| was != left.len()) {
+            self.changed();
+        }
+        left
     }
 
     /// 到点了没有。
@@ -335,9 +412,34 @@ impl Memory {
         self.kept.locked().apply(|kept| {
             if let Some(one) = kept.projects.iter_mut().find(|old| old.id == one.id) {
                 one.trouble = why.to_string();
+                (one.halted, one.cancelled) = (false, false);
             }
         });
         self.changed();
+    }
+
+    /// 改存着的这个项目。
+    fn edit(&self, one: &One, change: impl FnOnce(&mut One)) -> Result<()> {
+        self.kept.locked().change(|kept| {
+            if let Some(one) = kept.projects.iter_mut().find(|old| old.id == one.id) {
+                change(one);
+            }
+        })
+    }
+
+    /// 停在半路：为什么停的写在结果里；没有做完的批数的，结果还是上次的，只在项目上写着。
+    fn halted(&self, one: &One, halt: &Halt, said: &str, cancelled: bool) -> Result<()> {
+        if halt.done > 0 {
+            let _work = self.work.locked();
+            let mut made = self.tidied(one);
+            made.trouble = said.to_string();
+            self.keep_tidied(one, &made)?;
+        }
+        self.edit(one, |one| {
+            one.trouble = said.to_string();
+            one.halted = halt.done > 0 && halt.more;
+            one.cancelled = cancelled;
+        })
     }
 
     /// 开始整理。`first`：刚导入的，取消了要说一声没整理。
@@ -352,62 +454,94 @@ impl Memory {
         }
         let stop = Arc::new(AtomicBool::new(false));
         {
-            let mut now = self.tidying.now.locked();
-            if now.is_some() || self.tidying.lent(&one.id) {
+            let mut doing = self.tidying.now.locked();
+            if doing.is_some() || self.tidying.lent(&one.id) {
                 return Err(refuse(ErrorCode::Conflict, tr("正在整理")));
             }
             let run = Run {
                 key: one.id.clone(),
+                since: now(),
                 ..Run::default()
             };
-            *now = Some((run, stop.clone()));
+            *doing = Some((run, stop.clone()));
         }
         self.changed();
         let memory = self.clone();
         std::thread::spawn(move || {
             let done = memory.work_out(&one, &ask.scope, auto, &stop);
-            *memory.tidying.now.locked() = None;
-            memory.tidying.counts.locked().remove(&one.id);
-            match done {
-                Ok(()) => memory.count_talks(),
-                Err(err) => {
-                    let stopped = stop.load(Ordering::Relaxed);
-                    let why = match (stopped, first) {
-                        (true, true) => tr("已导入，未整理").to_string(),
-                        (true, false) => String::new(),
-                        _ => tf!("整理未完成：{err}", err = format!("{err:#}")),
-                    };
-                    memory.trouble(&one, &why);
+            if let Err(halt) = done {
+                let cancelled = stop.load(Ordering::Relaxed);
+                let said = halt.said(cancelled, first);
+                if let Err(err) = memory.halted(&one, &halt, &said, cancelled) {
+                    crate::daemon::log(&format!("Memory for {}: {err:#}", one.name));
                 }
             }
+            // 先写好结果再说做完了：等着的一看到做完就来读
+            *memory.tidying.now.locked() = None;
             memory.changed();
+            memory.caught_up(&one);
         });
         Ok(())
     }
 
-    fn step(&self, done: usize, all: usize) {
+    /// 正在做的这一次变了：告诉界面。
+    fn tell(&self, change: impl FnOnce(&mut Run)) {
         if let Some((run, _)) = &mut *self.tidying.now.locked() {
-            (run.done, run.all) = (done, all);
+            change(run);
         }
         self.changed();
     }
 
-    /// 从头到尾做一次；出错、取消的什么都没写。
+    fn tell_part(&self, nth: usize, change: impl FnOnce(&mut Part)) {
+        self.tell(|run| {
+            if let Some(part) = run.parts.get_mut(nth) {
+                change(part);
+            }
+        });
+    }
+
+    /// 从头到尾做一次。没成的、取消的说停在哪：前面几批已经写进去了。
     pub(super) fn work_out(
         &self,
         one: &One,
         scope: &Scope,
         auto: bool,
-        stop: &AtomicBool,
-    ) -> Result<()> {
+        stop: &Arc<AtomicBool>,
+    ) -> Result<(), Halt> {
+        let mut theirs = Theirs::new();
+        let done = self.work_through(one, (scope, auto), stop, &mut theirs);
+        // 做没做完都告诉借了会话的各台：它们等着，这阵自己不整理
+        for (machine, marks) in theirs {
+            let keys = one.all.clone();
+            let told = serde_json::to_value(Reached { keys, marks })
+                .map_err(anyhow::Error::from)
+                .and_then(|told| (self.around.far)(&machine, method::REACHED, told));
+            if let Err(err) = told {
+                // 那台以后会再给一遍，已有的不会重复记
+                crate::daemon::log(&format!("Memory for {}: {err:#}", one.name));
+            }
+        }
+        done
+    }
+
+    fn work_through(
+        &self,
+        one: &One,
+        (scope, auto): (&Scope, bool),
+        stop: &Arc<AtomicBool>,
+        theirs: &mut Theirs,
+    ) -> Result<(), Halt> {
         let check = || match stop.load(Ordering::Relaxed) {
             true => Err(refuse(ErrorCode::Cancelled, tr("已取消"))),
             false => Ok(()),
         };
+        let model = self.kept.locked().get().setup.model.clone();
+        if let Some((using, called)) = self.around.talks.using(model.clone()) {
+            self.tell(|run| (run.using, run.called) = (Some(using), called));
+        }
         // 先把 Claude Code 写了一半的收进来
         self.align(one, true)?;
-        let whole = self.whole(one);
-        let notes = whole.live();
+        let notes = self.whole(one).live();
         let talks = match scope {
             Scope::Own => Vec::new(),
             Scope::New => self.fresh_talks(one),
@@ -426,7 +560,7 @@ impl Memory {
             }));
         }
         if *scope == Scope::New && !auto {
-            said.extend(self.hear_others(one)?);
+            said.extend(self.hear_others(one, theirs)?);
             check()?;
         }
         // 没有新的那几个不用看，记下看过了
@@ -437,10 +571,10 @@ impl Memory {
             let reached = (heard.digest.turns, heard.updated);
             (said.machine.clone(), (heard.id.clone(), reached))
         };
-        let mut marked: Vec<_> = old.iter().map(mark).collect();
-        let turns: Vec<_> = said.iter().map(mark).collect();
+        self.looked(one, old.iter().map(mark), theirs)?;
+        let marks: Vec<_> = said.iter().map(mark).collect();
         let names = self.computers();
-        let (batches, left) = match scope {
+        let (batches, over) = match scope {
             Scope::Own => (rules::own_batches(&notes), 0),
             _ => {
                 let digests = said.into_iter().map(|said| {
@@ -451,55 +585,80 @@ impl Memory {
                     };
                     if let Some((_, name)) = names.iter().find(|(machine, _)| machine == at) {
                         digest.on(name);
+                        if !said.machine.is_empty() {
+                            digest.head.host = name.clone();
+                        }
                     }
                     digest
                 });
                 rules::batches(digests.collect(), &notes)
             }
         };
+        self.tell(|run| {
+            run.all = batches.len();
+            run.parts = (batches.iter())
+                .map(|batch| Part {
+                    talks: batch.talks.iter().map(|talk| talk.head.clone()).collect(),
+                    notes: batch.shown.len(),
+                    ..Part::default()
+                })
+                .collect();
+        });
+        let mut made = Tidied {
+            at: now(),
+            before: tokens(&self.whole(one).index().0),
+            left: marks.len(),
+            ..Tidied::default()
+        };
         // 排不进这一次的不算整理过
-        let seen = turns.len().saturating_sub(left);
-        marked.extend(turns.into_iter().take(seen));
-        let mut marks: BTreeMap<String, Marks> = BTreeMap::new();
-        for (machine, mark) in marked {
-            marks.entry(machine).or_default().push(mark);
-        }
-        let model = self.kept.locked().get().setup.model.clone();
-        let (mut used, mut steps) = (0, Vec::<Step>::new());
-        for (nth, batch) in batches.iter().enumerate() {
-            check()?;
-            self.step(nth, batches.len());
-            // 前几批要加的也告诉它，免得又加一条
-            let known = after(&notes, &steps);
-            let (mut ops, cost) = self.ask(batch, &known, model.clone())?;
-            used += cost;
-            for op in &mut ops {
+        let mut marks = marks.into_iter();
+        for (nth, mut batch) in batches.into_iter().enumerate() {
+            let started = Instant::now();
+            let halt = |err| Halt {
+                done: nth,
+                more: *scope != Scope::Own,
+                err,
+            };
+            check().map_err(halt)?;
+            self.tell_part(nth, |part| {
+                (part.state, part.since) = (PartState::Thinking, now());
+            });
+            // 照现在的各条来：前几批改了的已经写进去，等人采用的也告诉它，免得又加一条
+            let asked = (made.steps.iter()).filter(|step| step.state == StepState::Asked);
+            let known = after(&self.whole(one).live(), asked);
+            batch.refresh(&known);
+            let judge = |mut op: rules::Op| {
                 // 说的是名称，换成机器标识；认不出的当没说
                 let at = names.iter().find(|(_, name)| *name == op.only_on.trim());
                 op.only_on = at.map(|(machine, _)| machine.clone()).unwrap_or_default();
-            }
-            for op in &ops {
-                let step = rules::judge(op, &known, batch, auto, now());
-                steps.extend(step.filter(|step| !steps.iter().any(|old| old.name == step.name)));
-            }
+                rules::judge(&op, &known, &batch, auto, now())
+            };
+            let prompt = rules::prompt(&batch, &known, i18n::lang());
+            let (ops, cost) = (self.ask(&prompt, model.clone(), nth, stop, &judge))
+                .and_then(|got| check().map(|()| got))
+                .map_err(halt)?;
+            made.used += cost;
+            let steps = ops.into_iter().filter_map(judge).collect();
+            let seen: Vec<_> = marks.by_ref().take(batch.talks.len()).collect();
+            made.left -= seen.len();
+            let did = (self.commit(one, &mut made, steps))
+                .and_then(|did| self.looked(one, seen.into_iter(), theirs).map(|()| did))
+                .map_err(halt)?;
+            self.tell(|run| {
+                run.done = nth + 1;
+                if let Some(part) = run.parts.get_mut(nth) {
+                    part.state = PartState::Done;
+                    part.spent = started.elapsed().as_secs();
+                    part.ops = did;
+                }
+            });
         }
-        check()?;
-        self.step(batches.len(), batches.len());
-        // 什么都没看的，上次的结果留着
-        if !batches.is_empty() {
-            self.commit(one, steps, used, left)?;
-        }
-        self.reached(one, marks.remove("").unwrap_or_default())?;
-        for (machine, marks) in marks {
-            let keys = one.all.clone();
-            let told = serde_json::to_value(Reached { keys, marks })
-                .map_err(anyhow::Error::from)
-                .and_then(|told| (self.around.far)(&machine, method::REACHED, told));
-            if let Err(err) = told {
-                // 那台以后会再给一遍，已有的不会重复记
-                crate::daemon::log(&format!("Memory for {}: {err:#}", one.name));
-            }
-        }
+        debug_assert!(made.left == over);
+        self.edit(one, |one| {
+            one.tidied = now();
+            one.halted = false;
+            one.trouble.clear();
+        })?;
         Ok(())
     }
 
@@ -509,82 +668,150 @@ impl Memory {
         hosts.map(|(host, _)| (host.machine, host.name)).collect()
     }
 
+    /// 第 `nth` 批问一次模型，回它答的和大约用了多少。答案边写边照 `judge` 看，认得出的几处先给人看。
     fn ask(
         &self,
-        batch: &Batch,
-        notes: &[Note],
+        prompt: &str,
         model: Option<Choice>,
+        nth: usize,
+        stop: &Arc<AtomicBool>,
+        judge: &dyn Fn(rules::Op) -> Option<Step>,
     ) -> Result<(Vec<rules::Op>, usize)> {
-        let prompt = rules::prompt(batch, notes, i18n::lang());
         let mut used = 0;
         for _ in 0..2 {
-            let answer = self.around.talks.ask(&prompt, model.clone())?;
-            used += tokens(&prompt) + tokens(&answer);
+            // 写到这里了、其中看过几处；还没开始写是 None
+            let so_far = RefCell::new((String::new(), None));
+            let heard = |text: &str| {
+                let (answer, seen) = &mut *so_far.borrow_mut();
+                answer.push_str(text);
+                let ops = rules::begun(answer);
+                let now = (answer.contains('{')).then_some(ops.len());
+                if *seen == now {
+                    return;
+                }
+                let was = std::mem::replace(seen, now).unwrap_or(0);
+                let fresh: Vec<Glimpse> = (ops.into_iter().skip(was))
+                    .filter_map(|op| Some(rules::glimpse(&judge(op)?)))
+                    .collect();
+                self.tell_part(nth, |part| {
+                    part.state = PartState::Writing;
+                    part.ops.extend(fresh);
+                });
+            };
+            let answer = (self.around.talks).ask(prompt, model.clone(), stop, &heard)?;
+            used += tokens(prompt) + tokens(&answer);
             if let Some(ops) = rules::ops(&answer) {
                 return Ok((ops, used));
             }
+            self.tell_part(nth, |part| {
+                part.state = PartState::Thinking;
+                part.ops.clear();
+            });
         }
         anyhow::bail!(tr("模型返回的内容无法识别"))
     }
 
-    /// 一起写进去：先记日志，再写各条。读过以后又改了的跳过。
-    fn commit(&self, one: &One, steps: Vec<Step>, used: usize, left: usize) -> Result<()> {
-        let before = tokens(&self.whole(one).index().0);
-        let mut made = Tidied {
-            at: now(),
-            before,
-            used,
-            left,
-            steps,
-            ..Tidied::default()
-        };
+    /// 写进去一批，接在 `made` 后面：先记日志，再写各条。读过以后又改了的跳过；前几批改过的并成一处。回写了的、等人采用的几处。
+    fn commit(&self, one: &One, made: &mut Tidied, steps: Vec<Step>) -> Result<Vec<Glimpse>> {
+        let mut fresh: Vec<Step> = Vec::new();
         {
             let _work = self.work.locked();
             let mut whole = self.whole(one);
-            made.steps.retain(|step| {
-                let rev = whole.get(&step.name).map(Note::rev);
-                rev == step.old.as_ref().map(Note::rev)
-            });
-            self.keep_tidied(one, &made)?;
+            for step in steps {
+                let is = whole.get(&step.name).map(Note::rev);
+                let same = |note: &Option<Note>| is == note.as_ref().map(Note::rev);
+                match made.steps.iter_mut().find(|old| old.name == step.name) {
+                    None if same(&step.old) => {
+                        made.steps.push(step.clone());
+                        fresh.push(step);
+                    }
+                    // 做了的现在该是改以后的，等人采用的还是改以前的
+                    Some(first)
+                        if same(match first.state {
+                            StepState::Done => &first.new,
+                            _ => &first.old,
+                        }) =>
+                    {
+                        if let Some(both) = rules::merged(first, &step) {
+                            *first = both.clone();
+                            fresh.push(both);
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            self.keep_tidied(one, made)?;
             let mut did = Did::new();
-            for step in made
-                .steps
-                .iter()
-                .filter(|step| step.state == StepState::Done)
-            {
+            for step in fresh.iter().filter(|step| step.state == StepState::Done) {
                 self.apply(one, &mut whole.state, step, &mut did)?;
             }
             self.keep_state(one, &whole.state)?;
             self.told_all(one, did);
+            made.after = tokens(&self.whole(one).index().0);
+            self.keep_tidied(one, made)?;
         }
-        made.after = tokens(&self.whole(one).index().0);
-        self.keep_tidied(one, &made)?;
-        self.kept.locked().change(|kept| {
-            if let Some(one) = kept.projects.iter_mut().find(|old| old.id == one.id) {
-                one.news = made.steps.len();
-            }
+        self.edit(one, |one| {
+            one.news = made.steps.len();
+            one.tidied = now();
         })?;
         self.touched(one);
-        Ok(())
+        Ok(fresh.iter().map(rules::glimpse).collect())
     }
 
-    /// 记下整理到哪了。
+    /// 这几个会话看过了：这台的记下，别的主机的攒着，做完一起告诉它。
+    fn looked(
+        &self,
+        one: &One,
+        marks: impl Iterator<Item = (String, (String, (usize, u64)))>,
+        theirs: &mut Theirs,
+    ) -> Result<()> {
+        let mut mine = Marks::new();
+        for (machine, mark) in marks {
+            match machine.as_str() {
+                "" => mine.push(mark),
+                _ => theirs.entry(machine).or_default().push(mark),
+            }
+        }
+        match mine.is_empty() {
+            true => Ok(()),
+            false => self.reached(one, mine),
+        }
+    }
+
+    /// 记下整理到哪了。没整理的还剩几个跟着减，不等重新列一遍。
     fn reached(&self, one: &One, marks: Marks) -> Result<()> {
-        self.kept.locked().change(|kept| {
-            if let Some(one) = kept.projects.iter_mut().find(|old| old.id == one.id) {
-                one.tidied = now();
-                one.trouble.clear();
-                one.marks.extend(marks);
-                // 太早以前的不用记了：再聊起来当新的看
-                while one.marks.len() > 2000 {
-                    let oldest = one.marks.iter().min_by_key(|(_, (_, at))| *at);
-                    let Some(id) = oldest.map(|(id, _)| id.clone()) else {
-                        break;
-                    };
-                    one.marks.remove(&id);
-                }
+        if let Some((_, count)) = self.tidying.counts.locked().get_mut(&one.id) {
+            *count = count.saturating_sub(marks.len());
+        }
+        self.edit(one, |one| {
+            one.marks.extend(marks);
+            // 太早以前的不用记了：再聊起来当新的看
+            while one.marks.len() > 2000 {
+                let oldest = one.marks.iter().min_by_key(|(_, (_, at))| *at);
+                let Some(id) = oldest.map(|(id, _)| id.clone()) else {
+                    break;
+                };
+                one.marks.remove(&id);
             }
         })
+    }
+
+    /// 做完以后重新列一遍：没整理的最早一个以前的都看过了，记下来以后不用再找。
+    fn caught_up(&self, one: &One) {
+        if let Err(err) = self.try_caught_up(one) {
+            crate::daemon::log(&format!("Memory for {}: {err:#}", one.name));
+        }
+    }
+
+    fn try_caught_up(&self, one: &One) -> Result<()> {
+        let at = now();
+        let one = self.find(&one.id, "")?;
+        let left = self.recount(&one);
+        let oldest = left
+            .iter()
+            .map(|talk| talk.updated.saturating_sub(1) / 1000);
+        let seen = oldest.min().unwrap_or(at).min(at);
+        self.edit(&one, |one| one.seen = one.seen.max(seen))
     }
 
     fn told_all(&self, one: &One, did: Did) {
@@ -627,6 +854,9 @@ impl Memory {
 
     /// 撤销做了的，采用等着的。整理以后又改过的不动，标出来。
     pub(super) fn undo(&self, one: &One, ask: &Undo) -> Result<Tidied> {
+        if self.tidying.on(&one.all) {
+            return Err(refuse(ErrorCode::Conflict, tr("正在整理")));
+        }
         let mut made = self.tidied(one);
         {
             let _work = self.work.locked();
@@ -684,7 +914,7 @@ impl Memory {
 }
 
 /// 做完这几步以后的各条。
-fn after(notes: &[Note], steps: &[Step]) -> Vec<Note> {
+fn after<'a>(notes: &[Note], steps: impl Iterator<Item = &'a Step>) -> Vec<Note> {
     let mut made = notes.to_vec();
     for step in steps {
         made.retain(|note| note.name != step.name);
@@ -705,6 +935,8 @@ pub(super) mod tests {
         pub talks: Vec<(Talk, Vec<Item>)>,
         pub answers: Mutex<Vec<String>>,
         pub asked: Arc<Mutex<Vec<String>>>,
+        /// 第几次问的时候等着，直到叫停；0 是不等
+        pub hangs: usize,
     }
 
     impl Talks for Fake {
@@ -723,13 +955,38 @@ pub(super) mod tests {
             self.talks.first().map(|(talk, _)| talk.clone())
         }
 
-        fn ask(&self, prompt: &str, _: Option<Choice>) -> Result<String> {
-            self.asked.locked().push(prompt.to_string());
-            let mut answers = self.answers.locked();
-            match answers.is_empty() {
-                true => anyhow::bail!("no answer"),
-                false => Ok(answers.remove(0)),
+        /// 回答一个字一个字地写。
+        fn ask(
+            &self,
+            prompt: &str,
+            _: Option<Choice>,
+            stop: &Arc<AtomicBool>,
+            heard: &dyn Fn(&str),
+        ) -> Result<String> {
+            let nth = {
+                let mut asked = self.asked.locked();
+                asked.push(prompt.to_string());
+                asked.len()
+            };
+            let answer = match self.answers.locked() {
+                answers if answers.is_empty() => anyhow::bail!("no answer"),
+                mut answers => answers.remove(0),
+            };
+            let mut word = [0; 4];
+            (answer.chars()).for_each(|one| heard(one.encode_utf8(&mut word)));
+            while nth == self.hangs && !stop.load(Ordering::Relaxed) {
+                std::thread::sleep(Duration::from_millis(2));
             }
+            Ok(answer)
+        }
+
+        fn using(&self, _: Option<Choice>) -> Option<(Choice, String)> {
+            let program = "codex".to_string();
+            let using = Choice {
+                program,
+                ..Choice::default()
+            };
+            Some((using, "Codex".into()))
         }
 
         fn room(&self, _: Option<Choice>) -> Option<u8> {
@@ -756,5 +1013,11 @@ pub(super) mod tests {
             ..Item::default()
         };
         (talk, vec![user])
+    }
+
+    /// 一批只放得下两个的：说得长。
+    pub fn long(id: &str, updated: u64, said: &str) -> (Talk, Vec<Item>) {
+        let (talk, one) = talk(id, updated, &format!("{said} {}", "word ".repeat(390)));
+        (talk, one.iter().cycle().take(14).cloned().collect())
     }
 }

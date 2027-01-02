@@ -67,6 +67,66 @@ class AgentTest : Flow() {
         gone("使用范围")
     }
 
+    @Test
+    fun 整理记忆_看得到做到哪_回去照样做_做完换成结果() {
+        Host.kuai("preset", "set", "替身整理", "--hosts", "all")
+        Host.kuai("oneshot", "set", "替身整理")
+        try {
+            tidying()
+        } finally {
+            Host.kuai("oneshot", "clear")
+            Host.kuai("preset", "set", "替身整理", "--hosts", "none")
+        }
+    }
+
+    private fun tidying() {
+        Host.kuai("repo", "add", "shop")
+        Host.kuai("api", "memory.switch", JSONObject().put("on", true).toString())
+        fun save(about: String): String {
+            val note = JSONObject().put("dir", Host.place("code/shop")).put("about", about).put("text", "$about。").put("kind", "project")
+            return JSONObject(Host.kuai("api", "memory.save", note.toString())).getString("name")
+        }
+        val edit = JSONObject().put("op", "edit").put("name", save("发版前先测")).put("type", "project")
+            .put("description", "发版前跑一遍全部测试").put("text", "发版前跑一遍全部测试。").put("why", "写得更清楚")
+        val archive = JSONObject().put("op", "archive").put("name", save("2.0 的迁移")).put("why", "已完成")
+        val answer = JSONArray().put(edit).put(archive).toString()
+        fun tidier(key: String, text: String) = Host.write("fake/tidy.json", JSONObject().put(key, text).toString())
+        tidier("part", answer.substringBefore("},{") + "},{")
+        settings("记忆")
+        downTo("shop")
+        tap("shop")
+        tap("更多")
+        tap("整理…")
+        see("仅现有记忆")
+        tap("开始整理")
+        see("正在整理 shop", 30)
+        reads(" 条记忆")
+        reads("正在写第 2 处", 30)
+        see("发版前跑一遍全部测试")
+        shot("整理记忆-进度")
+        back()
+        reads("正在写第 2 处")
+        shot("整理记忆-项目页")
+        tap("正在整理… 1/1")
+        see("取消整理")
+        tidier("answer", answer)
+        see("整理结果", 30)
+        see("全部撤销")
+        gone("取消整理")
+        shot("整理记忆-结果")
+        back()
+        gone("2.0 的迁移")
+        // 取消的马上停，什么都没改：那一页跟着关掉
+        tidier("part", "[{")
+        tap("更多")
+        tap("整理…")
+        tap("开始整理")
+        reads("正在写第 1 处", 30)
+        tap("取消整理")
+        gone("取消整理", 30)
+        see("发版前跑一遍全部测试")
+    }
+
     /** `dir` 里记一条；[other]：在另一台主机上。 */
     private fun remember(dir: String, about: String, text: String, other: Boolean = false) {
         val note = JSONObject().put("dir", Host.place(dir)).put("about", about).put("text", text).toString()

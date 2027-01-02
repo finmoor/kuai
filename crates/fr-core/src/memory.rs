@@ -810,6 +810,10 @@ pub struct Place {
     /// 上次整理没做完的原因
     #[serde(skip_serializing_if = "String::is_empty")]
     pub trouble: String,
+    /// 上次整理停在半路：做完的几批写进去了，还有没看的。接着整理是从剩下的开始
+    pub halted: bool,
+    /// 是用户取消的，不是没成
+    pub cancelled: bool,
     /// 哪几台主机的哪个目录在用这一份，问的那台在前
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub seats: Vec<Seat>,
@@ -845,9 +849,66 @@ impl Default for Setup {
 #[serde(default)]
 pub struct Run {
     pub key: String,
-    /// 做到第几步，一共几步；还没算出来是 0
+    /// 做完了几批，一共几批；还没算出来是 0
     pub done: usize,
     pub all: usize,
+    /// 什么时候开始的（Unix 秒）
+    pub since: u64,
+    /// 用哪家、哪个模型，和它叫什么（预设的名称）
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub using: Option<crate::oneshot::Choice>,
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub called: String,
+    /// 各批；还没分好的空着
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub parts: Vec<Part>,
+}
+
+/// 整理的一批。
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Part {
+    pub state: PartState,
+    /// 看哪几个会话；只整理已有的没有
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub talks: Vec<Head>,
+    /// 只整理已有的：看几条
+    pub notes: usize,
+    /// 什么时候开始的（Unix 秒），做完的用了几秒
+    pub since: u64,
+    pub spent: u64,
+    /// 在做的：模型已经写出来的改动，还没核对；做完的：写进去了的
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub ops: Vec<Glimpse>,
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PartState {
+    #[default]
+    Waiting,
+    /// 在做，还没写出改动
+    Thinking,
+    Writing,
+    Done,
+}
+
+/// 一个会话：标题、有几轮要看、在哪台主机上（名称；这台的空着）。
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Head {
+    pub title: String,
+    pub turns: usize,
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub host: String,
+}
+
+/// 正写着的一处改动。
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Glimpse {
+    pub kind: StepKind,
+    pub about: String,
 }
 
 /// 哪个项目：写键，或者这台主机上的目录（在仓库里就行）。
@@ -1152,6 +1213,9 @@ pub struct Tidied {
     pub steps: Vec<Step>,
     /// 还有几个会话没整理
     pub left: usize,
+    /// 停在半路的：停在第几批，为什么
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub trouble: String,
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]

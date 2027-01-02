@@ -7,11 +7,12 @@ use fr_core::agent::{EditOp, counts};
 use fr_core::i18n::{tr, trc};
 use fr_core::mcp::SeatState;
 use fr_core::memory::{
-    Book, Host, INDEX_MOST, Item, Kind, Note, Opened, Peer, Peers, Place, Range, Save, Seat, Setup,
-    Share, Shelf, Step, StepKind, StepState, Tidied, tied,
+    Book, Glimpse, Head, Host, INDEX_MOST, Item, Kind, Note, Opened, Part, PartState, Peer, Peers,
+    Place, Range, Run, Save, Seat, Setup, Share, Shelf, Step, StepKind, StepState, Tidied, tied,
 };
 use fr_core::oneshot::{Choice, Setting};
 use fr_core::program::Program;
+use fr_core::task_text::duration;
 use fr_core::tf;
 use serde::{Deserialize, Serialize};
 
@@ -85,12 +86,16 @@ pub struct MemProject {
     pub asked: String,
     /// 上次整理没做完的原因
     pub trouble: String,
+    /// 它是没成，要提醒；用户自己取消的不是
+    pub warn: bool,
+    /// 它停在半路：做完的几批看得到结果
+    pub halted: bool,
     /// 「正在整理… 1/3」
     pub run: String,
     /// 整理改了什么，还没看过
     pub news: bool,
-    /// 画「整理…」
-    pub tidy: bool,
+    /// 整理的按钮：「整理…」，上次停在半路的「继续整理…」；没有能整理的空着，不画
+    pub tidy: String,
     /// 有内容能看
     pub open: bool,
 }
@@ -207,16 +212,11 @@ pub struct MemSide {
     pub need: String,
 }
 
-fn run_text(run: Option<&fr_core::memory::Run>, key: &str) -> String {
-    match run.filter(|run| run.key == key) {
-        None => String::new(),
-        Some(run) if run.all == 0 => tr("正在整理…").into(),
-        Some(run) => tf!(
-            "正在整理… {n}/{all}",
-            // 从 0 数的步数写成第几步
-            n = (run.done + 1).min(run.all),
-            all = run.all
-        ),
+fn run_text(run: &Run) -> String {
+    match run.all {
+        0 => tr("正在整理…").into(),
+        // 做完了几批写成第几批
+        all => tf!("正在整理… {n}/{all}", n = (run.done + 1).min(all), all),
     }
 }
 
@@ -239,8 +239,10 @@ fn across(place: &Place) -> bool {
     seats.any(|seat| Some(&seat.machine) != first)
 }
 
-fn project(place: &Place, all: bool, run: Option<&fr_core::memory::Run>) -> MemProject {
-    let run = run_text(run, &place.key);
+fn project(place: &Place, all: bool, run: Option<&Run>) -> MemProject {
+    let run = run
+        .filter(|run| run.key == place.key)
+        .map_or(String::new(), run_text);
     let calm = run.is_empty();
     let count = some(place.count, |n| tf!("{n} 条记忆", n));
     // 哪台上都没有了的，头一个就是别处的
@@ -284,8 +286,16 @@ fn project(place: &Place, all: bool, run: Option<&fr_core::memory::Run>) -> MemP
         talks: when(place.talks > 0, tf!("{n} 个会话未整理", n = place.talks)),
         asked: when(place.asked > 0, tf!("{n} 条待确认", n = place.asked)),
         trouble: when(true, place.trouble.clone()),
-        news: place.on && calm && place.news > 0,
-        tidy: place.on && calm && (place.count > 0 || heard(place) > 0),
+        warn: !place.cancelled,
+        halted: place.on && calm && place.halted,
+        news: place.on && calm && place.news > 0 && !place.halted,
+        tidy: when(
+            place.count > 0 || heard(place) > 0,
+            match place.halted {
+                true => tr("继续整理…").into(),
+                false => tidy_label().into(),
+            },
+        ),
         open: place.on || place.count + place.archived > 0,
         run,
     }
@@ -445,6 +455,8 @@ pub struct MemSetup {
     pub follow: String,
     /// 正沿用着
     pub follows: bool,
+    /// 「思考较深，每批可能需要几分钟。」；想得不深的空着
+    pub slow: String,
     /// 选模型的部件（[`crate::pick`]）列的、选着的：沿用着时照沿用的那个写
     pub seats: Vec<AiSeat>,
     pub now: AiNow,
@@ -504,6 +516,10 @@ pub fn setup(setup: &Setup, setting: Option<&Setting>) -> MemSetup {
         },
         follow,
         follows: setup.model.is_none(),
+        slow: match (setup.model.as_ref().or(usual)).map_or("", |choice| &*choice.effort) {
+            "xhigh" | "max" | "ultra" => tr("思考较深，每批可能需要几分钟。").into(),
+            _ => String::new(),
+        },
         seats: setting.map_or(Vec::new(), |setting| pick::oneshot_seats(setting, |_| None)),
         now: setting.map_or(AiNow::default(), |setting| {
             pick::oneshot_now(setting, setup.model.as_ref().or(usual))
@@ -1178,15 +1194,15 @@ pub fn share(all: &Peers, on: &[String]) -> Share {
 #[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
 pub struct MemTidy {
     pub title: String,
-    /// 头一个是默认的。编号：`session` 此会话、`new` 上次整理后的会话、`own` 仅现有记忆
+    /// 头一个是默认的。编号：`session` 此会话、`new` 未整理的会话、`own` 仅现有记忆
     pub scopes: Vec<MemWay>,
 }
 
 /// `session`：从哪个会话里点开的（标题）；不是的空着。
-pub fn tidying(place: &Place, session: Option<&str>, clock: Clock) -> MemTidy {
+pub fn tidying(place: &Place, session: Option<&str>) -> MemTidy {
     let since = match place.tidied {
-        0 => tr("最近 30 天").to_string(),
-        at => tf!("{time} 以后", time = clock.when(at * 1000)),
+        0 => tr("最近 30 天"),
+        _ => "",
     };
     let told = |seat: &Seat| match seat.live {
         true => tf!("{host} {n} 个", host = seat.host.as_str(), n = seat.talks),
@@ -1207,7 +1223,7 @@ pub fn tidying(place: &Place, session: Option<&str>, clock: Clock) -> MemTidy {
     };
     let scopes = [
         session.map(|title| way("session", tr("此会话"), title)),
-        (heard > 0).then(|| way("new", tr("上次整理后的会话"), joined([count, since]))),
+        (heard > 0).then(|| way("new", tr("未整理的会话"), joined([count, since.into()]))),
         Some(way(
             "own",
             tr("仅现有记忆"),
@@ -1218,6 +1234,152 @@ pub fn tidying(place: &Place, session: Option<&str>, clock: Clock) -> MemTidy {
         title: tf!("整理 {name} 的记忆", name = place.name),
         scopes: scopes.into_iter().flatten().collect(),
     }
+}
+
+/// 正在做的一次整理：记忆页上的一条、「查看进度」的对话框。用了多久照现在算，界面每秒重算一次。
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
+pub struct MemRun {
+    /// 什么时候开始的（Unix 秒），做完了交给 [`tidied`]
+    pub since: u64,
+    /// 「正在整理… 2/5 · 正在写第 2 处 · 1:53」
+    pub line: String,
+    /// 它的后半句；还没开始问的空着
+    pub now: String,
+    /// 「正在整理 web」
+    pub title: String,
+    /// 「Claude Code · opus · 最高 · 已用 3 分 20 秒」
+    pub about: String,
+    pub parts: Vec<MemPart>,
+}
+
+/// 整理的一批。
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
+pub struct MemPart {
+    /// 「代理的范围、提交说明的长度」「45 条记忆」
+    pub name: String,
+    /// 「等待中」「正在思考 · 1:32」「正在写第 2 处 · 1:53」「3 处改动 · 1 分 54 秒」
+    pub said: String,
+    /// `wait` 还没轮到、`run` 在做、`done` 做完了
+    pub state: String,
+    pub talks: Vec<MemTalk>,
+    /// 写出来的改动，做完的是存进去的
+    pub ops: Vec<MemOp>,
+    /// 在做、还没有改动：「还没有写出改动」
+    pub none: String,
+}
+
+/// 看的一个会话。
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
+pub struct MemTalk {
+    pub title: String,
+    /// 「12 轮 · dev」
+    pub note: String,
+}
+
+/// 一处改动的一行。
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
+pub struct MemOp {
+    pub tag: String,
+    pub about: String,
+}
+
+fn tag(kind: StepKind) -> &'static str {
+    match kind {
+        StepKind::Add => tr("新增"),
+        StepKind::Edit => trc("记忆", "修改"),
+        StepKind::Archive => trc("记忆", "归档"),
+        StepKind::Only => tr("限定"),
+    }
+}
+
+/// 从 `since`（Unix 秒）到现在几秒；两台的钟差一点的，不写成负的。
+fn spent(since: u64, clock: Clock) -> u64 {
+    (clock.now / 1000).saturating_sub(since)
+}
+
+/// 「1:53」：一秒一跳的。
+fn ticking(seconds: u64) -> String {
+    format!("{}:{:02}", seconds / 60, seconds % 60)
+}
+
+fn talk_title(head: &Head) -> String {
+    match head.title.trim() {
+        "" => tr("未命名的对话").into(),
+        title => title.into(),
+    }
+}
+
+fn part(part: &Part, clock: Clock) -> MemPart {
+    let now = || ticking(spent(part.since, clock));
+    let said = match part.state {
+        PartState::Waiting => tr("等待中").into(),
+        PartState::Thinking => joined([tr("正在思考").into(), now()]),
+        PartState::Writing => joined([tf!("正在写第 {n} 处", n = part.ops.len() + 1), now()]),
+        PartState::Done => joined([
+            match part.ops.len() {
+                0 => tr("没有改动").into(),
+                n => tf!("{n} 处改动", n),
+            },
+            duration(part.spent),
+        ]),
+    };
+    let state = match part.state {
+        PartState::Waiting => "wait",
+        PartState::Thinking | PartState::Writing => "run",
+        PartState::Done => "done",
+    };
+    MemPart {
+        name: match part.talks.is_empty() {
+            true => tf!("{n} 条记忆", n = part.notes),
+            false => (part.talks.iter().map(talk_title))
+                .collect::<Vec<_>>()
+                .join(tr("、")),
+        },
+        said,
+        state: state.into(),
+        talks: (part.talks.iter())
+            .map(|head| MemTalk {
+                title: talk_title(head),
+                note: joined([tf!("{n} 轮", n = head.turns), head.host.clone()]),
+            })
+            .collect(),
+        ops: (part.ops.iter())
+            .map(|Glimpse { kind, about }| MemOp {
+                tag: tag(*kind).into(),
+                about: about.clone(),
+            })
+            .collect(),
+        none: match state == "run" && part.ops.is_empty() {
+            true => tr("还没有写出改动").into(),
+            false => String::new(),
+        },
+    }
+}
+
+/// 正在整理的是这个项目时才有。
+pub fn progress(book: &Book, clock: Clock) -> Option<MemRun> {
+    let run = (book.run.as_ref()).filter(|run| run.key == book.place.key)?;
+    let parts: Vec<MemPart> = run.parts.iter().map(|one| part(one, clock)).collect();
+    let now = parts.iter().find(|part| part.state == "run");
+    let now = now.map_or(String::new(), |part| part.said.clone());
+    let named = (run.using.as_ref()).map(|using| pick::choice_line(&run.called, using));
+    // 旧版的主机不报什么时候开始的
+    let time = (run.since > 0).then(|| duration(spent(run.since, clock)));
+    Some(MemRun {
+        since: run.since,
+        line: joined([run_text(run), now.clone()]),
+        now,
+        title: tf!("正在整理 {name}", name = book.place.name),
+        about: joined([
+            named.unwrap_or_default(),
+            time.map_or(String::new(), |time| tf!("已用 {time}", time)),
+        ]),
+        parts,
+    })
 }
 
 /// 整理的一处改动。
@@ -1244,6 +1406,12 @@ pub struct MemStep {
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
 #[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
 pub struct MemTidied {
+    /// 「整理结果」「整理未完成」
+    pub title: String,
+    /// 停在半路的原因；做完了的空着
+    pub trouble: String,
+    /// 没做完的再整理一次：「继续整理…」，什么都没存下的「整理…」；做完了的空着
+    pub again: String,
     /// 「新增 2 · 修改 1 · 索引 1,860 → 1,710 token · 约用 29,000 token」
     pub line: String,
     /// 「另有 3 个会话未整理」；没有的空着
@@ -1276,13 +1444,7 @@ fn step(at: usize, step: &Step) -> MemStep {
     let hunks = hunks(&old, &new);
     MemStep {
         at: at as u32,
-        tag: match step.kind {
-            StepKind::Add => tr("新增"),
-            StepKind::Edit => trc("记忆", "修改"),
-            StepKind::Archive => trc("记忆", "归档"),
-            StepKind::Only => tr("限定"),
-        }
-        .into(),
+        tag: tag(step.kind).into(),
         about,
         was,
         why: match step.host.is_empty() {
@@ -1308,7 +1470,37 @@ fn step(at: usize, step: &Step) -> MemStep {
     }
 }
 
-pub fn tidied(made: &Tidied) -> MemTidied {
+/// 标题已经写着「整理未完成」：去掉原因前面的那一句。
+fn reason(trouble: &str) -> String {
+    let (_, why) = (trouble.split_once(['：', ':'])).unwrap_or(("", trouble));
+    let mut chars = why.trim_start().chars();
+    (chars.next()).map_or(String::new(), |first| {
+        first.to_uppercase().chain(chars).collect()
+    })
+}
+
+/// 看结果。看着它做完的，`since` 是那一次什么时候开始的，`trouble` 是项目上写着的没成的原因：那一次什么都没存下的，
+/// 不把上次的结果当成它的。直接来看的是 0 和空的。
+pub fn tidied(made: &Tidied, since: u64, trouble: &str) -> MemTidied {
+    if made.at < since {
+        let failed = !trouble.is_empty();
+        return MemTidied {
+            title: match failed {
+                true => tr("整理未完成").into(),
+                false => tr("整理结果").into(),
+            },
+            trouble: reason(trouble),
+            again: match failed {
+                true => tidy_label().into(),
+                false => String::new(),
+            },
+            line: match failed {
+                true => String::new(),
+                false => tr("没有改动").into(),
+            },
+            ..MemTidied::default()
+        };
+    }
     let count = |kind: StepKind| {
         let done = |step: &&Step| {
             step.kind == kind && !matches!(step.state, StepState::Asked | StepState::Undone)
@@ -1324,7 +1516,17 @@ pub fn tidied(made: &Tidied) -> MemTidied {
         before = num(made.before),
         after = num(made.after)
     );
+    let whole = made.trouble.is_empty();
     MemTidied {
+        title: match whole {
+            true => tr("整理结果").into(),
+            false => tr("整理未完成").into(),
+        },
+        trouble: reason(&made.trouble),
+        again: match whole || made.left == 0 {
+            true => String::new(),
+            false => tr("继续整理…").into(),
+        },
         line: match made.at {
             0 => tr("尚未整理").into(),
             _ => joined([
@@ -1499,11 +1701,11 @@ mod tests {
             (&*one.full, &*one.talks, &*one.asked),
             ("索引已满", "3 个会话未整理", "1 条待确认")
         );
-        assert!(one.on && one.news && one.tidy && one.open);
+        assert!(one.on && one.news && one.tidy == "整理…" && one.open);
         assert_eq!(page.idle, "另有 1 个项目暂无记忆");
         let two = &page.rows[1];
         assert_eq!((two.on, &*two.line), (false, "已排除，内容保留"));
-        assert!(two.open && !two.tidy && two.talks.is_empty());
+        assert!(two.open && two.tidy.is_empty() && two.talks.is_empty());
         let three = &page.rows[2];
         assert_eq!(three.line, "36 条记忆 · 索引 62%");
         assert_eq!((page.on, &*page.note), (true, ""));
@@ -1549,12 +1751,12 @@ mod tests {
         // 正在整理的只写整理到哪了
         shelf.run = Some(Run {
             key: place().key,
-            done: 0,
             all: 3,
+            ..Run::default()
         });
         let one = home(&shelf, "WEB").rows.remove(0);
         assert_eq!(one.run, "正在整理… 1/3");
-        assert!(one.full.is_empty() && !one.tidy && !one.news);
+        assert!(one.full.is_empty() && one.tidy.is_empty() && !one.news);
         assert!(home(&shelf, "nope").rows.is_empty());
         shelf.projects = vec![place(); 9];
         assert!(home(&shelf, "nope").filter, "筛没了也留着框");
@@ -1603,6 +1805,13 @@ mod tests {
         let view = setup(&next, Some(&setting));
         assert_eq!((&*view.model, &*view.every), ("Codex · 高", "每 12 小时"));
         assert_eq!((&*view.now.seat, &*view.now.effort), ("@codex", "high"));
+        assert!(view.slow.is_empty());
+        let deep = MemSet {
+            program: Some("codex".into()),
+            effort: "max".into(),
+            ..MemSet::default()
+        };
+        assert!(setup(&set(&now, &deep), None).slow.contains("几分钟"));
         assert_eq!(next.model.clone().unwrap_or_default().preset, "");
         assert!(!view.follows && view.everys.len() == 5);
         let back = MemSet {
@@ -1783,14 +1992,13 @@ mod tests {
             (seats[0].talks, seats[1].talks, seats[1].live) = (mine, far, false);
             Place { seats, ..place() }
         };
-        let tidy = tidying(&talks(4, 2), None, CLOCK);
-        assert!(
-            (tidy.scopes[0].note).starts_with("host-m1 4 个、host-nas 2 个（离线，未包含） · "),
-            "{}",
-            tidy.scopes[0].note
+        let tidy = tidying(&talks(4, 2), None);
+        assert_eq!(
+            tidy.scopes[0].note,
+            "host-m1 4 个、host-nas 2 个（离线，未包含）"
         );
         // 只有离线的那台上有：只能整理现有的
-        let codes = tidying(&talks(0, 2), None, CLOCK).scopes;
+        let codes = tidying(&talks(0, 2), None).scopes;
         assert_eq!((codes.len(), &*codes[0].code), (1, "own"));
     }
 
@@ -1829,11 +2037,17 @@ mod tests {
             let codes: Vec<_> = tidy.scopes.iter().map(|one| one.code.clone()).collect();
             codes.join(" ")
         };
-        let tidy = tidying(&place, Some("修登录"), CLOCK);
+        let tidy = tidying(&place, Some("修登录"));
         assert_eq!(codes(&tidy), "session new own");
-        assert_eq!(tidy.scopes[1].note, "3 个会话 · 昨天 00:00 以后");
+        assert_eq!(tidy.scopes[1].note, "3 个会话");
+        let never = Place {
+            tidied: 0,
+            ..place.clone()
+        };
+        let note = tidying(&never, None).scopes.remove(0).note;
+        assert_eq!(note, "3 个会话 · 最近 30 天");
         let idle = Place { talks: 0, ..place };
-        assert_eq!(codes(&tidying(&idle, None, CLOCK)), "own");
+        assert_eq!(codes(&tidying(&idle, None)), "own");
         let ask = removal("发版前先测", "NAS 上的也将删除。");
         assert!(ask.body.starts_with("将删除「发版前先测」") && ask.body.contains("NAS"));
 
@@ -1890,6 +2104,144 @@ mod tests {
     }
 
     #[test]
+    fn 正在整理_一批批写到哪了_时间照现在算() {
+        let _zh = zh();
+        let head = |title: &str, host: &str| Head {
+            title: title.into(),
+            turns: 12,
+            host: host.into(),
+        };
+        let now = CLOCK.now / 1000;
+        let op = Glimpse {
+            kind: StepKind::Edit,
+            about: "先出原型".into(),
+        };
+        let run = Run {
+            key: place().key,
+            done: 1,
+            all: 4,
+            since: now - 200,
+            using: Some(Choice {
+                program: "claude".into(),
+                model: "opus".into(),
+                effort: "max".into(),
+                ..Choice::default()
+            }),
+            called: "工作".into(),
+            parts: vec![
+                Part {
+                    state: PartState::Done,
+                    talks: vec![head("代理", ""), head("", "dev")],
+                    spent: 114,
+                    ops: vec![op.clone()],
+                    ..Part::default()
+                },
+                Part {
+                    state: PartState::Writing,
+                    talks: vec![head("浏览器", "")],
+                    since: now - 73,
+                    ops: vec![op],
+                    ..Part::default()
+                },
+                Part {
+                    state: PartState::Thinking,
+                    notes: 45,
+                    since: now + 5,
+                    ..Part::default()
+                },
+                Part::default(),
+            ],
+        };
+        let mut page = Book {
+            place: place(),
+            run: Some(run),
+            ..Book::default()
+        };
+        let view = progress(&page, CLOCK).unwrap();
+        assert_eq!(view.line, "正在整理… 2/4 · 正在写第 2 处 · 1:13");
+        assert_eq!(view.title, "正在整理 web");
+        assert_eq!(view.about, "工作 · opus · 最高 · 已用 3 分 20 秒");
+        let said: Vec<_> = (view.parts.iter())
+            .map(|part| (&*part.state, &*part.name, &*part.said))
+            .collect();
+        assert_eq!(
+            said,
+            [
+                ("done", "代理、未命名的对话", "1 处改动 · 1 分 54 秒"),
+                ("run", "浏览器", "正在写第 2 处 · 1:13"),
+                // 两台的钟差几秒的不写成负的
+                ("run", "45 条记忆", "正在思考 · 0:00"),
+                ("wait", "0 条记忆", "等待中"),
+            ]
+        );
+        assert_eq!(view.parts[0].talks[1].note, "12 轮 · dev");
+        let op = &view.parts[1].ops[0];
+        assert_eq!((&*op.tag, &*op.about), ("修改", "先出原型"));
+        let none: Vec<bool> = (view.parts.iter())
+            .map(|part| part.none.is_empty())
+            .collect();
+        assert_eq!(none, [true, true, false, true]);
+        // 旧版的主机只报做到第几批
+        page.run = Some(Run {
+            key: place().key,
+            all: 3,
+            ..Run::default()
+        });
+        let old = progress(&page, CLOCK).unwrap();
+        assert_eq!((&*old.line, &*old.about), ("正在整理… 1/3", ""));
+        // 整理的是别的项目
+        page.place.key = "other".into();
+        assert!(progress(&page, CLOCK).is_none());
+    }
+
+    #[test]
+    fn 停在半路的_写明原因_能接着整理() {
+        let _zh = zh();
+        let why = "整理未完成：第 3 批，Codex 响应超时。已完成的 2 批已保存。";
+        let mut one = Place {
+            trouble: why.into(),
+            halted: true,
+            news: 3,
+            ..place()
+        };
+        let view = |place: &Place| project(place, true, None);
+        let row = view(&one);
+        assert_eq!((&*row.trouble, &*row.tidy), (why, "继续整理…"));
+        assert!(
+            row.warn && row.halted && !row.news,
+            "和「整理完成」不一起出"
+        );
+        // 自己取消的、一批都没做完的
+        (one.cancelled, one.halted) = (true, false);
+        assert!(!view(&one).warn && view(&one).tidy == "整理…");
+        (one.count, one.talks) = (0, 0);
+        assert_eq!(view(&one).tidy, "");
+
+        let mut made = Tidied {
+            at: 50,
+            left: 4,
+            trouble: why.into(),
+            ..Tidied::default()
+        };
+        // 直接来看的、看着它停下的都一样
+        for since in [0, 40] {
+            let view = tidied(&made, since, why);
+            let short = "第 3 批，Codex 响应超时。已完成的 2 批已保存。";
+            assert_eq!((&*view.title, &*view.trouble), ("整理未完成", short));
+            assert_eq!(view.again, "继续整理…");
+        }
+        made.trouble.clear();
+        let view = tidied(&made, 0, "");
+        assert_eq!((&*view.title, &*view.again), ("整理结果", ""));
+        // 看着它做、什么都没存下的：存着的是上一次的
+        let view = tidied(&made, 60, "整理未完成：Codex 未登录");
+        assert_eq!((&*view.title, &*view.again), ("整理未完成", "整理…"));
+        assert!(view.trouble == "Codex 未登录" && view.line.is_empty());
+        let view = tidied(&made, 60, "");
+        assert_eq!((&*view.title, &*view.line), ("整理结果", "没有改动"));
+    }
+
+    #[test]
     fn 整理结果_逐条写做了什么_能不能撤销() {
         let _zh = zh();
         let note = |about: &str, text: &str| {
@@ -1906,6 +2258,7 @@ mod tests {
             after: 1710,
             used: 29_000,
             left: 2,
+            trouble: String::new(),
             steps: vec![
                 Step {
                     kind: StepKind::Add,
@@ -1939,7 +2292,7 @@ mod tests {
                 },
             ],
         };
-        let view = tidied(&made);
+        let view = tidied(&made, 0, "");
         assert_eq!(
             view.line,
             "新增 1 · 归档 1 · 限定 1 · 1 条待确认 · 索引 1,860 → 1,710 token · 约用 29,000 token"
@@ -1960,6 +2313,6 @@ mod tests {
         );
         assert_eq!(view.steps[3].state, "整理后已修改，未撤销");
         assert_eq!(view.steps[3].about, "旧的");
-        assert_eq!(tidied(&Tidied::default()).line, "尚未整理");
+        assert_eq!(tidied(&Tidied::default(), 0, "").line, "尚未整理");
     }
 }

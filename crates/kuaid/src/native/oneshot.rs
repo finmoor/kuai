@@ -2,7 +2,8 @@
 //! 存在 [`FILE`]，不同步到别的主机。形状见 [`fr_core::oneshot`]。
 
 use std::path::Path;
-use std::sync::Mutex;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex};
 
 use anyhow::Result;
 use fr_core::i18n::tr;
@@ -175,6 +176,17 @@ impl Native {
         using: Option<Choice>,
         presets: &[Preset],
     ) -> Result<(String, Choice)> {
+        self.oneshot_heard(prompt, using, presets, |_| ())
+    }
+
+    /// 同 [`Self::oneshot`]，答案边写边给 `heard`，一次一段；想完才一次写出来的程序，中间没有。
+    pub fn oneshot_heard(
+        &self,
+        prompt: &str,
+        using: Option<Choice>,
+        presets: &[Preset],
+        heard: impl Fn(&str),
+    ) -> Result<(String, Choice)> {
         let setting = self.oneshot_setting(presets);
         let using = match using.or_else(|| setting.using.clone()) {
             Some(using) => using,
@@ -212,10 +224,26 @@ impl Native {
                 true => using.tier.clone(),
                 false => String::new(),
             },
+            key: fr_core::askpass::random_token(),
         };
-        let answer: Oneshot = (self.session_plugin(program.id)?)
-            .call("oneshot", &ask)
-            .map_err(|err| explain(name, &err))?;
+        let running = self.session_plugin(program.id)?;
+        // 它报过几次、写出来还没交出去的
+        let said: Arc<(AtomicU64, Mutex<String>)> = Arc::default();
+        let put = said.clone();
+        let listen = move |text: &str| {
+            put.1.locked().push_str(text);
+            put.0.fetch_add(1, Ordering::Relaxed);
+        };
+        running.listen(&ask.key, Some(Arc::new(listen)));
+        let answer = running.call_moving::<Oneshot>("oneshot", &ask, || {
+            let text = std::mem::take(&mut *said.1.locked());
+            if !text.is_empty() {
+                heard(&text);
+            }
+            Ok(said.0.load(Ordering::Relaxed))
+        });
+        running.listen(&ask.key, None);
+        let answer = answer.map_err(|err| explain(name, &err))?;
         let using = Choice {
             preset: seat.preset.clone(),
             ..using
@@ -245,7 +273,7 @@ fn explain(program: &str, err: &RpcError) -> anyhow::Error {
             Why::Limit,
             tf!("{program} 已达到用量上限：{said}", program, said),
         ),
-        RpcError::TIMEOUT => (Why::Timeout, tf!("{program} 未响应", program)),
+        RpcError::TIMEOUT => (Why::Timeout, tf!("{program} 响应超时", program)),
         _ if said.is_empty() => (Why::Failed, tf!("{program} 未返回结果", program)),
         _ => (Why::Failed, tf!("{program} 出错：{said}", program, said)),
     };
@@ -274,7 +302,7 @@ mod tests {
         );
         assert_eq!(
             said(RpcError::TIMEOUT, ""),
-            zh("Claude Code 未响应", "timeout")
+            zh("Claude Code 响应超时", "timeout")
         );
         assert_eq!(
             said(RpcError::OTHER, "model not found"),

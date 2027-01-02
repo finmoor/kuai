@@ -27,6 +27,7 @@ use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
 use std::time::{Duration, Instant};
 
 use fr_plugin::manifest::Group;
+use fr_plugin::oneshot::{BLIND, Said};
 use fr_plugin::proto::*;
 use fr_plugin::rpc::RpcError;
 use fr_plugin::serve::{Agent, Builtin, Host, Reply, cancelled};
@@ -52,8 +53,8 @@ pub const PROGRAM: &str = "opencode";
 
 /// 状态、提问问到的留这么久（界面一直在重画，kuaid 每变一次问一次）
 const VIEW_KEEP: Duration = Duration::from_millis(400);
-/// 问一句最多等这么久：比 kuaid 的时限（5 分钟）早一点，好说得出原因
-const ONESHOT_WAIT: Duration = Duration::from_secs(290);
+/// 旁问最多等这么久：比 kuaid 的时限（5 分钟）早一点，好说得出原因
+const ASIDE_WAIT: Duration = Duration::from_secs(290);
 /// 旁问前面交代的，和它自己的界面写的一样
 const ASIDE: &str = "The user is asking a quick side question about the conversation so far. \
                      Answer directly and concisely in markdown from what you already know. \
@@ -1036,21 +1037,24 @@ impl Agent for OpenCode {
         let http = self.served(&ask.ctx, true)?.http;
         let path = "/api/experimental/generate/text";
         let since = Instant::now();
-        let found = loop {
-            let found = http.call("POST", path, Some(&body), ONESHOT_WAIT);
-            cold |= matches!(&found, Err(Failed::Said(_, text)) if text.starts_with(NO_MODEL));
-            // 到了上限、没有这个地址（不带说明）的，再问也一样
-            let over = match &found {
-                _ if cancelled() => true,
-                Ok(_) | Err(Failed::Said(429, _)) => true,
-                Err(Failed::Said(_, text)) => text == "null",
-                Err(_) => false,
-            };
-            if over || !cold || since.elapsed() >= MODELS_WAIT || cancelled() {
-                break found;
+        // 想完才一次答出来，中间没有动静
+        let found = Said::new(&ask.key).blind(|| {
+            loop {
+                let found = http.call("POST", path, Some(&body), BLIND);
+                cold |= matches!(&found, Err(Failed::Said(_, text)) if text.starts_with(NO_MODEL));
+                // 到了上限、没有这个地址（不带说明）的，再问也一样
+                let over = match &found {
+                    _ if cancelled() => true,
+                    Ok(_) | Err(Failed::Said(429, _)) => true,
+                    Err(Failed::Said(_, text)) => text == "null",
+                    Err(_) => false,
+                };
+                if over || !cold || since.elapsed() >= MODELS_WAIT || cancelled() {
+                    break found;
+                }
+                std::thread::sleep(Duration::from_secs(2));
             }
-            std::thread::sleep(Duration::from_secs(2));
-        };
+        });
         let found = found.map_err(|err| match err {
             Failed::Said(404, text) if text == "null" => RpcError::other(
                 "此版本的 OpenCode 不支持一次性问答，请更新",
@@ -1290,7 +1294,7 @@ impl Agent for OpenCode {
         let http = self.served(&open.open.ctx, false)?.http;
         let path = format!("/api/session/{id}/generate");
         let found =
-            (http.call("POST", &path, Some(&body), ONESHOT_WAIT)).map_err(|err| match err {
+            (http.call("POST", &path, Some(&body), ASIDE_WAIT)).map_err(|err| match err {
                 Failed::Said(404, text) if text == "null" => RpcError::other(
                     "此版本的 OpenCode 不支持 /btw，请更新",
                 )
