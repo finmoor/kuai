@@ -132,6 +132,7 @@
 - The host proxy now also covers MCP servers, searches for skills and MCP servers, Kuai updates, and web images in Markdown previews.
 - Changing or clearing the proxy now applies to plugins that are already running. A plugin with an open connection or file switches once it is closed.
 - Fixed new OpenCode chats staying at Starting when OpenCode was set to launch with `--standalone` through the proxy. That option now applies only to OpenCode in terminals.
+- Fixed skills in a Git repository that were never pushed, or that Git ignores, being listed for other hosts without ever reaching them. Those not pushed yet are marked Not pushed and reach the other hosts after you push.
 - Choosing Other in a question now lets you type the answer right below it.
 - Windows hosts delete the login key of a removed host on their own while another host is connected to them. Otherwise, the notice names the host whose key still needs administrator rights.
 - An MCP server's page shows how it does on each host, such as a missing command or a sign-in that is still needed. Sign in on all hosts in one go.

@@ -7,7 +7,8 @@
 //! 留在原处、又在 git 仓库里的，账上只记哪个仓库的哪个目录（`follow`）：别的主机有这个仓库的，用它自己的那一份；没有的
 //! 跟着默认分支走。没推送的改动别的主机看不到。
 //!
-//! 留在原处、不在仓库里的，随 Kuai 提供的，AI 加了还没允许的不同步。
+//! 留在原处、不在仓库里的，还没推送过的（推送以后才记到账上，[`Lib::renew_stays`]），随 Kuai 提供的，AI 加了还没允许的
+//! 不同步。
 
 use std::sync::Arc;
 
@@ -44,7 +45,12 @@ fn fields_of(skill: &Skill) -> Option<Fields> {
     };
     let mut fields = match &skill.from {
         _ if skill.asked.is_some() => return None,
-        From::Stay { url, under, .. } if !url.is_empty() => {
+        From::Stay {
+            url,
+            under,
+            unpushed: false,
+            ..
+        } if !url.is_empty() => {
             let mut fields = at(url, under);
             fields.insert("follow".into(), json!(true));
             fields
@@ -127,6 +133,7 @@ impl Lib {
             path: crate::dirs::shown(&fr_core::dir::show(&dir)),
             url: url.to_string(),
             under: under.to_string(),
+            unpushed: false,
         })
     }
 

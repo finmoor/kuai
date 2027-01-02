@@ -80,6 +80,9 @@ pub enum From {
         url: String,
         #[serde(default, skip_serializing_if = "String::is_empty")]
         under: String,
+        /// 远端还没有它，别的主机取不到：推送以后才共用
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        unpushed: bool,
     },
     /// 插件自带的（`[[skill]]`）：跟着插件来、更新、去掉
     Plugin { plugin: String, id: String },

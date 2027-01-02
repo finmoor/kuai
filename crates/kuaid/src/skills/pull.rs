@@ -1,6 +1,6 @@
 //! 技能库的另一半：去来源看有没有新的、自动加入新增的、收进各家自有的、放好的链接被人动过怎么办。
 
-use fr_core::exec::Bounds;
+use fr_core::exec::{Bounds, Ended};
 
 use super::*;
 
@@ -50,42 +50,178 @@ pub(super) fn read_lock(text: &str) -> BTreeMap<String, Locked> {
     .collect()
 }
 
-/// 留在目录 `dir`：在 git 仓库里、有远端、没被忽略的，记下是哪个仓库的哪个目录。
-pub(super) fn stay(dir: &Path) -> From {
-    let git = |args: &[&str]| -> Option<String> {
+/// 留在原处的目录在哪个仓库里。
+pub(super) struct Spot {
+    url: String,
+    /// 在仓库里的路径
+    under: String,
+    remote: Remote,
+}
+
+/// 远端有没有它。看本机记着的远程分支，不联网。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Remote {
+    Has,
+    Lacks,
+    /// 被忽略的，不会有
+    Ignored,
+    /// 没推送、也没取回过，说不准
+    Unknown,
+}
+
+/// 目录 `dir` 在哪个仓库里：往上找有 `.git` 的。
+pub(super) fn top(dir: &Path) -> Option<PathBuf> {
+    let dir = plainly(dir)?;
+    let mut above = dir.ancestors();
+    (above.find(|one| one.join(".git").exists())).map(Path::to_path_buf)
+}
+
+/// 走完链接以后的路径，平常的写法。
+fn plainly(dir: &Path) -> Option<PathBuf> {
+    let real = std::fs::canonicalize(dir).ok()?;
+    Some(fr_core::dir::show(&real).into())
+}
+
+/// 仓库 `top` 推送、取回过没有：和上次一样就不用再问。
+pub(super) fn refs(top: &Path) -> String {
+    let (_, shared) = fr_core::watch::git_dirs(top);
+    let changed = |name: &str| std::fs::metadata(shared.join(name)).and_then(|one| one.modified());
+    let places = [
+        "refs/remotes/origin",
+        "packed-refs",
+        "reftable/tables.list",
+        "config",
+    ];
+    format!("{:?}", places.map(|name| changed(name).ok()))
+}
+
+/// 仓库 `top` 里的几个目录各是什么情况，一起问。没有远端的各是 None；git 没答成的整个是 None。
+pub(super) fn spots(top: &Path, dirs: &[PathBuf]) -> Option<Vec<Option<Spot>>> {
+    const REMOTE: &str = "refs/remotes/origin/";
+    let git = |args: &[&str], stdin: String| -> Option<(bool, String)> {
         let bounds = Bounds {
             time: SLOW,
-            output: 64 << 10,
+            output: 16 << 20,
             stop: None,
         };
-        let done = fr_core::exec::unattended_with(dir, args, None, &[], bounds).ok()?;
-        match done {
-            fr_core::exec::Ended::Done(out, done) if done.code == Some(0) => {
-                Some(String::from_utf8_lossy(&out).trim().to_string())
+        let stdin = Some(stdin.into_bytes());
+        match fr_core::exec::unattended_with(top, args, stdin, &[], bounds).ok()? {
+            Ended::Done(out, done) => {
+                let out = String::from_utf8_lossy(&out).into_owned();
+                Some((done.code == Some(0), out))
             }
             _ => None,
         }
     };
-    let path = crate::dirs::shown(&fr_core::dir::show(dir));
-    let alone = |path: String| From::Stay {
-        path,
-        url: String::new(),
-        under: String::new(),
-    };
-    let Some(under) = git(&["rev-parse", "--show-prefix"]) else {
-        return alone(path);
-    };
-    let ignored = git(&["check-ignore", "-q", "."]).is_some();
-    let url = git(&["remote", "get-url", "origin"]).unwrap_or_default();
-    let (url, _) = source::split_login(&url);
-    match !ignored && source::is_git(&url) {
-        true => From::Stay {
-            path,
-            url,
-            under: under.trim_end_matches('/').to_string(),
-        },
-        false => alone(path),
+    let (_, url) = git(&["remote", "get-url", "origin"], String::new())?;
+    let (url, _) = source::split_login(url.trim());
+    if !source::is_git(&url) {
+        return Some(dirs.iter().map(|_| None).collect());
     }
+    let unders: Vec<Option<String>> = (dirs.iter())
+        .map(|dir| {
+            let dir = plainly(dir)?;
+            let parts = dir.strip_prefix(top).ok()?.components();
+            let parts = parts.map(|part| part.as_os_str().to_string_lossy());
+            Some(parts.collect::<Vec<_>>().join("/"))
+        })
+        .collect();
+    let known: Vec<&String> = unders.iter().flatten().collect();
+
+    // 别的主机取的是默认分支。`origin/HEAD` 可能没有，也可能还指着改名以前的，所以 main、master 也看；都没有的看全部
+    let (_, all) = git(
+        &["for-each-ref", "--format=%(refname)", REMOTE],
+        String::new(),
+    )?;
+    let all: Vec<&str> = all.lines().collect();
+    let main = |one: &&str| {
+        ["HEAD", "main", "master"]
+            .map(|name| format!("{REMOTE}{name}"))
+            .contains(&one.to_string())
+    };
+    let mut heads: Vec<&str> = all.iter().copied().filter(main).collect();
+    if heads.is_empty() {
+        heads = all;
+    }
+    let asked = known.iter().flat_map(|under| {
+        let file = format!("{under}/{FILE}");
+        let file = file.trim_start_matches('/').to_string();
+        (heads.iter()).map(move |head| format!("{head}:{file}\n"))
+    });
+    let (_, said) = git(&["cat-file", "--batch-check"], asked.collect())?;
+    let said: Vec<&str> = said.lines().collect();
+    if said.len() != known.len() * heads.len() {
+        return None;
+    }
+    let has = |at: usize| {
+        let mine = &said[at * heads.len()..][..heads.len()];
+        mine.iter().any(|line| !line.ends_with(" missing"))
+    };
+    // 平常都带着「路径按字面」，这条命令不认
+    let ignore = ["--no-literal-pathspecs", "check-ignore", "-z", "--stdin"];
+    let inside = known.iter().filter(|under| !under.is_empty());
+    let (_, ignored) = git(&ignore, inside.map(|under| format!("{under}\0")).collect())?;
+    let ignored: BTreeSet<&str> = ignored.split('\0').collect();
+
+    let mut at = 0;
+    let mut spot = |under: String| {
+        let remote = match has(at) {
+            true => Remote::Has,
+            false if ignored.contains(under.as_str()) => Remote::Ignored,
+            false if heads.is_empty() => Remote::Unknown,
+            false => Remote::Lacks,
+        };
+        at += 1;
+        Spot {
+            url: url.clone(),
+            under,
+            remote,
+        }
+    };
+    Some(
+        (unders.iter().cloned())
+            .map(|under| under.map(&mut spot))
+            .collect(),
+    )
+}
+
+fn stay_at(path: String, spot: Option<Spot>) -> From {
+    let spot = spot.filter(|spot| spot.remote != Remote::Ignored);
+    let unpushed = (spot.as_ref()).is_some_and(|spot| spot.remote != Remote::Has);
+    let (url, under) = spot.map_or_else(Default::default, |spot| (spot.url, spot.under));
+    From::Stay {
+        path,
+        url,
+        under,
+        unpushed,
+    }
+}
+
+/// 留在目录 `dir`：在 git 仓库里、有远端的，记下是哪个仓库的哪个目录、推送过没有。
+pub(super) fn stay(dir: &Path) -> From {
+    let spot = top(dir).and_then(|top| spots(&top, &[dir.to_path_buf()])?.pop()?);
+    stay_at(crate::dirs::shown(&fr_core::dir::show(dir)), spot)
+}
+
+/// 记着的 `was` 照现在的情况该怎么记；不用改的是 None。已经共用的，地址可能是照别的主机写的，和这里的写法不一样：
+/// 就是这个仓库、确实没推送过才改。
+pub(super) fn turned(was: &From, spot: Option<Spot>) -> Option<From> {
+    let From::Stay {
+        path,
+        url,
+        under,
+        unpushed,
+    } = was
+    else {
+        return None;
+    };
+    let same =
+        |spot: &Spot| (&spot.url, &spot.under) == (url, under) && spot.remote != Remote::Unknown;
+    let shared = !url.is_empty() && !unpushed;
+    if shared && !spot.as_ref().is_some_and(same) {
+        return None;
+    }
+    Some(stay_at(path.clone(), spot)).filter(|now| now != was)
 }
 
 /// 整个技能目录链接过去的：动它就是动用户的原件。

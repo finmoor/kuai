@@ -72,7 +72,7 @@ pub struct SkillRow {
     pub about: String,
     /// 从哪来：「内置」「anthropics/skills」「D:/skills/pdf」
     pub from: String,
-    /// 名称后面的小标：「留在原处」「新增」
+    /// 名称后面的小标：「留在原处」「未推送」「新增」
     pub tags: Vec<String>,
     /// [`SkillAct::Mend`] 说的是哪家
     pub program: String,
@@ -280,6 +280,10 @@ fn row(shelf: &Shelf, row: &Row) -> SkillRow {
         from: from_text(&skill.from),
         tags: [
             (matches!(skill.from, From::Stay { .. }), tr("留在原处")),
+            (
+                matches!(skill.from, From::Stay { unpushed: true, .. }),
+                tr("未推送"),
+            ),
             (skill.fresh, tr("新增")),
         ]
         .into_iter()
@@ -311,12 +315,19 @@ fn row(shelf: &Shelf, row: &Row) -> SkillRow {
 /// 一个来源的几个收成一组。
 fn group(shelf: &Shelf, source: &str, list: &[&Row]) -> SkillGroup {
     let folder = matches!(skills::source(source), Some(skills::Source::Dir(_)));
-    let rows: Vec<SkillRow> = list.iter().map(|one| row(shelf, one)).collect();
+    let mut rows: Vec<SkillRow> = list.iter().map(|one| row(shelf, one)).collect();
     let stays = list.iter().filter_map(|one| match &one.skill.from {
         From::Stay { url, .. } => Some(!url.is_empty()),
         _ => None,
     });
+    // 各个在不在 git 仓库里
     let stays: Vec<bool> = stays.collect();
+    let stay = folder && stays.len() == list.len();
+    let pushes = stay && stays.contains(&true);
+    // 仓库里被忽略的：不随仓库给别的主机
+    for (row, _) in (rows.iter_mut().zip(&stays)).filter(|(_, inside)| pushes && !**inside) {
+        row.tags.push(tr("仅此主机").into());
+    }
     let seats = (shelf.programs.iter().enumerate()).filter_map(|(at, _)| {
         let all: Vec<&SkillSeat> = rows.iter().filter_map(|row| row.seats.get(at)).collect();
         let first = *all.first()?;
@@ -352,10 +363,10 @@ fn group(shelf: &Shelf, source: &str, list: &[&Row]) -> SkillGroup {
             false => String::new(),
         },
         icon: if folder { "folder" } else { "branch" }.into(),
-        note: match stays.as_slice() {
-            _ if !folder || stays.len() < list.len() => "",
-            all if all.iter().all(|pushed| *pushed) => tr("其他主机使用已推送的版本"),
-            _ => tr("仅此主机"),
+        note: match stay {
+            true if pushes => tr("其他主机使用已推送的版本"),
+            true => tr("仅此主机"),
+            false => "",
         }
         .into(),
         joins: !shelf.far.iter().any(|one| one == source),
@@ -493,11 +504,11 @@ pub fn page(shelf: &Shelf) -> SkillPage {
     }
 }
 
-/// 另一台主机 `host` 上的，接在窗口这台的后面：只有那台能用的（留在原处、不在仓库里的文件夹），和它的程序自有的。共用的
-/// 这边已经列了。
+/// 另一台主机 `host` 上的，接在窗口这台的后面：只有那台能用的（留在原处、不在仓库里的或者还没推送的），和它的程序自有的。
+/// 共用的这边已经列了。
 pub fn there(shelf: &Shelf, host: &str) -> SkillPage {
     let mut shelf = shelf.clone();
-    let alone = |from: &From| matches!(from, From::Stay { url, .. } if url.is_empty());
+    let alone = |from: &From| matches!(from, From::Stay { url, unpushed, .. } if url.is_empty() || *unpushed);
     shelf.skills.retain(|row| alone(&row.skill.from));
     let mut page = page(&shelf);
     let only = tf!("仅用于 {host}", host);
@@ -506,6 +517,9 @@ pub fn there(shelf: &Shelf, host: &str) -> SkillPage {
     }
     for group in &mut page.groups {
         group.note = only.clone();
+        for row in &mut group.rows {
+            row.tags.retain(|tag| tag != tr("仅此主机"));
+        }
     }
     page.cost = String::new();
     page
@@ -1352,6 +1366,7 @@ mod tests {
                     path: format!("/w/kit/{name}"),
                     url: url.into(),
                     under: name.into(),
+                    unpushed: false,
                 },
                 ..Skill::default()
             },
@@ -1403,6 +1418,37 @@ mod tests {
         assert!(gone.title.starts_with("停止管理") && !gone.keep.is_empty());
         let one = removal(&shelf, "a", "").unwrap();
         assert!(one.body.contains("/w/kit/a 中的内容不受影响"));
+    }
+
+    #[test]
+    fn 仓库里没推送的_写在那一行上_别的主机上看得出只有那台能用() {
+        let _zh = fr_core::i18n::scoped(Some(fr_core::i18n::Lang::Zh));
+        let url = "https://example.com/me/kit";
+        let mut shelf = shelf();
+        shelf.skills = vec![stay("a", url), stay("b", url), stay("c", "")];
+        if let From::Stay { unpushed, .. } = &mut shelf.skills[1].skill.from {
+            *unpushed = true;
+        }
+        let group = page(&shelf).groups.remove(0);
+        assert_eq!(group.note, "其他主机使用已推送的版本");
+        let tags: Vec<&[String]> = group.rows.iter().map(|row| &*row.tags).collect();
+        assert_eq!(
+            tags,
+            [
+                &["留在原处".to_string()][..],
+                &["留在原处".into(), "未推送".into()],
+                &["留在原处".into(), "仅此主机".into()],
+            ]
+        );
+        let group = there(&shelf, "dev").groups.remove(0);
+        let rows: Vec<_> = (group.rows.iter())
+            .map(|row| (&*row.name, row.tags.join(" ")))
+            .collect();
+        assert_eq!(group.note, "仅用于 dev");
+        assert_eq!(
+            rows,
+            [("b", "留在原处 未推送".into()), ("c", "留在原处".into())]
+        );
     }
 
     #[test]

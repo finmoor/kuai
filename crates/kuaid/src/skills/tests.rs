@@ -1293,6 +1293,7 @@ fn 同步_留在仓库里的_别的主机有工作副本就用自己的() {
                 path: "/w/kit/skills/a".into(),
                 url: url.into(),
                 under: "skills/a".into(),
+                unpushed: false,
             },
             ..Skill::default()
         });
@@ -1302,6 +1303,7 @@ fn 同步_留在仓库里的_别的主机有工作副本就用自己的() {
                 path: "/w/b".into(),
                 url: String::new(),
                 under: String::new(),
+                unpushed: false,
             },
             ..Skill::default()
         });
@@ -1338,6 +1340,87 @@ fn 同步_留在仓库里的_别的主机有工作副本就用自己的() {
     assert_eq!(now, Some(fields));
     assert!(is_link(&there.at("claude/a")));
     assert!(there.read("claude/a/SKILL.md").unwrap().contains("copy"));
+}
+
+#[test]
+fn 留在仓库里的_没推送过的只在这台_推送以后才共用() {
+    let bench = Bench::new();
+    let url = "https://example.com/me/kit";
+    let git = |args: &[&str]| {
+        let mut cmd = std::process::Command::new("git");
+        cmd.current_dir(bench.at("kit"))
+            .args(["-c", "user.name=t", "-c", "user.email=t@example.com"])
+            .args(args);
+        assert!(cmd.output().unwrap().status.success(), "{args:?}");
+    };
+    // 推送以后 git 自己记下的就是这个
+    let push = || {
+        git(&["add", "-A"]);
+        git(&["commit", "-qm", "x"]);
+        git(&["update-ref", "refs/remotes/origin/main", "HEAD"]);
+    };
+    let of = |name: &str| match bench.row(name).skill.from {
+        From::Stay {
+            url,
+            under,
+            unpushed,
+            ..
+        } => (url, under, unpushed),
+        from => panic!("{from:?}"),
+    };
+    let shared = || {
+        let items = bench.lib.read_sync().unwrap().items.into_iter();
+        items.map(|one| one.key).collect::<Vec<_>>()
+    };
+    let at = |name: &str| format!("skills/{name}");
+    for name in ["a", "b", "local"] {
+        bench.write(&format!("kit/skills/{name}/SKILL.md"), &skill(name, ""));
+    }
+    bench.write("kit/.gitignore", "local/\n");
+    git(&["init", "-q"]);
+    git(&["remote", "add", "origin", url]);
+    bench.sources.follow(&bench.at("kit/skills")).unwrap();
+    let ask = bench.fetch("kit/skills").key;
+    let ask = json!({ "key": ask, "names": ["a", "b", "local"], "stay": true });
+    bench.ask(m::ADD, ask).unwrap();
+    for name in ["a", "b"] {
+        assert_eq!(of(name), (url.into(), at(name), true));
+    }
+    assert_eq!(of("local"), Default::default(), "忽略的不会推送");
+    bench.lib.keep_up();
+    assert!(shared().is_empty(), "远端还没有");
+
+    push();
+    bench.lib.keep_up();
+    assert_eq!(of("a"), (url.into(), at("a"), false));
+    assert_eq!(of("local"), Default::default());
+    assert_eq!(shared(), ["skl:a", "skl:b"]);
+
+    // 以前记错的改回来；照别的主机的写法记的，不是这个仓库的地址，不动
+    bench.write("kit/skills/c/SKILL.md", &skill("c", ""));
+    bench.write("kit/skills/d/SKILL.md", &skill("d", ""));
+    let other = "git@example.com:me/kit";
+    bench.lib.kept.locked().apply(|kept| {
+        for (name, url) in [("c", url), ("d", other), ("local", url)] {
+            kept.skills.retain(|one| one.name != name);
+            kept.skills.push(Skill {
+                name: name.into(),
+                from: From::Stay {
+                    path: fr_core::dir::show(&bench.at(&format!("kit/skills/{name}"))),
+                    url: url.into(),
+                    under: at(name),
+                    unpushed: false,
+                },
+                ..Skill::default()
+            });
+        }
+    });
+    git(&["update-ref", "refs/remotes/origin/HEAD", "HEAD"]);
+    bench.lib.keep_up();
+    assert_eq!(of("c"), (url.into(), at("c"), true));
+    assert_eq!(of("d"), (other.into(), at("d"), false));
+    assert_eq!(of("local"), Default::default());
+    assert_eq!(shared(), ["skl:a", "skl:b", "skl:d"]);
 }
 
 #[test]

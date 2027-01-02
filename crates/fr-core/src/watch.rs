@@ -611,8 +611,8 @@ fn git_relevant(rel: &Path) -> bool {
     )
 }
 
-/// 找仓库的 git 目录。`.git` 是文件时（附加工作区、子模块）里面写着真正的位置。
-fn git_dirs(root: &Path) -> (PathBuf, PathBuf) {
+/// 找仓库的 git 目录，和几个工作区共用的那个。`.git` 是文件时（附加工作区、子模块）里面写着真正的位置。
+pub fn git_dirs(root: &Path) -> (PathBuf, PathBuf) {
     let dot = root.join(".git");
     if dot.is_dir() {
         return (dot.clone(), dot);

@@ -146,6 +146,8 @@ pub struct Lib {
     packs: Mutex<pack::Packs>,
     /// 谁都能改的几个，上次看时的样子（[`tree::stamp`]）：没变的不用重算散列
     stamps: Mutex<BTreeMap<String, String>>,
+    /// 留在原处的几个所在的仓库，上次问时的样子（[`pull::refs`]）
+    repos: Mutex<BTreeMap<PathBuf, String>>,
     /// 放、收一个一个来
     settling: Mutex<()>,
     /// 上次去各个来源看有没有新的是什么时候
@@ -338,6 +340,7 @@ impl Lib {
             taking: Mutex::default(),
             packs: Mutex::default(),
             stamps: Mutex::default(),
+            repos: Mutex::default(),
             settling: Mutex::default(),
             pulled: Mutex::default(),
             root,
@@ -582,6 +585,47 @@ impl Lib {
         true
     }
 
+    /// 留在原处的：所在的仓库推送、取回过的，重新看别的主机取不取得到。回有没有变了的。
+    fn renew_stays(&self) -> bool {
+        let skills = self.kept.locked().get().skills.clone();
+        let mut repos: BTreeMap<PathBuf, Vec<Skill>> = BTreeMap::new();
+        for skill in skills {
+            let stays = matches!(skill.from, From::Stay { .. });
+            if let Some(top) = stays.then(|| pull::top(&self.body(&skill))).flatten() {
+                repos.entry(top).or_default().push(skill);
+            }
+        }
+        let mut fresh = BTreeMap::new();
+        for (top, skills) in repos {
+            let refs = pull::refs(&top);
+            if self.repos.locked().get(&top) == Some(&refs) {
+                continue;
+            }
+            let dirs: Vec<PathBuf> = skills.iter().map(|skill| self.body(skill)).collect();
+            let Some(spots) = pull::spots(&top, &dirs) else {
+                continue;
+            };
+            for (skill, spot) in skills.into_iter().zip(spots) {
+                if let Some(now) = pull::turned(&skill.from, spot) {
+                    fresh.insert(skill.name, (skill.from, now));
+                }
+            }
+            self.repos.locked().insert(top, refs);
+        }
+        if fresh.is_empty() {
+            return false;
+        }
+        self.kept.locked().apply(|kept| {
+            for skill in &mut kept.skills {
+                match fresh.remove(&skill.name) {
+                    Some((was, now)) if skill.from == was => skill.from = now,
+                    _ => {}
+                }
+            }
+        });
+        true
+    }
+
     /// 以前装的没留原样：没改过的补一份。
     fn fill_bases(&self) {
         let skills = self.kept.locked().get().skills.clone();
@@ -705,9 +749,10 @@ impl Lib {
         });
     }
 
-    /// 有该放、还没放的（后来才装上的程序），副本旧了的，就放；正文有人改过的告诉别的主机。
+    /// 有该放、还没放的（后来才装上的程序），副本旧了的，就放；正文有人改过的、刚推送的告诉别的主机。
     fn keep_up(&self) {
-        if self.renew_loose() {
+        let renewed = [self.renew_loose(), self.renew_stays()];
+        if renewed.contains(&true) {
             (self.around.changed)();
         }
         let known = (self.around.programs)();
