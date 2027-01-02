@@ -661,17 +661,22 @@ pub fn dump(window: &Window) -> String {
 }
 
 pub fn git(repo: &Path, args: &[&str]) -> String {
-    let out = std::process::Command::new("git")
-        .args(args)
-        .current_dir(repo)
-        .output()
-        .unwrap();
-    assert!(
-        out.status.success(),
-        "git {args:?}: {}",
-        String::from_utf8_lossy(&out.stderr)
-    );
-    String::from_utf8_lossy(&out.stdout).into_owned()
+    for nth in 1.. {
+        let out = std::process::Command::new("git")
+            .args(args)
+            .current_dir(repo)
+            .output()
+            .unwrap();
+        if out.status.success() {
+            return String::from_utf8_lossy(&out.stdout).into_owned();
+        }
+        let err = String::from_utf8_lossy(&out.stderr);
+        // Windows 上正好碰上 Kuai 的 git 在换 `.git/config`，那一瞬间读不了：再来
+        let busy = err.contains("config': Permission denied") && nth < 10;
+        assert!(busy, "git {args:?}: {err}");
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    unreachable!()
 }
 
 /// cargo 的 target/tmp（Defender 会拦系统临时目录里没签名的程序）。单元测试没有 `CARGO_TARGET_TMPDIR`，
