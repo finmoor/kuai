@@ -3,16 +3,13 @@
 # needs 接着：那样要等它整个做完、这边才开始开机，白等一分钟。它没成、没传就完了的，这里报错。附件在别的运行里的
 # 设 RUN。要 GH_TOKEN、actions: read。
 set -euo pipefail
-repo="repos/$GITHUB_REPOSITORY/actions"
-api="$repo/runs/${RUN:-$GITHUB_RUN_ID}"
+run=${RUN:-$GITHUB_RUN_ID}
+api="repos/$GITHUB_REPOSITORY/actions/runs/$run"
 
 # 不用 download-artifact：刚传好的那几秒，它说没有这个附件，整个任务就挂了
 fetch() {
-  local zip id
-  zip=$(mktemp); mkdir -p "$2"
   for _ in 1 2 3 4 5 6; do
-    id=$(gh api "$api/artifacts?name=$1" --jq '.artifacts[0].id // empty') &&
-      gh api "$repo/artifacts/$id/zip" > "$zip" && unzip -oq "$zip" -d "$2" && rm "$zip" && return
+    if gh run download "$run" --repo "$GITHUB_REPOSITORY" --name "$1" --dir "$2"; then return; fi
     sleep 5
   done
   echo "$1 传好了，下载不下来"
