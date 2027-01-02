@@ -162,9 +162,10 @@ jobs:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
+      # key 是编译档的名字：缓存的编号不看编译档，改了 [profile.app] 也要换它，不然一直用旧的那份
       - uses: Swatinem/rust-cache@v2
         with:
-          key: release
+          key: app
           save-if: ${{ env.KEEP }}
 
       # 编安装程序用。直接下官方 GitHub 上的安装包，和本机用的同一版，核对 SHA-256
@@ -253,7 +254,7 @@ jobs:
           persist-credentials: false
       - uses: Swatinem/rust-cache@v2
         with:
-          key: release
+          key: app
           save-if: ${{ env.KEEP }}
 
       - uses: ./.github/actions/setup
