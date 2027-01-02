@@ -100,7 +100,7 @@ struct One {
     /// Claude Code 自己目录里的文件，导入过的、选了不导的
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     took: BTreeMap<String, Took>,
-    /// 各个会话整理到第几轮、那时它最近一次写是什么时候（Unix 毫秒）
+    /// 各个会话整理到第几轮、什么时候说的（Unix 毫秒）：看完了的是那时它最近一次写
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     marks: BTreeMap<String, (usize, u64)>,
     /// 这个时刻（Unix 秒）以前写的会话都整理过了，只找这以后的；0 是还没整理过

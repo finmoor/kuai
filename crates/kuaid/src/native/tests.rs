@@ -1017,7 +1017,7 @@ fn 往回读记录_插件一直说前面还有_读过的那一页又来了就停
             let (head, more) = at(asked.get());
             page(head, more)
         };
-        let (items, _) = super::read_back(most, next).unwrap();
+        let (items, _) = super::read_back(|all| all.len() >= most, next).unwrap();
         (items.len(), asked.get())
     };
     // 平常的：三页到头；要得少的够了就停

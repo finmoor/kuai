@@ -1,6 +1,6 @@
 //! 整理要的：列出、读各家存着的对话，问模型，看额度（[`Talks`]）。
 
-use std::collections::HashSet;
+use std::collections::{BTreeSet, HashSet};
 use std::sync::atomic::AtomicBool;
 use std::sync::{Arc, Weak};
 
@@ -75,17 +75,19 @@ impl Talks for Real {
         made
     }
 
-    fn items(&self, talk: &Talk) -> Result<(Vec<Item>, bool)> {
+    fn items(&self, talk: &Talk, since: u64) -> Result<(Vec<Item>, BTreeSet<String>)> {
         let reference: Ref = serde_json::from_value(talk.reference.clone())?;
         let shared = self.shared()?;
-        let key = (reference.program.clone(), reference.conversation.clone());
-        let items = shared.native.talk_items(reference)?;
-        let first = items.iter().find_map(|item| match &item.body {
-            Body::User { text, .. } if !text.trim().is_empty() => Some(text),
-            _ => None,
-        });
-        let sent = first.is_some_and(|text| shared.tasks.sends(text))
-            || run_by_tasks(&shared).contains(&key);
+        let items = shared.native.talk_words(&reference, since)?;
+        let said =
+            |item: &&Item| matches!(&item.body, Body::User { text, .. } if !text.trim().is_empty());
+        // 任务起的会话，头一句是它发的；接着同一个会话跑的，每次都发一遍
+        let key = (reference.program, reference.conversation);
+        let run = since == 0 && (talk.scheduled || run_by_tasks(&shared).contains(&key));
+        let first = items.iter().find(said).filter(|_| run);
+        let same = |item: &&Item| matches!(&item.body, Body::User { text, .. } if shared.tasks.sends(text));
+        let sent = items.iter().filter(same).chain(first);
+        let sent = sent.map(|item| item.id.clone()).collect();
         Ok((items, sent))
     }
 

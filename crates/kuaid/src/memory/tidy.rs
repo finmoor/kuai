@@ -3,8 +3,8 @@
 //!
 //! - 一次只整理一个项目，在后台做，分几批问。做完一批写一批（[`Memory::commit`]）：没成的、取消的（马上停）不影响做完的
 //!   几批。做到哪了、模型写出了什么记在 [`Run`] 里。
-//! - 按会话记着整理到第几轮：旧会话又聊了的只看新的，写进去以后才往前推。没做完的留到下次（[`One::seen`]）。定时任务
-//!   自己跑的不算、不看，人后来在里面说的照看。
+//! - 会话从旧到新看，后说的盖过先说的；长的分几段，都看。按会话记着看到什么时候的：又聊了的只看新的，写进去以后才往前
+//!   推，没做完的留到下次（[`One::seen`]）。定时任务自己跑的不算、不看，人后来在里面说的照看。
 //! - 通看时给它对照的（[`Memory::facts`]）：项目说明、上次通看以后的提交、正文里提到而现在没有的文件。
 //! - 改了什么记在 `tidied.json`，逐条能撤销；自动整理要改用户的要求、关于用户的，只列出来等人采用。
 //! - 自动的每小时看一次：到了间隔、有新的、没有会话在干活、额度够才做。一次最多看 [`rules::BATCHES`] 批会话，隔
@@ -13,7 +13,7 @@
 //!   哪了（[`Memory::told_reached`]）。没连着的不算。
 
 use std::cell::RefCell;
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
@@ -63,8 +63,8 @@ pub struct Talk {
 pub trait Talks: Send + Sync {
     /// 这几个目录里从 `since`（Unix 毫秒）以后写过的，新的在前。
     fn list(&self, dirs: &[String], since: u64) -> Vec<Talk>;
-    /// 各条，和头一轮是不是定时任务发的
-    fn items(&self, talk: &Talk) -> Result<(Vec<Item>, bool)>;
+    /// 人和 AI 在 `since`（Unix 毫秒）以后说的，和其中定时任务发的是哪几条（[`Item::id`]）；前面会多出一段
+    fn items(&self, talk: &Talk, since: u64) -> Result<(Vec<Item>, BTreeSet<String>)>;
     /// 终端里现在连着的
     fn of_term(&self, term: &str) -> Option<Talk>;
     /// 问一句。`stop` 置位了马上不等；答案边写边把新的一段给 `heard`
@@ -102,8 +102,17 @@ struct Said {
     heard: Heard,
 }
 
-/// 会话 → 整理到第几轮、那时它最近一次写。
+/// 会话 → 看到第几轮、什么时候的（[`Heard::updated`]）。
 type Marks = Vec<(String, (usize, u64))>;
+
+/// 在哪台主机上（这台的空着）的哪个会话看到哪了。
+type Mark = (String, (String, (usize, u64)));
+
+/// 说的是几个会话：长的有几段。
+fn talks_in(marks: &[Mark]) -> usize {
+    let talks: BTreeSet<_> = marks.iter().map(|(at, (id, _))| (at, id)).collect();
+    talks.len()
+}
 
 /// 借了会话来的各台（机器标识）→ 整理到哪了。
 type Theirs = BTreeMap<String, Marks>;
@@ -260,19 +269,30 @@ impl Memory {
         }
     }
 
-    /// 一个会话里没整理过的；暂时读不到的是 None，没有新的是空的一段。
-    fn hear(&self, one: &One, talk: &Talk) -> Option<Heard> {
-        let (items, sent) = self.around.talks.items(talk).ok()?;
-        let from = one.marks.get(&talk.id).map_or(0, |(turns, _)| *turns);
-        let digest = rules::digest(&talk.title, &items, from, sent);
-        Some(Heard {
-            id: talk.id.clone(),
-            updated: talk.updated,
-            digest: digest.unwrap_or(rules::Digest {
-                turns: from,
+    /// 一个会话里没整理过的，长的分几段；没有新的是空的一段，暂时读不到的没有。
+    fn hear(&self, one: &One, talk: &Talk) -> Vec<Heard> {
+        let seen = one.marks.get(&talk.id).copied().unwrap_or_default();
+        let Ok((items, sent)) = self.around.talks.items(talk, seen.1) else {
+            return Vec::new();
+        };
+        let mut pieces = rules::digest(&talk.title, &items, seen, &sent);
+        if pieces.is_empty() {
+            pieces.push(rules::Digest {
+                turns: seen.0,
                 ..Default::default()
-            }),
-        })
+            });
+        }
+        let last = pieces.len() - 1;
+        let heard = |digest: rules::Digest| Heard {
+            id: talk.id.clone(),
+            // 后面还有的只算看到这一段：停在半路的，下次从这里接着
+            updated: match digest.nth == last {
+                true => talk.updated,
+                false => digest.at,
+            },
+            digest,
+        };
+        pieces.into_iter().map(heard).collect()
     }
 
     /// 这几个编号说的、这台上有目录的那个项目。
@@ -293,8 +313,9 @@ impl Memory {
         // Claude Code 写了一半的先收进来，随后同步过去
         self.align(&one, true)?;
         let mut used = 0;
-        Ok((self.fresh_talks(&one).iter())
-            .filter_map(|talk| self.hear(&one, talk))
+        // 从旧到新：给不完的下次接着
+        Ok((self.fresh_talks(&one).iter().rev())
+            .flat_map(|talk| self.hear(&one, talk))
             .take_while(|heard| {
                 used += tokens(&heard.digest.text);
                 used <= GIVE
@@ -565,7 +586,7 @@ impl Memory {
         for talk in &talks {
             check()?;
             // 暂时读不到的留到下次
-            said.extend(self.hear(one, talk).map(|heard| Said {
+            said.extend(self.hear(one, talk).into_iter().map(|heard| Said {
                 machine: String::new(),
                 heard,
             }));
@@ -574,17 +595,27 @@ impl Memory {
             said.extend(self.hear_others(one, theirs)?);
             check()?;
         }
+        // 从旧到新：后说的盖过先说的。一个会话的几段挨着
+        let mut last: HashMap<(String, String), u64> = HashMap::new();
+        let talk = |said: &Said| (said.machine.clone(), said.heard.id.clone());
+        for said in &said {
+            let at = last.entry(talk(said)).or_default();
+            *at = said.heard.updated.max(*at);
+        }
+        said.sort_by_key(|said| last[&talk(said)]);
         rules::drop_repeats(said.iter_mut().map(|said| &mut said.heard.digest).collect());
         // 没有新的那几个不用看，记下看过了
         let (said, old): (Vec<Said>, Vec<Said>) =
             (said.into_iter()).partition(|said| !said.heard.digest.text.is_empty());
-        let mark = |said: &Said| {
+        let mark = |said: &Said| -> Mark {
             let heard = &said.heard;
             let reached = (heard.digest.turns, heard.updated);
             (said.machine.clone(), (heard.id.clone(), reached))
         };
-        self.looked(one, old.iter().map(mark), theirs)?;
-        let marks: Vec<_> = said.iter().map(mark).collect();
+        let old: Vec<Mark> = old.iter().map(mark).collect();
+        self.looked(one, &old, &[], theirs)?;
+        let marks: Vec<Mark> = said.iter().map(mark).collect();
+        let mut marks = &marks[..];
         let names = self.computers();
         let called = |at: &str| {
             let found = names.iter().find(|(machine, _)| machine == at);
@@ -621,10 +652,20 @@ impl Memory {
             batches.extend(reviews());
         }
         let parts = |batches: &[rules::Batch]| -> Vec<Part> {
-            let part = |batch: &rules::Batch| Part {
-                talks: batch.talks.iter().map(|talk| talk.head.clone()).collect(),
-                notes: batch.shown.len(),
-                ..Part::default()
+            let part = |batch: &rules::Batch| {
+                let mut talks: Vec<Head> = Vec::new();
+                for talk in &batch.talks {
+                    // 同一个会话的几段写成一个
+                    match talks.last_mut().filter(|_| talk.nth > 0) {
+                        Some(last) => last.turns += talk.head.turns,
+                        None => talks.push(talk.head.clone()),
+                    }
+                }
+                Part {
+                    talks,
+                    notes: batch.shown.len(),
+                    ..Part::default()
+                }
             };
             batches.iter().map(part).collect()
         };
@@ -636,11 +677,9 @@ impl Memory {
         let mut made = Tidied {
             at: now(),
             before: tokens(&self.whole(one).index(Reader::Tools).text),
-            left: marks.len(),
+            left: talks_in(marks),
             ..Tidied::default()
         };
-        // 排不进这一次的不算整理过
-        let mut marks = marks.into_iter();
         for nth in 0.. {
             if review && nth == heard {
                 // 刚记下的也一起看
@@ -694,10 +733,12 @@ impl Memory {
             made.used += cost;
             facts.doubts.extend(rules::doubts(&ops));
             let steps = rules::steps(ops, judge);
-            let seen: Vec<_> = marks.by_ref().take(batch.talks.len()).collect();
-            made.left -= seen.len();
+            // 排不进这一次的不算整理过
+            let (seen, rest) = marks.split_at(batch.talks.len());
+            marks = rest;
+            made.left = talks_in(rest);
             let did = (self.commit(one, &mut made, steps))
-                .and_then(|did| self.looked(one, seen.into_iter(), theirs).map(|()| did))
+                .and_then(|did| self.looked(one, seen, rest, theirs).map(|()| did))
                 .map_err(halt)?;
             self.tell(|run| {
                 run.done = nth + 1;
@@ -708,7 +749,7 @@ impl Memory {
                 }
             });
         }
-        debug_assert!(made.left == over);
+        debug_assert!(marks.len() == over);
         self.edit(one, |one| {
             one.tidied = now();
             if review {
@@ -913,31 +954,36 @@ impl Memory {
         Ok(fresh.iter().map(rules::glimpse).collect())
     }
 
-    /// 这几个会话看过了：这台的记下，别的主机的攒着，做完一起告诉它。
-    fn looked(
-        &self,
-        one: &One,
-        marks: impl Iterator<Item = (String, (String, (usize, u64)))>,
-        theirs: &mut Theirs,
-    ) -> Result<()> {
-        let mut mine = Marks::new();
-        for (machine, mark) in marks {
-            match machine.as_str() {
-                "" => mine.push(mark),
-                _ => theirs.entry(machine).or_default().push(mark),
-            }
+    /// `seen` 看过了，`rest` 还没看：这台的记下，别的主机的攒着，做完一起告诉它。没整理的还剩几个跟着减，不等重新列。
+    fn looked(&self, one: &One, seen: &[Mark], rest: &[Mark], theirs: &mut Theirs) -> Result<()> {
+        let (mine, others): (Vec<&Mark>, Vec<&Mark>) =
+            seen.iter().partition(|(machine, _)| machine.is_empty());
+        for (machine, mark) in others {
+            let marks = theirs.entry(machine.clone()).or_default();
+            marks.push(mark.clone());
         }
-        match mine.is_empty() {
-            true => Ok(()),
-            false => self.reached(one, mine),
+        if mine.is_empty() {
+            return Ok(());
         }
+        // 后面还有几段的没看完
+        let more = |id: &str| {
+            rest.iter()
+                .any(|(at, (next, _))| at.is_empty() && next == id)
+        };
+        let done: BTreeSet<&str> = (mine.iter().map(|(_, (id, _))| id.as_str()))
+            .filter(|id| !more(id))
+            .collect();
+        if let Some((_, count)) = self.tidying.counts.locked().get_mut(&one.id) {
+            *count = count.saturating_sub(done.len());
+        }
+        self.reached(
+            one,
+            mine.into_iter().map(|(_, mark)| mark.clone()).collect(),
+        )
     }
 
-    /// 记下整理到哪了。没整理的还剩几个跟着减，不等重新列一遍。
+    /// 记下看到哪了。
     fn reached(&self, one: &One, marks: Marks) -> Result<()> {
-        if let Some((_, count)) = self.tidying.counts.locked().get_mut(&one.id) {
-            *count = count.saturating_sub(marks.len());
-        }
         self.edit(one, |one| {
             one.marks.extend(marks);
             // 太早以前的不用记了：再聊起来当新的看
@@ -1104,9 +1150,12 @@ pub(super) mod tests {
                 .collect()
         }
 
-        fn items(&self, talk: &Talk) -> Result<(Vec<Item>, bool)> {
+        fn items(&self, talk: &Talk, _: u64) -> Result<(Vec<Item>, BTreeSet<String>)> {
             let found = self.talks.iter().find(|(one, _)| one.id == talk.id);
-            Ok((found.unwrap().1.clone(), talk.scheduled))
+            let items = found.unwrap().1.clone();
+            let sent = items.first().filter(|_| talk.scheduled);
+            let sent = sent.map(|item| item.id.clone()).into_iter().collect();
+            Ok((items, sent))
         }
 
         fn of_term(&self, _: &str) -> Option<Talk> {
@@ -1172,6 +1221,8 @@ pub(super) mod tests {
             ..Talk::default()
         };
         let user = Item {
+            id: said.into(),
+            at: updated,
             body: Body::User {
                 text: said.into(),
                 images: Vec::new(),
@@ -1185,6 +1236,10 @@ pub(super) mod tests {
     pub fn long(id: &str, updated: u64, said: &str) -> (Talk, Vec<Item>) {
         let text = format!("{id} {said} {}", "word ".repeat(390));
         let (talk, one) = talk(id, updated, &text);
-        (talk, one.iter().cycle().take(14).cloned().collect())
+        let said = |nth: u64| Item {
+            at: updated - (13 - nth) * 10,
+            ..one[0].clone()
+        };
+        (talk, (0..14).map(said).collect())
     }
 }

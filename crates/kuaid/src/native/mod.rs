@@ -1836,9 +1836,18 @@ impl Native {
         made
     }
 
-    /// 存着的一个对话的各条，太长的只给最后 [`WHOLE_ITEMS`] 条上下。
-    pub fn talk_items(&self, reference: Ref) -> Result<Vec<fr_core::agent::Item>> {
-        Ok(self.saved(reference, WHOLE_ITEMS)?.0)
+    /// 存着的一个对话里 `since`（Unix 毫秒）以后人和 AI 说的话，别的不要；0 是全部。会多出前面的一段：接着哪句说的。
+    pub fn talk_words(&self, reference: &Ref, since: u64) -> Result<Vec<fr_core::agent::Item>> {
+        use fr_core::agent::{Body, Item};
+        let page = |from| -> Result<Records> {
+            let mut records = self.records(reference, "", 500, from)?;
+            (records.items)
+                .retain(|rec| matches!(rec.item.body, Body::User { .. } | Body::Assistant { .. }));
+            Ok(records)
+        };
+        let seen =
+            |item: &Item| matches!(item.body, Body::User { .. }) && item.at > 0 && item.at <= since;
+        Ok(read_back(|all| all.iter().any(seen), page)?.0)
     }
 
     fn stored(&self, ask: SessionsAsk) -> Result<Sessions> {
@@ -1946,7 +1955,8 @@ impl Native {
 
     /// 从后往前读一份存下的记录，到 `most` 条上下为止。
     fn saved(&self, reference: Ref, most: usize) -> Result<(Vec<fr_core::agent::Item>, String)> {
-        read_back(most, |from| self.records(&reference, "", 500, from))
+        let page = |from| self.records(&reference, "", 500, from);
+        read_back(|all| all.len() >= most, page)
     }
 
     /// 终端 `term` 里在跑的那个对话的引用。没连着对话的是 None。
@@ -2561,9 +2571,9 @@ struct Found {
     wrapped: Option<runners::Wrapped>,
 }
 
-/// 从后往前一页页读一份记录，到 `most` 条上下为止，和模型（最后用的那个）。`page`：读某处以前的一页。
+/// 从后往前一页页读一份记录，到 `enough`（已经读到的）为止，和模型（最后用的那个）。`page`：读某处以前的一页。
 fn read_back(
-    most: usize,
+    enough: impl Fn(&[fr_core::agent::Item]) -> bool,
     page: impl Fn(Option<(String, String)>) -> Result<Records>,
 ) -> Result<(Vec<fr_core::agent::Item>, String)> {
     let mut from = None;
@@ -2586,7 +2596,7 @@ fn read_back(
         let mut older: Vec<_> = records.items.into_iter().map(|rec| rec.item).collect();
         older.append(&mut all);
         all = older;
-        if !records.more_before || all.len() >= most || seen.len() >= PAGES {
+        if !records.more_before || enough(&all) || seen.len() >= PAGES {
             return Ok((all, model.unwrap_or_default()));
         }
         from = Some((records.r#gen, records.head));

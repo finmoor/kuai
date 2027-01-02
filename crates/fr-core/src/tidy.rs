@@ -35,17 +35,24 @@ const REVIEW_NOTES: usize = 48;
 pub const OPS_MOST: usize = 120;
 /// 和会话有关的旧记忆，给几条看正文
 const NEAR: usize = 8;
+/// 一个项目一般用不着更多条：每个会话都要读一遍清单。多了的要它下手重些
+const ENOUGH: usize = 50;
 /// 正文长过这么多（token）的标出来，要它写短
 const LONG: usize = 200;
 
-/// 一个会话里要看的一段。别的主机上的由那台算好了给（[`crate::memory::method::EXCERPTS`]）。
+/// 一个会话里要看的一段：人说的话，AI 每轮的最后一句。长的会话分几段。别的主机上的由那台算好了给
+/// （[`crate::memory::method::EXCERPTS`]）。
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Digest {
     /// 一段 JSON；没有要看的空着
     pub text: String,
-    /// 一共几轮：下次从这里接着
+    /// 看完这一段是第几轮
     pub turns: usize,
+    /// 这一段最后一轮是什么时候说的（Unix 毫秒），不知道的是 0
+    pub at: u64,
+    /// 会话的第几段，从 0 起
+    pub nth: usize,
     /// 人说的话，核对原话用
     pub said: String,
     /// 给人看的：标题、这一段有几轮、在哪台主机上（别处的才有）
@@ -74,10 +81,19 @@ fn is_command(text: &str) -> bool {
     words.next().is_some_and(named) && words.count() < 2
 }
 
-/// 一段对话从第 `from` 轮以后的；没有新的是 None，有新的、但没有要看的 `text` 空着。`scheduled`：头一轮是定时任务发的。
-pub fn digest(title: &str, items: &[Item], from: usize, scheduled: bool) -> Option<Digest> {
-    #[derive(Default)]
-    struct Turn {
+/// 一个会话里没看过的，分成几段，每段最多 [`TALK_MOST`]；都看过了的一段也没有。新的几轮里没有人说的话，是空着
+/// `text` 的一段。
+///
+/// `seen`：上次看到第几轮、什么时候的（[`Digest::turns`]、`at`），晚于那时的才看，条目不带时间的照轮数。`sent`：定时任务
+/// 发的那几条（[`Item::id`]），不是人说的。
+pub fn digest(
+    title: &str,
+    items: &[Item],
+    seen: (usize, u64),
+    sent: &BTreeSet<String>,
+) -> Vec<Digest> {
+    struct Turn<'a> {
+        item: &'a Item,
         user: String,
         reply: String,
     }
@@ -85,8 +101,9 @@ pub fn digest(title: &str, items: &[Item], from: usize, scheduled: bool) -> Opti
     for item in items {
         match &item.body {
             Body::User { text, .. } if !text.trim().is_empty() => turns.push(Turn {
+                item,
                 user: masked(text),
-                ..Turn::default()
+                reply: String::new(),
             }),
             Body::Assistant { text } if !text.trim().is_empty() => {
                 if let Some(turn) = turns.last_mut() {
@@ -96,35 +113,21 @@ pub fn digest(title: &str, items: &[Item], from: usize, scheduled: bool) -> Opti
             _ => {}
         }
     }
-    let all = turns.len();
-    if from >= all {
-        return None;
-    }
-    let ours = |at: &usize| !(scheduled && *at == 0) && !is_command(&turns[*at].user);
-    let fresh: Vec<usize> = (from..all).filter(ours).collect();
+    let new = |at: &usize| match turns[*at].item.at {
+        0 => *at >= seen.0,
+        when => when > seen.1,
+    };
+    let new: Vec<usize> = (0..turns.len()).filter(new).collect();
+    let Some(last) = new.last() else {
+        return Vec::new();
+    };
     let title = clipped(&masked(title), 60, 60);
-    let made = |text: String| Digest {
-        text,
-        turns: all,
-        said: (fresh.iter().map(|at| turns[*at].user.as_str()))
-            .collect::<Vec<_>>()
-            .join("\n"),
-        head: Head {
-            title: title.clone(),
-            turns: fresh.len(),
-            host: String::new(),
-        },
-    };
-    let Some(first) = fresh.first() else {
-        return Some(made(String::new()));
-    };
-    let shown = |at: &usize| {
-        let turn = &turns[*at];
+    let shown = |at: usize| {
+        let turn = &turns[at];
         // 回复的开头是结论，末尾是问用户的：下一句「1 可以，2 不要」要照它才看得懂
-        let (head, tail) = if at + 1 == all {
-            (500, 400)
-        } else {
-            (200, 300)
+        let (head, tail) = match at + 1 == turns.len() {
+            true => (500, 400),
+            false => (200, 300),
         };
         let mut made = json!({ "user": clipped(&turn.user, 1_000, 1_000) });
         if !turn.reply.is_empty() {
@@ -132,34 +135,72 @@ pub fn digest(title: &str, items: &[Item], from: usize, scheduled: bool) -> Opti
         }
         made
     };
-    // 头一句是接着前面说的
-    let before = (first.checked_sub(1)).map(|at| clipped(&turns[at].reply, 0, 300));
-    let before = before.filter(|reply| !reply.is_empty());
-    let before = before.map(|reply| json!({ "reply": reply }));
-    // 太长的留头尾，中间的不看
-    let list: Vec<Value> = fresh.iter().map(shown).collect();
-    let size: Vec<usize> = list.iter().map(|one| tokens(&one.to_string())).collect();
-    let (mut head, mut tail) = (0, list.len());
-    let mut used = 0;
-    while head < tail {
-        let at = if head <= list.len() - tail {
-            head
-        } else {
-            tail - 1
-        };
-        if used + size[at] > TALK_MOST {
-            break;
+    let ours = |at: &&usize| {
+        let turn = &turns[**at];
+        !sent.contains(&turn.item.id) && !is_command(&turn.user)
+    };
+    let mut pieces: Vec<Vec<(usize, Value)>> = Vec::new();
+    let mut used = usize::MAX;
+    for &at in new.iter().filter(ours) {
+        let made = shown(at);
+        let size = tokens(&made.to_string());
+        if used.saturating_add(size) > TALK_MOST {
+            pieces.push(Vec::new());
+            used = 0;
         }
-        used += size[at];
-        if at == head { head += 1 } else { tail -= 1 }
+        used += size;
+        if let Some(piece) = pieces.last_mut() {
+            piece.push((at, made));
+        }
     }
-    let mut kept: Vec<Value> = before.into_iter().collect();
-    kept.extend(list[..head].iter().cloned());
-    if head < tail {
-        kept.push(json!({ "skipped": tail - head }));
+    let all = pieces.len();
+    let mut made: Vec<Digest> = Vec::new();
+    for (nth, piece) in pieces.into_iter().enumerate() {
+        let (from, to) = (piece[0].0, piece[piece.len() - 1].0);
+        // 头一句是接着前面说的
+        let before = (from.checked_sub(1)).map(|at| clipped(&turns[at].reply, 0, 300));
+        let before = before.filter(|reply| !reply.is_empty());
+        let said: Vec<&str> = (piece.iter())
+            .map(|(at, _)| turns[*at].user.as_str())
+            .collect();
+        let said = said.join("\n");
+        let count = piece.len();
+        let list: Vec<Value> = (before.map(|reply| json!({ "reply": reply })))
+            .into_iter()
+            .chain(piece.into_iter().map(|(_, made)| made))
+            .collect();
+        let mut text = json!({ "title": title, "turns": list });
+        let at = turns[to].item.at;
+        if at > 0 {
+            text["date"] = json!(day(at / 1000));
+        }
+        if all > 1 {
+            text["part"] = json!(format!("{} of {all}", nth + 1));
+        }
+        made.push(Digest {
+            text: text.to_string(),
+            turns: seen.0 + new.iter().filter(|at| **at <= to).count(),
+            at,
+            nth,
+            said,
+            head: Head {
+                title: title.clone(),
+                turns: count,
+                host: String::new(),
+            },
+        });
     }
-    kept.extend(list[tail..].iter().cloned());
-    Some(made(json!({ "title": title, "turns": kept }).to_string()))
+    // 末了几轮没有要看的，也算看到那里
+    let (turns, at) = (seen.0 + new.len(), turns[*last].item.at);
+    match made.last_mut() {
+        Some(made) => (made.turns, made.at) = (turns, at),
+        None => made.push(Digest {
+            turns,
+            at,
+            ..Digest::default()
+        }),
+    }
+    made
 }
 
 impl Digest {
@@ -280,7 +321,7 @@ impl Batch {
     }
 }
 
-/// 会话分成几批，最多 `most` 批；回没排进去的有几个。
+/// 会话分成几批，最多 `most` 批；回没排进去的有几段。
 pub fn batches(talks: Vec<Digest>, notes: &[Note], most: usize) -> (Vec<Batch>, usize) {
     let mut made: Vec<Vec<Digest>> = Vec::new();
     let mut used = usize::MAX;
@@ -540,8 +581,14 @@ pub fn prompt(
                 data[name] = value;
             }
         }
+        let strict = match notes.len() {
+            0..=ENOUGH => String::new(),
+            n => format!(
+                "Every session reads the whole list, and {n} notes are more than a project needs: {ENOUGH} usually do. So in steps 2 and 3 archive or merge when in doubt.\n"
+            ),
+        };
         return format!(
-            "{INTRO}\n\n{REVIEW}\n\n{MATERIAL}\n\n{REVIEW_ANSWER}\n{FIELDS}\n\n{}",
+            "{INTRO}\n\n{REVIEW}\n{strict}{KEEP}\n\n{MATERIAL}\n\n{REVIEW_ANSWER}\n{FIELDS}\n\n{}",
             end(data)
         );
     }
@@ -560,12 +607,12 @@ pub fn prompt(
     )
 }
 
-const HEAR: &str = "Read DATA.sessions, what the user and the AI said in them, and record what later sessions need and could not find in the code, its documents or the git history:
+const HEAR: &str = "Read DATA.sessions, what the user and the AI said in them, and record what later sessions need and could not find in the code, its documents or the git history. They are in order of time: what was said later replaces what was said before, and a note saved after a session already knows what came of it.
 - how the user wants work done: corrections, standing requests, what they turned down and why
-- decisions that still hold, with the reason
+- what was ruled out, and why: what someone who reads only the code could propose again or undo
 - causes, limits and traps that took effort to find and can come up again
 Read every turn, since what matters is often one short remark of the user. Then ask of each candidate: would a later session do something wrong, or lose time, without it? If not, leave it out. Most sessions yield nothing. In particular leave out:
-- how a feature that was built looks or works, and bugs that were fixed: that is in the code now
+- what a feature that was built does, how it was decided, and bugs that were fixed: the code shows that now
 - what was written into a document of the project
 - progress, results, open questions, what a version contains
 - permission given for one occasion, and whatever matters only to that session
@@ -578,10 +625,11 @@ const HEAR_ANSWER: &str = "Answer with a JSON array and nothing else. Account fo
 
 const REVIEW: &str = "Review all of DATA.notes: against each other, the project's own instructions, its commits and changelog, and today's date. In this order:
 1. Out of date: archive. Plans, open questions and things waited for that the changes or other notes show as settled or done; facts about files, options or versions that are gone (\"missing\" lists paths that no longer exist, \"doubt\" says what recent sessions contradict); what a later note replaced; what mattered only on one occasion. If part of a note still holds, edit it down to that part.
-2. Not needed: archive. What the instructions already say, what the code or git history shows, what any capable engineer does anyway.
+2. Not needed: archive. What the instructions already say, what the code or git history shows (what a feature does, decisions that have been carried out), what any capable engineer does anyway.
 3. Overlapping: merge. Notes that say the same, or that are always needed together, become one: edit the best of them to hold all that still counts, and archive the others with \"into\" set to its name.
-4. Too long, vague or mixed: rewrite. \"long\" marks the ones that must become short.
-Keep only what passes all four as it is. Never drop a request of the user that still stands. If you cannot tell whether something still holds, keep it.
+4. Too long, vague or mixed: rewrite. \"long\" marks the ones that must become short.";
+
+const KEEP: &str = "Keep only what passes all four as it is. Never drop a request of the user that still stands. If you cannot tell whether something still holds, keep it.
 Give a verdict on every note in DATA.notes, one by one.";
 
 const REVIEW_ANSWER: &str = "Answer with a JSON array and nothing else:
@@ -835,7 +883,7 @@ mod tests {
     }
 
     fn heard(items: &[Item]) -> Digest {
-        digest("", items, 0, false).unwrap()
+        digest("", items, (0, 0), &BTreeSet::new()).remove(0)
     }
 
     #[test]
@@ -847,38 +895,81 @@ mod tests {
             user("the token is ghp_0123456789abcdefghij0123456789abcdef"),
             reply("ok"),
         ];
-        let made = digest("Title", &items, 0, false).unwrap();
+        let read = |from: usize| digest("Title", &items, (from, 0), &BTreeSet::new());
+        let made = read(0).remove(0);
         assert_eq!(made.turns, 2);
         assert!(made.text.contains("done") && !made.text.contains("working"));
         assert!(!made.text.contains("ghp_") && !made.said.contains("ghp_"));
-        let rest = digest("Title", &items, 1, false).unwrap();
+        let rest = read(1).remove(0);
         assert!(!rest.text.contains("first") && rest.turns == 2);
         assert!(rest.text.contains("done"), "接着哪句说的也给它看");
-        assert!(digest("Title", &items, 2, false).is_none());
-        // 太长的留头尾
-        let long: Vec<Item> = (0..400)
-            .map(|n| user(&format!("{n} {}", "word ".repeat(60))))
-            .collect();
-        let made = heard(&long);
-        assert!(made.text.contains("skipped") && tokens(&made.text) < TALK_MOST * 5 / 4);
-        assert!(made.text.contains("\"0 word") && made.text.contains("\"399 word"));
+        assert!(read(2).is_empty());
+    }
+
+    #[test]
+    fn 长的会话分几段_一轮不漏_照时刻接着看() {
+        let at = |n: u64| Item {
+            at: 1_800_000_000_000 + n * 60_000,
+            ..user(&format!("{n}: {}", "word ".repeat(60)))
+        };
+        let long: Vec<Item> = (0..400).flat_map(|n| [at(n), reply("ok")]).collect();
+        let none = BTreeSet::new();
+        let made = digest("Title", &long, (0, 0), &none);
+        assert!(made.len() > 3);
+        let mut told = 0;
+        for (nth, one) in made.iter().enumerate() {
+            assert!(tokens(&one.text) < TALK_MOST * 9 / 8 && one.nth == nth);
+            let part = format!("\"part\":\"{} of {}\"", nth + 1, made.len());
+            assert!(one.text.contains(&part) && one.text.contains("\"date\":\"2027-01-15\""));
+            assert_eq!(one.text.matches("\"user\"").count(), one.head.turns);
+            told += one.head.turns;
+            assert_eq!(one.turns, told);
+            assert_eq!(one.at, long[(told - 1) * 2].at);
+        }
+        assert_eq!(told, 400);
+        assert!(
+            made[1].text.contains("\"turns\":[{\"reply\":\"ok\"},"),
+            "接着哪句说的"
+        );
+        // 看到一半的从那时接着：只读到了后面一截也一样
+        let (turns, until) = (made[0].turns, made[0].at);
+        let whole = digest("Title", &long, (turns, until), &none);
+        let tail = digest("Title", &long[(turns - 1) * 2..], (turns, until), &none);
+        assert_eq!(whole, tail);
+        assert!(whole.last().unwrap().turns == 400 && whole.len() == made.len() - 1);
+        assert!(digest("Title", &long, (400, long[798].at), &none).is_empty());
+        // 短的不写第几段
+        assert!(
+            !digest("Title", &long[..4], (0, 0), &none)[0]
+                .text
+                .contains("\"part\"")
+        );
     }
 
     #[test]
     fn 定时任务发的不看_人在里面说的照看() {
-        let run = [user("Nightly: publish"), reply("published, 3 failed")];
-        let none = digest("Nightly", &run, 0, true).unwrap();
+        let job = Item {
+            id: "job".into(),
+            ..user("Nightly: publish")
+        };
+        let sent = BTreeSet::from(["job".to_string()]);
+        let run = [job.clone(), reply("published, 3 failed")];
+        let none = digest("Nightly", &run, (0, 0), &sent).remove(0);
         assert!(none.text.is_empty() && none.said.is_empty() && none.turns == 1);
         let mut more = run.to_vec();
         more.extend([
             user("skip weekends from now on"),
             reply("ok"),
             user("/clear"),
+            // 接着同一个会话又跑一次
+            job,
         ]);
-        let made = digest("Nightly", &more, 0, true).unwrap();
+        let mut made = digest("Nightly", &more, (0, 0), &sent);
+        assert_eq!(made.len(), 1);
+        let made = made.remove(0);
         assert!(!made.text.contains("publish\"") && made.text.contains("skip weekends"));
         assert!(made.text.contains("3 failed"), "他是看着这句说的");
-        assert!(!made.text.contains("/clear") && made.turns == 3 && made.head.turns == 1);
+        assert!(!made.text.contains("/clear") && made.turns == 4 && made.head.turns == 1);
         assert!(is_command("/model opus") && !is_command("/review the last commit"));
         assert!(!is_command("/home/a/b is full") && !is_command("model"));
 

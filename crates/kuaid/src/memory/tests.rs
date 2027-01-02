@@ -1535,7 +1535,7 @@ impl Bench {
     }
 }
 
-/// 五个会话分三批，第二批没答成：第一批留着，会话各记各的，接着整理只看剩下的。
+/// 五个会话从旧到新分三批，第二批没答成：第一批留着，会话各记各的，接着整理只看剩下的。
 #[test]
 fn 整理到一半没成_做完的批留着_下次接着整理剩下的() {
     use super::tidy::tests::{Fake, long};
@@ -1560,7 +1560,7 @@ fn 整理到一半没成_做完的批留着_下次接着整理剩下的() {
     assert_eq!((&*place.trouble, place.halted, place.news), (why, true, 1));
     assert!(bench.item("one").is_some() && place.tidied > 0);
     let one = bench.memory.find("", &bench.app()).unwrap();
-    assert_eq!(one.marks.keys().collect::<Vec<_>>(), ["codex/0", "codex/1"]);
+    assert_eq!(one.marks.keys().collect::<Vec<_>>(), ["codex/3", "codex/4"]);
     bench.caught_up(0);
     assert_eq!(bench.memory.tidying.waiting(&one.id), 3);
     // 结果里写着为什么停的；看过了也一直写着，接着整理完才不写
@@ -1582,14 +1582,72 @@ fn 整理到一半没成_做完的批留着_下次接着整理剩下的() {
     assert!(
         !prompts
             .iter()
-            .any(|one| one.contains("said 0") || one.contains("said 1"))
+            .any(|one| one.contains("said 4") || one.contains("said 3"))
     );
-    assert!(prompts[0].contains("said 2") && prompts[1].contains("said 4"));
+    assert!(prompts[0].contains("said 2") && prompts[1].contains("said 0"));
     assert!(place.trouble.is_empty() && !place.halted);
     assert!(result(&bench).trouble.is_empty() && bench.item("three").is_some());
     // 剩几个不等重新列就减了；都看过了的以后不用再找以前的
     assert_eq!(bench.memory.tidying.waiting(&one.id), 0);
     bench.caught_up(at / 1000 - 1);
+}
+
+/// 一个长会话分几段，都看；停在半路的从那一段接着，又聊了的只看新的。剩几个照会话数，不照段数。
+#[test]
+fn 长的会话分几段都看_停在半路从那一段接着() {
+    use super::tidy::tests::{Fake, long};
+    let at = fr_core::store::now_ms();
+    let (talk, one) = long("codex/1", at, "said");
+    let turn = |nth: u64| {
+        let text = format!("turn {nth}. {}", "word ".repeat(390));
+        fr_core::agent::Item {
+            id: nth.to_string(),
+            at: at - 70_000 + nth * 1000,
+            body: fr_core::agent::Body::User {
+                text,
+                images: Vec::new(),
+            },
+            ..one[0].clone()
+        }
+    };
+    let fake = Fake {
+        talks: vec![(talk, (1..=60).map(turn).collect())],
+        answers: Mutex::new(vec![adds("one"), "no".into(), "no".into(), adds("two")]),
+        ..Fake::default()
+    };
+    let asked = fake.asked.clone();
+    let bench = Bench::with(fake);
+    bench.open("none");
+    let seen = |prompt: &str| -> Vec<u64> {
+        let told = |nth: &u64| prompt.contains(&format!("turn {nth}. "));
+        (1..=60).filter(told).collect()
+    };
+    let place = bench.tidy(|| ());
+    assert!(place.halted, "第二批没答成");
+    let first = seen(&asked.locked()[0]);
+    assert!(
+        first[0] == 1 && first.len() > 20 && first.len() < 60,
+        "{first:?}"
+    );
+    assert_eq!(first.len() as u64, *first.last().unwrap(), "中间的不跳过");
+    let one = bench.memory.find("", &bench.app()).unwrap();
+    let (turns, until) = one.marks["codex/1"];
+    assert_eq!((turns, until), (first.len(), turn(first.len() as u64).at));
+    bench.caught_up(0);
+    assert_eq!(bench.memory.tidying.waiting(&one.id), 1);
+    assert_eq!(bench.memory.tidied(&one).left, 1, "一个会话，不是几段");
+
+    let before = asked.locked().len();
+    let place = bench.tidy(|| ());
+    assert!(!place.halted, "{}", place.trouble);
+    let rest: Vec<u64> = (asked.locked()[before..].iter())
+        .flat_map(|one| seen(one))
+        .collect();
+    let left: Vec<u64> = (first.len() as u64 + 1..=60).collect();
+    assert_eq!(rest, left);
+    let one = bench.memory.find("", &bench.app()).unwrap();
+    assert_eq!(one.marks["codex/1"], (60, at));
+    assert!(bench.memory.fresh_talks(&one).is_empty());
 }
 
 /// 第一批就没成的：什么都没写，上次的结果还在。
@@ -1717,7 +1775,7 @@ fn 排不进这一次的_下次还在() {
     bench.tidy(|| ());
     let rest = asked.locked()[5..].join("");
     assert!(
-        rest.contains("said 12.") && !rest.contains("said 1."),
+        rest.contains("still talking") && rest.contains("said 1.") && !rest.contains("said 12."),
         "只看剩下的"
     );
     assert!(bench.memory.fresh_talks(&find()).is_empty());
@@ -1822,10 +1880,8 @@ fn 看完会话再通看_过时的归档_重叠的合并() {
     );
 
     let live = bench.book().items.into_iter().filter(|item| !item.archived);
-    assert_eq!(
-        live.map(|item| item.name).collect::<Vec<_>>(),
-        ["fresh", "ports"]
-    );
+    let live: BTreeSet<String> = live.map(|item| item.name).collect();
+    assert!(live.iter().eq(["fresh", "ports"]), "{live:?}");
     assert!(
         bench.item("brief").is_none(),
         "这次新增又归档的，等于没动过"
@@ -2020,7 +2076,7 @@ fn 别的主机的会话整理到一半_看过的才记下() {
     let one = there.memory.find("", &there.app()).unwrap();
     assert_eq!(
         one.marks.keys().collect::<Vec<_>>(),
-        ["claude/0", "claude/1"]
+        ["claude/2", "claude/3"]
     );
     assert_eq!(there.memory.fresh_talks(&one).len(), 2);
     assert!(!there.memory.tidying.lent(&one.id));

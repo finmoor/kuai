@@ -123,6 +123,7 @@
 - Fixed a memory Claude Code had just saved taking several seconds to appear, keeping its old date after an edit, and Claude Code repeatedly editing the index that Kuai maintains.
 - Searching a project's memory lists every match instead of the first 20.
 - Tidying memories now ends with a review of all of them: outdated ones are archived, overlapping ones merged and long ones shortened, after comparing them with the project's instructions, recent commits and files that no longer exist. One run covers all sessions, so there is no scope to choose.
+- Long sessions are now read in full when tidying memories. Their middle used to be skipped.
 - Memories written by tidying and by AI programs are much shorter.
 - When the memory index is full, descriptions are shortened first, so it lists more memories.
 - Sessions run by scheduled tasks are no longer counted or read when tidying memories. What you type in them still is.
