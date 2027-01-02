@@ -503,32 +503,32 @@ fn request(agent: &dyn Agent, method: &str, params: Value) -> Reply<Value> {
 fn notified(agent: &dyn Agent, method: &str, params: Value) {
     match method {
         "bind.set" => {
-            if let Ok(bind) = serde_json::from_value(params) {
+            if let Ok(bind) = rpc::read(params) {
                 agent.bind_set(bind);
             }
         }
         "connect.close" => {
-            if let Ok(close) = serde_json::from_value(params) {
+            if let Ok(close) = rpc::read(params) {
                 agent.connect_close(close);
             }
         }
         "view.close" => {
-            if let Ok(close) = serde_json::from_value(params) {
+            if let Ok(close) = rpc::read(params) {
                 agent.view_close(close);
             }
         }
         "files.close" => {
-            if let Ok(close) = serde_json::from_value(params) {
+            if let Ok(close) = rpc::read(params) {
                 agent.files_close(close);
             }
         }
         "share.changed" => {
-            if let Ok(changed) = serde_json::from_value(params) {
+            if let Ok(changed) = rpc::read(params) {
                 agent.share_changed(changed);
             }
         }
         "session.close" => {
-            if let Ok(close) = serde_json::from_value(params) {
+            if let Ok(close) = rpc::read(params) {
                 agent.session_close(close);
             }
         }

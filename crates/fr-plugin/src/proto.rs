@@ -10,6 +10,7 @@ pub use fr_core::protocol::Can;
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use serde_json::Value;
 
+use crate::cells;
 use crate::manifest::Group;
 
 fn is_false(value: &bool) -> bool {
@@ -2129,7 +2130,7 @@ impl<'de> Deserialize<'de> for RecItem {
         if map.get("kind").and_then(Value::as_str) == Some("turn") {
             // 没写的是做完了；不认得的说法不记，也照做完了算
             stop = match map.remove("stop") {
-                Some(how) => serde_json::from_value(how).ok(),
+                Some(how) => cells::read(&how).ok(),
                 None => Some(Stop::Done),
             };
             // 别的语言写的插件不用带上层的这两个字段
@@ -2139,7 +2140,7 @@ impl<'de> Deserialize<'de> for RecItem {
                 map.insert("outcome".into(), outcome.unwrap_or_default());
             }
         }
-        let item: Item = serde_json::from_value(value).map_err(serde::de::Error::custom)?;
+        let item: Item = cells::read(&value).map_err(serde::de::Error::custom)?;
         Ok(RecItem { rev, item, stop })
     }
 }

@@ -10,6 +10,8 @@ use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
+use crate::cells;
+
 /// 出错：`message` 是给人看的一句话；`data.en` 是它的英文（可选），见 [`RpcError::said`]。
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct RpcError {
@@ -398,12 +400,10 @@ impl Peer {
                     let waiting = self.answered(&id, !map.contains_key("error"));
                     if let Some(Waiting::Answer(waiting, heard)) = waiting {
                         let result = match map.remove("error") {
-                            Some(error) => {
-                                Err(serde_json::from_value(error).unwrap_or_else(|_| {
-                                    RpcError::other("对方报了看不懂的错")
-                                        .en("The other side reported an error in an unknown form")
-                                }))
-                            }
+                            Some(error) => Err(cells::read(&error).unwrap_or_else(|_| {
+                                RpcError::other("对方报了看不懂的错")
+                                    .en("The other side reported an error in an unknown form")
+                            })),
                             None => Ok(map.remove("result").unwrap_or(Value::Null)),
                         };
                         if let (Ok(result), Some(heard)) = (&result, heard) {
@@ -561,15 +561,11 @@ fn about(line: &[u8]) -> Option<(Value, bool)> {
 ///
 /// 没有的写成了 `null`（Python 的 `None`）、那一格又不收的，当没写。
 pub fn read<T: DeserializeOwned>(mut value: Value) -> Result<T, String> {
-    let said = |err: serde_path_to_error::Error<serde_json::Error>| match err.path().to_string() {
-        at if at == "." => err.inner().to_string(),
-        at => format!("{at}: {}", err.inner()),
+    let read = match cells::read(&value) {
+        Err(_) if lean(&mut value) => cells::read(&value),
+        read => read,
     };
-    match serde_path_to_error::deserialize(&value) {
-        Ok(read) => Ok(read),
-        Err(_) if lean(&mut value) => serde_path_to_error::deserialize(value).map_err(said),
-        Err(err) => Err(said(err)),
-    }
+    read.map_err(|fail| fail.to_string())
 }
 
 /// 去掉值是 `null` 的键，去掉过的是真。列表里的 `null` 不动。

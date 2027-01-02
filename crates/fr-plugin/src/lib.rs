@@ -15,6 +15,7 @@
 //!
 //! 官方的几家编进 kuaid，由它用同一个文件另起进程（`kuaid agent-impl <名字>`），走的是同一套消息。
 
+mod cells;
 pub mod curl;
 pub mod manifest;
 pub mod oneshot;

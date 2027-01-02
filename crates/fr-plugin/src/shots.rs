@@ -48,7 +48,7 @@ impl ShotDef {
 
 impl Index {
     pub fn parse(text: &str) -> Result<Index, String> {
-        toml::from_str(text).map_err(|err| err.to_string())
+        crate::cells::from_toml(text)
     }
 
     /// 写了而没人看的键（[`crate::unread`]）：多半是写错了名字。

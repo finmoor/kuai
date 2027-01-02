@@ -14,6 +14,7 @@ use fr_core::tf;
 use fr_core::uses::{Access, Grant, Uses};
 use serde::{Deserialize, Serialize};
 
+use crate::cells;
 use crate::version::{self, Range, Version};
 
 /// 三个组：按组换的单位。
@@ -1041,7 +1042,7 @@ impl Manifest {
     /// 读清单并查一遍：协议对得上、名字像样、区间不重叠不倒着写、组不重复、`default` 只用在有默认
     /// 做法的功能点上。
     pub fn parse(text: &str) -> Result<Manifest, String> {
-        let mut manifest: Manifest = toml::from_str(text).map_err(|err| err.to_string())?;
+        let mut manifest: Manifest = cells::from_toml(text)?;
         // 启用前在终端里给人看的几行，不许它改掉
         let all = text.parse::<toml::Table>().unwrap_or_default();
         if let Some(at) = unprintable("", &toml::Value::Table(all)) {
@@ -1315,7 +1316,7 @@ impl Manifest {
 
     /// 插件库里 `name` 目录的清单写成的那一项。照别的版本的协议写的，只读得出名称、版本、介绍。
     pub fn shelved(name: &str, text: &str) -> Result<Item, String> {
-        let head: Shelved = toml::from_str(text).map_err(|err| err.to_string())?;
+        let head: Shelved = cells::from_toml(text)?;
         if head.name != name {
             return Err(tf!(
                 "插件的名称（{manifest}）与目录名（{dir}）不一致",
@@ -1610,7 +1611,7 @@ impl Manifest {
         let mut found = (toml::from_str::<serde_json::Value>(text).ok())
             .and_then(|value| crate::unread::unread::<Manifest>(&value).ok())
             .unwrap_or_default();
-        let manifest: Manifest = toml::from_str(text).unwrap_or_default();
+        let manifest: Manifest = cells::from_toml(text).unwrap_or_default();
         for (at, command) in manifest.command.iter().enumerate() {
             let known = command.known();
             for one in command.wheres.iter().filter(|one| !known.contains(one)) {
@@ -1683,7 +1684,7 @@ mod tests {
             .map(|kind| format!("[[{kind}]]\nid = \"a\"\n"))
             .collect();
         let head = "protocol = 4\nname = \"a\"\nversion = \"1\"\n";
-        let manifest: Manifest = toml::from_str(&format!("{head}{text}")).unwrap();
+        let manifest: Manifest = cells::from_toml(&format!("{head}{text}")).unwrap();
         let mut kinds: Vec<&str> = manifest.heads().iter().map(|head| head.kind).collect();
         // 设置不是一种功能点
         kinds.push("setting");
