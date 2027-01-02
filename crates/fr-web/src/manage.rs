@@ -106,7 +106,7 @@ impl Board {
         let one = |key: &str, name: &str| Filter {
             key: key.to_string(),
             name: name.to_string(),
-            count: pick::shown(&items, key, "").len(),
+            count: pick::shown(&items, key, "", "").len(),
         };
         let mut filters = vec![one("", tr("全部"))];
         filters.extend(store.workspaces.iter().map(|ws| one(&ws.id, &ws.name)));
@@ -114,7 +114,7 @@ impl Board {
             filters.push(one(LOOSE, tr("未加入")));
         }
         let known = filters.iter().any(|f| f.key == filter);
-        let shown = pick::shown(&items, if known { filter } else { "" }, "");
+        let shown = pick::shown(&items, if known { filter } else { "" }, "", "");
         let rows = (0..)
             .zip(rows)
             .filter(|(at, _)| shown.contains(at))

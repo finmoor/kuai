@@ -6,35 +6,46 @@ import { still, useDeck, useFrames } from "./deck";
 import { Icon } from "./icons";
 import "./belt.css";
 
-/** 转台、列表里的一个仓库（目录），或者临时会话（核心的 `belt::Tile`）。 */
-export interface Tile {
+/** 一块方块上面、下面的颜色。 */
+interface Tint {
+  top: string;
+  bottom: string;
+}
+
+/** 转台、列表里的一个仓库（目录）、项目，或者临时会话（核心的 `belt::Tile`）。 */
+export interface Tile extends Tint {
   /** 临时会话是空的 */
   path: string;
   name: string;
-  /** 方块上的字；空的画对话的图标 */
+  /** 方块上的字；空的画对话的图标。颜色空着的是临时会话 */
   mono: string;
-  /** 方块上面、下面的颜色；临时会话是空的 */
-  top: string;
-  bottom: string;
+  /** 是一个项目：后面露出来的别的目录的颜色，最多两个 */
+  more: Tint[];
 }
 
 /** 正中间那一块的边长（窄屏的小一号），和核心、belt.css 一致 */
 const SIZE = 112;
 const SLIM_SIZE = 100;
 
-const tint = (tile: Tile) => (tile.top ? { "--a": tile.top, "--b": tile.bottom } : undefined);
+const tint = (one: Tint) => (one.top ? { "--a": one.top, "--b": one.bottom } : undefined);
 const face = (tile: Tile) => tile.mono || <Icon name="messageSquare" />;
+/** 一摞里后面的两张，各歪一点露出角 */
+const behind = (tile: Tile, name?: string) => tile.more.map((one, at) => <i key={at} class={name} style={{ ...tint(one), "--r": at ? "-9deg" : "11deg" }} />);
 
-/** 列表里名称前面的小方块。 */
-export function Chip(props: { tile: Tile }) {
+/** 名称前面的小方块；项目是一摞。`size`：大一号、小一号，不写是列表里的。 */
+export function Chip(props: { tile: Tile; size?: "m" | "s" }) {
+  const { tile, size } = props;
   return (
-    <span class={`bt-m ${props.tile.top ? "" : "ico"}`} style={tint(props.tile)} aria-hidden="true">
-      {face(props.tile)}
+    <span class={`bt-c ${size ?? ""} ${tile.more.length > 0 ? "pile" : ""}`} aria-hidden="true">
+      {behind(tile)}
+      <span class={`bt-m ${tile.top ? "" : "ico"}`} style={tint(tile)}>
+        {face(tile)}
+      </span>
     </span>
   );
 }
 
-/** `tiles` 换了（打开、换工作区）从中间展开。`at`：选着的目录（临时会话是空的）。`onPick` 的 `keys`：在转台上按键换的，
+/** `tiles` 换了（打开、加了目录）从中间展开。`at`：选着的目录（临时会话是空的）。`onPick` 的 `keys`：在转台上按键换的，
  *  焦点留在这里。`slim` 换了要重建（给个 `key`）。 */
 export function BeltView(props: { tiles: Tile[]; at: string; slim: boolean; label: string; onPick: (path: string, keys: boolean) => void }) {
   const { tiles, slim } = props;
@@ -158,7 +169,7 @@ export function BeltView(props: { tiles: Tile[]; at: string; slim: boolean; labe
           key={one.path || "~temp"}
           type="button"
           role="radio"
-          class={`bt-i ${one.path === props.at ? "on" : ""}`}
+          class={`bt-i ${one.path === props.at ? "on" : ""} ${one.more.length > 0 ? "pile" : ""}`}
           aria-checked={one.path === props.at}
           aria-label={one.name}
           // 名称就写在下面；重名的才要看路径，不然转过来的那块的提示会盖住中间的名称
@@ -172,6 +183,7 @@ export function BeltView(props: { tiles: Tile[]; at: string; slim: boolean; labe
           }}
         >
           <span class="bt-t">
+            {behind(one, "bt-l")}
             <span class={`bt-f ${one.top ? "" : "ico"}`} style={tint(one)}>
               {face(one)}
             </span>

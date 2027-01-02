@@ -1412,6 +1412,7 @@ impl McpPage {
             id: one.key,
             name: one.name,
             note: one.dir,
+            ..PickItem::default()
         });
         RepoGive {
             items: items.collect(),

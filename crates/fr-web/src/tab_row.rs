@@ -88,7 +88,7 @@ impl Board {
         (self.store().workspaces.iter())
             .map(|ws| {
                 let members = (ws.repos.iter())
-                    .filter(|repo| repo.server.is_none())
+                    .filter(|repo| repo.server.is_none() && !repo.plain)
                     .map(|repo| repo.path.clone())
                     .collect();
                 (ws.id.clone(), ws.name.clone(), members)

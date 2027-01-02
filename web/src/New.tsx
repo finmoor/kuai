@@ -263,7 +263,7 @@ export function NewPage(props: { dir?: string }) {
     return host ? (JSON.parse(belt_tiles(reposJson, recent, space, first, more)) as Tile[]) : [];
   }, [host, reposJson, turn, first]);
   const faces = useMemo(() => (host ? (JSON.parse(belt_faces(reposJson, more)) as Tile[]) : []), [host, reposJson, turn]);
-  const face = (path: string): Tile => faces.find((one) => one.path === path) ?? { path, name: placeOf(path), mono: "", top: "", bottom: "" };
+  const face = (path: string): Tile => faces.find((one) => one.path === path) ?? { path, name: placeOf(path), mono: "", top: "", bottom: "", more: [] };
   /** 左右换 `way` 个（首条消息里按方向键）：三个以上是一圈 */
   const step = (way: number) => {
     const at = tiles.findIndex((one) => one.path === dir);

@@ -718,8 +718,14 @@ pub struct PickItem {
     pub name: String,
     /// 右边小字：目录、几条记忆
     pub note: String,
-    /// 在哪几组里（工作区、主机的编号）
+    /// 在哪几组里（项目、主机的编号）
     pub groups: Vec<String>,
+    /// 收在哪一个（编号）下面：那一个展开着、或者搜到了才列；空的总列着
+    pub under: String,
+    /// 搜出来时右边小字换成它（收着的多写一个在哪）；空的照 [`Self::note`]
+    pub found: String,
+    /// 不写出来、也搜得到的字
+    pub words: String,
 }
 
 /// 上面那一排：全部、`named` 里不空的（编号、名字）、「未加入工作区」。一组都没有的不分组，是空的。
@@ -750,15 +756,17 @@ pub fn groups(named: &[(String, String)], items: &[PickItem]) -> Vec<SpaceView> 
         .collect()
 }
 
-/// 组 `group` 里搜得到 `query` 的，是第几个。
-pub fn shown(items: &[PickItem], group: &str, query: &str) -> Vec<u32> {
+/// 组 `group` 里搜得到 `query` 的，是第几个。没打字时收着的（[`PickItem::under`]）只列展开着的那一个（`open`）下面的。
+pub fn shown(items: &[PickItem], group: &str, query: &str, open: &str) -> Vec<u32> {
     let inside = |item: &PickItem| match group {
         "" => true,
         LOOSE => item.groups.is_empty(),
         key => item.groups.iter().any(|one| one == key),
     };
+    let out = |item: &PickItem| item.under.is_empty() || item.under == open;
     (items.iter().enumerate())
-        .filter(|(_, item)| inside(item) && hit(query, &item.name, "", &item.note))
+        .filter(|(_, item)| inside(item) && (!query.trim().is_empty() || out(item)))
+        .filter(|(_, item)| hit(query, &item.name, &item.words, &item.note))
         .map(|(at, _)| at as u32)
         .collect()
 }
@@ -792,6 +800,7 @@ pub fn repos(board: &Board) -> PickOffer {
             note: repo.path.clone(),
             id: repo.path,
             groups: known(repo.spaces),
+            ..PickItem::default()
         });
     PickOffer::new(board, items.collect())
 }
@@ -830,6 +839,7 @@ pub fn projects(board: &Board, shelf: &mcp::Board, chosen: &[String]) -> PickOff
         id: one.key,
         name: one.name,
         note: one.dir,
+        ..PickItem::default()
     });
     PickOffer::new(board, items.collect())
 }
@@ -1298,6 +1308,7 @@ mod tests {
             name: id.into(),
             note: format!("D:/work/{id}"),
             groups: groups.iter().map(|one| one.to_string()).collect(),
+            ..PickItem::default()
         };
         vec![
             item("web", &["a"]),
@@ -1321,12 +1332,12 @@ mod tests {
             .collect();
         assert_eq!(tabs, [("", 3), ("a", 2), ("b", 1), (LOOSE, 1)]);
         assert!(groups(&named(&["空的"]), &items).is_empty());
-        assert_eq!(shown(&items, "a", ""), [0, 1]);
-        assert_eq!(shown(&items, "", "work no"), [2]);
-        assert_eq!(shown(&items, LOOSE, ""), [2]);
+        assert_eq!(shown(&items, "a", "", ""), [0, 1]);
+        assert_eq!(shown(&items, "", "work no", ""), [2]);
+        assert_eq!(shown(&items, LOOSE, "", ""), [2]);
 
         let own = |ids: &[&str]| ids.iter().map(|id| id.to_string()).collect::<Vec<_>>();
-        let list = shown(&items, "a", "");
+        let list = shown(&items, "a", "", "");
         let chosen = own(&["notes", "web"]);
         assert_eq!(tally(&items, &list, &chosen), PickTally { on: 1, total: 2 });
         let all = flip_all(&items, &list, &chosen);

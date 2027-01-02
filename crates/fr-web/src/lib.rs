@@ -38,6 +38,7 @@ pub mod pdf;
 pub mod pick;
 pub mod plugin_view;
 pub mod presets;
+pub mod projects;
 pub mod quota;
 pub mod recover;
 pub mod session;

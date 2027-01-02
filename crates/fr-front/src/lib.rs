@@ -21,6 +21,7 @@ pub mod mods;
 pub mod os;
 pub mod past;
 pub mod pick;
+pub mod projects;
 pub mod recent;
 pub mod remote;
 pub mod resume;

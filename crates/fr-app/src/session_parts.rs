@@ -11,6 +11,7 @@ use fr_front::belt;
 use fr_front::board::{RepoView, SpaceView};
 use fr_front::pick::LOOSE;
 use fr_ui::dropper::face;
+use fr_ui::machines::LOCAL;
 use fr_ui::repo_pick::{self, RepoEvent, RepoGive, RepoPick};
 use fr_ui::settings::{RepoEntry, WsPick};
 use fr_ui::{fonts, ui};
@@ -158,11 +159,15 @@ impl NewSession {
             if spaces.is_empty() {
                 spaces.push(LOOSE.to_string());
             }
+            // 经这台连的别的主机上的不在它的项目里
+            let stand = (entry.server.as_deref().unwrap_or(LOCAL) == self.host)
+                .then(|| app.stand(&self.host, &entry.path));
             RepoView {
                 path: key,
                 name,
                 spaces,
                 listed,
+                stand: stand.unwrap_or_default(),
             }
         };
         let mut repos: Vec<RepoView> = known.iter().map(|entry| view(entry, true)).collect();

@@ -7400,5 +7400,10 @@
   "删除 {n} 个项目？目录和仓库不受影响。": "Delete {n} {n|project|projects}? Folders and repositories are not affected.",
   "规则文件 {size} KB": "{size} KB rule file",
   "{n} 个仓库将从项目移除。": "{n} {n|repository|repositories} will be removed from projects.",
-  "此程序不支持": "Not supported by this program"
+  "此程序不支持": "Not supported by this program",
+  "{n} 个目录": "{n} {n|folder|folders}",
+  "「{name}」中还有 {n} 个目录": "{n} more {n|folder|folders} in “{name}”",
+  "未设置起始目录": "No start folder",
+  "项目|参数名": "project",
+  "项目|对象": "project"
 }

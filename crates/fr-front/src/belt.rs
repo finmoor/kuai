@@ -325,7 +325,7 @@ impl Belt {
 }
 
 /// 转台、列表里的一个仓库（目录），或者临时会话。
-#[derive(Debug, Clone, PartialEq, serde::Serialize)]
+#[derive(Debug, Clone, Default, PartialEq, serde::Serialize)]
 #[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
 pub struct Tile {
     /// 临时会话是空的
@@ -334,6 +334,16 @@ pub struct Tile {
     /// 方块上的字；空的画对话的图标
     pub mono: String,
     /// 方块上面、下面的颜色（`#rrggbb`）；临时会话是空的，用底色
+    pub top: String,
+    pub bottom: String,
+    /// 是一个项目：后面露出来的别的目录的颜色，最多两个
+    pub more: Vec<Tint>,
+}
+
+/// 一块方块上面、下面的颜色。
+#[derive(Debug, Clone, Default, PartialEq, serde::Serialize)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
+pub struct Tint {
     pub top: String,
     pub bottom: String,
 }
@@ -409,23 +419,72 @@ fn base_name(path: &str) -> &str {
     (path.rsplit(['/', '\\']).find(|part| !part.is_empty())).unwrap_or(path)
 }
 
-/// 每个仓库（目录）的方块；`more` 是不在名单里的目录（「其他目录…」选的、带着进来的）。
+/// 每个仓库（目录）的方块；`more` 是不在名单里的目录（「其他目录…」选的、带着进来的）。起始目录的写项目的名称，颜色还是
+/// 它自己的。
 pub fn faces(repos: &[RepoView], more: &[String]) -> Vec<Tile> {
-    let known = repos.iter().map(|repo| (&repo.path, repo.name.as_str()));
+    let known = repos
+        .iter()
+        .map(|repo| (repo.path.clone(), repo.name.clone()));
     let more = (more.iter())
         .filter(|path| !path.is_empty() && !repos.iter().any(|repo| repo.path == **path))
-        .map(|path| (path, base_name(path)));
-    let all: Vec<(&String, &str)> = known.chain(more).collect();
-    let colors = tints(all.iter().map(|(_, name)| *name));
-    (all.into_iter())
+        .map(|path| (path.clone(), base_name(path).to_string()));
+    let all: Vec<(String, String)> = known.chain(more).collect();
+    let mut tiles = faces_of(&all);
+    let tint = |name: &String| {
+        let tile = tiles_named(&all, name);
+        tile.unwrap_or_else(|| tint_of(name))
+    };
+    let piles: Vec<(usize, Tile)> = (repos.iter().enumerate())
+        .filter(|(_, repo)| !repo.stand.project.is_empty())
+        .map(|(at, repo)| {
+            let tile = Tile {
+                name: repo.stand.title.clone(),
+                mono: mono(&repo.stand.title),
+                more: repo.stand.mates.iter().map(tint).collect(),
+                ..tiles[at].clone()
+            };
+            (at, tile)
+        })
+        .collect();
+    for (at, tile) in piles {
+        tiles[at] = tile;
+    }
+    tiles
+}
+
+/// 名单 `all` 里叫 `name` 的是什么颜色。
+fn tiles_named(all: &[(String, String)], name: &str) -> Option<Tint> {
+    let colors = tints(all.iter().map(|(_, name)| name.as_str()));
+    let (_, at) = colors.into_iter().find(|one| one.0 == name)?;
+    Some(tint_at(at))
+}
+
+/// 不在名单里的（项目里的普通目录）。
+fn tint_of(name: &str) -> Tint {
+    tint_at(tints(std::iter::once(name))[0].1)
+}
+
+fn tint_at(at: usize) -> Tint {
+    Tint {
+        top: TINTS[at].0.to_string(),
+        bottom: TINTS[at].1.to_string(),
+    }
+}
+
+/// 每个目录（路径、名称）自己的方块。
+pub(crate) fn faces_of(all: &[(String, String)]) -> Vec<Tile> {
+    let colors = tints(all.iter().map(|(_, name)| name.as_str()));
+    (all.iter())
         .map(|(path, name)| {
             let at = (colors.iter().find(|one| one.0 == name)).map_or(0, |one| one.1);
+            let Tint { top, bottom } = tint_at(at);
             Tile {
                 path: path.clone(),
-                name: name.to_string(),
+                name: name.clone(),
                 mono: mono(name),
-                top: TINTS[at].0.to_string(),
-                bottom: TINTS[at].1.to_string(),
+                top,
+                bottom,
+                more: Vec::new(),
             }
         })
         .collect()
@@ -434,17 +493,15 @@ pub fn faces(repos: &[RepoView], more: &[String]) -> Vec<Tile> {
 /// 临时会话。
 pub fn scratch() -> Tile {
     Tile {
-        path: String::new(),
         name: tr("临时会话").to_string(),
-        mono: String::new(),
-        top: String::new(),
-        bottom: String::new(),
+        ..Tile::default()
     }
 }
 
 /// 转台上有哪些、什么先后：`first`（打开页面时选着的）在正中间，其余照最近用过的（`recent`，近的在前）
 /// 右一个、左一个地排开，离中间越近越是刚用过的；临时会话排在最近三个后面。`space` 是照哪一组列
-/// （[`RepoView::spaces`]，空的是全部），`more` 是名单外的目录，总在里面。
+/// （[`RepoView::spaces`]，空的是全部），`more` 是名单外的目录，总在里面。收在项目里的目录不摆，选着的、从列表里单独选过的
+/// （也在 `more` 里）除外。
 pub fn tiles(
     repos: &[RepoView],
     recent: &[String],
@@ -457,6 +514,8 @@ pub fn tiles(
         let repo = repos.iter().find(|repo| repo.path == tile.path);
         repo.is_none_or(|repo| {
             let here = space.is_empty() || repo.spaces.iter().any(|one| one == space);
+            let alone = repo.path == first || more.contains(&repo.path);
+            let here = here && (!repo.stand.tucked() || alone);
             // 名单外的目录：最近用过的才摆
             here && (repo.listed || repo.path == first || recent.contains(&repo.path))
         })
@@ -488,6 +547,7 @@ pub fn tiles(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::projects::Stand;
 
     fn repo(name: &str, spaces: &[&str]) -> RepoView {
         RepoView {
@@ -495,6 +555,7 @@ mod tests {
             name: name.to_string(),
             spaces: spaces.iter().map(|one| one.to_string()).collect(),
             listed: true,
+            stand: Stand::default(),
         }
     }
 
@@ -531,6 +592,38 @@ mod tests {
             names(&tiles(&two, &[], "v", "/src/b", &[])),
             ["b", "临时会话"]
         );
+    }
+
+    #[test]
+    fn 项目占一格_里面别的目录收起来() {
+        let mut repos = ["docs", "server", "blog"]
+            .map(|name| repo(name, &[]))
+            .to_vec();
+        repos[0].stand = Stand {
+            project: "m".into(),
+            title: "Mochi".into(),
+            dirs: 3,
+            mates: vec!["server".into(), "old".into()],
+            ..Stand::default()
+        };
+        repos[1].stand.inside = "m".into();
+        let line = tiles(&repos, &[], "", "/src/docs", &[]);
+        assert_eq!(names(&line)[0], "Mochi");
+        assert!(!names(&line).contains(&"server"));
+        let own = faces(&repos, &[]);
+        let plain = |name: &str| own.iter().find(|tile| tile.name == name).unwrap();
+        let first = &plain("Mochi").more[0];
+        assert_eq!(plain("Mochi").more.len(), 2, "不在仓库列表里的目录也有颜色");
+        assert_eq!(
+            (&first.top, &first.bottom),
+            (&plain("server").top, &plain("server").bottom)
+        );
+        assert_eq!(plain("Mochi").mono, "M");
+        // 从列表里单独选过的摆着
+        let server = "/src/server".to_string();
+        assert_eq!(names(&tiles(&repos, &[], "", &server, &[]))[0], "server");
+        let line = tiles(&repos, &[], "", "/src/docs", &[server]);
+        assert!(names(&line).contains(&"server"));
     }
 
     #[test]

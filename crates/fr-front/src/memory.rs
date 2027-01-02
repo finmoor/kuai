@@ -342,6 +342,7 @@ pub fn choices(shelf: &Shelf, spaces: impl Fn(&str) -> Vec<String>) -> Vec<PickI
                     .collect(),
                 false => spaces(&place.dir),
             },
+            ..PickItem::default()
         })
         .collect()
 }
@@ -1143,6 +1144,7 @@ pub fn peers(all: &Peers) -> MemPeers {
                 },
             ]),
             groups: vec![peer.machine.clone()],
+            ..PickItem::default()
         })
         .collect();
     let mut hosts: Vec<(String, String)> = Vec::new();

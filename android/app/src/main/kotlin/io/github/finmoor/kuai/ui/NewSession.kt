@@ -134,7 +134,7 @@ internal fun NewSessionScreen(core: Core, host: HostView, start: Start?, onClose
     val faces = remember(form.repos, extra) { beltFaces(form.repos, extra) }
     // 目录的名称和方块；临时会话是空的
     fun face(path: String): Tile = faces.firstOrNull { it.path == path }
-        ?: Tile(path, path.trimEnd('/', '\\').substringAfterLast('/').substringAfterLast('\\').ifEmpty { path }, "", "", "")
+        ?: Tile(path, path.trimEnd('/', '\\').substringAfterLast('/').substringAfterLast('\\').ifEmpty { path }, "", "", "", emptyList())
     var text by rememberSaveable(host.id) { mutableStateOf("") }
     // 随首条消息带的图片、文件：和写的字一起留着，开成了才清掉
     val picked = remember(host.id) { pickedOf("new/${host.id}") }
@@ -333,6 +333,8 @@ internal fun NewSessionScreen(core: Core, host: HostView, start: Start?, onClose
             }
         }
         Pop.REPO -> RepoSheet(form, dir, ::face, onDismiss = { sheet = null }, onOther = { sheet = Pop.DIR }) {
+            // 收在项目里的目录单独选了：转台上从这时起摆着它
+            if (it.isNotEmpty() && tiles.none { tile -> tile.path == it }) extra = ArrayList(extra - it + it)
             dir = it
             sheet = null
         }

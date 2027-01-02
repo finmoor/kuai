@@ -72,7 +72,7 @@ export function ItemPick(props: Picking) {
     search.current?.focus();
   }, [picked]);
   const text = useMemo(() => JSON.stringify(items), [items]);
-  const found = useMemo(() => pick_shown(text, props.everywhere && query.trim() ? "" : group, query), [text, group, query]);
+  const found = useMemo(() => pick_shown(text, props.everywhere && query.trim() ? "" : group, query, ""), [text, group, query]);
   // 「不选」排在最前面，搜索、看某一组时不列；搜索不分组的照名字列
   const lead = one && none ? 1 : 0;
   const all = useMemo(() => [...(lead ? [NONE] : []), ...items.map((item) => item.id)], [items, lead]);

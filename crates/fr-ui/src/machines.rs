@@ -33,6 +33,7 @@ use fr_channel::Connection;
 use fr_core::i18n::tr;
 use fr_core::store::{Op, RepoRef, Store, Workspace, new_workspace_id, unique_name};
 use fr_core::tf;
+use fr_front::projects::Stand;
 use futures::StreamExt as _;
 use gpui_kit::*;
 use serde::{Deserialize, Serialize};
@@ -1668,12 +1669,13 @@ impl AppState {
         }
     }
 
-    /// 工作区里的仓库（这边的写法，同一台电脑只用一个键），按加进来的先后；没读到是空的。
+    /// 项目里的仓库（这边的写法，同一台电脑只用一个键），按加进来的先后；没读到是空的。普通目录不算。
     /// 两种写法指的是同一个仓库（比如 A 自己的和经 A 配置的「A」的）只列一次。
     pub fn members(&self, key: &WorkspaceKey) -> Vec<RepoEntry> {
         let ids = self.ids();
         let mut members: Vec<RepoEntry> = Vec::new();
-        for repo in self.workspace(key).map_or(&[][..], |w| &w.repos) {
+        let repos = self.workspace(key).map_or(&[][..], |w| &w.repos);
+        for repo in repos.iter().filter(|repo| !repo.plain) {
             let entry = ids.member(&key.machine, repo);
             if !members.contains(&entry) {
                 members.push(entry);
@@ -1703,6 +1705,20 @@ impl AppState {
                 .cloned()
         };
         find(&|member| member == entry).or_else(|| find(&|member| member.contains(entry)))
+    }
+
+    /// 电脑 `machine` 保存的那份状态，和它是不是 Windows；没读到是 None。
+    pub fn store_on(&self, machine: &str) -> Option<(&Store, bool)> {
+        let loaded = self.machines.get(machine)?;
+        Some((&loaded.store, loaded.windows))
+    }
+
+    /// 目录 `path` 在电脑 `machine` 的项目里是什么身份。
+    pub fn stand(&self, machine: &str, path: &str) -> Stand {
+        self.store_on(machine)
+            .map_or_else(Stand::default, |(store, windows)| {
+                fr_front::projects::stand(store, path, windows)
+            })
     }
 
     /// 一台电脑上的全部工作区：键、名字、有几个仓库。没读到是 None。

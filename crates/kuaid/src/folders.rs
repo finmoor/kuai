@@ -150,14 +150,24 @@ impl Folders {
                             (members.iter()).any(|one| alike(Path::new(&one.path), path))
                         };
                         let rules = |path: &Path| rules(path, program, at.map(|(_, cwd)| cwd));
+                        let here = shown(&path.to_string_lossy());
+                        // 就在这个目录里的只写文件名；套着的要读好几层，都写全
+                        let mut own = rules(&path);
+                        for rule in &mut own {
+                            let name = rule.path.strip_prefix(&here);
+                            let name = name.and_then(|rest| rest.strip_prefix('/'));
+                            if let Some(name) = name.filter(|name| !name.contains('/')) {
+                                rule.path = name.to_string();
+                            }
+                        }
                         let mut folder = Folder {
                             name,
                             about: member.about.clone(),
                             start,
                             git: root_of(&path).is_some(),
                             missing: !path.is_dir(),
-                            rules: rules(&path),
-                            path: shown(&path.to_string_lossy()),
+                            rules: own,
+                            path: here,
                             nested: Vec::new(),
                         };
                         // 自己也在项目里的单独列着，不再算套着的

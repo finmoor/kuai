@@ -9,6 +9,8 @@
 
 ## Unreleased
 
+- New projects: a start folder plus any other folders. Open a session in the start folder, and Claude Code, Codex, OpenCode, Antigravity and pi all know where the other folders are and which rule files to read before changing them, and can edit them directly. Repositories nested inside another repository are listed automatically.
+- `kuai workspace` is now `kuai project`. It can set the start folder, add folders that are not Git repositories, and describe each folder.
 - All your hosts now share one set of settings: appearance, terminal, shortcuts, notifications, presets, plugins, MCP servers, skills, memory, Git hosting platforms, quota and sleep. Change something on any host and it applies to all of them; hosts that are offline catch up later. The Sync page and all sync switches are gone.
 - Settings and Manage This Host are split by what they affect. Everything shared is in Settings, which shows how many hosts it applies to. Manage This Host keeps only what belongs to that host, such as its repositories, AI programs and connection.
 - Choose the hosts a preset or plugin is used on right in the list. This replaces the separate Show and Enable switches, and Copy to Another Host.

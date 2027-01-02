@@ -194,6 +194,11 @@ pub fn adjust(launch: &Launch, cwd: &str, project: Option<&Bound>) -> Launch {
         codex_notify: codex_notify_set,
         memory: &|| crate::memory::here()?.for_claude(cwd),
         project,
+        trusted: &|dir| {
+            let program = Program::of_command(&launch.command);
+            let known = |program| crate::trust::check(program, &launch.command, Path::new(dir));
+            program.is_some_and(|program| matches!(known(program), Ok(Some(true))))
+        },
     };
     let mut launch = launch.clone();
     if let Some(command) = with_hooks(&launch.command, &found) {
@@ -216,6 +221,8 @@ struct Found<'a> {
     memory: &'a dyn Fn() -> Option<PathBuf>,
     /// 会话开在哪个项目里
     project: Option<&'a Bound>,
+    /// 程序信任过这个目录（[`crate::trust`]）
+    trusted: &'a dyn Fn(&str) -> bool,
 }
 
 /// 用户的 Codex 配的 `notify`。
@@ -308,7 +315,7 @@ fn claude(
     let hook = hook_command(found.entry, "claude");
     add_claude_hooks(&mut settings, &hook, found.project.is_some())?;
     if let Some(project) = found.project {
-        trust(&mut settings, &project.dirs);
+        open_to(&mut settings, &project.dirs);
     }
     if let Some(dir) = (found.memory)() {
         settings["autoMemoryDirectory"] = json!(forward(&dir));
@@ -319,16 +326,34 @@ fn claude(
     if let Some(plugin) = (found.plugin)() {
         arg.push_str(&format!(" --plugin-dir {}", word(&plugin)));
     }
+    // 设置里给的能读写，不带那里的技能；参数给的都带，可没信任过的目录每次开都要问一遍
+    let dirs = found.project.map_or(&[][..], |project| &project.dirs);
+    for dir in dirs.iter().filter(|dir| (found.trusted)(dir)) {
+        // 写成一个词：它能带好几个值，分开写会把后面的提示词也吞掉
+        let dir = fr_core::task::shell_word(&format!("--add-dir={dir}"));
+        arg.push_str(&format!(" {dir}"));
+    }
     Some(match given {
         Some((start, end, _)) => format!("{}{arg}{}", &command[..start], &command[end..]),
         None => format!("{} {arg}{}", &command[..insert], &command[insert..]),
     })
 }
 
-/// 自动档：项目里别的仓库和会话的仓库一样可信。用户在命令里给的照留，他自己设置文件里的由 Claude Code 合在一起。
-fn trust(settings: &mut Value, dirs: &[String]) {
+/// 项目里别的目录和会话的目录一样能改；自动档下，那里的仓库和会话的仓库一样可信。用户在命令里给的照留，他自己设置
+/// 文件里的由 Claude Code 合在一起。
+fn open_to(settings: &mut Value, dirs: &[String]) {
     if dirs.is_empty() {
         return;
+    }
+    if !settings["permissions"].is_object() {
+        settings["permissions"] = json!({});
+    }
+    let list = &mut settings["permissions"]["additionalDirectories"];
+    if !list.is_array() {
+        *list = json!([]);
+    }
+    if let Some(list) = list.as_array_mut() {
+        list.extend(dirs.iter().map(|dir| json!(dir)));
     }
     if !settings["autoMode"].is_object() {
         settings["autoMode"] = json!({});
@@ -501,6 +526,7 @@ mod tests {
             codex_notify: |_| Notify::None,
             memory: &|| None,
             project: None,
+            trusted: &|_| false,
         }
     }
 
@@ -605,15 +631,26 @@ mod tests {
                 .ends_with(r#" --plugin-dir "C:/Users/a b/.kuai/hooks/claude-mod" --model opus"#),
             "{command}"
         );
-        // 会话开在一个项目里：子代理也要说明，别的仓库可信；命令里给的照留
+        // 会话开在一个项目里：子代理也要说明，别的目录能改、可信；命令里给的照留
         let project = Bound {
-            dirs: vec!["D:/src/mochi".into(), "D:/old/app".into()],
+            dirs: vec!["D:/src/mochi".into(), "D:/old/my app".into()],
             ..Bound::default()
         };
         let with = Found {
             project: Some(&project),
             ..found
         };
+        let command = with_hooks("claude -c", &with).unwrap();
+        assert!(!command.contains("--add-dir"), "没信任过的用参数给会问");
+        let known = Found {
+            trusted: &|dir| dir.ends_with("my app"),
+            ..with
+        };
+        let command = with_hooks("claude -c", &known).unwrap();
+        assert!(
+            command.ends_with(r#" "--add-dir=D:/old/my app" -c"#),
+            "{command}"
+        );
         let read = |command: &str| -> Value {
             let at = command.find("--settings ").unwrap() + "--settings ".len();
             let path = fr_core::task::words(&command[at..]).remove(0);
@@ -621,11 +658,14 @@ mod tests {
         };
         let plain = read(&with_hooks("claude", &found).unwrap());
         assert!(plain["autoMode"].is_null() && plain["hooks"]["SubagentStart"].is_null());
+        assert!(plain["permissions"].is_null());
         let made = read(&with_hooks("claude", &with).unwrap());
+        let more = json!(["D:/src/mochi", "D:/old/my app"]);
+        assert_eq!(made["permissions"]["additionalDirectories"], more);
         assert!(made["hooks"]["SubagentStart"][0]["hooks"][0]["command"].is_string());
         let trusted = made["autoMode"]["environment"].as_array().unwrap();
         assert_eq!((trusted.len(), &trusted[0]), (2, &json!("$defaults")));
-        assert!((trusted[1].as_str().unwrap()).ends_with(": D:/src/mochi, D:/old/app"));
+        assert!((trusted[1].as_str().unwrap()).ends_with(": D:/src/mochi, D:/old/my app"));
         let own = r#"claude --settings '{"autoMode":{"environment":["Organization: Example"]}}'"#;
         let made = read(&with_hooks(own, &with).unwrap());
         let trusted = made["autoMode"]["environment"].as_array().unwrap();

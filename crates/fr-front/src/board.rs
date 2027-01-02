@@ -29,6 +29,7 @@ use fr_core::tf;
 
 use crate::chat::AskView;
 use crate::pick::{self, LOOSE, PickItem};
+use crate::projects::{self, Stand};
 use crate::runner::{RunnerMark, Runners};
 use crate::tasks::{RunTerm, TaskView};
 
@@ -299,8 +300,11 @@ pub struct RepoView {
     pub name: String,
     /// 在哪几组里（[`SpaceView::key`]，「全部」不写）；别的目录是空的
     pub spaces: Vec<String>,
-    /// 在主机的仓库列表里（登记的、工作区里的）；假的是开过会话的别的目录
+    /// 在主机的仓库列表里（登记的、项目里的）；假的是开过会话的别的目录
     pub listed: bool,
+    /// 和项目的关系
+    #[serde(default)]
+    pub stand: Stand,
 }
 
 /// 新建会话选仓库时的一组：全部、一个工作区、未加入工作区。
@@ -1204,8 +1208,12 @@ impl Board {
             }
         };
         for ws in &self.store.workspaces {
-            for repo in ws.repos.iter().filter(|repo| repo.server.is_none()) {
-                add(&repo.path, &mut paths);
+            // 普通目录不是仓库；起始目录不管是什么都要选得到
+            let own = |path: &str| self.same(&ws.start, path);
+            for repo in (ws.repos.iter()).filter(|repo| repo.server.is_none()) {
+                if !repo.plain || own(&repo.path) {
+                    add(&repo.path, &mut paths);
+                }
             }
         }
         let listed = paths.len();
@@ -1222,6 +1230,7 @@ impl Board {
                     true => self.spaces_with(&path),
                     false => Vec::new(),
                 },
+                stand: projects::stand(&self.store, &path, self.windows),
                 path,
                 listed: ix < listed,
             })

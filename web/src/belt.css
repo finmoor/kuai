@@ -3,8 +3,14 @@
 .bt-k { position: absolute; z-index: 40; left: 50%; top: 0; width: 66px; height: 66px; margin-left: -33px; filter: drop-shadow(0 6px 14px rgba(24, 12, 70, .34)); pointer-events: none; }
 .bt-i { position: absolute; left: 50%; top: 120px; width: 112px; height: 112px; margin-left: -56px; padding: 0; pointer-events: none; }
 .bt-t, .bt-n { pointer-events: auto; cursor: pointer; }
-.bt-t { display: block; width: 100%; height: 100%; transform-origin: 50% 100%; }
-.bt-f { display: grid; place-items: center; width: 100%; height: 100%; border-radius: 29px; background: linear-gradient(160deg, var(--a), var(--b)); box-shadow: inset 0 0 0 1px rgba(255, 255, 255, .15), inset 0 1.5px 0 rgba(255, 255, 255, .2), 0 6px 16px rgba(0, 0, 0, calc(var(--n) * .24)), 0 20px 52px -8px color-mix(in srgb, var(--b) calc(var(--n) * 78%), transparent); color: #fff; font-size: 38px; font-weight: 650; letter-spacing: -.02em; line-height: 1; transition: transform .18s cubic-bezier(.2, .8, .2, 1), filter .18s; }
+.bt-t { position: relative; display: block; width: 100%; height: 100%; transform-origin: 50% 100%; }
+/* 项目是一摞：后面两张歪着露出角，颜色是别的目录的。选着的收拢一点，指着的张开一点 */
+.bt-l { position: absolute; inset: 2px; border-radius: 29px; background: linear-gradient(160deg, var(--a), var(--b)); box-shadow: inset 0 0 0 1px rgba(255, 255, 255, .18), 0 6px 16px rgba(0, 0, 0, calc(.06 + var(--n) * .14)); transform: rotate(calc(var(--r) * 1.55)); transition: transform .34s cubic-bezier(.2, .9, .25, 1.35); animation: btpile .42s cubic-bezier(.2, .9, .25, 1.3) backwards; }
+@keyframes btpile { from { transform: none; } }
+.bt-i.on .bt-l { transform: rotate(calc(var(--r) * 1.3)); }
+.bt-i:not(.on):hover .bt-l { transform: rotate(calc(var(--r) * 2.2)) translateY(-5px); }
+.bt-i.pile .bt-n { top: calc(100% + 11px); }
+.bt-f { position: relative; display: grid; place-items: center; width: 100%; height: 100%; border-radius: 29px; background: linear-gradient(160deg, var(--a), var(--b)); box-shadow: inset 0 0 0 1px rgba(255, 255, 255, .15), inset 0 1.5px 0 rgba(255, 255, 255, .2), 0 6px 16px rgba(0, 0, 0, calc(var(--n) * .24)), 0 20px 52px -8px color-mix(in srgb, var(--b) calc(var(--n) * 78%), transparent); color: #fff; font-size: 38px; font-weight: 650; letter-spacing: -.02em; line-height: 1; transition: transform .18s cubic-bezier(.2, .8, .2, 1), filter .18s; }
 .bt-f.ico { background: var(--field); color: var(--act); box-shadow: inset 0 0 0 1.5px color-mix(in srgb, var(--fg) 20%, transparent), 0 14px 40px -8px rgba(0, 0, 0, calc(var(--n) * .3)); }
 .bt-f svg { width: 44px; height: 44px; stroke-width: 1.6; }
 .bt-i:not(.on):hover .bt-f { transform: translateY(-7px); filter: brightness(1.08); }
@@ -19,11 +25,19 @@
 .bt-m { flex: none; display: grid; place-items: center; width: 22px; height: 22px; border-radius: 6.5px; background: linear-gradient(160deg, var(--a), var(--b)); color: #fff; font-size: 9.5px; font-weight: 650; line-height: 1; }
 .bt-m.ico { background: none; box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--fg) 22%, transparent); color: var(--act); }
 .bt-m svg { width: 13px; height: 13px; }
+.bt-c { position: relative; flex: none; display: inline-grid; }
+.bt-c > i { position: absolute; inset: 0; border-radius: 6.5px; background: linear-gradient(160deg, var(--a), var(--b)); transform: rotate(calc(var(--r) * 1.6)); }
+.bt-c > .bt-m { position: relative; }
+.bt-c.pile > .bt-m { box-shadow: 0 0 0 1px var(--dbg, var(--pop)); }
+.bt-c.m .bt-m { width: 28px; height: 28px; border-radius: 8px; font-size: 11.5px; }
+.bt-c.m > i { border-radius: 8px; }
+.bt-c.s .bt-m { width: 17px; height: 17px; border-radius: 5px; font-size: 7.5px; }
 /* 窄屏的小一号 */
 .bt.slim { height: 240px; }
 .slim .bt-k { width: 62px; height: 62px; margin-left: -31px; }
 .slim .bt-i { top: 108px; width: 100px; height: 100px; margin-left: -50px; }
 .slim .bt-f { border-radius: 26px; font-size: 34px; }
+.slim .bt-l { border-radius: 26px; }
 .slim .bt-s { top: 48px; }
 /* 窗口矮：收起 K 和筷子，只留方块 */
 @media (max-height: 720px) {

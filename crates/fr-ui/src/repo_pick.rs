@@ -259,7 +259,7 @@ impl RepoPick {
                 (group, bare)
             }
         };
-        (shown(&self.give.items, group, &typed), bare)
+        (shown(&self.give.items, group, &typed, ""), bare)
     }
 
     /// 不在外面选的那一组里的：名称后面写的组名。
@@ -938,6 +938,7 @@ pub fn of_repos(
         name: app.repo_name(entry).to_string(),
         note: entry.path.clone(),
         groups: spaces_of(app, host, entry),
+        ..PickItem::default()
     };
     (spaces(app, host), entries.iter().map(one).collect())
 }

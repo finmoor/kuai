@@ -513,7 +513,7 @@ fn 命令行_逐条() {
     );
     assert_eq!(second["about"], "只作参考");
     assert_eq!(ok(&["repo", "list", "-q"]), repo, "普通目录不进仓库列表");
-    assert!(show(&["--note"]).contains("(not a Git repository)"));
+    assert!(show(&["--note"]).contains("/old. 只作参考."));
     ok(&["project", "remove-dir", "前端", "old"]);
     ok(&["project", "start", "前端", "-"]);
     assert_eq!(show(&["--note"]), "");

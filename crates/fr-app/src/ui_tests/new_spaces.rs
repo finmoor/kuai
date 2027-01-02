@@ -42,11 +42,11 @@ async fn 工作区和弹层联动_换了只列它里面的_搜索不分工作区
             format!("第 {n} 个工作区"),
             ui.git_repo(&format!("space-{n}"), &[]),
         );
-        ui.kuai(&["workspace", "add", &name]);
-        ui.kuai(&["workspace", "add-repo", &name, own.to_str().unwrap()]);
+        ui.kuai(&["project", "add", &name]);
+        ui.kuai(&["project", "add-dir", &name, own.to_str().unwrap()]);
     }
     // 空着的不列
-    ui.kuai(&["workspace", "add", "空着的"]);
+    ui.kuai(&["project", "add", "空着的"]);
     in_window(cx, handle, |window, cx| {
         ws.update(cx, |ws, cx| ws.pick_new_terminal(window, cx))
     });
@@ -107,10 +107,10 @@ async fn 转台_点方块换_首条消息空着时左右键也换_写了字只�
 ) {
     let mut ui = Ui::new(cx);
     ui.isolate_shell();
-    ui.kuai(&["workspace", "add", "甲"]);
+    ui.kuai(&["project", "add", "甲"]);
     for name in ["belt-b", "belt-c"] {
         let own = ui.git_repo(name, &[]);
-        ui.kuai(&["workspace", "add-repo", "甲", own.to_str().unwrap()]);
+        ui.kuai(&["project", "add-dir", "甲", own.to_str().unwrap()]);
     }
     let (handle, _ws) =
         super::drafts::ready_to_open(&mut ui, "belt-a", SessionShow::Chat, cx).await;

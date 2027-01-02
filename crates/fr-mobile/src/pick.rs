@@ -237,7 +237,7 @@ impl AiPast {
 /// 组 `group` 里搜得到 `query` 的，是第几个。
 #[uniffi::export]
 pub fn pick_shown(items: Vec<PickItem>, group: String, query: String) -> Vec<u32> {
-    pick::shown(&items, &group, &query)
+    pick::shown(&items, &group, &query, "")
 }
 
 /// 「全选」点下去以后选着的。

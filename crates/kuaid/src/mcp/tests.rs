@@ -443,16 +443,17 @@ fn 项目的目录写进参数_说明各家各的给法() {
         (made, bench.hub.carried_in("t1").unwrap().project.unwrap())
     };
     let dirs = "--add-dir=D:/src/mochi \"--add-dir=D:/old/my app\"";
-    // Claude Code：说明由钩子来取，太长的只说去读哪个文件
+    // Claude Code：目录在它的设置里（见 `hooks`），说明由钩子来取，太长的只说去读哪个文件
     let (made, kept) = carry("claude --model opus", "<project>");
-    assert_eq!(made, format!("claude {dirs} --model opus"));
+    assert_eq!(made, "claude --model opus");
     assert_eq!((&*kept.name, &*kept.why), ("Mochi", ""));
     assert_eq!(bench.hub.project_note("t1"), "<project>");
     assert_eq!(bench.hub.project_note("t2"), "");
     carry("claude", &"x".repeat(7000));
     let said = bench.hub.project_note("t1");
-    let file = said.split("read ").nth(1).unwrap().split(" in full").next();
-    let text = std::fs::read_to_string(file.unwrap()).unwrap();
+    let file = said.split(" in full").next().unwrap();
+    let file = file.rsplit("read ").next().unwrap();
+    let text = std::fs::read_to_string(file).unwrap();
     assert_eq!(text.len(), 7000, "{said}");
     // Codex：敲不进几行的字，说去读哪个文件
     let (made, _) = carry("codex resume 0199", "<project>");

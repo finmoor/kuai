@@ -14,7 +14,7 @@ use wasm_bindgen::prelude::*;
 
 use crate::{Host, bad, json, session, start, task_form};
 
-fn read<T: DeserializeOwned>(text: &str) -> Result<T, JsError> {
+pub(crate) fn read<T: DeserializeOwned>(text: &str) -> Result<T, JsError> {
     serde_json::from_str(text).map_err(bad)
 }
 
@@ -386,11 +386,11 @@ impl Host {
 
 // ---------- 选项目 ----------
 
-/// 组 `group` 里搜得到 `query` 的，是第几个。`items`：[`PickItem`]。
+/// 组 `group` 里搜得到 `query` 的，是第几个；`open`：展开着的那一个。`items`：[`PickItem`]。
 #[wasm_bindgen]
-pub fn pick_shown(items: &str, group: &str, query: &str) -> Result<Vec<u32>, JsError> {
+pub fn pick_shown(items: &str, group: &str, query: &str, open: &str) -> Result<Vec<u32>, JsError> {
     let items: Vec<PickItem> = read(items)?;
-    Ok(pick::shown(&items, group, query))
+    Ok(pick::shown(&items, group, query, open))
 }
 
 /// 「全选」点下去以后选着的。

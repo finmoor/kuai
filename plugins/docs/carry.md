@@ -80,7 +80,7 @@ note = { flag = "--append-system-prompt" }    # 说明写成一个文件，路�
 |---|---|
 | `dirs` | 参数名，Kuai 写成 `参数=目录`。程序不管会话目录以外的，不写 |
 | `note.flag` | 把一个文件里的话加进系统提示词的参数 |
-| `note.rules` | 它会读 `dirs` 带上的目录里的规则文件：叫什么，如 `AGENTS.md`。Kuai 多带一个只放说明的目录 |
+| `note.rules` | 它会读 `dirs` 带上的目录里的规则文件：叫什么，如 `note = { rules = "AGENTS.md" }`。Kuai 多带一个只放说明的目录 |
 | `note.apply` | 写 `true`：由 `carry.apply` 带上，见下 |
 
 `note` 里写一个。不写的，带得上 MCP 服务的程序有一个工具 `project_background`，它干活以前自己去读，不如直接给的可靠。
