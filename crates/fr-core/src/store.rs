@@ -117,10 +117,6 @@ pub struct Store {
     /// kuaid 和它起的程序经它访问网络。空着不设
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub proxy: String,
-    /// 设了代理时，Kuai 在终端里启动 OpenCode 加 `--standalone`：用自己的服务，不连这台电脑上已在运行的
-    /// 后台服务（那个服务不一定经代理）。开成对话的不加，对话就在那个服务里。见 [`crate::task::standalone`]
-    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-    pub opencode_standalone: bool,
     /// AI 干活时不挡这台电脑睡眠（「常驻进程」里的开关关了）。默认挡，见 kuaid 的 `awake`
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub awake_off: bool,
@@ -934,10 +930,6 @@ pub enum Op {
         #[serde(default)]
         proxy: String,
     },
-    /// 设了代理时终端里的 OpenCode 以 `--standalone` 启动（[`Store::opencode_standalone`]）
-    SetOpencodeStandalone {
-        on: bool,
-    },
     /// AI 干活时挡不挡这台电脑睡眠（[`Store::awake_off`] 的反面）
     SetAwake {
         on: bool,
@@ -1550,7 +1542,6 @@ impl Store {
                     text => crate::proxy::Proxy::parse(text)?.url,
                 };
             }
-            Op::SetOpencodeStandalone { on } => self.opencode_standalone = *on,
             Op::SetAwake { on } => self.awake_off = !*on,
             Op::SetTray { on } => self.tray_off = !*on,
             Op::SetGoOn { on } => {

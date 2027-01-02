@@ -180,3 +180,107 @@ fn 改代理时正在发的话照样送到_对话不断() {
     }
     assert!(home.log().contains("because the proxy changed"));
 }
+
+/// OpenCode 后台服务的替身：`serve` 是服务，`restart` 照配置另起一个。环境里的那两个变量写进登记的文件，给测试看。
+const SERVICE: &str = r#"
+const fs = require("node:fs"), path = require("node:path"), http = require("node:http");
+const read = (name) => {
+  try { return JSON.parse(fs.readFileSync(path.join(__dirname, name), "utf8")); } catch { return {}; }
+};
+const state = path.join(__dirname, ".local/state/opencode/service.json");
+if (process.argv[2] === "restart") {
+  process.kill(read(".local/state/opencode/service.json").pid);
+  fs.rmSync(state);
+  const env = { ...process.env, ...read(".config/opencode/service.json").env };
+  const how = { env, detached: true, stdio: "ignore" };
+  require("node:child_process").spawn(process.execPath, [__filename, "serve"], how).unref();
+  setInterval(() => fs.existsSync(state) && process.exit(0), 20);
+} else {
+  const server = http.createServer(({ url }, res) => {
+    const data = url.startsWith("/api/session/active") ? read("active.json") : [];
+    res.setHeader("content-type", "application/json");
+    res.end(JSON.stringify(url === "/api/info" ? { version: "1" } : { data }));
+  });
+  server.listen(0, "127.0.0.1", () => {
+    const { pid, env } = process, { port } = server.address();
+    const told = { id: `${pid}`, pid, password: "p", url: `http://127.0.0.1:${port}` };
+    fs.mkdirSync(path.dirname(state), { recursive: true });
+    fs.writeFileSync(state, JSON.stringify({ ...told, proxy: env.HTTPS_PROXY, kept: env.KEPT }));
+  });
+}
+"#;
+
+/// 在运行的替身服务；丢弃时结束它。
+struct Service<'a>(&'a Home);
+
+impl Service<'_> {
+    fn told(&self) -> Option<Value> {
+        let file = self.0.dir.join(".local/state/opencode/service.json");
+        serde_json::from_str(&std::fs::read_to_string(file).ok()?).ok()
+    }
+}
+
+impl Drop for Service<'_> {
+    fn drop(&mut self) {
+        if let Some(told) = self.told() {
+            let end = format!("process.kill({})", told["pid"]);
+            let _ = Command::new("node").args(["-e", &end]).status();
+        }
+    }
+}
+
+#[test]
+fn 共用的后台服务_代理写进它的配置_照原来的环境重新启动_干活时不动() {
+    let Some(mut home) = Home::shipped() else {
+        return;
+    };
+    home.env
+        .push(("FR_KUAID_SERVICE_SYNC".into(), "200".into()));
+    let script = home.write("service.js", SERVICE);
+    let name = ["opencode", "opencode.cmd"][usize::from(cfg!(windows))];
+    let program = home.write(name, "").replace('\\', "/");
+    let config = |dir: &str| {
+        let text = std::fs::read_to_string(home.dir.join(dir).join("opencode/service.json"));
+        text.map_or(Value::Null, |text| serde_json::from_str(&text).unwrap())
+    };
+    let mut serve = Command::new("node");
+    serve.args([&script, "serve"]).env("KEPT", "1");
+    for name in PROXY_VARS {
+        serve.env_remove(name).env_remove(name.to_ascii_lowercase());
+    }
+    let mut serve = (serve.env("HOME", &home.dir).stdin(Stdio::null()))
+        .spawn()
+        .unwrap();
+    let service = Service(&home);
+    let first = home.wait("服务起来", || service.told());
+
+    let add = |name: &str, command: &str| {
+        home.kuai(&["preset", "add", "--name", name, "--command", command]);
+    };
+    add("one", &program);
+    let proxy = "http://127.0.0.1:1";
+    home.kuai(&["proxy", "set", proxy]);
+    let now = home.wait("带着代理重新启动", || {
+        service.told().filter(|now| now["proxy"] == proxy)
+    });
+    assert_eq!((&now["kept"], &first["kept"]), (&json!("1"), &json!("1")));
+    assert_eq!(config(".config")["env"]["HTTPS_PROXY"], proxy);
+    let _ = serve.wait();
+
+    // 另一个账号：不和头一个抢端口
+    let other = home.dir.join("two").to_string_lossy().replace('\\', "/");
+    let dirs = format!("XDG_CONFIG_HOME={other} XDG_STATE_HOME={other}/state");
+    add("two", &format!("{dirs} {program}"));
+    home.wait("另一套有自己的端口", || {
+        config("two")["port"].as_u64()
+    });
+    assert!(config(".config")["port"].is_null());
+
+    home.write("active.json", r#"{"ses_1":{"type":"running"}}"#);
+    home.kuai(&["proxy", "clear"]);
+    home.wait("配置里去掉了", || {
+        config(".config")["env"].is_null().then_some(())
+    });
+    std::thread::sleep(Duration::from_secs(1));
+    assert_eq!(service.told().unwrap()["pid"], now["pid"]);
+}

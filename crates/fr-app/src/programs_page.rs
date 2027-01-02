@@ -285,8 +285,11 @@ impl ProgramsPage {
             // 和终端里找不到程序时提示的同一条命令（Claude Code 用官方脚本，不要 Node.js）
             let windows = (self.app.read(cx).live_conn(&self.key))
                 .is_some_and(|conn| conn.hello.os == "windows");
-            let install = fr_core::programs::install_for(&host, state.program.bin(), windows);
-            if let Some(command) = install.map(|(command, _)| command.to_string()) {
+            let proxied = (self.app.read(cx).machine(&self.key))
+                .is_some_and(|machine| machine.store.proxy().is_some());
+            let bin = state.program.bin();
+            let install = fr_core::programs::install_for(&host, bin, windows, proxied);
+            if let Some((command, _)) = install {
                 let name = tf!("安装 {program}", program = label);
                 actions = actions.child(
                     prefs::button(("program-install", index), tr("安装"))

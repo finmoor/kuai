@@ -1,9 +1,10 @@
 //! 这台主机的代理（写法和环境变量见 `fr_core::proxy`）：现在设的是哪个、就绪没有、等它就绪。
 //!
-//! - 设的值在状态文件里（`workspaces.json` 的 `proxy`、`opencode_standalone`）。起程序时现取：文件变了
-//!   才重新解析（桌面端在常驻进程不可用时会直接改文件），顺带记给 git、curl 用（[`fr_core::proxy::follow`]）。
+//! - 设的值在状态文件里（`workspaces.json` 的 `proxy`）。起程序时现取：文件变了才重新解析（桌面端在常驻进程
+//!   不可用时会直接改文件），顺带记给 git、curl 用（[`fr_core::proxy::follow`]）。
 //! - 起终端、运行环境里的程序用 [`add_env`]；另装的插件、MCP 服务用 [`cover`]。插件起来以后改了代理的，
 //!   用到时换一个进程（`Plugins::get`）。
+//!   后台服务由几个窗口共用的程序（OpenCode）见 [`crate::services`]。
 //! - 就绪：代理的端口连得上。结果存一小会儿（连上的 [`PROBE_KEPT`]，连不上的 [`PROBE_RETRY`]），几处
 //!   同时在等时不各连各的；代理刚起来时不会因为存着的「连不上」多等。
 //! - 等（[`wait_ready`]）：带命令的新建会话、对话会话、定时任务、用量重置后的自动继续在启动前调。
@@ -34,15 +35,8 @@ const PROBE_RETRY: Duration = Duration::from_millis(200);
 
 /// 用哪个状态文件；没设用默认的（`fr_core::store::path`）
 static FILE: OnceLock<PathBuf> = OnceLock::new();
-/// 状态文件里和代理有关的设置
-#[derive(Clone, Default)]
-struct Setting {
-    proxy: Option<Proxy>,
-    /// OpenCode 以 `--standalone` 启动（见 [`opencode_standalone`]）
-    opencode_standalone: bool,
-}
-/// 读到的状态文件：修改时刻、大小和其中的设置
-type Loaded = (Option<SystemTime>, u64, Setting);
+/// 读到的状态文件：修改时刻、大小和其中的代理
+type Loaded = (Option<SystemTime>, u64, Option<Proxy>);
 /// 上次读到的
 static CACHE: Mutex<Option<Loaded>> = Mutex::new(None);
 /// 上次连代理的结果：哪个地址、什么时候、连上了没有
@@ -83,45 +77,29 @@ pub fn refresh() {
     current();
 }
 
-/// 现在设的代理；没设、写法不对的是 None。
+/// 现在设的代理；没设、写法不对的是 None。状态文件没变用上次读到的。
 pub fn current() -> Option<Proxy> {
-    setting().proxy
-}
-
-/// 设了代理，并且选了 OpenCode 以 `--standalone` 启动：kuaid 输入终端里 OpenCode 的命令、列它的模型时
-/// 加上（[`fr_core::task::standalone`]）。开成对话的不加（`carry::Way::Linked`）。
-pub fn opencode_standalone() -> bool {
-    let setting = setting();
-    setting.proxy.is_some() && setting.opencode_standalone
-}
-
-/// 状态文件里的设置：文件没变用上次读到的。
-fn setting() -> Setting {
     let path = match FILE.get() {
         Some(path) => path.clone(),
         // 单元测试不读用户的状态文件
-        None if cfg!(test) => return Setting::default(),
+        None if cfg!(test) => return None,
         None => fr_core::store::path(),
     };
     let meta = std::fs::metadata(&path).ok();
     let modified = meta.as_ref().and_then(|meta| meta.modified().ok());
     let len = meta.as_ref().map_or(0, |meta| meta.len());
     let mut cache = CACHE.lock().unwrap_or_else(|e| e.into_inner());
-    if let Some((at, size, setting)) = cache.as_ref()
+    if let Some((at, size, proxy)) = cache.as_ref()
         && modified.is_some()
         && *at == modified
         && *size == len
     {
-        return setting.clone();
+        return proxy.clone();
     }
-    let store = fr_core::store::load(&path);
-    let setting = Setting {
-        proxy: store.proxy(),
-        opencode_standalone: store.opencode_standalone,
-    };
-    fr_core::proxy::follow(setting.proxy.as_ref());
-    *cache = Some((modified, len, setting.clone()));
-    setting
+    let proxy = fr_core::store::load(&path).proxy();
+    fr_core::proxy::follow(proxy.as_ref());
+    *cache = Some((modified, len, proxy.clone()));
+    proxy
 }
 
 /// 把现在设的代理加进要交给程序的环境变量（没设不动）。
@@ -175,15 +153,6 @@ pub fn env_between(
 /// [`env_changes`] 写成要输入的命令前面的一句（`shell` 的写法），没改是空的。
 pub fn env_prefix(opened: Option<&Proxy>, shell: fr_core::task::Shell) -> String {
     shell.env_prefix(&env_changes(opened))
-}
-
-/// kuaid 替用户输入的命令按代理的设置改：OpenCode 以 `--standalone` 启动（[`opencode_standalone`]）。
-pub fn adjust(launch: &fr_core::task::Launch) -> fr_core::task::Launch {
-    let mut launch = launch.clone();
-    if opencode_standalone() {
-        launch.command = fr_core::task::standalone(&launch.command);
-    }
-    launch
 }
 
 /// 代理的端口连得上。

@@ -533,7 +533,6 @@ fn plan_for(
         cwd: dir,
         used,
         title,
-        linked: shared.native.term_resume(id.0).is_some(),
         reason,
         freed,
         at: unix_now(),
@@ -921,13 +920,9 @@ fn bring_up(shared: &Shared, woke: &Arc<Session>, plan: &Plan) -> Came {
             }
         },
         None => {
-            let way = match plan.linked {
-                true => Way::Linked,
-                false => Way::Own,
-            };
             // 配置目录开终端时设进去了（见 `Registry::wake_begin`）
             let lifted = crate::launch_env::lift(&plan.command);
-            prepare(&launch, dir, way, For::Term(&woke.id)).line(shell, true, &lifted, &prefix)
+            prepare(&launch, dir, Way::Own, For::Term(&woke.id)).line(shell, true, &lifted, &prefix)
         }
     };
     let begun = Instant::now();
@@ -1053,7 +1048,6 @@ mod tests {
             cwd: None,
             used: None,
             title: String::new(),
-            linked: false,
             reason: fr_core::protocol::SleepReason::Idle,
             freed: None,
             at: 0,

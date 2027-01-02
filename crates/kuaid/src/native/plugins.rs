@@ -224,6 +224,12 @@ fn icon_in(dir: &Path, file: &str) -> String {
 }
 
 /// 编进来的一个；`Known` 的 `usable` 照没停用的写。
+/// 编进来的各个，和它的清单。
+pub fn built_ins() -> impl Iterator<Item = (&'static Builtin, Manifest)> {
+    let all = BUILTIN.iter().copied().flatten();
+    all.filter_map(|one| Some((one, Manifest::parse(one.manifest).ok()?)))
+}
+
 fn built_in(builtin: &Builtin) -> Option<Arc<Known>> {
     let manifest = match Manifest::parse(builtin.manifest) {
         Ok(manifest) => own_program(manifest),

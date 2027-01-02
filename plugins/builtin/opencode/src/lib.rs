@@ -8,11 +8,13 @@
 //! - [`records`]：读对话（服务给的消息 → 条目）
 //! - [`forms`]：要人填的（提问工具问的）
 //! - [`search`]：在存着的全部对话里搜字，直接读它的库（[`fr_plugin::sqlite`]）
+//! - [`config`]：后台服务自己的配置：代理、端口
 //!
 //! 启动：先经服务建好会话，再起 `opencode --session <号>`（会话不存在时界面停在首页、等说第一句话才
 //! 建，那时经服务发的话它不跟）。会话号写在命令里，认会话就看命令。
 
 mod carry;
+pub mod config;
 #[cfg(test)]
 mod fake;
 pub mod forms;
@@ -22,7 +24,7 @@ pub mod search;
 pub mod service;
 
 use std::collections::{HashMap, HashSet};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
 use std::time::{Duration, Instant};
 
@@ -89,6 +91,8 @@ struct Open {
 #[derive(Clone)]
 struct Served {
     http: Http,
+    /// 是哪一个（[`service::which`]）；没有的不看它换过没有
+    which: Option<String>,
     known: Arc<Mutex<Known>>,
 }
 
@@ -102,9 +106,16 @@ struct Known {
     carried: HashMap<(String, String), Value>,
     /// 说到过的目录
     met: HashSet<String>,
+    /// 看着它重新启动了没有（`carry::watch`）
+    watched: bool,
 }
 
 impl Served {
+    /// 还是 `file` 里写的那一个，没有重新启动过。
+    fn same(&self, file: &Path) -> bool {
+        self.which.is_none() || self.which == service::which(file)
+    }
+
     /// 登记着的：（目录，名称）。
     fn carried(&self) -> Vec<(String, String)> {
         self.known().carried.keys().cloned().collect()
@@ -317,20 +328,21 @@ impl OpenCode {
 
     /// `ctx` 那套目录的服务；`start`：没在运行就起。
     fn served(&self, ctx: &Ctx, start: bool) -> Reply<Served> {
-        let slot = self.slot(ctx);
+        let (slot, file) = (self.slot(ctx), service::state_file(ctx));
         let mut kept = slot.lock().unwrap_or_else(|e| e.into_inner());
-        if let Some(served) =
-            (kept.as_ref()).filter(|served| service::version(&served.http).is_some())
+        if let Some(served) = (kept.as_ref())
+            .filter(|served| served.same(&file) && service::version(&served.http).is_some())
         {
             return Ok(served.clone());
         }
         let found = Served {
             http: service::connect(ctx, start)?,
+            which: service::which(&file),
             known: Arc::default(),
         };
         // 换了一个：以前登记的 MCP 服务没了
         let lost = kept.replace(found.clone());
-        if lost.is_some_and(|lost| !lost.known().carried.is_empty())
+        if lost.is_some_and(|lost| !std::mem::take(&mut lost.known().carried).is_empty())
             && let Some(host) = self.host.get()
         {
             host.carry_lost("opencode");
@@ -343,8 +355,8 @@ impl OpenCode {
         let slot = self.slot(ctx);
         let kept = slot.lock().unwrap_or_else(|e| e.into_inner()).clone();
         match kept {
-            Some(served) => Ok(served),
-            None => self.served(ctx, false),
+            Some(served) if served.same(&service::state_file(ctx)) => Ok(served),
+            _ => self.served(ctx, false),
         }
     }
 
@@ -867,6 +879,10 @@ impl Agent for OpenCode {
 
     fn carry_sync(&self, ask: CarrySync) -> Reply<CarrySynced> {
         self.carried(&ask)
+    }
+
+    fn service_sync(&self, ask: ServiceSync) -> Reply<ServiceSynced> {
+        config::sync(&ask)
     }
 
     fn session_open(&self, open: SessionOpen) -> Reply<()> {
@@ -1479,6 +1495,7 @@ mod tests {
     fn put(agent: &OpenCode, ctx: &Ctx, http: &Http) {
         let served = Served {
             http: http.clone(),
+            which: None,
             known: Arc::default(),
         };
         *agent.slot(ctx).lock().unwrap() = Some(served);
@@ -1695,6 +1712,48 @@ mod tests {
         for ctx in ctxs {
             let _ = std::fs::remove_dir_all(&ctx.env["XDG_STATE_HOME"]);
         }
+    }
+
+    /// 服务重启过，端口、密码还是那些：看得出换了一个，登记过的 MCP 服务重新登记。
+    #[test]
+    fn 服务在同一个端口重启过_重新登记_mcp() {
+        let fake = service();
+        let agent = OpenCode::default();
+        let ctx = set("again", fake.port);
+        let (file, url) = (
+            service::state_file(&ctx),
+            format!("http://127.0.0.1:{}", fake.port),
+        );
+        let start = |id: &str| {
+            let told = json!({"id": id, "pid": 1, "url": url, "password": "p"});
+            std::fs::write(&file, told.to_string()).unwrap();
+        };
+        let one = CarryServer {
+            name: "docs".into(),
+            command: "docs".into(),
+            ..CarryServer::default()
+        };
+        let place = CarryPlace {
+            cwd: "/w".into(),
+            mcp: vec![one],
+        };
+        let ask = CarrySync {
+            ctx,
+            places: vec![place],
+            ours: vec!["docs".into()],
+        };
+        let puts = || {
+            assert!(!agent.carry_sync(ask.clone()).unwrap().away);
+            let told = fake.told();
+            whats(&told)
+                .iter()
+                .filter(|what| what.starts_with("PUT"))
+                .count()
+        };
+        start("a");
+        assert_eq!((puts(), puts()), (1, 0));
+        start("b");
+        assert_eq!((puts(), puts()), (1, 0));
     }
 
     /// 服务重启过，端口换了：没发出去的重新找一次服务再交。

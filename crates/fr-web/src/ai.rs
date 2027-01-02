@@ -116,11 +116,11 @@ pub fn programs_view(status: &Programs, host: &str, windows: bool) -> ProgramsVi
             let spec = program.spec();
             let installed = !state.version.is_empty();
             let install = (!installed)
-                .then(|| install_for(host, program.bin(), windows))
+                .then(|| install_for(host, program.bin(), windows, status.proxied))
                 .flatten()
                 .map(|(command, _)| Action {
                     name: tf!("安装 {program}", program = spec.name),
-                    command: command.to_string(),
+                    command,
                 });
             let update = (state.outdated())
                 .then_some(spec.setup.update)
@@ -216,6 +216,7 @@ mod tests {
                 state("1.0.0", "1.2.0", Login::No),
                 state("1.2.0", "1.2.0", Login::Yes),
             ],
+            proxied: false,
         };
         let view = programs_view(&status, "", false);
         assert_eq!(view.node, "node 22.1.0");

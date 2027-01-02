@@ -53,7 +53,6 @@ pub struct DaemonView {
 pub struct ProxyView {
     /// 存着的（规范的写法）
     pub saved: String,
-    pub opencode_standalone: bool,
     /// 存着的代理现在的情况（问到的是改之前的不算）
     pub state: Option<Line>,
     pub waiting: usize,
@@ -183,7 +182,6 @@ impl Board {
                     },
                     waiting: now.map_or(0, |now| now.waiting),
                     saved,
-                    opencode_standalone: store.opencode_standalone,
                 }
             }),
         }
@@ -227,10 +225,6 @@ impl Board {
 
     pub fn set_plugin_auto(&self, on: bool) -> Vec<Op> {
         vec![Op::SetPluginAuto { on }]
-    }
-
-    pub fn set_opencode_standalone(&self, on: bool) -> Vec<Op> {
-        vec![Op::SetOpencodeStandalone { on }]
     }
 }
 

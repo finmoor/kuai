@@ -47,6 +47,7 @@ bins = ["pi"]
 | `sessions.list` | 「恢复会话」里列旧对话 | 列不出 |
 | `sessions.search` | 在存着的全部对话里找字 | 搜索时没有这家 |
 | `oneshot` | 问一句、答一句，写提交说明用 | 写提交说明时不能选它 |
+| `service.sync` | 后台服务由几个窗口共用的程序：主机的代理、各账号的端口写进服务的配置 | 在 Kuai 以外启动的服务不经代理，第二个账号的服务起不来 |
 
 先做 `locate` 和 `records`，别的一样一样加。
 
@@ -537,6 +538,26 @@ bins = ["pi"]
 }}
 {"jsonrpc": "2.0", "id": 16, "result": {"path": "/home/me/.pi/agent/sessions/app/afb561dc.jsonl"}}
 ```
+
+### `service.sync`
+
+后台服务由几个窗口共用的程序：服务不一定由 Kuai 启动，要它怎么样只能写进它自己的配置，以后谁启动都照着来。用户设了、改了、清了代理，或者预设用上了另一套配置，kuaid 就来说一遍。整份给，说几次结果都一样。
+
+```json
+{"jsonrpc": "2.0", "id": 17, "method": "service.sync", "params": {
+  "places": [
+    {"os": "linux", "home": "/home/me", "cwd": "", "program": "opencode", "argv": [], "user": {"root": false}},
+    {"os": "linux", "home": "/home/me", "cwd": "", "program": "opencode", "argv": [], "env": {"XDG_CONFIG_HOME": "/home/me/work"}, "user": {"root": false}}
+  ],
+  "env": {"HTTP_PROXY": "http://127.0.0.1:7890", "HTTPS_PROXY": "http://127.0.0.1:7890", "NO_PROXY": "localhost,127.0.0.1,::1"}
+}}
+{"jsonrpc": "2.0", "id": 17, "result": {"services": [{"pid": 4242, "restart": ["service", "restart"]}]}}
+```
+
+- `places` 是用着的各套配置，`env` 里写着是哪一套。都用同一个默认端口的程序，不是默认的那几套各给一个空着的端口，已经写了的不动。
+- `env` 是服务要带的代理变量，大小写照写；没设代理就是空的。以前写的换掉；代理清了、那一套不在 `places` 里了的去掉，盖掉的还原。
+- 只动自己写的：写过什么、盖掉了什么记在数据目录里，值只记摘要，代理的地址里可能有密码。用户自己在那里写了代理的不动。
+- `services` 是写过、去掉了的那几套现在在运行的服务。环境里的代理不对的由 kuaid 照它原来的程序和环境运行 `restart`，插件不要自己重启：插件起的进程会跟着插件一起结束。别的配置改了、要重新启动才生效的写 `"stale": true`；有会话在干活的写 `"busy": true`，kuaid 过一会儿再来。
 
 ### `config.resolve`
 

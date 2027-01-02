@@ -219,6 +219,9 @@ pub trait Agent: Send + Sync + 'static {
     fn carry_own(&self, ctx: Ctx) -> Reply<CarryOwned> {
         Err(RpcError::unsupported())
     }
+    fn service_sync(&self, ask: ServiceSync) -> Reply<ServiceSynced> {
+        Err(RpcError::unsupported())
+    }
     fn oneshot(&self, ask: OneshotAsk) -> Reply<Oneshot> {
         Err(RpcError::unsupported())
     }
@@ -442,6 +445,7 @@ fn request(agent: &dyn Agent, method: &str, params: Value) -> Reply<Value> {
         "carry.apply" => rpc::result(agent.carry_apply(rpc::params(params)?)?),
         "carry.sync" => rpc::result(agent.carry_sync(rpc::params(params)?)?),
         "carry.own" => rpc::result(agent.carry_own(rpc::params(params)?)?),
+        "service.sync" => rpc::result(agent.service_sync(rpc::params(params)?)?),
         "records.image" => rpc::result(agent.records_image(rpc::params(params)?)?),
         "caps" => rpc::result(agent.caps(rpc::params(params)?)?),
         "oneshot" => rpc::result(agent.oneshot(rpc::params(params)?)?),

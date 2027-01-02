@@ -43,14 +43,8 @@ pub fn list(ask: &ModelAsk, native: &Native) -> Result<ModelList> {
         .to_string();
     let program = Program::with_args(&ask.command).context(tr("无法列出该程序的模型"))?;
     let source = (program.spec().term.args.as_ref()).map(|args| args.models);
-    // 连哪个服务（命令里写的、主机的代理设置要它用自己的）不同，模型也不同：分开存
-    let server = match task::server_args(&ask.command) {
-        server if !server.is_empty() => server,
-        _ => match program.spec().term.server.as_ref() {
-            Some(own) if crate::proxy::opencode_standalone() => format!(" {}", own.standalone),
-            _ => String::new(),
-        },
-    };
+    // 连哪个服务（命令里写的）不同，模型也不同：分开存
+    let server = task::server_args(&ask.command);
     let want = Want::of(ask.refresh, ask.wait);
     // 问插件的：重读时要新的
     let inner = match want {

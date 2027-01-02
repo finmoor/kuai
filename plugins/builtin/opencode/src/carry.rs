@@ -1,21 +1,24 @@
 //! 带上 Kuai 的 MCP 服务。
 //!
 //! 共用的后台服务把 MCP 按目录登记（`/api/experimental/mcp`），不跟着会话，也没有启动参数：起会话时说一声「共用」，
-//! 由 kuaid 用 `carry.sync` 逐个目录地说。登记的重启服务就没了（[`crate::OpenCode::served`] 看得出，报
-//! `carry.lost`）。自己单独起一个的（`--standalone`，运行环境里的）用 `OPENCODE_CONFIG` 指一份配置，它和用户的配置
-//! 合在一起生效。
+//! 由 kuaid 用 `carry.sync` 逐个目录地说。登记的重启服务就没了：问它时看得出（[`crate::OpenCode::served`]），没有人
+//! 看对话时不问它，另外看着（[`watch`]），报 `carry.lost`。自己单独起一个的（`--standalone`，运行环境里的）用
+//! `OPENCODE_CONFIG` 指一份配置，它和用户的配置合在一起生效。
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
+use std::time::Duration;
 
 use fr_plugin::proto::*;
 use fr_plugin::serve::Reply;
 use serde_json::{Map, Value, json};
 
 use crate::http::{Failed, at_dir};
-use crate::service::CALL_WAIT;
+use crate::service::{self, CALL_WAIT};
 use crate::{OpenCode, Served, apart};
 
 const CONFIG: &str = "OPENCODE_CONFIG";
+/// 隔多久看一眼登记过的服务重新启动了没有
+const LOOK: Duration = Duration::from_secs(3);
 
 pub fn plan(ask: &CarryAsk) -> Reply<CarryPlan> {
     let refuse = |why: &str, why_en: &str| CarryPlan {
@@ -128,11 +131,43 @@ impl OpenCode {
                 }
             }
         }
+        if let Some(host) = self.host.get().cloned() {
+            let lost = move || host.carry_lost("opencode");
+            watch(&served, service::state_file(&ask.ctx), LOOK, lost);
+        }
         Ok(CarrySynced {
             refused,
             ..CarrySynced::default()
         })
     }
+}
+
+/// 看着 `file` 里写的这个服务，到没有登记着的为止：换了一个，登记的就没了，说一声。
+fn watch(served: &Served, file: PathBuf, every: Duration, lost: impl FnOnce() + Send + 'static) {
+    {
+        let mut known = served.known();
+        if known.watched || known.carried.is_empty() {
+            return;
+        }
+        known.watched = true;
+    }
+    let served = served.clone();
+    std::thread::spawn(move || {
+        loop {
+            std::thread::sleep(every);
+            let other = !served.same(&file) && service::live(&file).is_some();
+            let mut known = served.known();
+            if other && !known.carried.is_empty() {
+                known.carried.clear();
+                drop(known);
+                return lost();
+            }
+            if known.carried.is_empty() {
+                known.watched = false;
+                return;
+            }
+        }
+    });
 }
 
 /// 目录 `dir` 里的 `name` 不要了。
@@ -159,6 +194,48 @@ mod tests {
             args: vec!["mcp".into(), "run".into()],
             ..CarryServer::default()
         }
+    }
+
+    /// 没有人问它，换了一个也看得出；只说一声。都去掉了的不再看。
+    #[test]
+    fn 登记过的服务重新启动了_说一声() {
+        let fake = crate::fake::Fake::new();
+        let file = std::env::temp_dir().join(format!("opencode-watch-{}", std::process::id()));
+        let start = |id: &str| {
+            let url = format!("http://127.0.0.1:{}", fake.port);
+            let told = json!({ "id": id, "pid": 1, "url": url, "password": "p" });
+            std::fs::write(&file, told.to_string()).unwrap();
+        };
+        let (said, heard) = std::sync::mpsc::channel();
+        let look = |served: &Served| {
+            let said = said.clone();
+            let lost = move || said.send(()).unwrap();
+            watch(served, file.clone(), Duration::from_millis(10), lost);
+        };
+        start("a");
+        let served = Served {
+            http: fake.http.clone(),
+            which: service::which(&file),
+            known: Default::default(),
+        };
+        let carry = || {
+            let key = ("/w".to_string(), "docs".to_string());
+            served.known().carried.insert(key, json!({}));
+        };
+        look(&served);
+        assert!(!served.known().watched, "没有登记着的不用看");
+        carry();
+        look(&served);
+        look(&served);
+        assert!(heard.recv_timeout(Duration::from_millis(100)).is_err());
+        // 停了还没再启动的不算
+        std::fs::remove_file(&file).unwrap();
+        assert!(heard.recv_timeout(Duration::from_millis(100)).is_err());
+        start("b");
+        heard.recv_timeout(Duration::from_secs(10)).unwrap();
+        assert!(served.known().carried.is_empty());
+        assert!(heard.recv_timeout(Duration::from_millis(100)).is_err());
+        let _ = std::fs::remove_file(&file);
     }
 
     #[test]

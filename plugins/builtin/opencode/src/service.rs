@@ -5,12 +5,12 @@ use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
-use fr_plugin::proto::{Ctx, Ref};
+use fr_plugin::proto::{Ctx, Ref, SharedService};
 use fr_plugin::rpc::RpcError;
 use fr_plugin::serve::Reply;
 use serde_json::Value;
 
-use crate::http::Http;
+use crate::http::{Failed, Http};
 
 /// 一问一答最多等多久
 pub const CALL_WAIT: Duration = Duration::from_secs(20);
@@ -71,11 +71,54 @@ pub fn place(reference: &Ref) -> Ctx {
     }
 }
 
+/// 后台服务自己的配置（`opencode service set` 改的那个），在配置目录里。
+pub fn config_file(ctx: &Ctx) -> PathBuf {
+    let [config, ..] = dirs(ctx);
+    config.join("service.json")
+}
+
+fn told_in(file: &Path) -> Option<Value> {
+    serde_json::from_slice(&std::fs::read(file).ok()?).ok()
+}
+
 /// 文件里写的服务。读不出、地址不是本机的是 None。
 pub fn read(file: &Path) -> Option<Http> {
-    let value: Value = serde_json::from_slice(&std::fs::read(file).ok()?).ok()?;
+    let value = told_in(file)?;
     let port = port_of(value["url"].as_str()?)?;
     Some(Http::new(port, "opencode", value["password"].as_str()?))
+}
+
+/// 文件里写的是哪一个服务：重新启动过就不一样。端口、密码存在它的配置里，重新启动以后还是那些，照它们认不出来。
+pub fn which(file: &Path) -> Option<String> {
+    let value = told_in(file)?;
+    Some(format!("{} {}", value["id"], value["pid"]))
+}
+
+/// `ctx` 那套目录在运行的服务，给 kuaid 看要不要重新启动。没在运行的、旧版问不出有没有会话在干活的是 None。
+pub fn running(ctx: &Ctx) -> Option<SharedService> {
+    let file = state_file(ctx);
+    let http = live(&file)?;
+    let port = told_in(&config_file(ctx)).and_then(|config| config["port"].as_u64());
+    Some(SharedService {
+        pid: told_in(&file)?["pid"].as_u64()?.try_into().ok()?,
+        busy: working(&http)?,
+        stale: port.is_some_and(|port| port != u64::from(http.port)),
+        restart: vec!["service".into(), "restart".into()],
+    })
+}
+
+/// 有会话、后台任务在干活；没问成的当有，没有这个接口的是 None。
+fn working(http: &Http) -> Option<bool> {
+    let any = |path: &str| match http.call("GET", path, None, PING_WAIT) {
+        Ok(found) => match &found["data"] {
+            Value::Object(all) => Some(!all.is_empty()),
+            Value::Array(all) => Some(!all.is_empty()),
+            _ => None,
+        },
+        Err(Failed::Said(404, _)) => None,
+        Err(_) => Some(true),
+    };
+    Some(any("/api/session/active")? || any("/api/experimental/job?status=running")?)
 }
 
 fn port_of(url: &str) -> Option<u16> {
@@ -83,6 +126,11 @@ fn port_of(url: &str) -> Option<u16> {
     // 在所有地址上听的，本机的也通
     let here = ["127.0.0.1", "localhost", "0.0.0.0"].contains(&host);
     port.trim_end_matches('/').parse().ok().filter(|_| here)
+}
+
+/// 文件里写的、正在运行的服务。
+pub fn live(file: &Path) -> Option<Http> {
+    read(file).filter(|http| version(http).is_some())
 }
 
 /// 服务在听、认这个密码：给它的版本号。
@@ -94,8 +142,7 @@ pub fn version(http: &Http) -> Option<String> {
 /// 连上服务。没在运行的：`start` 时起一个（`opencode service start`），不然报错。
 pub fn connect(ctx: &Ctx, start: bool) -> Reply<Http> {
     let file = state_file(ctx);
-    let live = || read(&file).filter(|http| version(http).is_some());
-    if let Some(http) = live() {
+    if let Some(http) = live(&file) {
         return Ok(http);
     }
     if !start {
@@ -105,24 +152,46 @@ pub fn connect(ctx: &Ctx, start: bool) -> Reply<Http> {
     }
     let mut command = shell("opencode");
     command.args(["service", "start"]).envs(ctx.env.iter());
+    command.stderr(std::process::Stdio::piped());
     let mut child = command.spawn().map_err(|err| {
         RpcError::other(format!("无法启动 OpenCode 的后台服务：{err}"))
             .en(format!("Failed to start the OpenCode service: {err}"))
     })?;
     let since = Instant::now();
     loop {
-        if let Some(http) = live() {
+        if let Some(http) = live(&file) {
             return Ok(http);
         }
         // 没装的、起不来的，命令自己已经退出了：不用等满
         let gone = matches!(child.try_wait(), Ok(Some(status)) if !status.success());
         if gone || since.elapsed() >= START_WAIT {
             let _ = child.kill();
-            return Err(RpcError::other("OpenCode 的后台服务未能启动")
-                .en("The OpenCode service did not start"));
+            let why = child.stderr.take().map(said).unwrap_or_default();
+            return Err(match why.is_empty() {
+                true => RpcError::other("OpenCode 的后台服务未能启动")
+                    .en("The OpenCode service did not start"),
+                false => RpcError::other(format!("OpenCode 的后台服务未能启动：{why}"))
+                    .en(format!("The OpenCode service did not start: {why}")),
+            });
         }
         std::thread::sleep(Duration::from_millis(300));
     }
+}
+
+/// 命令出错时写的原因：最后一行 `Error: …`，后面跟着的是堆栈。它起的进程还占着这一头的，不等它关。
+fn said(from: impl std::io::Read + Send + 'static) -> String {
+    let (tell, told) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let mut text = Vec::new();
+        let _ = std::io::Read::read_to_end(&mut from.take(1 << 16), &mut text);
+        let _ = tell.send(text);
+    });
+    let text = told
+        .recv_timeout(Duration::from_secs(1))
+        .unwrap_or_default();
+    let text = String::from_utf8_lossy(&text);
+    let why = (text.lines().rev()).find_map(|line| line.strip_prefix("Error: "));
+    why.unwrap_or_default().trim().to_string()
 }
 
 /// 起 `bin`：Windows 上它多半是个 `.cmd`，经 `cmd /c`；不开窗口。
@@ -148,6 +217,13 @@ fn shell(bin: &str) -> std::process::Command {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn 没启动成的原因是最后一行_error_不带堆栈() {
+        let text = "Error: Server process exited with code 1\nError: Port 1 is in use.\n    at x (y.js:1)\n  [cause]: Error: no\n";
+        assert_eq!(said(text.as_bytes()), "Port 1 is in use.");
+        assert_eq!(said(&b"'opencode' is not recognized"[..]), "");
+    }
 
     #[test]
     fn 状态文件的位置_只认本机的地址() {

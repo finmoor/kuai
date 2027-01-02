@@ -26,8 +26,8 @@ pub const API: u32 = 1;
 
 /// v1 之后新加的功能，握手时报给客户端（[`Hello::capabilities`]）。客户端用某项新功能前先看名单。
 ///
-/// - `proxy`：主机的代理（[`crate::store::Op::SetProxy`]、[`crate::store::Op::SetOpencodeStandalone`]、
-///   `daemon.status` 的 `proxy`、等代理的 [`crate::proxy::Wait`]、`session.cancel_launch`、`task.cancel`）
+/// - `proxy`：主机的代理（[`crate::store::Op::SetProxy`]、`daemon.status` 的 `proxy`、等代理的
+///   [`crate::proxy::Wait`]、`session.cancel_launch`、`task.cancel`）
 /// - `hosts`：主机名单、密码、到主机的连接都在 kuaid 里（`host.*`、带 [`HelloAsk::host`] 的握手、
 ///   消息头的 `scope`，见 [`Scope`]）。别的 kuaid 来连，要它有这一项：一条 ssh 上分虚拟连接靠 `scope`
 /// - `skill`：给 AI 程序的 kuai 技能（`skill.*`，见 [`crate::skill`]）

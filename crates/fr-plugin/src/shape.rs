@@ -147,6 +147,7 @@ pub const FROM_KUAID: &[Method] = methods! {
     "carry.apply" CarryAsk => CarryPlan;
     "carry.sync" CarrySync => CarrySynced;
     "carry.own" Ctx => CarryOwned;
+    "service.sync" ServiceSync => ServiceSynced;
     "caps" CapsQuery => Caps;
     "oneshot" OneshotAsk => Oneshot;
     "quota" QuotaQuery => QuotaRead;

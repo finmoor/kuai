@@ -2098,10 +2098,6 @@ impl Host {
         json(&self.board.set_plugin_auto(on))
     }
 
-    pub fn set_opencode_standalone(&self, on: bool) -> String {
-        json(&self.board.set_opencode_standalone(on))
-    }
-
     /// 预设页：[`presets::PresetsPage`]。
     pub fn presets_page(&self) -> String {
         json(&self.board.presets_page())

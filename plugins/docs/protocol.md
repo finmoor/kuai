@@ -36,7 +36,7 @@
 - `protocol` 是协议号，两边要一样，清单里写的也是它。
 - `os`：`linux`、`macos`、`windows`。
 - 有设置的插件另带 `settings`，见 [settings.md](settings.md)。
-- `lanes`：同时最多给几个请求，不写都是 4。`act` 是做得久的几种（`caps`、`carry.apply`、`carry.own`、`carry.sync`、`command.run`、`connect.open`、`files.get`、`files.put`、`files.remove`、`forge.create`、`oneshot`、`quota`、`quota.reset`、`reach.command`、`runner.done`、`runner.wrap`、`secret.get`、`secret.list`、`sessions.search`、`step.run`、`view.action`），`watch` 是别的，各排各的。多的 kuaid 排着，排队的时间不算进时限；排了 30 秒还轮不到的不给了，用户看到「插件正忙」。
+- `lanes`：同时最多给几个请求，不写都是 4。`act` 是做得久的几种（`caps`、`carry.apply`、`carry.own`、`carry.sync`、`command.run`、`connect.open`、`files.get`、`files.put`、`files.remove`、`forge.create`、`oneshot`、`quota`、`quota.reset`、`reach.command`、`runner.done`、`runner.wrap`、`secret.get`、`secret.list`、`service.sync`、`sessions.search`、`step.run`、`view.action`），`watch` 是别的，各排各的。多的 kuaid 排着，排队的时间不算进时限；排了 30 秒还轮不到的不给了，用户看到「插件正忙」。
 - `methods`：接了哪几个方法，SDK 会写上。`kuai plugin check` 拿它和清单对，写了 `[[command]]` 却没接 `command.run` 的提出来；不写的不查。
 
 消息里没有的项可以不写，也可以写 `null`。

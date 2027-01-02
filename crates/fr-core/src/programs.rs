@@ -13,18 +13,25 @@ pub fn listed() -> impl Iterator<Item = Program> {
 
 /// 主机 `host` 上程序名 `bin` 的安装命令，和装的时候要不要 Node.js、npm（程序表的
 /// [`crate::program::Setup::install`]）。终端里找不到程序的提示、对话会话开不起来的提示、「AI 程序」
-/// 的安装按钮都用它。`windows`：装在 Windows 主机上。认不出、没写的、只有别的主机上的插件写了的是 None。
-pub fn install_for(host: &str, bin: &str, windows: bool) -> Option<(&'static str, bool)> {
+/// 的安装按钮都用它。`windows`：装在 Windows 主机上；`proxied`：那台主机设了代理。认不出、没写的、只有别的主机上的插件写了的
+/// 是 None。
+pub fn install_for(host: &str, bin: &str, windows: bool, proxied: bool) -> Option<(String, bool)> {
     let name = crate::task::program_name(bin.trim());
     let program = Program::all_on(host).find(|program| program.bins.contains(&name.as_str()))?;
     let install = program.spec().setup.install.as_ref()?;
-    Some((
-        match windows {
-            true => install.windows,
-            false => install.unix,
-        },
-        install.node,
-    ))
+    let command = match windows {
+        true if proxied => through_proxy(install.windows),
+        true => install.windows.to_string(),
+        false => install.unix.to_string(),
+    };
+    Some((command, install.node))
+}
+
+/// Windows PowerShell 的 `irm` 不看代理变量，脚本里面的下载也是：同一条命令里先照变量指定。不写 `$env:`，终端是 PowerShell、
+/// Git Bash 时双引号里的 `$` 会先被换掉。
+fn through_proxy(command: &str) -> String {
+    const SET: &str = "[Net.WebRequest]::DefaultWebProxy=[Net.WebProxy][Environment]::GetEnvironmentVariable('HTTPS_PROXY'); ";
+    command.replacen("\"irm ", &format!("\"{SET}irm "), 1)
 }
 
 /// 这一行是不是 shell 说找不到 `word` 这个命令。只认几种 shell 的固定说法，免得程序自己的输出里碰巧
@@ -57,6 +64,9 @@ pub struct Programs {
     #[serde(default)]
     pub node: String,
     pub items: Vec<State>,
+    /// 主机设了代理（[`install_for`] 要知道）
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub proxied: bool,
 }
 
 /// 一个程序的情况。
@@ -222,11 +232,14 @@ mod tests {
 
     #[test]
     fn 安装命令按系统给_npm_装的和查新版用同一个包() {
-        let install_for = |bin: &str, windows: bool| install_for("", bin, windows);
+        let install_for = |bin: &str, windows: bool| install_for("", bin, windows, false);
         let (claude, npm) = install_for("claude", false).unwrap();
         assert!(claude.contains("install.sh") && !npm, "不要 Node.js");
         let (claude, npm) = install_for("Claude.exe", true).unwrap();
         assert!(claude.starts_with("powershell") && claude.contains("install.ps1") && !npm);
+        let (through, _) = super::install_for("", "claude", true, true).unwrap();
+        assert!(through.contains("DefaultWebProxy=") && !through.contains('$'));
+        assert!(through.ends_with("; irm https://claude.ai/install.ps1 | iex\""));
         for program in [Program::CODEX, Program::OPENCODE, Program::PI] {
             let (command, npm) = install_for(program.bin(), false).unwrap();
             assert!(npm);

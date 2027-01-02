@@ -54,6 +54,7 @@ impl Group {
                 "carry",
                 "carry.sync",
                 "carry.own",
+                "service.sync",
                 "caps",
                 "oneshot",
             ],

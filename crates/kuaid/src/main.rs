@@ -92,6 +92,7 @@ mod repo;
 mod resume;
 mod rotate;
 mod secrets;
+mod services;
 mod skill;
 mod skills;
 mod sources;
@@ -199,7 +200,7 @@ fn main() {
         ["--daemon"] => daemon::run(None),
         ["--daemon", "--resume", state] => daemon::run(Some(state)),
         ["--stop"] => bridge::stop(),
-        // 卸载 Kuai 时（选了同时删掉本机的 kuaid）：去掉开机时启动的项和存着 Windows 密码的任务
+        // 卸载 Kuai 时（选了同时删掉本机的 kuaid）
         ["--remove-startup"] => remove_startup(),
         ["--boot"] => bridge::boot(),
         // 测试实例的开机时启动：带着它自己的 `~/.kuai` 在哪
@@ -267,8 +268,9 @@ fn main() {
     }
 }
 
-/// 去掉常驻进程的开机时启动、存着 Windows 密码的任务。两样都试，报第一个错。
+/// 卸载时收拾 `~/.kuai` 以外的：常驻进程的开机时启动、存着 Windows 密码的任务、写进别家配置里的代理。都试，报第一个错。
 fn remove_startup() -> anyhow::Result<()> {
+    services::forget();
     let autostart = autostart::set(false);
     #[cfg(windows)]
     let logon = logon::remove();

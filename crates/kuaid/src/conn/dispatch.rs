@@ -1162,9 +1162,7 @@ pub(super) fn handle(
                         shared.sync_forwards(None);
                     }
                     // 代理改了：git、自己发的请求马上换，插件用到时换，新开的会话用新的
-                    if params.ops.iter().any(|op| {
-                        matches!(op, Op::SetProxy { .. } | Op::SetOpencodeStandalone { .. })
-                    }) {
+                    if (params.ops.iter()).any(|op| matches!(op, Op::SetProxy { .. })) {
                         crate::proxy::refresh();
                     }
                     // 不睡眠的开关改了：马上照新的挡或放开

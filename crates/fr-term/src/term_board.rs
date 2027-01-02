@@ -418,6 +418,11 @@ fn now_secs() -> u64 {
 }
 
 impl TermBoard {
+    /// 主机 `machine` 设了代理。
+    pub fn proxied(&self, machine: &str, cx: &App) -> bool {
+        (self.app.read(cx).machine(machine)).is_some_and(|machine| machine.store.proxy().is_some())
+    }
+
     pub fn new(app: Entity<AppState>, cx: &mut Context<Self>) -> Self {
         // 连上、断开了哪台电脑，跟着订阅、退订
         let observe = cx.observe(&app, |this, _, cx| this.sync_watches(cx));

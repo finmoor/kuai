@@ -196,7 +196,7 @@ fn overlaid(
 }
 
 /// 变量 `key` 说的是用哪个代理。
-fn names_proxy(key: &str) -> bool {
+pub fn names_proxy(key: &str) -> bool {
     is_var(key) && !key.eq_ignore_ascii_case("NO_PROXY")
 }
 
@@ -360,7 +360,7 @@ mod tests {
     }
 
     #[test]
-    fn 状态里存规整的地址和_opencode_的选项_没设不写() {
+    fn 状态里存规整的地址_没设不写() {
         use crate::store::{Op, Store};
         let mut store = Store::default();
         let mut apply = |json: &str| {
@@ -368,22 +368,11 @@ mod tests {
             store.apply(&[op], false).map(|_| ())
         };
         apply(r#"{"op":"set_proxy","proxy":"127.0.0.1:7890/"}"#).unwrap();
-        apply(r#"{"op":"set_opencode_standalone","on":true}"#).unwrap();
         assert!(apply(r#"{"op":"set_proxy","proxy":"socks5://h:1"}"#).is_err());
         assert_eq!(store.proxy, "http://127.0.0.1:7890");
-        assert!(store.opencode_standalone);
-        assert_eq!(
-            serde_json::to_value(&store).unwrap()["opencode_standalone"],
-            true
-        );
 
-        let mut apply = |json: &str| {
-            let op: Op = serde_json::from_str(json).unwrap();
-            store.apply(&[op], false).unwrap();
-        };
-        apply(r#"{"op":"set_opencode_standalone","on":false}"#);
-        apply(r#"{"op":"set_proxy","proxy":""}"#);
-        let saved = serde_json::to_value(&store).unwrap();
-        assert!(saved.get("proxy").is_none() && saved.get("opencode_standalone").is_none());
+        let clear: Op = serde_json::from_str(r#"{"op":"set_proxy","proxy":""}"#).unwrap();
+        store.apply(&[clear], false).unwrap();
+        assert!((serde_json::to_value(&store).unwrap().get("proxy")).is_none());
     }
 }

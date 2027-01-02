@@ -795,7 +795,7 @@ impl Typist<'_> {
                     let first = self.kept.first.clone();
                     let shell = &self.kept.begin.shell;
                     let within = &mut self.kept.within;
-                    match first_line(&self.session, first, Way::Linked, "", shell, within) {
+                    match first_line(&self.session, first, Way::Own, "", shell, within) {
                         Some((typed, paste)) => {
                             // 改过的命令带不了第一句话：也由 kuaid 拿着
                             if paste.is_some() {

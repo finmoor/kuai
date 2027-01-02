@@ -44,7 +44,7 @@ mod preview;
 mod run;
 mod scroll;
 mod session;
-use missing::{MissingTool, missing_tool, not_found_line};
+use missing::{MissingTool, Place, missing_tool, not_found_line};
 use paint::{CursorDraw, Frame, Run, Style, paint_frame, stands_alone};
 use session::{Feed, Geometry, Grid, Link, Proxy, Session, window_size};
 
@@ -926,6 +926,13 @@ impl TerminalView {
         let id = self.board_id()?;
         let board = &cx.try_global::<crate::term_board::BoardHandle>()?.0;
         board.read(cx).wait_of(&id).cloned()
+    }
+
+    /// 开在的主机设了代理。
+    fn proxied(&self, cx: &App) -> bool {
+        let board = cx.try_global::<crate::term_board::BoardHandle>();
+        (board.zip(self.machine.as_deref()))
+            .is_some_and(|(board, machine)| board.0.read(cx).proxied(machine, cx))
     }
 
     /// 在会话列表里认它用的编号（主机和终端编号）。

@@ -1161,9 +1161,6 @@ pub fn proxy(ctx: &Ctx, cmd: ProxyCmd) -> Result<()> {
         ProxyCmd::Clear => client.apply(vec![Op::SetProxy {
             proxy: String::new(),
         }])?,
-        ProxyCmd::Opencode { on } => client.apply(vec![Op::SetOpencodeStandalone {
-            on: on == Toggle::Yes,
-        }])?,
     };
     let proxy = store.proxy();
     let state = match &proxy {
@@ -1179,7 +1176,6 @@ pub fn proxy(ctx: &Ctx, cmd: ProxyCmd) -> Result<()> {
             "proxy": fr_core::proxy::shown(&store.proxy),
             "ready": state.as_ref().map(|state| state.ready),
             "waiting": state.as_ref().map_or(0, |state| state.waiting),
-            "opencode_standalone": store.opencode_standalone,
         }));
     }
     if ctx.quiet {
@@ -1196,9 +1192,6 @@ pub fn proxy(ctx: &Ctx, cmd: ProxyCmd) -> Result<()> {
         (Some(proxy), None) => tf!("代理：{url} · 尚未检查", url = proxy.shown().as_str()),
     };
     outln!("{line}");
-    if store.opencode_standalone {
-        outln!("{}", tr("终端中的 OpenCode：以 --standalone 启动"));
-    }
     Ok(())
 }
 

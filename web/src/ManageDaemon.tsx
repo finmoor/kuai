@@ -6,7 +6,7 @@ import { proxy_typed } from "./core/fr_web";
 import { t, tf } from "./i18n";
 import { call, core, generation, handshake, hostName, link, tick } from "./state";
 import { Btn, Card, Lead, Line, PrefPage } from "./prefs";
-import { attempt, Check, fail, reason, Switch } from "./ui";
+import { attempt, fail, reason, Switch } from "./ui";
 import { Disconnected } from "./conn";
 import { Icon } from "./icons";
 
@@ -28,7 +28,7 @@ interface View {
   tray?: boolean;
   awake?: boolean;
   awake_state?: Said;
-  proxy?: { saved: string; opencode_standalone: boolean; state?: Said; waiting: number };
+  proxy?: { saved: string; state?: Said; waiting: number };
 }
 
 function apply(ops: unknown): Promise<boolean> {
@@ -227,13 +227,7 @@ export function DaemonSection() {
                 {t("保存")}
               </Btn>
               {proxyState && <span class="mdae-ps">{proxyState}</span>}
-              {saved && (
-                <Check
-                  label={t("终端中的 OpenCode 也经此代理（以 --standalone 启动）")}
-                  on={view.proxy.opencode_standalone}
-                  onChange={(on) => void (!busy && apply(JSON.parse(host.set_opencode_standalone(on))))}
-                />
-              )}
+              {saved && <p class="mdae-pn">{t("OpenCode 的后台服务由各窗口共用，在 Kuai 以外打开的也经此代理。")}</p>}
             </div>
           </Line>
         )}

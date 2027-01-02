@@ -226,7 +226,7 @@ pub struct Term {
     pub title_frame: Option<(&'static str, &'static str)>,
     /// 命令参数的写法（定时任务、新建会话选模型）
     pub args: Option<Args>,
-    /// 用代理时要连自己起的服务（OpenCode 的 `--standalone`）
+    /// 连哪个后台服务的参数（OpenCode）
     pub server: Option<Server>,
     /// 它的后台服务的子命令（`opencode serve`、`agy server run`）：第一个用到的起，几个终端连着同一个
     pub service: &'static [&'static str],
@@ -388,8 +388,6 @@ pub struct Server {
     pub standalone: &'static str,
     /// 连已有的服务，后面跟地址
     pub url: &'static str,
-    /// 不连服务的子命令：不加 [`Self::standalone`]
-    pub skip: &'static [&'static str],
 }
 
 /// 能开成对话：这家有 agent 实现（`plugins/`），终端里的原生程序连着对话。
@@ -1649,24 +1647,6 @@ static SPECS: [Spec; 14] = [
             server: Some(Server {
                 standalone: "--standalone",
                 url: "--server",
-                skip: &[
-                    "upgrade",
-                    "update",
-                    "uninstall",
-                    "acp",
-                    "api",
-                    "debug",
-                    "auth",
-                    "mcp",
-                    "plugin",
-                    "models",
-                    "stats",
-                    "session",
-                    "service",
-                    "reload",
-                    "pair",
-                    "serve",
-                ],
             }),
             service: &["serve"],
             command_vars: &["OPENCODE_SESSION_ID"],

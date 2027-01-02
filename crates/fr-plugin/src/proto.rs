@@ -53,7 +53,7 @@ pub struct Lanes {
 
 impl Lanes {
     /// 走 `act` 那条道的方法。
-    pub const ACT: [&str; 21] = [
+    pub const ACT: [&str; 22] = [
         "caps",
         "carry.apply",
         "carry.own",
@@ -72,6 +72,7 @@ impl Lanes {
         "runner.wrap",
         "secret.get",
         "secret.list",
+        "service.sync",
         "sessions.search",
         "step.run",
         "view.action",
@@ -376,6 +377,38 @@ pub struct CarrySynced {
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct CarryLost {
     pub program: String,
+}
+
+/// `service.sync`：后台服务由几个窗口共用的程序，各套配置的服务该怎么设。服务不一定由 Kuai 启动，写进它自己的配置，谁启动都
+/// 照着来。整份给，说几次都一样。
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct ServiceSync {
+    /// 用着的各套配置：`env` 是哪一套，`cwd`、`argv` 空着。有几套的各用各的端口
+    #[serde(default)]
+    pub places: Vec<Ctx>,
+    /// 要带的代理变量，大小写照写；没设代理的空着。以前写的、不在 `places` 里的那几套的，去掉
+    #[serde(default)]
+    pub env: BTreeMap<String, String>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct ServiceSynced {
+    /// 写过、去掉了的那几套现在在运行的服务。不对的由 kuaid 重新启动：插件起的会跟着插件一起结束，环境也不是原来的
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub services: Vec<SharedService>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct SharedService {
+    pub pid: u32,
+    /// 有会话在干活：kuaid 过一会儿再来
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub busy: bool,
+    /// 和配置里写的不一样，重新启动才生效。环境里的代理对不对由 kuaid 看，不用写
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub stale: bool,
+    /// 重新启动它的参数，交给它自己的程序
+    pub restart: Vec<String>,
 }
 
 /// `carry.own` 的回答：它自己配了哪些 MCP 服务。`ctx.cwd` 是会话的目录，空着只要用户级的。

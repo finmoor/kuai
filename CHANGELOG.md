@@ -129,9 +129,11 @@
 - Scheduled tasks now continue by themselves when the host restarts in the middle of a run, for example to install Windows updates. A few minutes after startup, Kuai reopens the same AI session and asks it to finish. Steps that were already done are not repeated.
 - Fixed a scheduled run cut off by a restart being shown as completed. When it cannot be continued, or the task is set to skip missed runs, it is now shown as Interrupted and you are notified.
 - Fixed the host being allowed to sleep while an AI session waits for its own background work, such as a long render or build. Development servers left running do not keep it awake.
-- The host proxy now also covers MCP servers, searches for skills and MCP servers, Kuai updates, and web images in Markdown previews.
+- The host proxy now also covers MCP servers, searches for skills and MCP servers, Kuai updates, web images in Markdown previews, and installing Claude Code on Windows.
 - Changing or clearing the proxy now applies to plugins that are already running. A plugin with an open connection or file switches once it is closed.
-- Fixed new OpenCode chats staying at Starting when OpenCode was set to launch with `--standalone` through the proxy. That option now applies only to OpenCode in terminals.
+- OpenCode now always uses the host proxy, including OpenCode opened outside Kuai, because its windows share one background service. The option to start it with `--standalone` is gone. If a session is working when you change the proxy, the service restarts after it finishes.
+- Fixed OpenCode failing to open for a second account while the first one was in use.
+- Fixed OpenCode sessions losing the MCP servers added in Kuai after OpenCode's background service restarted, for example after an update.
 - Fixed skills in a Git repository that were never pushed, or that Git ignores, being listed for other hosts without ever reaching them. Those not pushed yet are marked Not pushed and reach the other hosts after you push.
 - Choosing Other in a question now lets you type the answer right below it.
 - Windows hosts delete the login key of a removed host on their own while another host is connected to them. Otherwise, the notice names the host whose key still needs administrator rights.

@@ -3,9 +3,8 @@
 //!
 //! **漏不了**：输入一行、直接运行的只收 [`Line`]，它只有这里造得出来。加新的入口时，会话要带什么不用再想一遍。
 //!
-//! 现在带上的：代理的设置（[`crate::proxy::adjust`]）、状态钩子（[`crate::hooks`]）、MCP 服务
-//! （[`crate::mcp::launch`]，带不上的照没带的命令起）。运行环境包好的看不出里面是哪家了，照原样：包以前已经带上了
-//! （[`crate::native::runners`]）。
+//! 现在带上的：状态钩子（[`crate::hooks`]）、MCP 服务（[`crate::mcp::launch`]，带不上的照没带的命令起）。运行环境
+//! 包好的看不出里面是哪家了，照原样：包以前已经带上了（[`crate::native::runners`]）。
 //!
 //! 真要输入的那一刻才拼：等代理、运行准备命令的时候，设置可能改了。
 
@@ -45,8 +44,6 @@ impl Line {
 pub(crate) enum Way {
     /// 用户的命令
     Own,
-    /// 开成对话的、恢复时还连着对话的：对话在共用的后台服务里（OpenCode），不改成单独起一个
-    Linked,
     /// 运行环境包好的
     Boxed,
 }
@@ -75,8 +72,7 @@ pub(crate) struct Carried {
 /// 给要起的命令 `launch` 带上该带的。`cwd`：终端的目录。
 pub(crate) fn prepare(launch: &Launch, cwd: &str, way: Way, who: For) -> Carried {
     let mut launch = match way {
-        Way::Own => crate::hooks::adjust(&crate::proxy::adjust(launch), cwd),
-        Way::Linked => crate::hooks::adjust(launch, cwd),
+        Way::Own => crate::hooks::adjust(launch, cwd),
         Way::Boxed => launch.clone(),
     };
     let term = match who {
@@ -237,7 +233,7 @@ mod tests {
                     continue;
                 }
                 let text = std::fs::read_to_string(&path).unwrap();
-                for call in ["hooks::adjust(", "proxy::adjust(", ".typed_line("] {
+                for call in ["hooks::adjust(", ".typed_line("] {
                     if text.contains(call) {
                         bad.push(format!("{}: {call}", path.display()));
                     }

@@ -70,10 +70,6 @@ pub struct Plan {
     /// 对话的标题：窗口标题里没有会话名的照它起名（见 [`fr_core::session_name::titled`]）
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub title: String,
-    /// 当时连着对话：对话在共用的后台服务里的（OpenCode），恢复时不能让它自己另起一个（见 `crate::proxy::adjust`），
-    /// 不然对话页接不回去
-    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-    pub linked: bool,
     pub reason: SleepReason,
     /// 结束程序时释放的内存（字节）
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -957,7 +953,6 @@ mod tests {
             cwd: None,
             used: None,
             title: String::new(),
-            linked: false,
             reason: SleepReason::Idle,
             freed: Some(512 << 20),
             at: now_secs(),
@@ -1555,7 +1550,6 @@ mod tests {
             cwd: None,
             used: None,
             title: String::new(),
-            linked: false,
             reason: SleepReason::Idle,
             freed: None,
             at: now_secs(),
@@ -1582,7 +1576,6 @@ mod tests {
             cwd: None,
             used: None,
             title: String::new(),
-            linked: false,
             reason: SleepReason::Idle,
             freed: None,
             at: now_secs(),

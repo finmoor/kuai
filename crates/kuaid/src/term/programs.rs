@@ -985,6 +985,40 @@ pub fn process_var(pid: u32, name: &str) -> Option<Option<String>> {
     }
 }
 
+/// 进程的全部环境变量（Linux 上是它启动时的）。读不到是 None。
+pub fn process_vars(pid: u32) -> Option<Vec<(std::ffi::OsString, std::ffi::OsString)>> {
+    #[cfg(target_os = "linux")]
+    {
+        use std::os::unix::ffi::OsStrExt as _;
+        let bytes = std::fs::read(format!("/proc/{pid}/environ")).ok()?;
+        let text = |bytes: &[u8]| std::ffi::OsStr::from_bytes(bytes).to_os_string();
+        let pairs = bytes.split(|byte| *byte == 0).filter_map(|item| {
+            let at = item.iter().position(|byte| *byte == b'=')?;
+            (at > 0).then(|| (text(&item[..at]), text(&item[at + 1..])))
+        });
+        Some(pairs.collect()).filter(|all: &Vec<_>| !all.is_empty())
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::ffi::OsStringExt as _;
+        let block = win::environment(pid)?;
+        // 等号开头的是各个盘的当前目录
+        let pairs = (block.split(|unit| *unit == 0))
+            .take_while(|item| !item.is_empty())
+            .filter_map(|item| {
+                let at = item.iter().position(|unit| *unit == u16::from(b'='))?;
+                let text = std::ffi::OsString::from_wide;
+                (at > 0).then(|| (text(&item[..at]), text(&item[at + 1..])))
+            });
+        Some(pairs.collect())
+    }
+    #[cfg(not(any(target_os = "linux", windows)))]
+    {
+        let _ = pid;
+        None
+    }
+}
+
 /// Windows 的环境块（`名字=值` 一个接一个，各以 0 结尾，空的一个收尾）里 `name` 的值；名字不分大小写。
 #[cfg(any(windows, test))]
 fn env_value(block: &[u16], name: &str) -> Option<String> {

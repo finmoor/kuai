@@ -288,8 +288,8 @@
 .mdae-now { display: inline-flex; align-items: center; gap: 8px; }
 .mdae-proxy { flex: 1; display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
 .mdae-proxy .field { flex: 0 1 260px; }
-.mdae-proxy .dcheck { flex-basis: 100%; font-size: var(--t); }
-.mdae-ps { font-size: calc(12.5px * var(--k)); color: var(--mute); }
+.mdae-ps, .mdae-pn { font-size: calc(12.5px * var(--k)); color: var(--mute); }
+.mdae-pn { flex-basis: 100%; margin: 0; }
 .mdae-ps .warn { color: var(--wait); } .mdae-ps .bad { color: var(--bad); }
 
 /* 网页 */

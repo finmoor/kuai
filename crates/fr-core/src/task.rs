@@ -1125,26 +1125,6 @@ pub fn server_args(command: &str) -> String {
     out
 }
 
-/// 命令加上自己起服务的参数（[`crate::program::Server::standalone`]）：不连这台电脑上已在运行的后台
-/// 服务（主机设了代理、选了以 `--standalone` 启动时 kuaid 输入前加，见 `Store::opencode_standalone`）。
-/// 程序没有服务、不连服务的子命令、已选了服务的原样返回。
-pub fn standalone(command: &str) -> String {
-    let Some(server) =
-        Program::of_command(command).and_then(|program| program.spec().term.server.as_ref())
-    else {
-        return command.to_string();
-    };
-    let url_eq = format!("{}=", server.url);
-    let keep = subcommand(command).is_some_and(|word| server.skip.contains(&word))
-        || command.split_whitespace().any(|word| {
-            word == server.standalone || word == server.url || word.starts_with(&url_eq)
-        });
-    match keep {
-        true => command.to_string(),
-        false => format!("{} {}", command.trim_end(), server.standalone),
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1790,39 +1770,6 @@ mod tests {
         );
         assert!(Program::OPENCODE.effort_needs_model());
         assert!(!Program::CLAUDE.effort_needs_model());
-    }
-
-    #[test]
-    fn opencode_加_standalone_管理命令和已指定服务的不加() {
-        assert_eq!(standalone("opencode"), "opencode --standalone");
-        assert_eq!(
-            standalone("XDG_CONFIG_HOME=~/alt opencode mini "),
-            "XDG_CONFIG_HOME=~/alt opencode mini --standalone"
-        );
-        // 加在提示词前面
-        let mut launch = compose(
-            "opencode",
-            Some(Program::OPENCODE),
-            "openai/gpt-6-astra",
-            "high",
-            Confirm::Default,
-        );
-        launch.command = standalone(&launch.command);
-        assert_eq!(
-            launch.line(Shell::Posix),
-            r#"opencode run -m openai/gpt-6-astra#high --standalone " $KUAI_TASK_PROMPT""#
-        );
-        for same in [
-            "opencode --standalone",
-            "opencode --server http://127.0.0.1:4096",
-            "opencode --server=http://127.0.0.1:4096",
-            "opencode models",
-            "opencode serve",
-            "claude",
-            "codex --yolo",
-        ] {
-            assert_eq!(standalone(same), same);
-        }
     }
 
     #[test]

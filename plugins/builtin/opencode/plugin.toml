@@ -21,6 +21,7 @@ features = [
   { id = "launch" },
   { id = "carry" },
   { id = "carry.sync" },
+  { id = "service.sync" },
   { id = "resume" },
   { id = "locate" },
   { id = "records" },

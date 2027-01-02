@@ -200,14 +200,16 @@ pub fn status(refresh: bool, presets: &[fr_core::preset::Preset]) -> Programs {
     let mut programs = Programs {
         node: node.join().unwrap_or_default(),
         items,
+        proxied: false,
     };
     *KEPT_STATUS.locked() = Some((Instant::now(), programs.clone()));
     name_homes(&mut programs, &extra);
     programs
 }
 
-/// 各个配置目录写上用它的预设（预设改了名不用重新问）。
+/// 不用重新问就知道的：设没设代理，各个配置目录是哪些预设用的（预设可能改了名）。
 fn name_homes(programs: &mut Programs, extra: &Extra) {
+    programs.proxied = crate::proxy::current().is_some();
     for state in &mut programs.items {
         for home in &mut state.homes {
             home.presets = (extra.iter())

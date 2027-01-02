@@ -1,5 +1,5 @@
 //! 主机的代理（原型 `docs/design/proxy/design-demos/proxy.html`）：「管理此主机 → 常驻进程」里的
-//! 「代理」一行（地址、OpenCode 以 `--standalone` 启动），会话等代理时的「代理设置…」。
+//! 「代理」一行，会话等代理时的「代理设置…」。
 //!
 //! 代理存在那台主机上（`Store::proxy`，和预设一起），那台的常驻进程给终端、对话会话的程序和 git
 //! 设环境变量，没就绪时先等（见 `kuaid` 的 `proxy`）。本机仓库的 git 在这个进程里运行，跟着本机的
@@ -10,7 +10,6 @@ use fr_core::proxy::Proxy;
 use fr_core::store::Op;
 use fr_core::tf;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
-use gpui_kit::component::checkbox::Checkbox;
 use gpui_kit::component::input::{InputEvent, InputState};
 use gpui_kit::component::{ActiveTheme as _, Disableable as _, Sizable as _, h_flex, v_flex};
 use gpui_kit::prelude::*;
@@ -47,12 +46,6 @@ fn saved(app: &AppState, key: &str) -> String {
     app.machine(key)
         .map(|machine| machine.store.proxy.clone())
         .unwrap_or_default()
-}
-
-/// 主机 `key` 上 OpenCode 以 `--standalone` 启动（设了代理时生效）。
-fn opencode_standalone(app: &AppState, key: &str) -> bool {
-    app.machine(key)
-        .is_some_and(|machine| machine.store.opencode_standalone)
 }
 
 /// 常驻进程页「代理」一行：标题、说明，下面输入框、「保存」和状态（已就绪、无法连接、写法不对）。
@@ -143,15 +136,6 @@ impl ProxyField {
             self.input
                 .update(cx, |input, cx| input.set_value(proxy, window, cx));
         }
-        cx.notify();
-    }
-
-    /// 勾选、取消「OpenCode 以 --standalone 启动」：马上存到那台主机上。
-    fn set_opencode(&mut self, on: bool, cx: &mut Context<Self>) {
-        log::info!("Host proxy: start OpenCode with --standalone = {on}");
-        let key = self.key.clone();
-        let op = Op::SetOpencodeStandalone { on };
-        self.app.update(cx, |app, cx| app.apply(&key, vec![op], cx));
         cx.notify();
     }
 }
@@ -262,16 +246,13 @@ impl Render for ProxyField {
                         status.map(|status| div().text_size(ui::text_px(12.5)).child(status)),
                     ),
             )
-            // 没设代理时这一项没有意义
+            // 管到 Kuai 以外的：设了代理才写
             .when(!saved.is_empty(), |this| {
                 this.child(
-                    Checkbox::new("proxy-opencode")
-                        .small()
-                        .label(tr("终端中的 OpenCode 也经此代理（以 --standalone 启动）"))
-                        .checked(opencode_standalone(self.app.read(cx), &self.key))
-                        .on_click(cx.listener(|this, checked: &bool, _, cx| {
-                            this.set_opencode(*checked, cx)
-                        })),
+                    div()
+                        .text_size(ui::text_px(12.5))
+                        .text_color(muted)
+                        .child(tr("OpenCode 的后台服务由各窗口共用，在 Kuai 以外打开的也经此代理。")),
                 )
             })
     }

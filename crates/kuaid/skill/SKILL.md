@@ -295,7 +295,7 @@ kuai plugin log <插件> -n 50                         # 收发的消息、标�
 ## 代理、额度、模型、通知、常驻进程
 
 ```sh
-kuai proxy status | set <地址> | clear | opencode yes|no    # 此主机新会话、程序和 git 使用的 HTTP 代理；用户要求才改
+kuai proxy status | set <地址> | clear                      # 此主机新会话、程序和 git 使用的 HTTP 代理；用户要求才改
 kuai quota [--provider claude|codex|agy] [--refresh] --json # 订阅额度：派活前查看剩余
 kuai quota status | enable [--every <分钟>] | disable        # 定时查询用量的开关和间隔；用户要求才改
 kuai quota auto-continue [on|off]                           # 额度重置后自动继续停下的会话；用户要求才改

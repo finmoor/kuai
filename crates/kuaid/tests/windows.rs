@@ -3389,67 +3389,6 @@ fn 代理没就绪时_命令等它就绪再输入一次_取消和敲了键的不
 }
 
 #[test]
-fn 设了代理_勾了_opencode_以_standalone_启动_输入时加上() {
-    let home = Home::new();
-    let exe = home.install("1.0.0-proxy-opencode");
-    let mut client = home.connect(&exe);
-    client.hello();
-    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-    let addr = listener.local_addr().unwrap().to_string();
-    let ops = json!({ "ops": [
-        { "op": "set_proxy", "proxy": addr },
-        { "op": "set_opencode_standalone", "on": true },
-    ] });
-    assert_eq!(client.call("state.apply", ops)["opencode_standalone"], true);
-    // 假的 opencode：shell 里的同名函数，打出输入的那一行（不运行真的）
-    let open = |client: &mut Client, key: &str| {
-        let mut shell = shell();
-        shell[5] = json!(
-            "Set-PSReadLineOption -HistorySaveStyle SaveNothing; function opencode { Write-Output ('OPENCODE-LINE=' + $MyInvocation.Line) }"
-        );
-        let launch =
-            json!({ "launch": { "command": "opencode", "prompt": "paste" }, "name": "OpenCode" });
-        let id = client.send(
-            "term.open",
-            json!({ "key": key, "cwd": home.dir, "cols": 160, "rows": 30, "shell": shell, "launch": launch }),
-            &[],
-        );
-        let (response, _) = client.take("term.open 的回答", |r| r.id == id && r.ask.is_none());
-        assert_eq!(response.error, None, "开不了终端");
-        let opened: TermOpened = serde_json::from_value(response.result.unwrap()).unwrap();
-        (id, opened.term)
-    };
-    let ran = |client: &mut Client, term: &str| {
-        let screen = screen_of(client, term);
-        (screen.lines()).find_map(|line| {
-            line.trim_end()
-                .strip_prefix("OPENCODE-LINE=")
-                .map(str::to_string)
-        })
-    };
-    let (stream, term) = open(&mut client, r"C:\Repo");
-    let mut line = None;
-    wait_until("运行了 opencode", || {
-        line = ran(&mut client, &term);
-        line.is_some()
-    });
-    assert_eq!(line.as_deref(), Some("opencode --standalone"));
-    client.send("cancel", json!({ "id": stream }), &[]);
-
-    // 取消勾选：原样输入
-    let ops = json!({ "ops": [{ "op": "set_opencode_standalone", "on": false }] });
-    assert!(client.call("state.apply", ops)["opencode_standalone"].is_null());
-    let (stream, term) = open(&mut client, r"C:\Repo2");
-    wait_until("又运行了 opencode", || {
-        line = ran(&mut client, &term);
-        line.is_some()
-    });
-    assert_eq!(line.as_deref(), Some("opencode"));
-    client.send("cancel", json!({ "id": stream }), &[]);
-    drop(listener);
-}
-
-#[test]
 fn 定时任务_代理没就绪时先等_取消记成跳过_等不到记成失败() {
     let mut home = Home::new();
     // 后台的最多等 4 秒（平时 10 分钟）
