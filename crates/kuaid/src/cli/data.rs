@@ -1,26 +1,28 @@
-//! 主机上存的数据：`repo`、`workspace`、`preset`、`host`。改动经 `state.apply` 交给常驻进程，
+//! 主机上存的数据：`repo`、`project`、`preset`、`host`。改动经 `state.apply` 交给常驻进程，
 //! 和桌面端改的是同一份。
 
 use anyhow::{Context as _, Result, bail};
+use fr_core::folders;
 use fr_core::form;
 use fr_core::i18n::{tr, trc};
 use fr_core::operation::{ItemState, Operation};
 use fr_core::preset::Preset;
 use fr_core::program::Program;
 use fr_core::protocol::{
-    CAP_GIT, FsStat, HostEvent, HostForward, HostSecret, HostTested, SecretStatus, method as m,
+    CAP_GIT, CAP_PROJECTS, FsStat, HostEvent, HostForward, HostSecret, HostTested, SecretStatus,
+    method as m,
 };
 use fr_core::repo::StatusItem;
 use fr_core::secrets::SecretRef;
 use fr_core::ssh::Target;
-use fr_core::store::{Op, Reach, RepoRef, Server, Store};
+use fr_core::store::{Op, Reach, RepoRef, Server, Store, Workspace};
 use fr_core::sync_view;
 use fr_core::tf;
 use serde_json::{Value, json};
 
 use super::args::{
-    AwakeCmd, HostCmd, HostSecretCmd, PresetCmd, PresetFields, ProxyCmd, RepoCmd, SecretFrom,
-    ServerSettings, SleepCmd, Toggle, TrayCmd, WebCmd, WorkspaceCmd,
+    AwakeCmd, HostCmd, HostSecretCmd, PresetCmd, PresetFields, ProjectCmd, ProxyCmd, RepoCmd,
+    SecretFrom, ServerSettings, SleepCmd, Toggle, TrayCmd, WebCmd,
 };
 use super::client::{self, Client};
 use super::out::{self, Ctx, Table};
@@ -136,7 +138,7 @@ fn existing_dir(client: &mut Client, path: &str) -> Result<String> {
     Ok(full)
 }
 
-/// 要加进列表、工作区的仓库：目录所在 Git 仓库的根（选到子目录的登记根，和桌面端一样）。不是仓库的
+/// 要加进列表的仓库：目录所在 Git 仓库的根（选到子目录的登记根，和桌面端一样）。不是仓库的
 /// 报错，初始化留给 `git init`。旧版 kuaid 没有 `repo.locate`，只查目录在不在。
 fn repo_root(client: &mut Client, path: &str) -> Result<String> {
     let full = existing_dir(client, path)?;
@@ -154,19 +156,6 @@ fn repo_root(client: &mut Client, path: &str) -> Result<String> {
             dir = full
         ))),
     }
-}
-
-/// 别的主机上的仓库的路径：要写绝对路径（这台主机算不了那台的相对路径和 `~`）。
-fn remote_repo_path(path: &str) -> Result<String> {
-    let bytes = path.as_bytes();
-    let drive = bytes.len() >= 3 && bytes[0].is_ascii_alphabetic() && bytes[1] == b':';
-    if path.starts_with('/') || drive {
-        return Ok(path.to_string());
-    }
-    Err(out::usage(tf!(
-        "其他主机上的仓库请写绝对路径：{path}",
-        path = path
-    )))
 }
 
 pub fn repo(ctx: &Ctx, cmd: RepoCmd) -> Result<()> {
@@ -422,175 +411,213 @@ fn done(ctx: &Ctx, items: &[String], text: impl Fn(&str) -> String) -> Result<()
     Ok(())
 }
 
-fn find_workspace<'a>(store: &'a Store, query: &str) -> Result<&'a fr_core::store::Workspace> {
-    out::resolve(&store.workspaces, query, trc("对象", "工作区"), |ws| {
-        (&ws.id, &ws.name)
+fn find_project<'a>(store: &'a Store, query: &str) -> Result<&'a Workspace> {
+    out::resolve(&store.workspaces, query, trc("对象", "项目"), |one| {
+        (&one.id, &one.name)
     })
 }
 
-/// 工作区里的一个成员：`workspace show` 写出来的样子（`主机:路径`）原样认；`server` 给了在那台主机的
-/// 成员里按路径、名称找，没给在这台主机的成员里找（相对路径照当前目录算）。
-fn find_member(
-    store: &Store,
-    ws: &fr_core::store::Workspace,
-    query: &str,
-    server: Option<&str>,
-    windows: bool,
-) -> Result<RepoRef> {
-    if server.is_none()
-        && let Some(repo) = ws.repos.iter().find(|repo| member(store, repo) == query)
-    {
-        return Ok(repo.clone());
-    }
-    let members: Vec<Repo> = (ws.repos.iter())
-        .filter(|repo| repo.server.as_deref() == server)
-        .map(|repo| Repo {
-            path: repo.path.clone(),
-            name: repo_name(store, &repo.path),
+/// 项目里这台主机上的一个目录：照路径（相对的照当前目录算）或者名称找。
+fn find_dir(store: &Store, one: &Workspace, query: &str, windows: bool) -> Result<RepoRef> {
+    let dirs: Vec<Repo> = (one.folders(windows).iter())
+        .map(|dir| Repo {
+            path: dir.path.clone(),
+            name: repo_name(store, &dir.path),
         })
         .collect();
-    let found = match server {
-        None => find_repo(&members, query, windows)?,
-        Some(_) => out::resolve(&members, query, trc("对象", "仓库"), |repo| {
-            (&repo.path, &repo.name)
+    let full = absolute(query);
+    let found = match dirs.iter().find(|dir| same_path(&dir.path, &full, windows)) {
+        Some(found) => found,
+        None => out::resolve(&dirs, query, trc("对象", "目录"), |dir| {
+            (&dir.path, &dir.name)
         })?,
     };
-    Ok(RepoRef {
-        server: server.map(str::to_string),
-        path: found.path.clone(),
-    })
+    Ok(RepoRef::local(found.path.clone()))
 }
 
-/// 工作区里的一个仓库给人看的写法：别的主机上的带上主机的名字。
-fn member(store: &Store, repo: &RepoRef) -> String {
-    match &repo.server {
-        None => repo.path.clone(),
-        Some(id) => {
-            let host = store
-                .server(id)
-                .map_or(id.as_str(), |server| server.name.as_str());
-            format!("{host}:{}", repo.path)
-        }
-    }
-}
-
-pub fn workspace(ctx: &Ctx, cmd: WorkspaceCmd) -> Result<()> {
+pub fn project(ctx: &Ctx, cmd: ProjectCmd) -> Result<()> {
     let mut client = Client::connect(true)?;
     let windows = client.windows();
     let store = client.store()?;
+    let add = |id: &str, dir: &str| Op::AddToWorkspace {
+        id: id.to_string(),
+        repo: RepoRef::local(dir),
+    };
     match cmd {
-        WorkspaceCmd::List => {
+        ProjectCmd::List => {
             if ctx.json {
                 return out::json(&json!({ "items": store.workspaces }));
             }
             if ctx.quiet {
-                return out::ids(store.workspaces.iter().map(|ws| ws.id.as_str()));
+                return out::ids(store.workspaces.iter().map(|one| one.id.as_str()));
             }
             if store.workspaces.is_empty() {
-                errln!("{}", tr("暂无工作区"));
+                errln!("{}", trc("仓库", "暂无项目"));
                 return Ok(());
             }
-            let mut table = Table::new(&[tr("编号"), tr("名称"), tr("仓库")]);
-            for ws in &store.workspaces {
+            let mut table = Table::new(&[tr("编号"), tr("名称"), tr("目录"), tr("起始目录")]);
+            for one in &store.workspaces {
                 table.row(vec![
-                    ws.id.clone(),
-                    ws.name.clone(),
-                    ws.repos.len().to_string(),
+                    one.id.clone(),
+                    one.name.clone(),
+                    one.folders(windows).len().to_string(),
+                    one.start.clone(),
                 ]);
             }
             table.print()
         }
-        WorkspaceCmd::Show { workspace } => {
-            let ws = find_workspace(&store, &workspace)?;
-            if ctx.json {
-                return out::json(ws);
+        ProjectCmd::Show {
+            project,
+            note,
+            program,
+        } => {
+            client.require(CAP_PROJECTS)?;
+            let one = find_project(&store, &project)?;
+            let ask = folders::Ask {
+                id: one.id.clone(),
+                program: program.unwrap_or_default(),
+                ..folders::Ask::default()
+            };
+            let brief: folders::Brief = client.call_as(folders::BRIEF, json!(ask))?;
+            if note {
+                outln!("{}", brief.note);
+                return Ok(());
             }
-            let members: Vec<String> = ws.repos.iter().map(|repo| member(&store, repo)).collect();
+            if ctx.json {
+                return out::json(&brief);
+            }
+            let lines: Vec<String> = brief.folders.iter().map(folder_line).collect();
             out::fields(&[
-                (tr("编号"), ws.id.clone()),
-                (tr("名称"), ws.name.clone()),
-                (tr("仓库"), members.join("\n  ")),
+                (tr("编号"), brief.id.clone()),
+                (tr("名称"), brief.name.clone()),
+                (tr("目录"), lines.join("\n  ")),
             ])
         }
-        WorkspaceCmd::Add { name } => {
+        ProjectCmd::Add { name, dirs, start } => {
             let id = fr_core::store::new_workspace_id(&store);
-            client.apply(vec![Op::AddWorkspace {
+            let mut ops = vec![Op::AddWorkspace {
                 id: id.clone(),
                 name,
-            }])?;
+            }];
+            if let Some(start) = start {
+                let dir = existing_dir(&mut client, &start)?;
+                ops.push(add(&id, &dir));
+                ops.push(Op::StartWorkspace {
+                    id: id.clone(),
+                    path: Some(dir),
+                });
+            }
+            for dir in &dirs {
+                ops.push(add(&id, &existing_dir(&mut client, dir)?));
+            }
+            client.apply(ops)?;
             created(ctx, &id)
         }
-        WorkspaceCmd::Rename { workspace, name } => {
-            let id = find_workspace(&store, &workspace)?.id.clone();
+        ProjectCmd::Rename { project, name } => {
+            let id = find_project(&store, &project)?.id.clone();
             client.apply(vec![Op::RenameWorkspace { id, name }])?;
             Ok(())
         }
-        WorkspaceCmd::Delete { workspaces } => {
-            let picked = (out::targets(workspaces)?.iter())
-                .map(|query| find_workspace(&store, query))
+        ProjectCmd::Start { project, dir } => {
+            client.require(CAP_PROJECTS)?;
+            let one = find_project(&store, &project)?;
+            let id = one.id.clone();
+            let Some(dir) = optional(&dir) else {
+                client.apply(vec![Op::StartWorkspace { id, path: None }])?;
+                return Ok(());
+            };
+            let (path, mut ops) = match find_dir(&store, one, &dir, windows) {
+                Ok(found) => (found.path, Vec::new()),
+                Err(_) => {
+                    let dir = existing_dir(&mut client, &dir)?;
+                    (dir.clone(), vec![add(&id, &dir)])
+                }
+            };
+            ops.push(Op::StartWorkspace {
+                id,
+                path: Some(path),
+            });
+            client.apply(ops)?;
+            Ok(())
+        }
+        ProjectCmd::Delete { projects } => {
+            let picked = (out::targets(projects)?.iter())
+                .map(|query| find_project(&store, query))
                 .collect::<Result<Vec<_>>>()?;
             let impact: Vec<String> = (picked.iter())
-                .map(|ws| format!("  {}  {}", ws.id, ws.name))
+                .map(|one| format!("  {}  {}", one.id, one.name))
                 .collect();
-            let question = tf!("删除 {n} 个工作区？仓库仍在列表中。", n = picked.len());
+            let question = tf!("删除 {n} 个项目？目录和仓库不受影响。", n = picked.len());
             out::confirm(ctx, &impact, &question)?;
             let ops = (picked.iter())
-                .map(|ws| Op::RemoveWorkspace { id: ws.id.clone() })
+                .map(|one| Op::RemoveWorkspace { id: one.id.clone() })
                 .collect();
             client.apply(ops)?;
             Ok(())
         }
-        WorkspaceCmd::AddRepo {
-            workspace,
-            paths,
-            server,
+        ProjectCmd::AddDir {
+            project,
+            dirs,
+            about,
         } => {
-            let id = find_workspace(&store, &workspace)?.id.clone();
-            // 别的主机上的仓库：这台主机名单里的那台，路径照写
-            let server = match &server {
-                Some(query) => Some(find_server(&store, query)?.id.clone()),
-                None => None,
-            };
-            let ops = (paths.iter())
-                .map(|path| {
-                    let repo = match &server {
-                        Some(server) => RepoRef {
-                            server: Some(server.clone()),
-                            path: remote_repo_path(path)?,
+            let one = find_project(&store, &project)?;
+            let mut ops = Vec::new();
+            for dir in &dirs {
+                let path = match find_dir(&store, one, dir, windows) {
+                    Ok(found) => found.path,
+                    Err(_) => existing_dir(&mut client, dir)?,
+                };
+                ops.push(add(&one.id, &path));
+                if let Some(about) = &about {
+                    ops.push(Op::AboutInWorkspace {
+                        id: one.id.clone(),
+                        repo: RepoRef {
+                            about: optional(about).unwrap_or_default(),
+                            ..RepoRef::local(path)
                         },
-                        None => RepoRef::local(repo_root(&mut client, path)?),
-                    };
-                    Ok(Op::AddToWorkspace {
-                        id: id.clone(),
-                        repo,
-                    })
-                })
-                .collect::<Result<Vec<_>>>()?;
+                    });
+                }
+            }
             client.apply(ops)?;
             Ok(())
         }
-        WorkspaceCmd::RemoveRepo {
-            workspace,
-            repos: wanted,
-            server,
-        } => {
-            let ws = find_workspace(&store, &workspace)?;
-            let server = match &server {
-                Some(query) => Some(find_server(&store, query)?.id.clone()),
-                None => None,
-            };
-            let ops = (wanted.iter())
+        ProjectCmd::RemoveDir { project, dirs } => {
+            let one = find_project(&store, &project)?;
+            let ops = (dirs.iter())
                 .map(|query| {
-                    let repo = find_member(&store, ws, query, server.as_deref(), windows)?;
                     Ok(Op::RemoveFromWorkspace {
-                        id: ws.id.clone(),
-                        repo,
+                        id: one.id.clone(),
+                        repo: find_dir(&store, one, query, windows)?,
                     })
                 })
                 .collect::<Result<Vec<_>>>()?;
             client.apply(ops)?;
             Ok(())
         }
+    }
+}
+
+/// 一个目录写成一行：路径，后面是要知道的几样。
+fn folder_line(one: &folders::Folder) -> String {
+    let mut notes = Vec::new();
+    if one.start {
+        notes.push(tr("起始目录").to_string());
+    }
+    if one.missing {
+        notes.push(tr("目录不存在").to_string());
+    }
+    if !one.about.is_empty() {
+        notes.push(one.about.clone());
+    }
+    if !one.nested.is_empty() {
+        notes.push(tf!("{n} 个子仓库", n = one.nested.len()));
+    }
+    if one.biggest() > folders::BIG {
+        notes.push(tf!("规则文件 {size} KB", size = one.biggest() / 1024));
+    }
+    match notes.is_empty() {
+        true => one.path.clone(),
+        false => format!("{}  {}", one.path, notes.join(" · ")),
     }
 }
 
@@ -1568,7 +1595,7 @@ fn host_once(ctx: &Ctx, cmd: HostCmd) -> Result<()> {
                 .filter(|repo| repo.server.as_deref().is_some_and(gone))
                 .count();
             if repos > 0 {
-                impact.push(tf!("{n} 个仓库将从工作区移除。", n = repos));
+                impact.push(tf!("{n} 个仓库将从项目移除。", n = repos));
             }
             let question = tf!(
                 "移除 {n} 台主机？将从所有主机的名单中移除，并撤销它们登录其他主机的权限。会话和文件不受影响。",

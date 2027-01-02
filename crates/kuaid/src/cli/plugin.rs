@@ -289,7 +289,7 @@ pub fn plugin(ctx: &Ctx, cmd: PluginCmd) -> Result<()> {
             let ask = api::BackgroundAsk {
                 cwd: absolute(&cwd.unwrap_or_else(|| ".".into())),
                 program,
-                how: String::new(),
+                ..Default::default()
             };
             let found: api::Background = client.call_as(m::CONTEXT, json!(ask))?;
             if ctx.json {

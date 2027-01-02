@@ -659,6 +659,7 @@ fn 重装了系统_新的接替旧的_各台都跟着() {
     let repo = fr_core::store::RepoRef {
         server: Some(old),
         path: "/srv/shop".into(),
+        ..Default::default()
     };
     let add = |store: &mut Store| {
         store.workspaces.push(fr_core::store::Workspace {

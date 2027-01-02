@@ -150,6 +150,10 @@ impl Shared {
             crate::skills::start(shared.skill_lib());
             crate::memory::start(Arc::new(shared.memory(projects.clone())));
             crate::projects::start(projects);
+            let weak = Arc::downgrade(&shared);
+            let store = move || weak.upgrade().map(|shared| shared.workspaces.get());
+            let store = Box::new(move || store().unwrap_or_default());
+            crate::folders::start(Arc::new(crate::folders::Folders::new(store)));
             start::resume(&shared);
             shared.native.start(&shared.terms);
             let weak = Arc::downgrade(&shared);

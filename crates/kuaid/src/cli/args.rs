@@ -96,8 +96,8 @@ pub enum Cmd {
 
     #[command(subcommand, about = tr("仓库列表"))]
     Repo(RepoCmd),
-    #[command(subcommand, about = tr("工作区"))]
-    Workspace(WorkspaceCmd),
+    #[command(subcommand, about = tr("项目：一个起始目录和其他目录"))]
+    Project(ProjectCmd),
     #[command(subcommand, about = tr("新建终端的预设"))]
     Preset(PresetCmd),
     #[command(subcommand, about = tr("主机菜单中的主机"))]
@@ -1288,48 +1288,61 @@ pub enum AfterArg {
 }
 
 #[derive(Subcommand)]
-pub enum WorkspaceCmd {
-    #[command(about = tr("列出工作区"))]
+pub enum ProjectCmd {
+    #[command(about = tr("列出项目"))]
     List,
-    #[command(about = tr("查看工作区"))]
+    #[command(about = tr("查看项目：各目录，其中的子仓库和规则文件"))]
     Show {
-        #[arg(value_name = trc("参数名", "工作区"))]
-        workspace: String,
+        #[arg(value_name = trc("参数名", "项目"))]
+        project: String,
+        #[arg(long, help = tr("只输出会话开始时交给 AI 程序的说明"))]
+        note: bool,
+        #[arg(long, value_name = trc("参数名", "程序"), help = tr("按哪个 AI 程序列出规则文件，默认 claude"))]
+        program: Option<String>,
     },
-    #[command(about = tr("新建工作区"))]
+    #[command(about = tr("新建项目"))]
     Add {
         #[arg(value_name = trc("参数名", "名称"))]
         name: String,
+        #[arg(value_name = trc("参数名", "目录"), help = tr("起始目录以外的目录：Git 仓库、其中的子目录、普通目录"))]
+        dirs: Vec<String>,
+        #[arg(long, value_name = trc("参数名", "目录"), help = tr("起始目录：会话在此目录中打开时，AI 程序可读写项目的所有目录。不设则只用于归类"))]
+        start: Option<String>,
     },
-    #[command(about = tr("重命名工作区"))]
+    #[command(about = tr("重命名项目"))]
     Rename {
-        #[arg(value_name = trc("参数名", "工作区"))]
-        workspace: String,
+        #[arg(value_name = trc("参数名", "项目"))]
+        project: String,
         #[arg(value_name = trc("参数名", "名称"))]
         name: String,
     },
-    #[command(about = tr("删除工作区，仓库仍在列表中"))]
+    #[command(about = tr("设置项目的起始目录"))]
+    Start {
+        #[arg(value_name = trc("参数名", "项目"))]
+        project: String,
+        #[arg(value_name = trc("参数名", "目录"), help = tr("不在项目中的先添加；- 表示取消"))]
+        dir: String,
+    },
+    #[command(about = tr("删除项目，目录和仓库不受影响"))]
     Delete {
-        #[arg(required = true, value_name = trc("参数名", "工作区"), help = tr("编号或名称；- 表示从标准输入读取"))]
-        workspaces: Vec<String>,
+        #[arg(required = true, value_name = trc("参数名", "项目"), help = tr("编号或名称；- 表示从标准输入读取"))]
+        projects: Vec<String>,
     },
-    #[command(about = tr("将仓库添加到工作区"))]
-    AddRepo {
-        #[arg(value_name = trc("参数名", "工作区"))]
-        workspace: String,
+    #[command(about = tr("将目录添加到项目；已在其中的，更新说明"))]
+    AddDir {
+        #[arg(value_name = trc("参数名", "项目"))]
+        project: String,
         #[arg(required = true, value_name = trc("参数名", "目录"))]
-        paths: Vec<String>,
-        #[arg(long, value_name = trc("参数名", "主机"), help = tr("仓库所在的主机（此主机的主机名单中的），路径写绝对路径；默认此主机"))]
-        server: Option<String>,
+        dirs: Vec<String>,
+        #[arg(long, value_name = trc("参数名", "说明"), help = tr("目录的用途，写进交给 AI 程序的说明；- 表示清空"))]
+        about: Option<String>,
     },
-    #[command(about = tr("从工作区移除仓库"))]
-    RemoveRepo {
-        #[arg(value_name = trc("参数名", "工作区"))]
-        workspace: String,
-        #[arg(required = true, value_name = trc("参数名", "仓库"), help = tr("路径、名称，或 workspace show 列出的「主机:路径」"))]
-        repos: Vec<String>,
-        #[arg(long, value_name = trc("参数名", "主机"), help = tr("仓库所在的主机（此主机的主机名单中的）；默认此主机"))]
-        server: Option<String>,
+    #[command(about = tr("从项目移除目录"))]
+    RemoveDir {
+        #[arg(value_name = trc("参数名", "项目"))]
+        project: String,
+        #[arg(required = true, value_name = trc("参数名", "目录"), help = tr("路径或名称"))]
+        dirs: Vec<String>,
     },
 }
 

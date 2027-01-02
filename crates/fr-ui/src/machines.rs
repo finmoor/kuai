@@ -259,6 +259,7 @@ pub(crate) fn member_ref(machine: &str, entry: &RepoEntry) -> Option<RepoRef> {
             Some(id) if split_relay(id).is_none() => Some(RepoRef {
                 server: Some(id.to_string()),
                 path: entry.path.clone(),
+                ..RepoRef::default()
             }),
             Some(_) => None,
         };
@@ -273,6 +274,7 @@ pub(crate) fn member_ref(machine: &str, entry: &RepoEntry) -> Option<RepoRef> {
         .map(|server| RepoRef {
             server,
             path: entry.path.clone(),
+            ..RepoRef::default()
         })
 }
 
@@ -414,6 +416,7 @@ impl Identities<'_> {
         Some(RepoRef {
             server: Some(server.id.clone()),
             path,
+            ..RepoRef::default()
         })
     }
 
@@ -2182,6 +2185,7 @@ mod tests {
             let on = |server: Option<&str>, path: &str| RepoRef {
                 server: server.map(str::to_string),
                 path: path.into(),
+                ..RepoRef::default()
             };
             let local = Store {
                 repos: vec![r"C:\src\erp".into(), r"C:\src\web".into()],
@@ -2206,6 +2210,7 @@ mod tests {
                         on(Some("s3"), "/srv/a"),
                         on(Some("s4"), "/srv/d"),
                     ],
+                    ..Workspace::default()
                 }],
                 ..Store::default()
             };
@@ -2282,6 +2287,7 @@ mod tests {
         let on = |server: Option<&str>, path: &str| RepoRef {
             server: server.map(str::to_string),
             path: path.into(),
+            ..RepoRef::default()
         };
         // 经 s2（本机）放进去的：就是本机的那个仓库，用本机列表里的写法
         assert_eq!(
@@ -2361,6 +2367,7 @@ mod tests {
         let on_b = RepoRef {
             server: Some("sb".into()),
             path: "/data/deploy".into(),
+            ..RepoRef::default()
         };
         // 本机的工作区：和原来一样
         assert_eq!(
@@ -2453,6 +2460,7 @@ mod tests {
         let on_a = RepoRef {
             server: Some("sa".into()),
             path: "/srv/x".into(),
+            ..RepoRef::default()
         };
         assert_eq!(
             daily.repos,

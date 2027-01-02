@@ -1,6 +1,6 @@
 ---
 name: kuai
-description: "Use the kuai command to control the Kuai daemon on this host: list, inspect, create, send input to, and close terminal and chat sessions; read output from other terminals; create Claude Code, Codex, OpenCode, and Antigravity chat sessions to delegate tasks and wait for replies; run long-running commands in a terminal the user can see and wait for them to finish; manage scheduled tasks, archives, repositories, workspaces, presets, hosts, port forwarding, plugins, and notifications; view and create merge requests; convert Word and Excel files to text; check quotas and models. Use --host for other hosts. Use this skill in a session opened by Kuai (KUAI_TERM is set), or when the user mentions Kuai, other terminals or sessions, delegating to other AIs, scheduled tasks, merge requests, port forwarding, plugins, or quotas."
+description: "Use the kuai command to control the Kuai daemon on this host: list, inspect, create, send input to, and close terminal and chat sessions; read output from other terminals; create Claude Code, Codex, OpenCode, and Antigravity chat sessions to delegate tasks and wait for replies; run long-running commands in a terminal the user can see and wait for them to finish; manage scheduled tasks, archives, repositories, projects, presets, hosts, port forwarding, plugins, and notifications; view and create merge requests; convert Word and Excel files to text; check quotas and models. Use --host for other hosts. Use this skill in a session opened by Kuai (KUAI_TERM is set), or when the user mentions Kuai, other terminals or sessions, delegating to other AIs, scheduled tasks, merge requests, port forwarding, plugins, or quotas."
 ---
 
 # kuai
@@ -161,7 +161,7 @@ kuai task delete <task>… --yes          # Delete the runs too
 - When nobody is there to answer (all off by default; anything not listed waits for the user): `--answer-within 2h` (how long to wait for an answer before ending the run); `--on-quota wait|stop` (when the usage limit is reached, continue after the reset or end the run); `--retry 2 --retry-every 10m` (retry failed runs); `--answer '<type> <pattern> = <answer>'`: automatic answers, repeatable; `deny` takes precedence, the rest are matched from top to bottom, `*` matches any text, e.g. `'command npm test* = allow'`, `'edit .env* = deny'`, `'web docs.example.com = allow'`, `'question commit now = no'` (`first` chooses the first option). Commands joined with `&&` and the like are allowed only when every part is allowed. `+` appends and `-` clears, as above. Add allow rules only within what the user has explicitly agreed to.
 - Other options: `--model`, `--effort`; `--confirm default|read-only|accept-edits|auto|skip-all` (when the program requires approval); `--check <command>` (pre-run check: skip the run, without starting the program, when it exits non-zero); `--worktree no|head|remote` (create a worktree for each run); `--trust yes|no` (trust the working directory on the program's behalf); `--keep N` (keep the sessions from the last N runs; 0 keeps all; not used for interactive AI programs, which end after 10 idle minutes); `--missed catch-up|skip` (missed runs: catch up on the latest one, or skip them; when the host restarts during a run, `catch-up` continues it in the same AI session after startup, and `skip` marks it as interrupted); `--overlap skip|run`; `--notify-done yes|no` (also notify when a run finishes; confirmations and failed starts always notify); `--enabled yes|no`; `--command` (custom command to run); `--from <json-file>`. Some options accept `-` to clear the value or use the default. See `kuai help task add`.
 
-## Repositories, Workspaces, and Presets
+## Repositories, Projects, and Presets
 
 These are lists in Kuai. Adding or removing entries does not move or delete directories. `repo status`, `fetch`, and `pull` check, fetch, and pull (fast-forward only) the listed repositories in bulk; use `git` directly for anything else.
 
@@ -171,11 +171,14 @@ kuai repo status [<repo>…]                       # Branch, changes, commits ah
 kuai repo fetch [<repo>…] [--prune] | pull [<repo>…]   # All listed repositories when omitted
 kuai repo message [<repo>] [--amend]             # Have an AI program write a commit message for the staged changes; prints it without committing, uses its quota
 kuai oneshot status | set <program or preset> [--model <model>] [--effort <level>] [--tier <speed>] | clear   # The program that writes commit messages and tidies memories
-kuai workspace list | show <workspace> | add <name> | rename <workspace> <name> | delete <workspace>…
-kuai workspace add-repo <workspace> <dir>… | remove-repo <workspace> <repo>…   # --server <host>: repositories on another host
+kuai project list | show <project> [--note] | rename <project> <name> | delete <project>…   # --note: what AI programs are told when a session starts
+kuai project add <name> [--start <start-dir>] [<other-dir>…] | start <project> <dir>
+kuai project add-dir <project> <dir>… [--about <text>] | remove-dir <project> <dir>…   # --about says what the folder is for; updates folders already in the project
 kuai preset list | show <preset> | add | set <preset> | delete <preset>…
 kuai preset default [<preset> | --none]
 ```
+
+A project is a start folder plus other folders (Git repositories, folders inside them, or plain folders). When a session is opened in the start folder, the AI program knows the project's folders and can read and write them, with no extra options; repositories nested inside the folders are listed automatically. Changes apply to open sessions after a restart.
 
 A preset defines the command to run when creating a terminal: `--name`, `--command` (the command to run in the shell), `--resume` (the command to resume the previous chat), `--hosts all|none|<host>,…` (the hosts it is used on, all by default; `-` is the host the command runs on), `--program <id>|auto|none` (the AI program the command runs when it is a wrapper script or alias, such as `claude`; detected from the command by default), `--home <dir>` (the program's config directory, that is `CLAUDE_CONFIG_DIR` or `CODEX_HOME`; a different directory is a different sign-in), `--from <json-file>`. Built-in presets accept only `--hosts` and cannot be deleted. Hosts share one set of presets; a host where the default preset is not used runs the first one in its list. Use `preset default` to view or set the default preset, run by New Terminal on the desktop and by `session new --preset`.
 

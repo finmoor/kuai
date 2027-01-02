@@ -293,11 +293,12 @@ mod tests {
                     id: "w1".into(),
                     name: "web".into(),
                     repos: vec![RepoRef::local("/r/b"), RepoRef::local("/r/a")],
+                    ..Workspace::default()
                 },
                 Workspace {
                     id: "w2".into(),
                     name: "ops".into(),
-                    repos: Vec::new(),
+                    ..Workspace::default()
                 },
             ],
             ..Store::default()

@@ -1820,12 +1820,9 @@ impl Host {
         json(&self.board.workspace_rename(id, name))
     }
 
-    /// 删工作区要发的动作；最后一个不能删。
-    pub fn workspace_remove(&self, id: &str) -> Result<String, JsError> {
-        self.board
-            .workspace_remove(id)
-            .map(|ops| json(&ops))
-            .map_err(bad)
+    /// 删项目要发的动作。
+    pub fn workspace_remove(&self, id: &str) -> String {
+        json(&self.board.workspace_remove(id))
     }
 
     /// 仓库加进（`on`）、移出工作区要发的动作。

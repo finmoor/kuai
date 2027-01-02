@@ -1006,6 +1006,7 @@ fn 名单_并掉的主机_工作区的仓库跟着改指_指着自己的是本�
     let repo = |server: &str| crate::store::RepoRef {
         server: Some(server.into()),
         path: "/srv/web".into(),
+        ..Default::default()
     };
     b.workspaces.push(crate::store::Workspace {
         id: "w1".into(),
@@ -1274,6 +1275,7 @@ fn 名单_重装了系统_新的接替旧的() {
         repos: vec![RepoRef {
             server: Some("s1".into()),
             path: "/srv/shop".into(),
+            ..RepoRef::default()
         }],
         ..Workspace::default()
     });

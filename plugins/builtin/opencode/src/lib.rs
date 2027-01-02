@@ -874,7 +874,7 @@ impl Agent for OpenCode {
     }
 
     fn carry_apply(&self, ask: CarryAsk) -> Reply<CarryPlan> {
-        carry::plan(&ask)
+        self.carry(&ask)
     }
 
     fn carry_sync(&self, ask: CarrySync) -> Reply<CarrySynced> {

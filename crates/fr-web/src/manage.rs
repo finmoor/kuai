@@ -1,7 +1,6 @@
 //! 「管理此主机」的仓库页：主机上登记的仓库、工作区筛选、所属工作区、改名、移除（同电脑版
 //! `fr-app/src/manager.rs` 的「仓库」一节）。写都走 `state.apply`：这里只拼动作，界面去调。
 
-use anyhow::{Result, bail};
 use fr_core::i18n::tr;
 use fr_core::store::{Op, RepoRef, WorktreeSetup, new_workspace_id, unique_name};
 use fr_core::tf;
@@ -157,12 +156,9 @@ impl Board {
         }]
     }
 
-    /// 删工作区（仓库还在列表里）。最后一个不能删。
-    pub fn workspace_remove(&self, id: &str) -> Result<Vec<Op>> {
-        if self.store().workspaces.len() <= 1 {
-            bail!(tr("无法删除最后一个工作区。"));
-        }
-        Ok(vec![Op::RemoveWorkspace { id: id.to_string() }])
+    /// 删项目（仓库还在列表里）。
+    pub fn workspace_remove(&self, id: &str) -> Vec<Op> {
+        vec![Op::RemoveWorkspace { id: id.to_string() }]
     }
 
     /// 仓库加进（`on`）、移出工作区。
@@ -365,6 +361,7 @@ mod tests {
                     id: "w1".into(),
                     name: "公司".into(),
                     repos: vec![RepoRef::local("/work/a"), RepoRef::local("/work/b")],
+                    ..Workspace::default()
                 },
                 Workspace {
                     id: "w2".into(),
@@ -372,7 +369,9 @@ mod tests {
                     repos: vec![RepoRef {
                         server: Some("s1".into()),
                         path: "/work/c".into(),
+                        ..RepoRef::default()
                     }],
+                    ..Workspace::default()
                 },
             ],
             ..Store::default()
@@ -409,17 +408,9 @@ mod tests {
         assert!(
             matches!(&board.workspace_rename("w2", " 公司 ")[0], Op::RenameWorkspace { name, .. } if name == "公司 2")
         );
-        assert!(board.workspace_remove("w1").is_ok());
-        let mut one = Board::new(false);
-        one.set_store(Store {
-            workspaces: vec![Workspace {
-                id: "w1".into(),
-                name: "x".into(),
-                repos: vec![],
-            }],
-            ..Store::default()
-        });
-        assert!(one.workspace_remove("w1").is_err());
+        assert!(
+            matches!(&board.workspace_remove("w1")[0], Op::RemoveWorkspace { id } if id == "w1")
+        );
     }
 
     #[test]

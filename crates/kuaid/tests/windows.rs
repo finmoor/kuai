@@ -493,22 +493,36 @@ fn 命令行_逐条() {
     let status: Value = serde_json::from_str(&ok(&["status", "--json"])).unwrap();
     assert_eq!(status["running"], true);
 
-    // 仓库、工作区（要是 Git 仓库：不是的话按它所在的仓库登记）
+    // 仓库（要是 Git 仓库：不是的话按它所在的仓库登记）、项目（普通目录也行）
     let repo = home.dir.join("repo");
     make_repo(&repo);
     let repo = repo.to_str().unwrap();
     ok(&["repo", "add", repo]);
     assert_eq!(ok(&["repo", "list", "-q"]), repo);
-    let ws = ok(&["workspace", "add", "前端", "-q"]);
-    ok(&["workspace", "add-repo", "前端", repo]);
-    let shown: Value = serde_json::from_str(&ok(&["workspace", "show", &ws, "--json"])).unwrap();
-    assert_eq!(shown["repos"][0]["path"], repo);
-    // 不存在的目录、不存在的工作区
+    let old = home.dir.join("old");
+    std::fs::create_dir_all(&old).unwrap();
+    let old = old.to_str().unwrap();
+    let id = ok(&["project", "add", "前端", old, "--start", repo, "-q"]);
+    ok(&["project", "add-dir", "前端", old, "--about", "只作参考"]);
+    let show = |more: &[&str]| ok(&[&["project", "show", &id], more].concat());
+    let shown: Value = serde_json::from_str(&show(&["--json"])).unwrap();
+    let (first, second) = (&shown["folders"][0], &shown["folders"][1]);
+    assert_eq!(
+        (&first["start"], &first["git"]),
+        (&true.into(), &true.into())
+    );
+    assert_eq!(second["about"], "只作参考");
+    assert_eq!(ok(&["repo", "list", "-q"]), repo, "普通目录不进仓库列表");
+    assert!(show(&["--note"]).contains("(not a Git repository)"));
+    ok(&["project", "remove-dir", "前端", "old"]);
+    ok(&["project", "start", "前端", "-"]);
+    assert_eq!(show(&["--note"]), "");
+    // 不存在的目录、不存在的项目
     let (code, _, err) = run(&["repo", "add", r"C:\no\such\dir"]);
     assert_eq!(code, 1, "{err}");
-    let (code, _, err) = run(&["workspace", "show", "后端"]);
+    let (code, _, err) = run(&["project", "show", "后端"]);
     assert_eq!(code, 1);
-    assert!(err.contains("未找到工作区"), "{err}");
+    assert!(err.contains("未找到项目"), "{err}");
 
     // 预设：加一个，设成默认运行
     let preset = ok(&[

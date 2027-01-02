@@ -49,6 +49,7 @@ mod entry;
 mod events;
 mod facts;
 mod files;
+mod folders;
 mod go_on;
 mod homes;
 mod hooks;

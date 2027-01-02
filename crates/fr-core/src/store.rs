@@ -1,11 +1,11 @@
-//! 一台电脑保存的仓库列表和工作区。
+//! 一台电脑保存的仓库列表和项目（[`Workspace`]）。
 //!
-//! 每台电脑（本机、各台服务器）的仓库列表、工作区由它自己的 kuaid 保存在一个文件里（[`path`]），
+//! 每台电脑（本机、各台服务器）的仓库列表、项目由它自己的 kuaid 保存在一个文件里（[`path`]），
 //! 连上来的电脑看到的都是这一份：哪一边改了，kuaid 把改完的整份推给所有订阅着的客户端。
 //! 改动按动作（[`Op`]）发给 kuaid，由它依次执行，几台电脑同时改也不会互相覆盖。
 //! 本机的 kuaid 用不了时，本机的 Kuai 直接读写这个文件（同一套 [`Store::apply`]、[`save`]）。
 //!
-//! 只放各台电脑都要看到同一份的东西：仓库列表、仓库起的名字、工作区（名字和里面有哪些仓库），
+//! 只放各台电脑都要看到同一份的东西：仓库列表、仓库起的名字、项目（名字和里面有哪些仓库），
 //! 和这台电脑上的 Kuai 配置的服务器（不含登录密码，连上来的电脑经这台连接它们）。代理地址里可以带
 //! 密码，预设的命令里可能有令牌：文件只有自己能读（见 [`save`]）。开着哪些标签页、
 //! 选中哪个、固定的、刚关掉的，各台电脑自己记，不在这里。
@@ -37,7 +37,7 @@ use crate::preset::Preset;
 use crate::tf;
 
 /// 文件名。放在用户的配置目录里（和 Kuai 的设置文件同一个目录），不放在 `~/.kuai`：
-/// 那里只放程序和运行时的文件，按卸载说明删掉它不会删掉工作区。
+/// 那里只放程序和运行时的文件，按卸载说明删掉它不会删掉项目。
 const FILE: &str = "workspaces.json";
 /// 写入前留着的上一份：这一份坏了（写到一半断电）就读它
 const BACKUP: &str = "workspaces.json.bak";
@@ -254,21 +254,44 @@ pub fn sleep_text(minutes: u32) -> String {
     }
 }
 
-/// 一个工作区。
+/// 一个项目：一组目录。界面上叫「项目」，存盘和协议里照旧叫 workspace（2027-01 以前界面上叫「工作区」）。
+///
+/// 选了起始目录（[`Self::start`]）的，会话开在那里，别的目录 AI 都知道、都能改（见 [`crate::folders`]）；没选的只用来
+/// 归类。[`crate::project`] 是另一回事：几台主机、几份克隆是不是同一个仓库。
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Workspace {
     /// 在这台电脑上唯一，不随改名变
     pub id: String,
     pub name: String,
-    /// 工作区里的仓库，按加进来的先后
+    /// 里面的目录，按加进来的先后：仓库、仓库里的子目录、不是仓库的目录都行
     #[serde(default)]
     pub repos: Vec<RepoRef>,
+    /// 起始目录：`repos` 里这台电脑上的一个；没选是空的。一个目录只能是一个项目的
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub start: String,
 }
 
-/// 工作区的名字：去掉首尾空白；空的叫「工作区」；和已有的重了加上 2、3……
+impl Workspace {
+    /// 里面这台电脑上的目录 `path`。
+    pub fn folder(&self, path: &str, windows: bool) -> Option<&RepoRef> {
+        let at = RepoRef::local(path);
+        self.repos.iter().find(|repo| repo.same(&at, windows))
+    }
+
+    /// 里面这台电脑上的目录，起始目录排在最前，别的照原来的先后。
+    pub fn folders(&self, windows: bool) -> Vec<&RepoRef> {
+        let mut all: Vec<&RepoRef> = (self.repos.iter())
+            .filter(|repo| repo.server.is_none())
+            .collect();
+        all.sort_by_key(|repo| !same_path(&repo.path, &self.start, windows));
+        all
+    }
+}
+
+/// 项目的名字：去掉首尾空白；空的叫「项目」；和已有的重了加上 2、3……
 pub fn unique_name<'a>(name: &str, existing: impl Iterator<Item = &'a str>) -> String {
     let base = match name.trim() {
-        "" => tr("工作区"),
+        "" => tr("项目"),
         name => name,
     };
     let existing: Vec<&str> = existing.collect();
@@ -281,7 +304,7 @@ pub fn unique_name<'a>(name: &str, existing: impl Iterator<Item = &'a str>) -> S
         .unwrap_or_else(|| base.to_string())
 }
 
-/// 新工作区的 id：`w` 加毫秒数，同一毫秒里重了就往后加。
+/// 新项目的 id：`w` 加毫秒数，同一毫秒里重了就往后加。
 pub fn new_workspace_id(store: &Store) -> String {
     let millis = web_time::SystemTime::now()
         .duration_since(web_time::UNIX_EPOCH)
@@ -292,13 +315,19 @@ pub fn new_workspace_id(store: &Store) -> String {
         .unwrap_or_default()
 }
 
-/// 工作区里的一个仓库：这台电脑上的（`server` 为空），或者这台电脑配置的一台服务器上的。
+/// 项目里的一个目录：这台电脑上的（`server` 为空），或者这台电脑配置的一台服务器上的。
 #[derive(Debug, Clone, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub struct RepoRef {
-    /// [`Store::servers`] 里的 id；这台电脑上的仓库为空
+    /// [`Store::servers`] 里的 id；这台电脑上的目录为空
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub server: Option<String>,
     pub path: String,
+    /// 它是什么，一句话：写进给 AI 的说明
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub about: String,
+    /// 不是仓库的根（普通目录、仓库里的子目录）：不进仓库列表，Git 页上没有它。kuaid 收下时照盘上的定
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub plain: bool,
 }
 
 /// 这台电脑配置的一台服务器：连接用的那几项，密码、口令不在这里。
@@ -775,7 +804,7 @@ fn is_false(b: &bool) -> bool {
     !*b
 }
 
-/// 一个修改动作。kuaid 收到一串就依次执行；做不了的（工作区已经删了）报错，整串都不算。
+/// 一个修改动作。kuaid 收到一串就依次执行；做不了的（项目已经删了）报错，整串都不算。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "op", rename_all = "snake_case")]
 pub enum Op {
@@ -783,7 +812,7 @@ pub enum Op {
     AddRepo {
         path: String,
     },
-    /// 从列表里去掉仓库（仓库本身不动），各个工作区里的也去掉
+    /// 从列表里去掉仓库（仓库本身不动），各个项目里的也去掉
     RemoveRepo {
         path: String,
     },
@@ -793,7 +822,7 @@ pub enum Op {
         #[serde(default)]
         name: Option<String>,
     },
-    /// 新建工作区。`id` 由发起的一方起，和已有的重了就失败
+    /// 新建项目。`id` 由发起的一方起，和已有的重了就失败
     AddWorkspace {
         id: String,
         name: String,
@@ -802,11 +831,11 @@ pub enum Op {
         id: String,
         name: String,
     },
-    /// 删工作区（里面的仓库还在列表里）
+    /// 删项目（里面的仓库还在列表里）
     RemoveWorkspace {
         id: String,
     },
-    /// 把仓库放进工作区（已经在了不动）；这台电脑上的仓库同时加进列表
+    /// 把目录放进项目（已经在了的只更新 [`RepoRef::plain`]）；这台电脑上的仓库同时加进列表
     AddToWorkspace {
         id: String,
         repo: RepoRef,
@@ -815,7 +844,18 @@ pub enum Op {
         id: String,
         repo: RepoRef,
     },
-    /// 换掉服务器列表（这台电脑上的 Kuai 改了服务器以后发）。不在了的服务器上的仓库从各个工作区里去掉
+    /// 选项目的起始目录（[`Workspace::start`]）：须是里面这台电脑上的。`path` 为空是不选了
+    StartWorkspace {
+        id: String,
+        #[serde(default)]
+        path: Option<String>,
+    },
+    /// 写项目里的目录是什么（[`RepoRef::about`]），空的是不写了
+    AboutInWorkspace {
+        id: String,
+        repo: RepoRef,
+    },
+    /// 换掉服务器列表（这台电脑上的 Kuai 改了服务器以后发）。不在了的服务器上的仓库从各个项目里去掉
     SetServers {
         servers: Vec<Server>,
     },
@@ -827,7 +867,7 @@ pub enum Op {
     SetServer {
         server: Server,
     },
-    /// 删一台主机（主机上的东西不动）：经它跳转的改成直接连，各个工作区里它上面的仓库去掉
+    /// 删一台主机（主机上的东西不动）：经它跳转的改成直接连，各个项目里它上面的仓库去掉
     RemoveServer {
         id: String,
     },
@@ -1071,7 +1111,10 @@ impl Op {
     fn native(&self) -> Op {
         let fix = |path: &str| path.replace('/', "\\");
         let fix_ref = |repo: &RepoRef| match repo.server {
-            None => RepoRef::local(fix(&repo.path)),
+            None => RepoRef {
+                path: fix(&repo.path),
+                ..repo.clone()
+            },
             Some(_) => repo.clone(),
         };
         match self {
@@ -1090,6 +1133,14 @@ impl Op {
                 repo: fix_ref(repo),
             },
             Op::RemoveFromWorkspace { id, repo } => Op::RemoveFromWorkspace {
+                id: id.clone(),
+                repo: fix_ref(repo),
+            },
+            Op::StartWorkspace { id, path } => Op::StartWorkspace {
+                id: id.clone(),
+                path: path.as_deref().map(fix),
+            },
+            Op::AboutInWorkspace { id, repo } => Op::AboutInWorkspace {
                 id: id.clone(),
                 repo: fix_ref(repo),
             },
@@ -1182,8 +1233,8 @@ impl Server {
 impl RepoRef {
     pub fn local(path: impl Into<String>) -> RepoRef {
         RepoRef {
-            server: None,
             path: path.into(),
+            ..RepoRef::default()
         }
     }
 
@@ -1198,14 +1249,14 @@ impl RepoRef {
 }
 
 impl Store {
-    /// 工作区名字不能和别的（`except` 以外）重（去掉首尾空白比，和桌面一样）。空的不查。
+    /// 项目名字不能和别的（`except` 以外）重（去掉首尾空白比，和桌面一样）。空的不查。
     fn check_workspace_name(&self, except: Option<&str>, name: &str) -> Result<()> {
         let name = name.trim();
         let taken = (self.workspaces.iter())
             .filter(|w| Some(w.id.as_str()) != except)
             .any(|w| !name.is_empty() && w.name.trim() == name);
         if taken {
-            bail!("{}", tf!("已有名为「{name}」的工作区", name));
+            bail!("{}", tf!("已有名为「{name}」的项目", name));
         }
         Ok(())
     }
@@ -1220,10 +1271,6 @@ impl Store {
                 false => op.clone(),
             };
             next.apply_one(&op, windows)?;
-        }
-        // 工作区至少留一个（桌面也不让删最后一个）：整串一起看，先删后建的不算
-        if next.workspaces.is_empty() && !self.workspaces.is_empty() {
-            bail!(tr("至少保留一个工作区"));
         }
         next.prune(windows);
         let changed = next != *self;
@@ -1261,16 +1308,16 @@ impl Store {
             }
             Op::AddWorkspace { id, name } => {
                 if id.trim().is_empty() {
-                    bail!(tr("工作区 ID 为空"));
+                    bail!(tr("项目 ID 为空"));
                 }
                 if self.workspaces.iter().any(|w| w.id == *id) {
-                    bail!("{}", tf!("工作区 {id} 已存在", id));
+                    bail!("{}", tf!("项目 {id} 已存在", id));
                 }
                 self.check_workspace_name(None, name)?;
                 self.workspaces.push(Workspace {
                     id: id.clone(),
                     name: name.trim().to_string(),
-                    repos: Vec::new(),
+                    ..Workspace::default()
                 });
             }
             Op::RenameWorkspace { id, name } => {
@@ -1283,18 +1330,44 @@ impl Store {
                 self.workspaces.retain(|w| w.id != *id);
             }
             Op::AddToWorkspace { id, repo } => {
-                if repo.server.is_none() {
+                if repo.server.is_none() && !repo.plain {
                     self.add_repo(&repo.path, windows);
                 }
                 let workspace = self.workspace_mut(id)?;
-                if !workspace.repos.iter().any(|r| r.same(repo, windows)) {
-                    workspace.repos.push(repo.clone());
+                match workspace.repos.iter_mut().find(|r| r.same(repo, windows)) {
+                    Some(old) => old.plain = repo.plain,
+                    None => workspace.repos.push(repo.clone()),
                 }
             }
             Op::RemoveFromWorkspace { id, repo } => {
                 self.workspace_mut(id)?
                     .repos
                     .retain(|r| !r.same(repo, windows));
+            }
+            Op::StartWorkspace { id, path } => {
+                let path = path.as_deref().unwrap_or_default().trim();
+                let other = (self.workspaces.iter()).find(|other| {
+                    other.id != *id && !path.is_empty() && same_path(&other.start, path, windows)
+                });
+                if let Some(other) = other {
+                    let (path, name) = (self.shown_name(path, windows), &other.name);
+                    bail!("{}", tf!("{path} 已是项目「{name}」的起始目录", path, name));
+                }
+                let workspace = self.workspace_mut(id)?;
+                workspace.start = match path.is_empty() {
+                    true => String::new(),
+                    false => (workspace.folder(path, windows))
+                        .with_context(|| tf!("项目中没有 {path}", path))?
+                        .path
+                        .clone(),
+                };
+            }
+            Op::AboutInWorkspace { id, repo } => {
+                let workspace = self.workspace_mut(id)?;
+                let at = workspace.repos.iter_mut().find(|r| r.same(repo, windows));
+                let at = at.with_context(|| tf!("项目中没有 {path}", path = repo.path))?;
+                // 说明里一个目录写一行
+                at.about = repo.about.split_whitespace().collect::<Vec<_>>().join(" ");
             }
             Op::SetServers { servers } => {
                 self.servers = servers.clone();
@@ -1683,7 +1756,7 @@ impl Store {
         self.workspaces
             .iter_mut()
             .find(|w| w.id == id)
-            .with_context(|| tf!("工作区 {id} 不存在", id))
+            .with_context(|| tf!("项目 {id} 不存在", id))
     }
 
     /// 仓库起的名字；没起是 None。
@@ -1799,7 +1872,7 @@ impl Store {
     }
 
     /// 插件列出来的主机不在存着的名单里：改它、删它、拿它当跳板机、经它转发端口、把它上面的仓库加进
-    /// 工作区都存不下来。这个动作是其中一样的，回说明。
+    /// 项目都存不下来。这个动作是其中一样的，回说明。
     pub fn refuses(&self, op: &Op) -> Option<String> {
         let named = |id: &str| {
             let one = self.found_by(id)?;
@@ -1837,7 +1910,7 @@ impl Store {
             Op::AddToWorkspace { repo, .. } => {
                 let name = named(repo.server.as_deref()?)?;
                 Some(tf!(
-                    "「{name}」由插件列出，不能将其仓库添加到工作区。请先另存为自己的主机。",
+                    "「{name}」由插件列出，不能将其仓库添加到项目。请先另存为自己的主机。",
                     name
                 ))
             }
@@ -2018,9 +2091,9 @@ impl Store {
             .collect()
     }
 
-    /// 理一遍：工作区里指向已经不在的服务器的仓库去掉；远程页的主机不在了，它的端口转发、上次连接
+    /// 理一遍：项目里指向已经不在的服务器的目录去掉，起始目录不在里面了的当没选；远程页的主机不在了，它的端口转发、上次连接
     /// 的时刻不留，选它当跳板机的主机、分组改为直接连接；上级不在了的分组改到顶层，绕成圈的断开；
-    /// 起的名字只留还用得着的（列表里的仓库、它们目录下面的子仓库、工作区里的）。
+    /// 起的名字只留还用得着的（列表里的仓库、它们目录下面的子仓库、项目里的）。
     pub(crate) fn prune(&mut self, windows: bool) {
         let servers = &self.servers;
         for workspace in &mut self.workspaces {
@@ -2028,6 +2101,10 @@ impl Store {
                 None => true,
                 Some(id) => servers.iter().any(|s| s.id == *id),
             });
+            if !workspace.start.is_empty() && workspace.folder(&workspace.start, windows).is_none()
+            {
+                workspace.start.clear();
+            }
         }
         let ids: std::collections::BTreeSet<String> =
             self.hosts.iter().map(|host| host.id.clone()).collect();
@@ -2554,12 +2631,13 @@ mod tests {
         assert!(store.refuses(&gone).unwrap().contains("「a」"));
         let own = Op::RemoveServer { id: "a".into() };
         assert_eq!(store.refuses(&own), None);
-        // 上面的仓库加不进工作区
+        // 上面的仓库加不进项目
         let put = |server: Option<&str>| Op::AddToWorkspace {
             id: "w".into(),
             repo: RepoRef {
                 server: server.map(str::to_string),
                 path: "/srv/a".into(),
+                ..RepoRef::default()
             },
         };
         assert!(store.refuses(&put(Some(listed))).is_some());
@@ -2921,7 +2999,7 @@ mod tests {
         assert!(store.apply(&ops, false).unwrap());
         assert_eq!(store.version, 1);
         assert_eq!(store.workspaces[0].name, "交付");
-        // 放进工作区的本机仓库也进了列表
+        // 放进项目的本机仓库也进了列表
         assert_eq!(store.repos, ["/data/wms", "/data/web"]);
         // 再做一遍：什么都没变，版本号不动
         assert!(!store.apply(&ops[1..], false).unwrap());
@@ -3023,7 +3101,7 @@ mod tests {
         ];
         assert!(store.apply(&ops, false).is_err());
         assert_eq!(store, before);
-        // 工作区的 id 重了也不行
+        // 项目的 id 重了也不行
         assert!(store.apply(&[add_workspace("w1", "b")], false).is_err());
     }
 
@@ -3063,7 +3141,7 @@ mod tests {
     }
 
     #[test]
-    fn 去掉仓库_各个工作区里的也去掉_起的名字也不留() {
+    fn 去掉仓库_各个项目里的也去掉_起的名字也不留() {
         let mut store = Store::default();
         let wms = RepoRef::local("/data/wms");
         store
@@ -3119,7 +3197,7 @@ mod tests {
     }
 
     #[test]
-    fn 服务器不在了_工作区里它上面的仓库跟着去掉() {
+    fn 服务器不在了_项目里它上面的仓库跟着去掉() {
         let server = |id: &str| Server {
             id: id.into(),
             name: id.into(),
@@ -3129,6 +3207,7 @@ mod tests {
         let on = |id: &str| RepoRef {
             server: Some(id.into()),
             path: "/data/x".into(),
+            ..RepoRef::default()
         };
         let mut store = Store::default();
         store
@@ -3287,10 +3366,11 @@ mod tests {
                 .is_err()
         );
 
-        // 删跳板机：经它连的改成直接连，工作区里它上面的仓库去掉
+        // 删跳板机：经它连的改成直接连，项目里它上面的仓库去掉
         let on = |id: &str| RepoRef {
             server: Some(id.into()),
             path: "/data/x".into(),
+            ..RepoRef::default()
         };
         store
             .apply(
@@ -4071,7 +4151,7 @@ mod tests {
         assert_eq!(serde_json::from_str::<Server>(&text).unwrap(), server);
     }
     #[test]
-    fn 工作区不能删光_不能重名() {
+    fn 项目能删光_不能重名() {
         let mut store = Store::default();
         let add = |id: &str, name: &str| Op::AddWorkspace {
             id: id.into(),
@@ -4087,25 +4167,77 @@ mod tests {
         };
         assert!(store.apply(&[rename], false).is_err());
         let remove = |id: &str| Op::RemoveWorkspace { id: id.into() };
-        assert!(store.apply(&[remove("a"), remove("b")], false).is_err());
-        assert_eq!(store.workspaces.len(), 2);
-        // 先建后删的照样行
-        store
-            .apply(&[add("c", "新"), remove("a"), remove("b")], false)
-            .unwrap();
-        assert_eq!(store.workspaces.len(), 1);
+        store.apply(&[remove("a"), remove("b")], false).unwrap();
+        assert!(store.workspaces.is_empty());
     }
 
     #[test]
-    fn 工作区的名字不重复() {
+    fn 项目的起始目录() {
+        let mut store = Store::default();
+        let start = |id: &str, path: Option<&str>| Op::StartWorkspace {
+            id: id.into(),
+            path: path.map(str::to_string),
+        };
+        let plain = |path: &str| RepoRef {
+            plain: true,
+            ..RepoRef::local(path)
+        };
+        let made = [
+            add_workspace("a", "Mochi"),
+            put("a", RepoRef::local("D:/src/server")),
+            put("a", RepoRef::local("D:/work/docs")),
+            put("a", plain("D:/old/app")),
+            start("a", Some("d:/work/docs/")),
+            add_workspace("b", "Kite"),
+            put("b", RepoRef::local("D:/work/docs")),
+        ];
+        store.apply(&made, true).unwrap();
+        // 存的是里面那个的写法；不是仓库的不进仓库列表
+        assert_eq!(store.workspaces[0].start, r"D:\work\docs");
+        assert_eq!(store.repos, [r"D:\src\server", r"D:\work\docs"]);
+        let order: Vec<_> = (store.workspaces[0].folders(true).iter())
+            .map(|one| one.path.as_str())
+            .collect();
+        assert_eq!(order, [r"D:\work\docs", r"D:\src\server", r"D:\old\app"]);
+        // 一个目录只能是一个项目的；不在里面的不行
+        let taken = store.apply(&[start("b", Some("D:/work/docs"))], true);
+        assert!(taken.unwrap_err().to_string().contains("Mochi"));
+        assert!(store.apply(&[start("b", Some("D:/x"))], true).is_err());
+        // 说明写成一行；再放一次只改是不是仓库
+        let about = Op::AboutInWorkspace {
+            id: "a".into(),
+            repo: RepoRef {
+                about: " 旧系统源码，\n只作参考 ".into(),
+                ..RepoRef::local("D:/old/app")
+            },
+        };
+        (store.apply(&[about, put("a", RepoRef::local("D:/old/app"))], true)).unwrap();
+        let old = store.workspaces[0].folder("D:/old/app", true).unwrap();
+        assert_eq!((&*old.about, old.plain), ("旧系统源码， 只作参考", false));
+        assert_eq!(store.repos.len(), 3);
+        // 从仓库列表里去掉了，起始目录跟着没了
+        let gone = Op::RemoveRepo {
+            path: "D:/work/docs".into(),
+        };
+        store.apply(&[gone], true).unwrap();
+        assert!(store.workspaces[0].start.is_empty());
+        store
+            .apply(&[start("a", Some("D:/src/server"))], true)
+            .unwrap();
+        store.apply(&[start("a", None)], true).unwrap();
+        assert!(store.workspaces[0].start.is_empty());
+    }
+
+    #[test]
+    fn 项目的名字不重复() {
         let existing = ["默认", "工作", "工作 2"];
         assert_eq!(unique_name(" 新的 ", existing.iter().copied()), "新的");
         assert_eq!(unique_name("工作", existing.iter().copied()), "工作 3");
-        assert_eq!(unique_name("  ", existing.iter().copied()), "工作区");
+        assert_eq!(unique_name("  ", existing.iter().copied()), "项目");
     }
 
     #[test]
-    fn 新工作区的_id_不和已有的重() {
+    fn 新项目的_id_不和已有的重() {
         let mut store = Store::default();
         let first = new_workspace_id(&store);
         assert!(first.starts_with('w'));

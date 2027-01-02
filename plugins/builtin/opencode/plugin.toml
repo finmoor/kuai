@@ -13,6 +13,10 @@ env = ["OPENCODE_DB", "XDG_CACHE_HOME", "XDG_CONFIG_HOME", "XDG_DATA_HOME", "XDG
 [agent]
 for = "opencode"
 
+# 会话目录以外的文件它不问
+[agent.carry]
+note = { apply = true }
+
 # 都问 OpenCode 的后台服务（`opencode serve --service`，v2 接口）。2.5.1 上核对过
 [[agent.group]]
 id = "session"

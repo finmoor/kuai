@@ -14,7 +14,7 @@
 | 启动、恢复、认会话，读和搜索对话的记录，问一句答一句 | [会话](docs/session.md) | 同上 |
 | 认画面，在对话里发话、打断、回答、换模型 | [画面和操作](docs/screen.md) | 同上 |
 | 额度用了多少 | [额度](docs/quota.md) | [`opencode-budget`](https://github.com/finmoor/kuai-plugins-official/tree/main/plugins/opencode-budget)：OpenCode 本月花费占预算的百分之几 |
-| 带上用户在 Kuai 里加的 MCP 服务 | [带上 MCP 服务](docs/carry.md) | [`codebuddy-agent`](https://github.com/finmoor/kuai-plugins-official/tree/main/plugins/codebuddy-agent)、[`qwen-agent`](https://github.com/finmoor/kuai-plugins-official/tree/main/plugins/qwen-agent) |
+| 带上用户在 Kuai 里加的 MCP 服务、会话所在的项目 | [带上 MCP 服务和项目](docs/carry.md) | [`codebuddy-agent`](https://github.com/finmoor/kuai-plugins-official/tree/main/plugins/codebuddy-agent)、[`qwen-agent`](https://github.com/finmoor/kuai-plugins-official/tree/main/plugins/qwen-agent) |
 | 自带 MCP 服务，给各家 AI 程序用 | [MCP 服务](docs/mcp.md) | [`team-kit`](https://github.com/finmoor/kuai-plugins-official/tree/main/plugins/team-kit)：团队用的一组 |
 | 自带技能，放进各家 AI 程序的技能目录 | [技能](docs/skill.md) | 同上 |
 | 列出公司内部的技能、MCP 服务，供搜索和添加 | [技能和 MCP 目录](docs/catalog.md) | 同上 |

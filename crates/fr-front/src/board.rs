@@ -1505,8 +1505,10 @@ mod tests {
                 .map(|(path, server)| RepoRef {
                     server: server.map(str::to_string),
                     path: path.to_string(),
+                    ..RepoRef::default()
                 })
                 .collect(),
+            ..Workspace::default()
         };
         let shown = |store: &Store| -> Vec<(String, u32)> {
             let mut board = Board::new(false);
@@ -1531,10 +1533,7 @@ mod tests {
         let group = |key: &str, count: u32| (key.to_string(), count);
         let used = [group("", 3), group("w3", 2), group("w4", 1)];
         assert_eq!(shown(&store), [&used[..], &[group("-", 1)]].concat());
-        store.workspaces[3].repos.push(RepoRef {
-            server: None,
-            path: "/c".into(),
-        });
+        store.workspaces[3].repos.push(RepoRef::local("/c"));
         let used = [group("", 3), group("w3", 2), group("w4", 2)];
         assert_eq!(shown(&store), used);
     }

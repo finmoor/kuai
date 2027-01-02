@@ -2,7 +2,7 @@
 
 插件自带的 MCP 服务：启用插件后进 Kuai 的 MCP 清单，由 Kuai 启动的各家 AI 程序都能用它的工具。用户照样按程序、按项目开关，停用插件就没有了。只要声明，不用另外写消息。
 
-想让一家 AI 程序带上清单里的服务，见 [带上 MCP 服务](carry.md)。
+想让一家 AI 程序带上清单里的服务，见 [带上 MCP 服务和项目](carry.md)。
 
 让用户自己搜、自己加的，做成[目录](catalog.md)。想知道用户加了哪些，问 [`host.mcp.list`](protocol.md#hostmcplisthostskilllist)。
 

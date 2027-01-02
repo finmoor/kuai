@@ -1,6 +1,6 @@
 ---
 name: kuai
-description: 用 kuai 命令操作 Kuai 在此主机上的常驻进程：列出、查看、新建、输入、结束终端和对话会话，读取其他终端的输出，新建 Claude Code、Codex、OpenCode、Antigravity、pi 对话会话派活并等待回复，在用户看得见的终端中运行耗时的命令并等它结束；管理定时任务、归档、仓库和工作区、预设、主机和 SSH 主机、端口转发、发送到终端的文件、代理、插件、通知渠道、网页访问；查看、创建合并请求，把 Word、Excel 等文件转成文字；查看订阅额度和可用的模型；经 --host 在其他主机上做这些。在 Kuai 打开的终端或对话会话中（环境变量有 KUAI_TERM），或用户提到 Kuai、其他终端或会话、派活给其他 AI、定时任务、合并请求、端口转发、插件、额度时使用。
+description: 用 kuai 命令操作 Kuai 在此主机上的常驻进程：列出、查看、新建、输入、结束终端和对话会话，读取其他终端的输出，新建 Claude Code、Codex、OpenCode、Antigravity、pi 对话会话派活并等待回复，在用户看得见的终端中运行耗时的命令并等它结束；管理定时任务、归档、仓库和项目、预设、主机和 SSH 主机、端口转发、发送到终端的文件、代理、插件、通知渠道、网页访问；查看、创建合并请求，把 Word、Excel 等文件转成文字；查看订阅额度和可用的模型；经 --host 在其他主机上做这些。在 Kuai 打开的终端或对话会话中（环境变量有 KUAI_TERM），或用户提到 Kuai、其他终端或会话、派活给其他 AI、定时任务、合并请求、端口转发、插件、额度时使用。
 ---
 
 # kuai
@@ -161,7 +161,7 @@ kuai task delete <任务>… --yes          # 连同运行记录
 - 无人回答时（均默认不设，未写明的一律等待用户）：`--answer-within 2h`（等待回答最多多久，超过后结束本次运行）；`--on-quota wait|stop`（额度用完时等待重置后继续，或结束本次运行）；`--retry 2 --retry-every 10m`（没成时重试）；`--answer '<类别> <匹配内容> = <回答>'`：自动回答，可重复，`deny` 优先，其余自上而下匹配，`*` 匹配任意文字，如 `'command npm test* = allow'`、`'edit .env* = deny'`、`'web docs.example.com = allow'`、`'question 是否提交 = 不提交'`（`first` 选择第一项）。`&&` 等连接的命令每一段都有规则允许时才允许。同样 `+` 追加、`-` 清空。只按用户明确同意的范围添加允许规则。
 - 其他选项：`--model`、`--effort`；`--confirm default|read-only|accept-edits|auto|skip-all`（程序需要确认时）；`--check <命令>`（运行前检查：退出码不为 0 时跳过这次，不开程序）；`--worktree no|head|remote`（每次运行新建工作树）；`--trust yes|no`（替程序信任运行目录）；`--keep N`（保留最近 N 次运行的会话，0 全部保留；交互的 AI 程序不用此项，回答完闲置 10 分钟后结束）；`--missed catch-up|skip`（错过的运行：补运行最近一次，或跳过。运行到一半主机重启的：前者开机后接着原来的会话运行，后者记为已中断）；`--overlap skip|run`；`--notify-done yes|no`（跑完时也通知；等待确认、启动失败总会通知）；`--enabled yes|no`；`--command`（自定义运行命令）；`--from <JSON 文件>`。部分选项写 `-` 表示清空或用默认，见 `kuai help task add`。
 
-## 仓库、工作区、预设
+## 仓库、项目、预设
 
 这些是 Kuai 中的名单：增删不移动、不删除目录。`repo status`、`fetch`、`pull` 按名单批量查看、获取、拉取（仅快进），其余 Git 操作直接用 git。
 
@@ -171,11 +171,14 @@ kuai repo status [<仓库>…]                       # 分支、改动数、与�
 kuai repo fetch [<仓库>…] [--prune] | pull [<仓库>…]   # 省略仓库时为名单中的全部
 kuai repo message [<仓库>] [--amend]             # 请 AI 程序根据已暂存的改动写提交说明，只输出、不提交，占用其额度
 kuai oneshot status | set <程序或预设> [--model <模型>] [--effort <深度>] [--tier <速度>] | clear   # 写提交说明、整理记忆用的程序
-kuai workspace list | show <工作区> | add <名称> | rename <工作区> <名称> | delete <工作区>…
-kuai workspace add-repo <工作区> <目录>… | remove-repo <工作区> <仓库>…   # --server <主机>：其他主机上的仓库
+kuai project list | show <项目> [--note] | rename <项目> <名称> | delete <项目>…   # --note：会话开始时交给 AI 程序的说明
+kuai project add <名称> [--start <起始目录>] [<其他目录>…] | start <项目> <目录>
+kuai project add-dir <项目> <目录>… [--about <说明>] | remove-dir <项目> <目录>…   # --about 写目录的用途，已在其中的更新说明
 kuai preset list | show <预设> | add | set <预设> | delete <预设>…
 kuai preset default [<预设> | --none]
 ```
+
+项目是一个起始目录和其他目录（Git 仓库、其中的子目录、普通目录）。会话在起始目录中打开，AI 程序就知道项目有哪些目录、可以读写，不用另加选项；目录里套着的仓库自动列出。更改后，已打开的会话重启后生效。
 
 预设是新建终端时运行的命令：`--name`、`--command`（在 shell 中运行的命令）、`--resume`（继续上次对话的命令）、`--hosts all|none|<主机>,…`（在哪些主机上使用，默认所有主机，`-` 是命令所在的主机）、`--program <编号>|auto|none`（命令是包装脚本、别名时指定它运行的 AI 程序，如 `claude`；默认按命令识别）、`--home <目录>`（程序的配置目录，即 `CLAUDE_CONFIG_DIR`、`CODEX_HOME`；另一个目录是另一个登录）、`--from <JSON 文件>`。内置预设只能改 `--hosts`，不能删除。预设各台主机共用一份；默认预设不在某台上使用时，那台用列表中的第一个。`preset default` 查看或设置默认预设：桌面「新终端」和 `session new --preset` 运行它。
 

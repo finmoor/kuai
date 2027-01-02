@@ -211,6 +211,7 @@ pub fn method_allowed(method: &str) -> bool {
         "models.list",
         "state.get",
         "state.apply",
+        crate::folders::BRIEF,
         "programs.status",
         // 设置 › MCP：加的是在主机上运行的命令，和能开终端是一回事。`mcp.open`、`mcp.send` 只给
         // `kuai mcp run`

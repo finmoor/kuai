@@ -1,5 +1,8 @@
 //! 带上 Kuai 的 MCP 服务：一个服务一个 `-c mcp_servers.<名字>={…}`。
 //!
+//! 项目的说明：`-c developer_instructions=…`，它每次开、接着对话都带着，压缩以后也在。命令要敲进终端，放不下几行的字，
+//! 只写一句「去读这个文件」。用户自己配过的接在前面；那里有换行、引号这些敲不进去的，不动他的，说明就不带了。
+//!
 //! 不用 `-p <另一份配置>`：Codex 把信任的文件夹、换过的模型这些都存进 `-p` 指的那份，会话一关就跟着没了。
 
 use std::collections::BTreeMap;
@@ -32,7 +35,53 @@ pub fn plan(ask: &CarryAsk) -> Reply<CarryPlan> {
         let set = format!("mcp_servers.{}={}", server.name, table(server));
         plan.insert.extend(["-c".to_string(), set]);
     }
+    if let Some(project) = &ask.project {
+        match instructions(ask, &project.file) {
+            Ok(text) => {
+                let set = format!("developer_instructions='{text}'");
+                plan.insert.extend(["-c".to_string(), set]);
+            }
+            Err(why) => plan.project = Some(why),
+        }
+    }
     Ok(plan)
+}
+
+/// 说明里写什么：用户自己的（命令里的、`-p` 那份的、`config.toml` 的），接着去读 `file` 的一句。
+fn instructions(ask: &CarryAsk, file: &str) -> Result<String, Refused> {
+    const KEY: &str = "developer_instructions";
+    let refuse = |why: &str, why_en: &str| Err(Refused::new("project", why, why_en));
+    if (ask.ctx.argv.iter()).any(|arg| arg.contains("developer_instructions=")) {
+        return refuse(
+            "命令已设置 developer_instructions",
+            "The command already sets developer_instructions",
+        );
+    }
+    let dir = crate::config::dir(&ask.ctx);
+    let named = profile(&ask.ctx.argv).map(|name| format!("{name}.config.toml"));
+    let own = (named.into_iter().chain(["config.toml".to_string()])).find_map(|name| {
+        let text = std::fs::read_to_string(dir.join(name)).ok()?;
+        let read = text.parse::<toml::Table>().ok()?;
+        Some(read.get(KEY)?.as_str()?.trim().to_string())
+    });
+    let own = own.filter(|own| !own.is_empty());
+    let said = format!(
+        "This session works on a project that spans several folders. Before you read or change any \
+         file, read {file} in full: it lists the folders and the rule files to read first for \
+         each. After the conversation has been summarized, read it again."
+    );
+    let text = match own {
+        Some(own) => format!("{own} {said}"),
+        None => said,
+    };
+    // 单引号里的，外面还有一层 shell 的双引号
+    match text.contains(|c: char| c.is_control() || "'\"`$%!\\".contains(c)) {
+        true => refuse(
+            "其配置中已有 developer_instructions",
+            "Its configuration already has developer_instructions",
+        ),
+        false => Ok(text),
+    }
 }
 
 /// 命令里写的 `-p`、`--profile` 指的是哪份。
@@ -153,6 +202,50 @@ mod tests {
         for argv in ["codex -p none", "codex -- -p work"] {
             assert_eq!(plan(&ask(&home, argv)).unwrap().insert.len(), 4, "{argv}");
         }
+        let _ = std::fs::remove_dir_all(&home);
+    }
+
+    #[test]
+    fn 项目的说明只写去读哪个文件_用户自己的接在前面() {
+        let home = std::env::temp_dir().join(format!("codex-project-{}", std::process::id()));
+        std::fs::create_dir_all(home.join(".codex")).unwrap();
+        let file = "C:/Users/me/.kuai/launch/t1/project.md";
+        let made = |argv: &str| {
+            let project = fr_plugin::proto::CarryProject {
+                file: file.into(),
+                note: "两行\n说明".into(),
+                ..Default::default()
+            };
+            let asked = CarryAsk {
+                mcp: Vec::new(),
+                project: Some(project),
+                ..ask(&home, argv)
+            };
+            plan(&asked).unwrap()
+        };
+        let read = |plan: &CarryPlan| -> String {
+            let table: toml::Table = plan.insert[1].parse().unwrap();
+            table["developer_instructions"].as_str().unwrap().into()
+        };
+        let plain = made("codex resume 0199");
+        assert_eq!((&*plain.insert[0], plain.insert.len()), ("-c", 2));
+        assert!(read(&plain).contains(&format!("read {file} in full")));
+        let config = |name: &str, text: &str| {
+            std::fs::write(home.join(".codex").join(name), text).unwrap();
+        };
+        config(
+            "config.toml",
+            "developer_instructions = \"Answer in Chinese.\"",
+        );
+        assert!(read(&made("codex")).starts_with("Answer in Chinese. This session"));
+        config("work.config.toml", "developer_instructions = \"a\\nb\"");
+        let refused = made("codex -p work");
+        assert!(refused.insert.is_empty() && refused.project.is_some());
+        assert!(
+            made("codex -c developer_instructions='x'")
+                .project
+                .is_some()
+        );
         let _ = std::fs::remove_dir_all(&home);
     }
 }

@@ -520,7 +520,30 @@ pub(super) fn handle(
             called.spawn(move || {
                 let done = serde_json::from_value::<fr_core::plugins::BackgroundAsk>(params)
                     .map_err(bad)
-                    .and_then(|ask| Ok(serde_json::to_value(shared.native.background(&ask))?));
+                    .and_then(|ask| {
+                        // 接着以前的对话、子代理：插件的资料不再给
+                        let mut found = match ask.how.as_str() {
+                            "resume" | "subagent" => fr_core::plugins::Background::default(),
+                            _ => shared.native.background(&ask),
+                        };
+                        if let Some(hub) = crate::mcp::hub().filter(|_| !ask.term.is_empty()) {
+                            found.project = hub.project_note(&ask.term);
+                        }
+                        Ok(serde_json::to_value(found)?)
+                    });
+                conn.reply(id, done);
+            });
+        }
+        // 找套着的仓库可能慢
+        fr_core::folders::BRIEF => {
+            let (conn, params) = (conn.clone(), request.params);
+            spawn(move || {
+                let done = serde_json::from_value::<fr_core::folders::Ask>(params)
+                    .map_err(bad)
+                    .and_then(|ask| {
+                        let brief = crate::folders::here().map(|folders| folders.brief(&ask));
+                        Ok(serde_json::to_value(brief.unwrap_or_default())?)
+                    });
                 conn.reply(id, done);
             });
         }

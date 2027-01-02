@@ -5,7 +5,8 @@
 //! - Claude Code：`--settings <文件>` 带上 hooks，不改用户的配置文件；命令里原有的 `--settings` 合进
 //!   同一个文件。报开始、等确认、做完。被 Esc、Ctrl+C 打断时它不报，按键推断（[`typed`]）；
 //!   被后台任务叫醒、自己接着干时不报开始，看屏幕推断（[`screen`]）。再用 `--plugin-dir` 带上 Kuai 的
-//!   小 mod（[`crate::mods`]）。
+//!   小 mod（[`crate::mods`]）。会话开在一个项目里的（[`crate::folders`]）：开子代理时也运行钩子，把说明给它；自动
+//!   档只信会话的仓库和它的远端，项目里别的仓库写进 `autoMode.environment`。
 //! - Codex：`-c notify=[…]`，只报做完，开始照旧看屏幕。起标题的那个回合做完也报一次，不一定是主对话的：连着
 //!   对话的以对话为准（见 `term::State::work`）。用户自己配了 `notify` 的串在后面：`kuai hook` 照原样运行它
 //!   （[`user_notify`]）。
@@ -22,6 +23,8 @@ use fr_core::program::{Hooks, Program};
 use fr_core::protocol::{HookEvent, HookState};
 use fr_core::task::Launch;
 use serde_json::{Value, json};
+
+use crate::folders::Bound;
 
 /// Claude Code 在输入框闲了这么久报一次 `idle_prompt`
 const CLAUDE_IDLE: Duration = Duration::from_secs(60);
@@ -178,8 +181,9 @@ pub fn event_of(program: &str, payload: &Value) -> Option<HookEvent> {
     }
 }
 
-/// 预设的命令加上钩子（见模块说明）。`cwd`：终端的目录（命令里 `--settings` 写的相对路径按它找）。
-pub fn adjust(launch: &Launch, cwd: &str) -> Launch {
+/// 预设的命令加上钩子（见模块说明）。`cwd`：终端的目录（命令里 `--settings` 写的相对路径按它找）；`project`：它在哪个
+/// 项目里。
+pub fn adjust(launch: &Launch, cwd: &str, project: Option<&Bound>) -> Launch {
     let entry = crate::entry::path();
     let files = crate::dirs::kuai_root().join("hooks");
     let found = Found {
@@ -189,6 +193,7 @@ pub fn adjust(launch: &Launch, cwd: &str) -> Launch {
         cwd: Path::new(cwd),
         codex_notify: codex_notify_set,
         memory: &|| crate::memory::here()?.for_claude(cwd),
+        project,
     };
     let mut launch = launch.clone();
     if let Some(command) = with_hooks(&launch.command, &found) {
@@ -209,6 +214,8 @@ struct Found<'a> {
     codex_notify: fn(&str) -> Notify,
     /// 这个项目的记忆给 Claude Code 用的目录；没开的不改它自己的
     memory: &'a dyn Fn() -> Option<PathBuf>,
+    /// 会话开在哪个项目里
+    project: Option<&'a Bound>,
 }
 
 /// 用户的 Codex 配的 `notify`。
@@ -298,7 +305,11 @@ fn claude(
                 .filter(Value::is_object)?
         }
     };
-    add_claude_hooks(&mut settings, &hook_command(found.entry, "claude"))?;
+    let hook = hook_command(found.entry, "claude");
+    add_claude_hooks(&mut settings, &hook, found.project.is_some())?;
+    if let Some(project) = found.project {
+        trust(&mut settings, &project.dirs);
+    }
     if let Some(dir) = (found.memory)() {
         settings["autoMemoryDirectory"] = json!(forward(&dir));
     }
@@ -314,8 +325,31 @@ fn claude(
     })
 }
 
-/// 设置里的 `hooks` 每件事后面加上我们的（用户的照留）。`hooks` 不是对象的是 None。
-fn add_claude_hooks(settings: &mut Value, command: &str) -> Option<()> {
+/// 自动档：项目里别的仓库和会话的仓库一样可信。用户在命令里给的照留，他自己设置文件里的由 Claude Code 合在一起。
+fn trust(settings: &mut Value, dirs: &[String]) {
+    if dirs.is_empty() {
+        return;
+    }
+    if !settings["autoMode"].is_object() {
+        settings["autoMode"] = json!({});
+    }
+    let list = &mut settings["autoMode"]["environment"];
+    if !list.is_array() {
+        *list = json!(["$defaults"]);
+    }
+    let entry = format!(
+        "Trusted repo: this session works on one project that spans several folders. These folders, \
+         the Git repositories in them and the remotes those repositories are configured with are \
+         part of it, like the repository the session started in: {}",
+        dirs.join(", ")
+    );
+    if let Some(list) = list.as_array_mut() {
+        list.push(json!(entry));
+    }
+}
+
+/// 设置里的 `hooks` 每件事后面加上我们的（用户的照留）。`hooks` 不是对象的是 None。`project`：会话开在一个项目里。
+fn add_claude_hooks(settings: &mut Value, command: &str, project: bool) -> Option<()> {
     let hooks = settings
         .as_object_mut()?
         .entry("hooks")
@@ -338,7 +372,8 @@ fn add_claude_hooks(settings: &mut Value, command: &str) -> Option<()> {
         ("Stop", None),
         ("StopFailure", None),
     ];
-    for (event, matcher) in events {
+    let more = project.then_some(("SubagentStart", None));
+    for (event, matcher) in events.into_iter().chain(more) {
         let list = hooks.entry(event).or_insert_with(|| json!([]));
         if !list.is_array() {
             *list = json!([]);
@@ -465,6 +500,7 @@ mod tests {
             cwd,
             codex_notify: |_| Notify::None,
             memory: &|| None,
+            project: None,
         }
     }
 
@@ -568,6 +604,34 @@ mod tests {
             command
                 .ends_with(r#" --plugin-dir "C:/Users/a b/.kuai/hooks/claude-mod" --model opus"#),
             "{command}"
+        );
+        // 会话开在一个项目里：子代理也要说明，别的仓库可信；命令里给的照留
+        let project = Bound {
+            dirs: vec!["D:/src/mochi".into(), "D:/old/app".into()],
+            ..Bound::default()
+        };
+        let with = Found {
+            project: Some(&project),
+            ..found
+        };
+        let read = |command: &str| -> Value {
+            let at = command.find("--settings ").unwrap() + "--settings ".len();
+            let path = fr_core::task::words(&command[at..]).remove(0);
+            serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap()
+        };
+        let plain = read(&with_hooks("claude", &found).unwrap());
+        assert!(plain["autoMode"].is_null() && plain["hooks"]["SubagentStart"].is_null());
+        let made = read(&with_hooks("claude", &with).unwrap());
+        assert!(made["hooks"]["SubagentStart"][0]["hooks"][0]["command"].is_string());
+        let trusted = made["autoMode"]["environment"].as_array().unwrap();
+        assert_eq!((trusted.len(), &trusted[0]), (2, &json!("$defaults")));
+        assert!((trusted[1].as_str().unwrap()).ends_with(": D:/src/mochi, D:/old/app"));
+        let own = r#"claude --settings '{"autoMode":{"environment":["Organization: Example"]}}'"#;
+        let made = read(&with_hooks(own, &with).unwrap());
+        let trusted = made["autoMode"]["environment"].as_array().unwrap();
+        assert_eq!(
+            (trusted.len(), &trusted[0]),
+            (2, &json!("Organization: Example"))
         );
         let _ = std::fs::remove_dir_all(&dir);
     }

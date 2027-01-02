@@ -279,6 +279,7 @@ fn 握手和未知方法() {
         protocol::CAP_SLEEP,
         protocol::CAP_QUOTA_SET,
         protocol::CAP_GO_ON,
+        protocol::CAP_PROJECTS,
         protocol::CAP_PLUGIN_AUTO,
         protocol::CAP_MAIL,
         protocol::CAP_CLOSE,

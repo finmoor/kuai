@@ -458,9 +458,12 @@ pub struct BackgroundAsk {
     pub cwd: String,
     /// 哪家程序（程序表里的编号）
     pub program: String,
-    /// 怎么开的：`start` 新开，`clear`、`compact` 是清空、压缩以后再给一遍
+    /// 怎么开的：`start` 新开，`clear`、`compact` 是清空、压缩以后再给一遍，`resume` 是接着以前的，`subagent` 是子代理
     #[serde(skip_serializing_if = "String::is_empty")]
     pub how: String,
+    /// 在哪个终端里；不在的是空的
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub term: String,
 }
 
 /// AI 会话开头加的资料，照插件的先后；每份、合计都有上限。
@@ -471,6 +474,9 @@ pub struct Background {
     /// 没带上的：哪一份（`插件/编号`）→ 原因
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     pub left: BTreeMap<String, String>,
+    /// 会话所在项目的说明（[`crate::folders`]）；不在项目里的是空的
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub project: String,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]

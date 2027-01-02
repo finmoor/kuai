@@ -11,6 +11,10 @@ env = ["CODEX_HOME"]
 [agent]
 for = "codex"
 
+[agent.carry]
+dirs = "--add-dir"
+note = { apply = true }
+
 # 记录的写法 0.172～0.179 一样（0.179 上逐行核对过）；启动参数在 0.179 上核对过
 [[agent.group]]
 id = "session"

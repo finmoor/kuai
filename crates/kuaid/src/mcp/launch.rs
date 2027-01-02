@@ -1,13 +1,17 @@
-//! 一次启动带上哪些 MCP 服务、怎么带。[`crate::carry`] 拼命令时来问（[`Hub::carry`]）。
+//! 一次启动带上哪些 MCP 服务、会话所在的项目，怎么带。[`crate::carry`] 拼命令时来问（[`Hub::carry`]）。
 //!
 //! 每次启动一个目录 `~/.kuai/launch/<编号>/`：
 //!
 //! - `ticket`：凭条，`kuai mcp run` 拿着它来要这次启动的服务，别的服务要不到。会话结束就作废。
 //! - `made.json`：带了什么（[`Made`]）。常驻进程重启、升级以后照它接着认。
 //! - 各家要的文件：`mcp.json`、`kuai.ts`……
+//! - `project.md`：项目的说明（[`crate::folders`]）
 //!
 //! MCP 按目录登记在后台服务里的（OpenCode，`carry.sync`）：同一套配置、同一个目录的几个会话共用一个，凭条是给目录的。
 //! 只认自己配置文件的（Antigravity）：文件里写的没有凭条，照终端找到这次启动的（`launch/at/<终端>`）。
+//!
+//! 项目有两样：别的目录用清单的 `dirs` 那个参数给，没有它程序改那里的文件要一次次问；说明怎么给见 [`Say`]。记的是
+//! 启动时的样子，项目后来改了，重启会话后生效。
 //!
 //! 带不上不挡着启动：照原来的命令起，原因记在 [`Made::refused`]，右侧栏写给人看。
 
@@ -20,19 +24,20 @@ use anyhow::Result;
 use fr_core::i18n::tr;
 use fr_core::mcp::{self as api, Kind, Seat, SeatState};
 use fr_core::memory;
-use fr_core::program::Program;
+use fr_core::program::{Hooks, Program};
 use fr_core::protocol::ErrorCode;
 use fr_core::tf;
 use fr_plugin::manifest::{CarryMcp, McpFormat};
 use fr_plugin::proto::{
-    CarryAsk, CarryFile, CarryHow, CarryKind, CarryPlace, CarryPlan, CarryServer, CarrySync, Ctx,
-    HostOwned, Inside,
+    CarryAsk, CarryFile, CarryHow, CarryKind, CarryPlace, CarryPlan, CarryProject, CarryServer,
+    CarrySync, Ctx, HostOwned, Inside,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 
 use super::{Hub, Ready, gone, hub, own, refuse};
 use crate::context;
+use crate::folders::Bound;
 use crate::native::carry::{Carrier, CarryBy};
 use crate::sync::LockExt as _;
 
@@ -44,6 +49,10 @@ pub(super) const LONGEST: usize = 6000;
 const TICK: Duration = Duration::from_secs(3);
 /// 后台服务没在运行：过这么久再说一遍
 const AGAIN: [u64; 5] = [2, 4, 8, 15, 30];
+/// 项目的说明写在启动目录的哪个文件里
+const PROJECT: &str = "project.md";
+/// 说明比这长（字节）就只给一句「去读这个文件」：Claude Code 的钩子最多收一万个字符，还要放背景资料
+const NOTE_MAX: usize = 6000;
 
 /// 一次启动。
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
@@ -71,6 +80,68 @@ pub struct Made {
     /// 按目录登记的：哪一套配置（环境变量）、登记什么
     shared: Option<BTreeMap<String, String>>,
     wired: Vec<CarryServer>,
+    /// 会话开在哪个项目里
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub project: Option<Placed>,
+    /// 项目的说明由它自己用工具去读
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    noted: bool,
+}
+
+/// 带上的项目。
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Placed {
+    pub id: String,
+    pub name: String,
+    pub dirs: Vec<String>,
+    pub note: String,
+    /// 说明没带上：原因
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub why: String,
+}
+
+/// 项目的说明怎么给程序。
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum Say {
+    /// 它的钩子来取（[`context::hooked`]）
+    Hook,
+    /// 插件的 `carry.apply`
+    Apply,
+    /// 收一个文件的参数
+    Flag(String),
+    /// 多带一个目录，里面有它认的规则文件
+    Rules(String),
+    /// 一个 MCP 工具（[`context::SERVICE`]），它干活以前自己去读
+    Tool,
+    /// 没有办法
+    No,
+}
+
+impl Say {
+    fn of(program: Program, carrier: &Carrier) -> Say {
+        if program.term.hooks == Some(Hooks::Claude) {
+            return Say::Hook;
+        }
+        match carrier.note.clone() {
+            Some(note) if note.apply && carrier.by == CarryBy::Plugin => Say::Apply,
+            Some(note) if !note.flag.is_empty() => Say::Flag(note.flag),
+            Some(note) if !note.rules.is_empty() && !carrier.dirs.is_empty() => {
+                Say::Rules(note.rules)
+            }
+            _ if carrier.by != CarryBy::No => Say::Tool,
+            _ => Say::No,
+        }
+    }
+}
+
+/// 一句「去读这个文件」。最省的模型也照做，压缩以后也会重读；改了要重新试。
+fn pointer(file: &str) -> String {
+    format!(
+        "This session works on a project that spans several folders. Before you read or change any \
+         file, read {file} in full: it lists the folders and the rule files to read first for each. \
+         After the conversation has been summarized, read it again."
+    )
 }
 
 /// 凭条的内容。
@@ -367,12 +438,32 @@ impl Hub {
             .collect()
     }
 
-    /// 要在 `cwd` 里起的命令 `command`：带上该带的，改成什么样。不带、带不上的是 None，照原来的起。
-    pub fn carry(&self, command: &str, cwd: &str, term: Option<&str>) -> Option<Carried> {
+    /// 要在 `cwd` 里起的命令 `command`：带上该带的，改成什么样。不带、带不上的是 None，照原来的起。`bound`：会话开在
+    /// 哪个项目里。
+    pub fn carry(
+        &self,
+        command: &str,
+        cwd: &str,
+        term: Option<&str>,
+        bound: Option<Bound>,
+    ) -> Option<Carried> {
         let program = Program::of_command(command)?;
         let words = Words::of(command)?;
         let carrier = self.native.carrier(program.id);
-        if carrier.by == CarryBy::No {
+        let say = Say::of(program, &carrier);
+        let project = bound
+            .filter(|_| say != Say::No || !carrier.dirs.is_empty())
+            .map(|bound| Placed {
+                id: bound.id,
+                name: bound.name,
+                dirs: bound.dirs,
+                note: bound.note,
+                why: match say {
+                    Say::No => tr("此程序不支持").to_string(),
+                    _ => String::new(),
+                },
+            });
+        if carrier.by == CarryBy::No && project.is_none() {
             return None;
         }
         let ctx = Ctx {
@@ -380,9 +471,15 @@ impl Hub {
             ..self.ctx(program.id, command, cwd)
         };
         let syncs = self.native.carry_syncs(program.id);
-        let mut made = self.begin(&ctx, syncs)?;
+        let begin = |by_dir: bool| {
+            let mut made = self.begin(&ctx, by_dir)?;
+            made.project = project.clone();
+            made.noted = project.is_some() && say == Say::Tool;
+            Some(made)
+        };
+        let mut made = begin(syncs)?;
         let mut servers = self.wanted(&ctx, &carrier, None, &mut made);
-        let nothing = servers.is_empty() && made.refused.is_empty();
+        let nothing = servers.is_empty() && made.refused.is_empty() && project.is_none();
         // 以前登记过的要去掉；别家没有要带的就不用写什么
         if nothing && !syncs {
             self.drop_new(&made, term);
@@ -395,6 +492,7 @@ impl Hub {
             dir: self.launches.dir(&made.key).to_string_lossy().into_owned(),
             runner: None,
             mcp,
+            project: self.noted(made),
         };
         let mut asked = ask(&made, servers.clone());
         let mut plan = self.planned(&carrier, &asked, &mut made);
@@ -402,7 +500,7 @@ impl Hub {
         if syncs && !plan.as_ref().is_ok_and(|plan| plan.shared) && !nothing {
             self.drop_new(&made, None);
             let why = plan.err();
-            made = self.begin(&ctx, false)?;
+            made = begin(false)?;
             servers = self.wanted(&ctx, &carrier, None, &mut made);
             asked = ask(&made, servers);
             plan = match why {
@@ -411,13 +509,16 @@ impl Hub {
             };
         }
         let ask = asked;
-        let plan = plan.and_then(|plan| {
-            let edited = words.edited(command, &plan.insert, &plan.drop);
+        let extra = placed(&carrier, &say, &ask, &mut made);
+        let edited = |plan: &CarryPlan| {
+            let insert = [&plan.insert[..], &extra[..]].concat();
+            let edited = words.edited(command, &insert, &plan.drop);
             match edited.len() > LONGEST.max(command.len()) {
                 true => Err(tr("命令过长").to_string()),
-                false => Ok((plan, edited)),
+                false => Ok(edited),
             }
-        });
+        };
+        let plan = plan.and_then(|plan| edited(&plan).map(|edited| (plan, edited)));
         // 登记只有共用的后台服务要；单独起的没有要带的，照原来的起
         if nothing && !plan.as_ref().is_ok_and(|(plan, _)| plan.shared) {
             self.drop_new(&made, term);
@@ -445,7 +546,16 @@ impl Hub {
                 made.refused
                     .extend(names.into_iter().map(|name| (name, why.clone())));
                 made.servers.clear();
-                (command.to_string(), Vec::new())
+                // 服务带不上，项目照带
+                let alone = edited(&CarryPlan::default());
+                let lost = match &alone {
+                    Err(long) => Some(long),
+                    Ok(_) => matches!(say, Say::Apply | Say::Tool).then_some(&why),
+                };
+                if let (Some(project), Some(why)) = (&mut made.project, lost) {
+                    project.why = why.clone();
+                }
+                (alone.unwrap_or_else(|_| command.to_string()), Vec::new())
             }
         };
         let key = self.keep(made, term);
@@ -464,7 +574,7 @@ impl Hub {
             return None;
         }
         let mut made = self.begin(&ctx, false)?;
-        let way = match self.meant(&program, &ctx.cwd).is_empty() {
+        let way = match self.meant(&program, &ctx.cwd, false).is_empty() {
             true => None,
             false => self.box_in(&mut made),
         };
@@ -483,6 +593,8 @@ impl Hub {
                 cwd: ctx.cwd.clone(),
             }),
             mcp: servers,
+            // 里面没有别的目录
+            project: None,
             ctx,
         };
         let mut argv = ask.ctx.argv.clone();
@@ -565,6 +677,8 @@ impl Hub {
                 servers: Vec::new(),
                 refused: Vec::new(),
                 wired: Vec::new(),
+                project: None,
+                noted: false,
                 ..old.clone()
             });
         }
@@ -591,8 +705,39 @@ impl Hub {
         Some(made)
     }
 
-    /// 清单里该给 `cwd` 里的 `program` 的几个。
-    fn meant(&self, program: &str, cwd: &str) -> Vec<Ready> {
+    /// 项目的说明写成文件，交给插件看的。
+    fn noted(&self, made: &Made) -> Option<CarryProject> {
+        let project = made.project.as_ref()?;
+        let file = self.launches.dir(&made.key).join(PROJECT);
+        if let Err(err) = private_file(&file, &project.note) {
+            crate::daemon::log(&format!("Cannot write {}: {err}", file.display()));
+        }
+        Some(CarryProject {
+            name: project.name.clone(),
+            dirs: project.dirs.clone(),
+            note: project.note.clone(),
+            file: slashed(&file),
+        })
+    }
+
+    /// 终端 `term` 里的会话带着哪个项目，说给它听的：太长的只说去读哪个文件。没带的是空的。
+    pub fn project_note(&self, term: &str) -> String {
+        let made = self.carried_in(term);
+        made.map_or_else(String::new, |made| self.said(&made))
+    }
+
+    fn said(&self, made: &Made) -> String {
+        match &made.project {
+            Some(project) if project.note.len() > NOTE_MAX => {
+                pointer(&slashed(&self.launches.dir(&made.key).join(PROJECT)))
+            }
+            Some(project) => project.note.clone(),
+            None => String::new(),
+        }
+    }
+
+    /// 清单里该给 `cwd` 里的 `program` 的几个。`noted`：项目的说明要它自己用工具去读。
+    fn meant(&self, program: &str, cwd: &str, noted: bool) -> Vec<Ready> {
         let keys = self.projects.of(cwd).map(|project| project.all);
         let mut all: Vec<Ready> = (self.all().into_iter())
             .filter(Ready::usable)
@@ -617,7 +762,7 @@ impl Hub {
             own(memory::SERVICE, memory::WIRE);
         }
         // 背景资料由它的钩子给（[`crate::context`]）
-        if program != "claude" && self.native.has_background() {
+        if program != "claude" && (noted || self.native.has_background()) {
             own(context::SERVICE, context::WIRE);
         }
         all
@@ -643,7 +788,11 @@ impl Hub {
         inside: Option<Option<&str>>,
         made: &mut Made,
     ) -> Vec<CarryServer> {
-        let all = self.meant(&ctx.program, &ctx.cwd);
+        // 只带得了目录的
+        if carrier.by == CarryBy::No {
+            return Vec::new();
+        }
+        let all = self.meant(&ctx.program, &ctx.cwd, made.noted);
         made.had = self.stamps(&ctx.program, &all);
         if all.is_empty() {
             return Vec::new();
@@ -717,6 +866,9 @@ impl Hub {
             let title = self.title(made, &one.option);
             made.refused.push((title, one.said().to_string()));
             made.servers.retain(|(_, wired)| *wired != one.option);
+        }
+        if let (Some(project), Some(one)) = (&mut made.project, &plan.project) {
+            project.why = one.said().to_string();
         }
     }
 
@@ -1023,7 +1175,8 @@ impl Hub {
         }
         let made = self.carried_in(term);
         let place = made.as_ref().map_or(cwd, |made| made.cwd.as_str());
-        let now = self.meant(program, place);
+        let noted = made.as_ref().is_some_and(|made| made.noted);
+        let now = self.meant(program, place, noted);
         let fresh = self.stamps(program, &now);
         let made = made.unwrap_or_default();
         let late = |id: &str| made.had.get(id) != fresh.get(id);
@@ -1076,13 +1229,18 @@ impl Hub {
         let made = self.launches.made.locked();
         let made = (made.values())
             .find(|made| !made.ticket.is_empty() && made.ticket == ask.ticket)
-            .map(|made| (made.program.clone(), made.cwd.clone()));
-        let (program, cwd) = made.ok_or_else(gone)?;
-        if let Some(told) = context::told(&self.native, &program, &cwd, ask) {
+            .cloned();
+        let made = made.ok_or_else(gone)?;
+        let (program, cwd) = (&made.program, &made.cwd);
+        let note = || match made.noted {
+            true => self.said(&made),
+            false => String::new(),
+        };
+        if let Some(told) = context::told(&self.native, program, cwd, ask, note) {
             return Ok(told);
         }
         let here = crate::memory::here().ok_or_else(gone)?;
-        Ok(here.tool(&program, &cwd, &ask.name, &ask.args))
+        Ok(here.tool(program, cwd, &ask.name, &ask.args))
     }
 
     /// 凭条要的那个服务，变量代好了。`spent`：刚用过、服务器不认的令牌。
@@ -1101,6 +1259,44 @@ impl Hub {
         self.resolve(&one, spent)
             .map_err(|why| refuse(ErrorCode::Failed, why))
     }
+}
+
+/// 项目要加的参数：别的目录，和清单里写了怎么给的说明。给不了的记下原因。
+fn placed(carrier: &Carrier, say: &Say, ask: &CarryAsk, made: &mut Made) -> Vec<String> {
+    let (Some(project), Some(kept)) = (&ask.project, &mut made.project) else {
+        return Vec::new();
+    };
+    let mut words = Vec::new();
+    let mut dirs = match carrier.dirs.is_empty() {
+        true => Vec::new(),
+        false => project.dirs.clone(),
+    };
+    match say {
+        Say::Flag(flag) => {
+            let given = |arg: &String| {
+                (arg.strip_prefix(flag))
+                    .is_some_and(|rest| rest.is_empty() || rest.starts_with('='))
+            };
+            match ask.ctx.argv.iter().any(given) {
+                true => kept.why = tf!("命令已使用 {flag}", flag = flag),
+                false => words.extend([flag.clone(), project.file.clone()]),
+            }
+        }
+        Say::Rules(name) => {
+            let dir = Path::new(&ask.dir).join("project");
+            let wrote = private_dir(&dir)
+                .and_then(|()| private_file(&dir.join(name), &project.note))
+                .map_err(|err| tf!("无法写入 {path}：{err}", path = dir.display(), err = err));
+            match wrote {
+                Ok(()) => dirs.push(slashed(&dir)),
+                Err(why) => kept.why = why,
+            }
+        }
+        _ => {}
+    }
+    // 写成一个词：有的这个参数能带好几个值，分开写会把后面的提示词也吞掉
+    words.extend(dirs.iter().map(|dir| format!("{}={dir}", carrier.dirs)));
+    words
 }
 
 /// 32 字节。

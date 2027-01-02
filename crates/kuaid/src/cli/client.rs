@@ -448,7 +448,7 @@ impl Client {
         }
     }
 
-    /// 改主机状态（仓库、工作区、预设、主机……），返回改完的整份。
+    /// 改主机状态（仓库、项目、预设、主机……），返回改完的整份。
     pub fn apply(&mut self, ops: Vec<fr_core::store::Op>) -> Result<fr_core::store::Store> {
         self.call_as(m::STATE_APPLY, json!({ "ops": ops }))
     }

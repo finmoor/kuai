@@ -8,6 +8,9 @@ use fr_plugin::serve::Reply;
 use serde_json::{Map, json};
 
 pub fn plan(ask: &CarryAsk) -> Reply<CarryPlan> {
+    if ask.mcp.is_empty() {
+        return Ok(CarryPlan::default());
+    }
     let mut servers = Map::new();
     for one in &ask.mcp {
         let config = match one.kind {

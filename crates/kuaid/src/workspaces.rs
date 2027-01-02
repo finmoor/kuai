@@ -1,18 +1,18 @@
-//! 这台电脑保存的仓库列表和工作区（格式和改法见 `fr_core::store`）。
+//! 这台电脑保存的仓库列表和项目（格式和改法见 `fr_core::store`）。
 //!
 //! 所有客户端共用一份：`state.apply` 一次执行一串改动，改完存盘，再推给订阅 `state` 的客户端
 //! （包括改的那一个，见 `events`）。几台电脑同时改，按到达的先后依次执行。
 //! 第一次用到时才读文件，不用它的客户端不碰它。这台电脑的标识和状态文件放在一起，也在这里取。
 
 use crate::sync::LockExt as _;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 
 use anyhow::Result;
 use fr_core::events::Topic;
 use fr_core::look::{Part, SHELL};
-use fr_core::store::{self, Found, Op, Server, Store};
+use fr_core::store::{self, Found, Op, RepoRef, Server, Store};
 use serde_json::Value;
 
 use crate::events::{Events, Now};
@@ -31,6 +31,23 @@ pub struct Workspaces {
     events: OnceLock<Arc<Events>>,
     /// 改过了告诉谁（同步，见 [`Self::on_change`]）
     changed: OnceLock<Arc<dyn Fn() + Send + Sync>>,
+}
+
+/// 放进项目的目录是不是仓库，照盘上的：不是的不进仓库列表（各端不一定看得到这台的盘）。
+fn looked(op: &Op) -> Op {
+    match op {
+        Op::AddToWorkspace { id, repo } if repo.server.is_none() => {
+            let dir = Path::new(&repo.path);
+            Op::AddToWorkspace {
+                id: id.clone(),
+                repo: RepoRef {
+                    plain: dir.is_dir() && !dir.join(".git").exists(),
+                    ..repo.clone()
+                },
+            }
+        }
+        op => op.clone(),
+    }
 }
 
 impl Workspaces {
@@ -249,7 +266,7 @@ impl Workspaces {
             }
             let machine = self.machine.get().map(String::as_str);
             Ok((ops.iter())
-                .flat_map(|op| now.unlaid(op.clone(), machine))
+                .flat_map(|op| now.unlaid(looked(op), machine))
                 .collect())
         })?;
         let moved = guard.as_ref() != Some(&updated.after);

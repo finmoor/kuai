@@ -193,7 +193,7 @@ fn unpad(cmd: Command) -> Command {
 }
 
 /// `kuai hook <程序>`：AI 程序的钩子运行它（见 `crate::hooks`），报给常驻进程。总是成功：失败的 Claude Code 在界面上
-/// 报错。它把钩子的输出加进对话，所以只打印插件给的背景资料（`crate::context`）。不在 Kuai 的会话里、常驻进程没在跑的不报。
+/// 报错。它把钩子的输出加进对话，所以只打印项目的说明、插件给的资料（`crate::context`）。不在 Kuai 的会话里、常驻进程没在跑的不报。
 pub fn hook(args: &[&str]) -> i32 {
     let Some(&program) = args.first() else {
         return 0;
@@ -222,21 +222,24 @@ pub fn hook(args: &[&str]) -> i32 {
             .and_then(|arg| serde_json::from_str(arg).ok())
             .unwrap_or_default(),
     };
-    let Some(event) = crate::hooks::event_of(program, &payload) else {
+    let event = crate::hooks::event_of(program, &payload);
+    if event.is_none() && !crate::context::asks(&payload) {
         return 0;
-    };
-    let hook = fr_core::protocol::TermHook {
-        term,
-        program: program.to_string(),
-        event,
-    };
+    }
     if let Ok(Some(mut client)) = client::Client::running() {
-        let _ = client.call(
-            fr_core::protocol::method::TERM_HOOK,
-            serde_json::json!(hook),
-        );
+        if let Some(event) = event {
+            let hook = fr_core::protocol::TermHook {
+                term: term.clone(),
+                program: program.to_string(),
+                event,
+            };
+            let _ = client.call(
+                fr_core::protocol::method::TERM_HOOK,
+                serde_json::json!(hook),
+            );
+        }
         if hooks == Some(Hooks::Claude)
-            && let Some(text) = crate::context::hooked(&mut client, program, &payload)
+            && let Some(text) = crate::context::hooked(&mut client, program, &term, &payload)
         {
             outln!("{text}");
         }
@@ -291,7 +294,7 @@ fn dispatch(which: Cmd, ctx: &Ctx) -> anyhow::Result<()> {
         Cmd::Session(cmd) => session::session(ctx, cmd),
         Cmd::Archive(cmd) => session::archive(ctx, cmd),
         Cmd::Repo(cmd) => data::repo(ctx, cmd),
-        Cmd::Workspace(cmd) => data::workspace(ctx, cmd),
+        Cmd::Project(cmd) => data::project(ctx, cmd),
         Cmd::Preset(cmd) => data::preset(ctx, cmd),
         Cmd::Host(cmd) => data::host(ctx, cmd),
         Cmd::Ssh(cmd) => ssh::ssh(ctx, cmd),

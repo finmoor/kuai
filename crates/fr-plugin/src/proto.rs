@@ -258,7 +258,7 @@ pub struct Origin {
     pub cwd: String,
 }
 
-/// `carry.apply`：起程序以前，把 Kuai 替会话准备的（MCP 服务）写成这家认的样子。
+/// `carry.apply`：起程序以前，把 Kuai 替会话准备的（MCP 服务、项目的说明）写成这家认的样子。
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct CarryAsk {
     /// `argv` 是要运行的命令，`env` 是这次真正生效的变量
@@ -275,6 +275,22 @@ pub struct CarryAsk {
     pub runner: Option<Inside>,
     #[serde(default)]
     pub mcp: Vec<CarryServer>,
+    /// 会话开在一个项目的起始目录里
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub project: Option<CarryProject>,
+}
+
+/// 会话所在的项目。别的目录由 kuaid 照清单的 `dirs` 带上，这里只管说明。
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct CarryProject {
+    pub name: String,
+    /// 会话的目录以外，要让程序能读写的目录
+    pub dirs: Vec<String>,
+    /// 给 AI 的说明，有好几行
+    pub note: String,
+    /// 说明已经写在这个文件里
+    pub file: String,
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -338,6 +354,9 @@ pub struct CarryPlan {
     /// 带不了的
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub refused: Vec<Refused>,
+    /// 项目的说明没带上：原因
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub project: Option<Refused>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]

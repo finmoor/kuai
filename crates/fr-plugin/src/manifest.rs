@@ -407,6 +407,22 @@ pub struct CarryDef {
     pub sse: bool,
     /// 从哪一版起认技能目录里的链接（Windows 上是目录联接）；不写是都认。更早的放副本
     pub skill_links: String,
+    /// 哪个参数让它能读写会话目录以外的一个目录（`--add-dir`），几个目录写几次；不写是不用说
+    pub dirs: String,
+    /// 项目的说明怎么给它；不写的，带得上 MCP 服务的给一个工具去读
+    pub note: Option<CarryNote>,
+}
+
+/// 写一个。
+#[derive(Debug, Clone, Default, PartialEq, Deserialize)]
+#[serde(default)]
+pub struct CarryNote {
+    /// 把一个文件里的话加进系统提示词的参数（`--append-system-prompt`）
+    pub flag: String,
+    /// `dirs` 带上的目录里，它会读叫这个名字的规则文件（`AGENTS.md`）
+    pub rules: String,
+    /// 由 `carry.apply` 带上
+    pub apply: bool,
 }
 
 /// `flag`、`file` 写一个。

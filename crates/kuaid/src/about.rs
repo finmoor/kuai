@@ -403,6 +403,22 @@ impl Seat {
     }
 }
 
+/// 动别的目录里的文件以前（[`crate::folders`]），`program` 该看那里的哪个文件：它自己认的在前，别家的也算，没人告诉它就
+/// 不会读。
+pub(crate) fn rule_names(program: &str) -> &'static [&'static str] {
+    match program {
+        "claude" => &["CLAUDE.md", ".claude/CLAUDE.md", "AGENTS.md"],
+        "codex" => &[
+            "AGENTS.override.md",
+            "AGENTS.md",
+            "CLAUDE.md",
+            ".claude/CLAUDE.md",
+        ],
+        "agy" => &["AGENTS.md", "GEMINI.md", "CLAUDE.md", ".claude/CLAUDE.md"],
+        _ => &["AGENTS.md", "CLAUDE.md", ".claude/CLAUDE.md"],
+    }
+}
+
 /// 工作树的主仓库；不是工作树的是 None。
 pub(crate) fn main_repo(root: &Path) -> Option<PathBuf> {
     let text = std::fs::read_to_string(root.join(".git")).ok()?;

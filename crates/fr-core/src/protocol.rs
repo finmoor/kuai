@@ -78,6 +78,8 @@ pub const API: u32 = 1;
 /// - `mcp`：MCP 服务的清单，由 Kuai 启动的会话带上（`mcp.*`，见 [`crate::mcp`]）
 /// - `plugin_auto`：自动更新官方插件（[`crate::store::Op::SetPluginAuto`]）
 /// - `go_on`：额度重置后自动继续（[`crate::store::Op::SetGoOn`]、`chat.go_on`、[`crate::agent::Info::rest`]）
+/// - `projects`：项目有起始目录，会话带上别的目录（[`crate::store::Op::StartWorkspace`]、
+///   [`crate::store::Op::AboutInWorkspace`]、`project.brief`，见 [`crate::folders`]）
 pub const CAPABILITIES: &[&str] = &[
     CAP_PROXY,
     CAP_HOSTS,
@@ -90,6 +92,7 @@ pub const CAPABILITIES: &[&str] = &[
     CAP_SLEEP,
     CAP_QUOTA_SET,
     CAP_GO_ON,
+    CAP_PROJECTS,
     CAP_PLUGIN_AUTO,
     CAP_MAIL,
     CAP_CLOSE,
@@ -209,6 +212,9 @@ pub const CAP_QUOTA_SET: &str = "quota_set";
 
 /// 见 [`CAPABILITIES`]。
 pub const CAP_GO_ON: &str = "go_on";
+
+/// 见 [`CAPABILITIES`]。
+pub const CAP_PROJECTS: &str = "projects";
 
 /// 见 [`CAPABILITIES`]。
 pub const CAP_PLUGIN_AUTO: &str = "plugin_auto";

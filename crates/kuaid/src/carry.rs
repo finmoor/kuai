@@ -3,7 +3,7 @@
 //!
 //! **漏不了**：输入一行、直接运行的只收 [`Line`]，它只有这里造得出来。加新的入口时，会话要带什么不用再想一遍。
 //!
-//! 现在带上的：状态钩子（[`crate::hooks`]）、MCP 服务（[`crate::mcp::launch`]，带不上的照没带的命令起）。运行环境
+//! 现在带上的：状态钩子（[`crate::hooks`]）、MCP 服务和会话所在的项目（[`crate::mcp::launch`]，带不上的照没带的命令起）。运行环境
 //! 包好的看不出里面是哪家了，照原样：包以前已经带上了（[`crate::native::runners`]）。
 //!
 //! 真要输入的那一刻才拼：等代理、运行准备命令的时候，设置可能改了。
@@ -71,8 +71,13 @@ pub(crate) struct Carried {
 
 /// 给要起的命令 `launch` 带上该带的。`cwd`：终端的目录。
 pub(crate) fn prepare(launch: &Launch, cwd: &str, way: Way, who: For) -> Carried {
+    // 运行环境里没有项目的别的目录
+    let bound = (crate::folders::here())
+        .filter(|_| way == Way::Own)
+        .zip(Program::of_command(&launch.command))
+        .and_then(|(folders, program)| folders.bound(cwd, program.id));
     let mut launch = match way {
-        Way::Own => crate::hooks::adjust(launch, cwd),
+        Way::Own => crate::hooks::adjust(launch, cwd, bound.as_ref()),
         Way::Boxed => launch.clone(),
     };
     let term = match who {
@@ -81,7 +86,7 @@ pub(crate) fn prepare(launch: &Launch, cwd: &str, way: Way, who: For) -> Carried
     };
     let carried = (crate::mcp::hub())
         .filter(|_| way != Way::Boxed && who != For::Nobody)
-        .and_then(|hub| hub.carry(&launch.command, cwd, term))
+        .and_then(|hub| hub.carry(&launch.command, cwd, term, bound))
         .unwrap_or_default();
     if !carried.command.is_empty() {
         launch.command = carried.command;

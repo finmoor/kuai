@@ -1,5 +1,5 @@
-//! 各家程序怎么带上 Kuai 的 MCP 服务，由做这家的插件说：清单里写一种参数、一个配置文件（`[agent.carry]`、
-//! `[program.carry]`），或者答 `carry.apply`。插件自带的 MCP 服务（`[[mcp]]`）也从这里来。
+//! 各家程序怎么带上 Kuai 的 MCP 服务、项目的目录和说明，由做这家的插件说：清单里写一种参数、一个配置文件
+//! （`[agent.carry]`、`[program.carry]`），或者答 `carry.apply`。插件自带的 MCP 服务（`[[mcp]]`）也从这里来。
 
 use std::collections::BTreeMap;
 use std::sync::Mutex;
@@ -8,7 +8,7 @@ use std::time::{Duration, Instant};
 use fr_core::mcp::Kind;
 use fr_core::offers::What;
 use fr_core::program::Program;
-use fr_plugin::manifest::{By, CarryMcp, Group, Os};
+use fr_plugin::manifest::{By, CarryDef, CarryMcp, CarryNote, Group, Os};
 use fr_plugin::proto::{CarryAsk, CarryOwned, CarryPlan, CarrySync, CarrySynced, Ctx, OwnServer};
 
 use super::plugins::Plugins;
@@ -23,9 +23,14 @@ const ASK_AGAIN: Duration = Duration::from_secs(3600);
 /// 一家程序怎么带。
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct Carrier {
+    /// MCP 服务怎么带
     pub by: CarryBy,
     /// 认旧的 SSE 传输
     pub sse: bool,
+    /// 哪个参数带上一个目录；空的是不用说
+    pub dirs: String,
+    /// 项目的说明怎么给
+    pub note: Option<CarryNote>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq)]
@@ -56,27 +61,32 @@ pub struct Offered {
 
 impl Plugins {
     fn carrier(&self, program: &str) -> Carrier {
-        if let Some(manifest) = self.pick(program, Group::Session, None) {
-            let sse = manifest.carry().is_some_and(|carry| carry.sse);
-            if manifest.does(Group::Session, "carry", None, Os::here()) == By::Plugin {
-                let by = CarryBy::Plugin;
-                return Carrier { by, sse };
-            }
-            if let Some(mcp) = manifest.carry().and_then(|carry| carry.mcp.clone()) {
-                let by = CarryBy::Def(mcp);
-                return Carrier { by, sse };
-            }
-        }
-        // 只有定义、没有会话组的
-        (self.manifests_of(program).iter())
+        let picked = self.pick(program, Group::Session, None);
+        let all = self.manifests_of(program);
+        // 会话由谁做的先看，再看只有定义、没有会话组的
+        let defs: Vec<&CarryDef> = (picked.iter().chain(&all))
             .filter_map(|manifest| manifest.carry())
-            .find_map(|carry| {
-                Some(Carrier {
-                    by: CarryBy::Def(carry.mcp.clone()?),
-                    sse: carry.sse,
-                })
-            })
-            .unwrap_or_default()
+            .collect();
+        let by_plugin = picked.as_ref().is_some_and(|manifest| {
+            manifest.does(Group::Session, "carry", None, Os::here()) == By::Plugin
+        });
+        let (by, sse) = match by_plugin {
+            true => {
+                let own = picked.as_ref().and_then(|manifest| manifest.carry());
+                (CarryBy::Plugin, own.is_some_and(|carry| carry.sse))
+            }
+            false => (defs.iter())
+                .find_map(|carry| Some((CarryBy::Def(carry.mcp.clone()?), carry.sse)))
+                .unwrap_or_default(),
+        };
+        Carrier {
+            by,
+            sse,
+            dirs: (defs.iter().map(|carry| carry.dirs.clone()))
+                .find(|flag| !flag.is_empty())
+                .unwrap_or_default(),
+            note: defs.iter().find_map(|carry| carry.note.clone()),
+        }
     }
 }
 

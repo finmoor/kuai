@@ -1,4 +1,5 @@
 use super::*;
+use crate::folders::Bound;
 use fr_core::mcp::Var;
 use serde_json::json;
 use std::path::Path;
@@ -75,7 +76,7 @@ impl Bench {
     }
 
     pub fn carry(&self, command: &str) -> Option<super::launch::Carried> {
-        self.hub.carry(command, &self.app(), Some("t1"))
+        self.hub.carry(command, &self.app(), Some("t1"), None)
     }
 }
 
@@ -374,7 +375,7 @@ fn 范围照项目算_自己配了同名的用它自己的() {
     assert!(bench.carry("claude").is_some());
     let home = bench.home.to_string_lossy().into_owned();
     assert!(
-        bench.hub.carry("claude", &home, None).is_none(),
+        bench.hub.carry("claude", &home, None, None).is_none(),
         "不在项目里"
     );
     assert_eq!(bench.hub.board().projects[0].name, "app");
@@ -394,7 +395,7 @@ fn codex_写在启动参数里_不碰它的配置目录() {
     let bench = Bench::new();
     bench.put(url("a"), &[]).unwrap();
     let made = (bench.hub)
-        .carry("codex resume 0199 -p work", &bench.app(), Some("t9"))
+        .carry("codex resume 0199 -p work", &bench.app(), Some("t9"), None)
         .unwrap();
     assert!(made.command.starts_with("codex -c "), "{}", made.command);
     assert!(
@@ -409,16 +410,76 @@ fn codex_写在启动参数里_不碰它的配置目录() {
     let work = bench.home.join(".codex/work.config.toml");
     std::fs::create_dir_all(work.parent().unwrap()).unwrap();
     std::fs::write(work, "[mcp_servers.a]\nurl = 'https://own'").unwrap();
-    let same = bench.hub.carry("codex -p work", &bench.app(), Some("t8"));
+    let same = (bench.hub).carry("codex -p work", &bench.app(), Some("t8"), None);
     assert_eq!(same.unwrap().command, "codex -p work");
     let made = bench.hub.carried_in("t8").unwrap();
     assert_eq!((made.servers.len(), made.refused.len()), (0, 1));
     // 太长的一行 cmd 放不下
     let long = format!("codex -m {}", "x".repeat(super::launch::LONGEST));
-    let made = bench.hub.carry(&long, &bench.app(), Some("t7")).unwrap();
+    let made = (bench.hub)
+        .carry(&long, &bench.app(), Some("t7"), None)
+        .unwrap();
     assert_eq!(made.command, long);
     bench.hub.tidy_at(u64::MAX / 2);
     assert!(bench.hub.carried_in("t9").is_none());
+}
+
+/// 会话开在一个项目里：别的目录、说明。
+fn bound(note: &str) -> Option<Bound> {
+    Some(Bound {
+        id: "w1".into(),
+        name: "Mochi".into(),
+        dirs: vec!["D:/src/mochi".into(), "D:/old/my app".into()],
+        note: note.into(),
+    })
+}
+
+#[test]
+fn 项目的目录写进参数_说明各家各的给法() {
+    let bench = Bench::new();
+    let carry = |command: &str, note: &str| {
+        let made = (bench.hub).carry(command, &bench.app(), Some("t1"), bound(note));
+        let made = made.unwrap().command;
+        (made, bench.hub.carried_in("t1").unwrap().project.unwrap())
+    };
+    let dirs = "--add-dir=D:/src/mochi \"--add-dir=D:/old/my app\"";
+    // Claude Code：说明由钩子来取，太长的只说去读哪个文件
+    let (made, kept) = carry("claude --model opus", "<project>");
+    assert_eq!(made, format!("claude {dirs} --model opus"));
+    assert_eq!((&*kept.name, &*kept.why), ("Mochi", ""));
+    assert_eq!(bench.hub.project_note("t1"), "<project>");
+    assert_eq!(bench.hub.project_note("t2"), "");
+    carry("claude", &"x".repeat(7000));
+    let said = bench.hub.project_note("t1");
+    let file = said.split("read ").nth(1).unwrap().split(" in full").next();
+    let text = std::fs::read_to_string(file.unwrap()).unwrap();
+    assert_eq!(text.len(), 7000, "{said}");
+    // Codex：敲不进几行的字，说去读哪个文件
+    let (made, _) = carry("codex resume 0199", "<project>");
+    assert!(
+        made.starts_with("codex -c \"developer_instructions='"),
+        "{made}"
+    );
+    assert!(made.contains("/project.md in full"), "{made}");
+    assert!(made.ends_with(&format!(" {dirs} resume 0199")), "{made}");
+    // Antigravity：多带一个目录，里面是它认的规则文件。没同意写它的配置文件，照带
+    bench.put(url("a"), &[]).unwrap();
+    let (made, kept) = carry("agy", "<project>");
+    assert!(
+        made.starts_with(&format!("agy {dirs} --add-dir=")),
+        "{made}"
+    );
+    let dir = made.rsplit("--add-dir=").next().unwrap().trim_matches('"');
+    let rules = Path::new(dir).join("AGENTS.md");
+    assert_eq!(std::fs::read_to_string(rules).unwrap(), "<project>");
+    assert!(kept.why.is_empty());
+    assert_eq!(bench.hub.carried_in("t1").unwrap().refused.len(), 1);
+    // pi：目录不用说；用户自己用了这个参数的不抢
+    let (made, _) = carry("pi", "<project>");
+    assert!(made.contains(" --append-system-prompt "), "{made}");
+    assert!(!made.contains("--add-dir"), "{made}");
+    let (_, kept) = carry("pi --append-system-prompt own.md", "<project>");
+    assert!(kept.why.contains("--append-system-prompt"), "{}", kept.why);
 }
 
 #[test]
