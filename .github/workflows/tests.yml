@@ -1,0 +1,108 @@
+# 一个系统上的整套测试，几台机器分着编、分着测。由 ci.yml 调。
+# 每组（group）第一台编，编好打成一包传上来，和同组别的几台各测一份。别的几台不等它编完才开机：它编的同时
+# 先备好自己，包一传上来就跑（见 tools/ci/await.sh）。
+name: Tests
+
+on:
+  workflow_call:
+    inputs:
+      os: { type: string, required: true }
+      name: { type: string, required: true }
+      # 每台一项：{"group":"app","pick":"--bin fr-app","part":"1/3"}。pick 挑编哪些测试，只能照目标的种类、
+      # 名字挑；用 -p、--exclude 少带几个包，依赖的特性就变了，两百多个依赖要重编，缓存白存
+      machines: { type: string, required: true }
+
+permissions:
+  contents: read
+  actions: read
+
+defaults:
+  run:
+    shell: bash
+
+env:
+  NEXTEST: 0.9.155
+  CARGO_INCREMENTAL: 0
+  # 不要调试信息：编得快，包小一大半。断言挂在哪一行照样写着
+  CARGO_PROFILE_DEV_DEBUG: 0
+  CARGO_PROFILE_DEV_STRIP: symbols
+
+jobs:
+  test:
+    name: ${{ matrix.group }} ${{ matrix.part }}
+    runs-on: ${{ inputs.os }}
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        include: ${{ fromJSON(inputs.machines) }}
+    env:
+      PACK: tests-${{ inputs.name }}-${{ matrix.group }}
+      FIRST: ${{ startsWith(matrix.part, '1/') }}
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: true
+          persist-credentials: false
+      - uses: ./.github/actions/setup
+      # 插件是 Node.js 写的
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - uses: Swatinem/rust-cache@v2
+        if: env.FIRST == 'true'
+        with:
+          shared-key: tests-${{ matrix.group }}
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+      - name: 编
+        if: env.FIRST == 'true'
+        run: cargo nextest archive --workspace ${{ matrix.pick }} --archive-file tests.tar.zst --zstd-level 3
+      - uses: actions/upload-artifact@v4
+        if: env.FIRST == 'true'
+        with:
+          name: ${{ env.PACK }}
+          path: tests.tar.zst
+          compression-level: 0
+          retention-days: 1
+      # 界面、映射盘的测试要用真的 kuaid，它是另一组编的
+      - uses: actions/upload-artifact@v4
+        if: env.FIRST == 'true' && matrix.group == 'kuaid'
+        with:
+          name: kuaid-${{ inputs.name }}
+          path: target/debug/kuaid.exe
+          retention-days: 1
+
+      - name: 等编好
+        if: env.FIRST != 'true'
+        env:
+          PART: ${{ matrix.part }}
+        run: bash tools/ci/await.sh "$PACK" '${{ inputs.name }} / ${{ matrix.group }} 1/' 120
+      - uses: actions/download-artifact@v4
+        if: env.FIRST != 'true'
+        with:
+          name: ${{ env.PACK }}
+      - name: 等 kuaid
+        if: matrix.group == 'app' || matrix.group == 'lib'
+        run: bash tools/ci/await.sh kuaid-${{ inputs.name }} '${{ inputs.name }} / kuaid 1/'
+      - uses: actions/download-artifact@v4
+        if: matrix.group == 'app' || matrix.group == 'lib'
+        with:
+          name: kuaid-${{ inputs.name }}
+          path: target/debug
+
+      # 解在编的时候的位置上：测试里写着编的时候的路径。测试的临时目录照这个标记找 target
+      - name: 测
+        run: |
+          mkdir -p target/tmp && echo 'Signature: 8a477f597d28d172789f06886806bc55' > target/CACHEDIR.TAG
+          cargo nextest run --profile ci --archive-file tests.tar.zst --extract-to . --extract-overwrite \
+            --workspace-remap . --partition slice:${{ matrix.part }} --test-threads 8
+
+      # 插件的 Python SDK 在 Windows 上读写标准输入输出的办法不一样
+      - if: matrix.group == 'lib'
+        run: python plugins/sdk/test.py
+      # 只有调试版才编的代码（cfg(debug_assertions)）被别处用到，测试看不出来，发版才编不过
+      - name: 照发布版检查
+        if: inputs.name == 'linux' && env.FIRST == 'true'
+        run: cargo check --release -p kuaid -p fr-app

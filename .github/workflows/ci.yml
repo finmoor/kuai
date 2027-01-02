@@ -1,7 +1,8 @@
-# 推到 main、修复旧版的 release/ 分支、提 PR 时跑测试：Windows、Linux 各跑一遍整个工作区的测试。
-# kuaid 常驻那一套（拉起、终端断开后还在、升级不断终端）两个系统各有一份实现、各测各的：
-# Windows 版（crates/kuaid/tests/windows.rs）在 windows 任务里，Linux 版（tests/linux.rs）在 linux 任务里。
-# Linux 任务和发版时一样在 ubuntu-22.04 上（发布的 Linux 版客户端要 glibc 2.35 及以上）。
+# 推到 main、修复旧版的 release/ 分支、提 PR 时跑测试：Windows、Linux 各一遍（tests.yml），网页端一遍。
+# kuaid 常驻那一套（拉起、终端断开后还在、升级不断终端）两个系统各有一份实现、各测各的。
+# 测过的代码不再测（见 tools/ci/state.mjs）：只改版本号、安卓、说明文档的，半分钟内就过。
+# 同一个分支又推了新的，旧的那次停掉；main 上的都跑完：标签指着的那个提交要等它的结果（见 release.yml）。
+# 一共 14 台，加上同时编安装包的 6 台，正好是 GitHub 让同时用的 20 台。
 name: CI
 
 on:
@@ -9,76 +10,114 @@ on:
     branches: [main, 'release/**']
   pull_request:
 
+concurrency:
+  group: ci-${{ github.ref == 'refs/heads/main' && github.sha || github.ref }}
+  cancel-in-progress: true
+
 permissions:
   contents: read
+  actions: read
 
 jobs:
+  plan:
+    runs-on: ubuntu-latest
+    outputs:
+      rust: ${{ steps.tested.outputs.rust }}
+      rust_done: ${{ steps.tested.outputs.rust_done }}
+      web: ${{ steps.tested.outputs.web }}
+      web_done: ${{ steps.tested.outputs.web_done }}
+    steps:
+      - uses: actions/checkout@v4
+      - id: tested
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: node tools/ci/state.mjs tested | tee -a "$GITHUB_OUTPUT"
+
   windows:
-    runs-on: windows-latest
-    steps:
-      - uses: actions/checkout@v4
-        with:
-          submodules: true
-      - uses: dtolnay/rust-toolchain@stable
-      - uses: Swatinem/rust-cache@v2
-      # 另装的插件是 Node.js、Python 写的：crates/kuaid/tests/plugins.rs 真装上跑
-      - uses: actions/setup-node@v4
-        with:
-          node-version: 22
-      # 标准输入输出两个系统不一样；别的插件的测试在 web 任务里
-      - name: Python 的 SDK
-        run: python plugins/sdk/test.py
-      - name: 测试
-        run: cargo test --workspace
+    needs: plan
+    if: needs.plan.outputs.rust_done != 'true'
+    uses: ./.github/workflows/tests.yml
+    with:
+      os: windows-latest
+      name: windows
+      # 编得慢，分三台：库的单元测试；常驻进程，和各包 tests/ 下的；电脑版界面
+      machines: |
+        [
+          {"group": "lib", "pick": "--lib", "part": "1/1"},
+          {"group": "kuaid", "pick": "--bin kuaid --test '*'", "part": "1/5"},
+          {"group": "kuaid", "pick": "--bin kuaid --test '*'", "part": "2/5"},
+          {"group": "kuaid", "pick": "--bin kuaid --test '*'", "part": "3/5"},
+          {"group": "kuaid", "pick": "--bin kuaid --test '*'", "part": "4/5"},
+          {"group": "kuaid", "pick": "--bin kuaid --test '*'", "part": "5/5"},
+          {"group": "app", "pick": "--bin fr-app", "part": "1/3"},
+          {"group": "app", "pick": "--bin fr-app", "part": "2/3"},
+          {"group": "app", "pick": "--bin fr-app", "part": "3/3"}
+        ]
 
+  # 和发版时一样在 22.04 上（发布的 Linux 版客户端要 glibc 2.35 及以上）
   linux:
-    runs-on: ubuntu-22.04
-    steps:
-      - uses: actions/checkout@v4
-        with:
-          submodules: true
-      - uses: dtolnay/rust-toolchain@stable
-      - uses: Swatinem/rust-cache@v2
-      # 和 release.yml 的 linux 任务一样
-      - name: 装 GPUI 要的开发包
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y --no-install-recommends \
-            libasound2-dev libfontconfig-dev libfreetype-dev libwayland-dev libx11-xcb-dev \
-            libxkbcommon-dev libxkbcommon-x11-dev libvulkan-dev libzstd-dev
-      - uses: actions/setup-node@v4
-        with:
-          node-version: 22
-      - name: 测试（含 kuaid 的 tests/linux.rs、tests/plugins.rs）
-        run: cargo test --workspace
-      # 只有调试版才编的代码（cfg(debug_assertions)）被别处用到，上面的测试看不出来，发版才编不过
-      - name: 照发布版检查
-        run: cargo check --release -p kuaid -p fr-app
+    needs: plan
+    if: needs.plan.outputs.rust_done != 'true'
+    uses: ./.github/workflows/tests.yml
+    with:
+      os: ubuntu-22.04
+      name: linux
+      machines: |
+        [
+          {"group": "all", "pick": "", "part": "1/4"},
+          {"group": "all", "pick": "", "part": "2/4"},
+          {"group": "all", "pick": "", "part": "3/4"},
+          {"group": "all", "pick": "", "part": "4/4"}
+        ]
 
-  # 网页端（web/）：核心编成 WebAssembly，界面过类型检查、打包（缺英文译文时打包不过）
+  # 网页端（web/）：核心编成 WebAssembly，界面过类型检查、打包（缺英文译文时打包不过）；插件和 SDK 自己的测试
   web:
+    needs: plan
+    if: needs.plan.outputs.web_done != 'true'
     runs-on: ubuntu-22.04
+    env:
+      # 只为测试编：不照发布时那样挤体积
+      CARGO_PROFILE_WEB_LTO: 'false'
+      CARGO_PROFILE_WEB_OPT_LEVEL: 1
+      CARGO_PROFILE_WEB_CODEGEN_UNITS: 16
     steps:
       - uses: actions/checkout@v4
         with:
           submodules: true
-      - uses: dtolnay/rust-toolchain@stable
-        with:
-          targets: wasm32-unknown-unknown
+      - run: rustup target add wasm32-unknown-unknown
       - uses: Swatinem/rust-cache@v2
+        with:
+          save-if: ${{ github.ref == 'refs/heads/main' }}
       - uses: actions/setup-node@v4
         with:
           node-version: 22
           cache: npm
           cache-dependency-path: web/package-lock.json
-      # 插件和它们用的 SDK：认画面的样本、读记录、认会话、收发
       - name: 插件的测试
         run: |
           node --test plugins/sdk/test.js plugins/official/plugins/*/test.js
           for test in plugins/sdk/test.py plugins/official/plugins/*/test.py; do python3 "$test"; done
       - name: 装 wasm-bindgen（版本同 crates/fr-web/Cargo.toml）
-        run: |
-          version=$(sed -n 's/^wasm-bindgen = "=\(.*\)"$/\1/p' crates/fr-web/Cargo.toml)
-          cargo install wasm-bindgen-cli --version "$version" --locked
+        run: bash tools/ci/wasm-bindgen.sh
       - name: 打包
         run: node web/scripts/all.mjs
+
+  # 都过了：留下这份代码的编号，下次一样的不再测
+  done:
+    needs: [plan, windows, linux, web]
+    if: "!cancelled() && !contains(needs.*.result, 'failure')"
+    runs-on: ubuntu-latest
+    steps:
+      - run: date > tested
+      - uses: actions/upload-artifact@v4
+        if: needs.plan.outputs.rust_done != 'true'
+        with:
+          name: tested-rust-${{ needs.plan.outputs.rust }}
+          path: tested
+          retention-days: 30
+      - uses: actions/upload-artifact@v4
+        if: needs.plan.outputs.web_done != 'true'
+        with:
+          name: tested-web-${{ needs.plan.outputs.web }}
+          path: tested
+          retention-days: 30

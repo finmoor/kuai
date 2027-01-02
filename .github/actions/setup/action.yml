@@ -1,0 +1,30 @@
+# 编、跑测试的机器共用的准备：cargo-nextest（设了 NEXTEST 才装），Linux 上界面程序要的系统库。Rust 用镜像里
+# 装好的（每周更新）。
+name: setup
+runs:
+  using: composite
+  steps:
+    - name: cargo-nextest
+      if: env.NEXTEST != ''
+      shell: bash
+      run: |
+        case "$RUNNER_OS" in Windows) kind=windows-tar ;; *) kind=linux ;; esac
+        curl -sSfL --retry 3 "https://get.nexte.st/$NEXTEST/$kind" | tar zxf - -C ~/.cargo/bin
+        rustc --version
+    # 存下装过的包：只有 1 MB 多，可每次装之前要先下三十多 MB 的目录，碰上慢的时候要五分钟
+    - uses: actions/cache@v4
+      if: runner.os == 'Linux'
+      with:
+        path: ~/debs
+        key: debs-22.04-1
+    - name: 界面程序要的系统库
+      if: runner.os == 'Linux'
+      shell: bash
+      run: |
+        mkdir -p ~/debs/partial
+        if ls ~/debs/*.deb > /dev/null 2>&1 && sudo dpkg -i ~/debs/*.deb > /dev/null 2>&1; then exit 0; fi
+        sudo apt-get update -qq
+        sudo apt-get install -y -qq --no-install-recommends -o Dir::Cache::archives="$HOME/debs" -o APT::Keep-Downloaded-Packages=true \
+          libasound2-dev libfontconfig-dev libfreetype-dev libwayland-dev libx11-xcb-dev \
+          libxkbcommon-dev libxkbcommon-x11-dev libvulkan-dev libzstd-dev > /dev/null
+        sudo chown -R "$USER" ~/debs && rm -rf ~/debs/partial ~/debs/lock && ls ~/debs
