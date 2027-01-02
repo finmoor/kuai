@@ -155,6 +155,7 @@
 - When Antigravity retries a failed request on its own, the chat no longer shows the turn as failed, and the error is removed once the retry succeeds.
 - Fixed Antigravity sessions shown as idle, and completion notices sent too early, while steps were listed and a message was queued.
 - Antigravity's questions also let you type your own answer right below them. In multiple-choice questions, it is sent along with the options you picked.
+- Fixed an Antigravity subagent sometimes still shown as running after it was stopped.
 - Fixed the working time including the previous turn when queued messages are handled one after another.
 
 ## 3.5.0

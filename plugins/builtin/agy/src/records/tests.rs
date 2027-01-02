@@ -645,7 +645,11 @@ fn 人停掉_拒绝了的子代理_当时就不算在跑_说下一句时写的�
         };
         let one = kept.open();
         assert_eq!(subs(&one), 1);
+        // 时间只精确到几毫秒：挨着写的，时间一样也看得出来
+        let at = std::fs::metadata(&log).unwrap().modified().unwrap();
         append(&log, &lines(&[end]));
+        let file = std::fs::File::options().append(true).open(&log).unwrap();
+        file.set_modified(at).unwrap();
         // 主对话的记录没动
         let two = kept.tail(&one);
         assert_eq!(subs(&two), 0);

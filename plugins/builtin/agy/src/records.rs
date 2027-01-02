@@ -639,8 +639,8 @@ struct Agent {
     item: String,
     /// 记录在哪
     log: String,
-    /// 上次看它的记录：什么时候写的、做了几步
-    seen: Option<(SystemTime, u32)>,
+    /// 上次看它的记录：什么时候写的和多大、做了几步
+    seen: Option<((SystemTime, u64), u32)>,
 }
 
 /// 照先后一步步读，往 [`Items`] 里放。
@@ -756,7 +756,9 @@ impl Reader {
             };
             let log = agent.log.starts_with("file:");
             let meta = (log.then(|| sessions::local(&agent.log))).map(std::fs::metadata);
-            let wrote = meta.and_then(|meta| meta.ok()?.modified().ok());
+            // 时间只精确到几毫秒，挨着写的两次要看大小
+            let meta = meta.and_then(|meta| meta.ok());
+            let wrote = meta.and_then(|meta| Some((meta.modified().ok()?, meta.len())));
             if let Some(wrote) = wrote
                 && agent.seen.is_none_or(|(seen, _)| seen != wrote)
             {
@@ -765,7 +767,8 @@ impl Reader {
                 over.extend(dropped(&agent.log).map(|at| (agent.id.clone(), at)));
             }
             let since = |at: SystemTime| at.duration_since(SystemTime::UNIX_EPOCH).ok();
-            let last = wrote.and_then(since).map_or(0, |at| at.as_millis() as u64);
+            let last = wrote.and_then(|(at, _)| since(at));
+            let last = last.map_or(0, |at| at.as_millis() as u64);
             let asked = input.lines().next().unwrap_or_default().trim();
             Some(RecSub {
                 talk: SubTalk {

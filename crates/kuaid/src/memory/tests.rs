@@ -610,11 +610,14 @@ fn 给它的索引_写明不用改_不提它没有的工具() {
     let made = index.lines().next().unwrap();
     assert!(is_said(made) && !index.contains("memory_"), "{index}");
     let names = index.lines().last().unwrap();
-    assert!(is_said(names) && names.contains("note-0"), "{index}");
     let place = bench.book().place;
     assert!(place.left == 0 && place.named > 0 && place.named < 60);
-    let named = bench.book().items.into_iter().filter(|item| item.named);
-    assert_eq!(named.count(), place.named);
+    let named: Vec<Item> = (bench.book().items.into_iter())
+        .filter(|item| item.named)
+        .collect();
+    assert_eq!(named.len(), place.named);
+    let listed = |item: &Item| names.contains(&item.name);
+    assert!(is_said(names) && named.iter().all(listed), "{index}");
 
     let changed = index
         .replace(made, &format!("{made} Updated."))
